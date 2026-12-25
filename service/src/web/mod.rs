@@ -431,7 +431,14 @@ impl Shared {
         if let Some(computer) = patch["computer"].as_str() {
             self.check_plays(computer)?;
         }
-        let edited = self.edit_settings(|c| c.patch_device(address, patch))?;
+        let mates = self.mates_to_patch(address, patch);
+        let edited = self.edit_settings(|c| {
+            let edited = c.patch_device(address, patch)?;
+            for (mate, patch) in &mates {
+                c.patch_device(mate, patch)?;
+            }
+            Ok(edited)
+        })?;
         let (_, applies) = edited.value;
         let keys: Vec<&str> = patch
             .as_object()
@@ -448,6 +455,29 @@ impl Shared {
             self.handoff_choices_changed();
         }
         Ok(serde_json::json!({ "device": device, "applies": applies }))
+    }
+
+    /// The other half of the Joy-Con pair `address` is in, with what
+    /// `patch` changes there.
+    fn mates_to_patch(
+        &self,
+        address: &str,
+        patch: &serde_json::Value,
+    ) -> Vec<(String, serde_json::Value)> {
+        let mut mates = Vec::new();
+        let for_mate = mates_patch(patch);
+        if for_mate.as_object().is_some_and(|o| !o.is_empty()) {
+            let both = self.whole_pair(address).into_iter();
+            mates.extend(both.filter(|a| a != address).map(|a| (a, for_mate.clone())));
+        }
+        // Together again: the one it's set to be with too.
+        if mates.is_empty() && patch["joycon"] == "pair" {
+            let partner = self.config().device(address).joycon_partner;
+            if !partner.is_empty() {
+                mates.push((partner, serde_json::json!({"joycon": "pair"})));
+            }
+        }
+        mates
     }
 
     /// Removes a node that is gone for good (a software node whose adapter
@@ -960,6 +990,42 @@ pub fn node_name(config: &Config, serial: &str) -> String {
     })
 }
 
+/// What of a device's settings `patch` counts for both halves of a Joy-Con
+/// pair: all but its name and partner, and a player number is one half's
+/// only, as no two devices have the same.
+fn mates_patch(patch: &serde_json::Value) -> serde_json::Value {
+    const BOTH: [&str; 12] = [
+        "presentation",
+        "deadzone",
+        "rumble",
+        "idle_minutes",
+        "computer",
+        "handoff",
+        "room",
+        "buttons",
+        "buttons_on",
+        "icon",
+        "color",
+        "joycon",
+    ];
+    let mut mates = serde_json::Map::new();
+    for (key, value) in patch.as_object().into_iter().flatten() {
+        if BOTH.contains(&key.as_str()) {
+            mates.insert(key.clone(), value.clone());
+        } else if key == "player" {
+            mates.insert(key.clone(), "auto".into());
+        } else if key == "player_on" {
+            let on = value.as_object().into_iter().flatten();
+            let on = on.map(|(computer, player)| {
+                let auto = if player == "" { "" } else { "auto" };
+                (computer.clone(), serde_json::json!(auto))
+            });
+            mates.insert(key.clone(), on.collect());
+        }
+    }
+    mates.into()
+}
+
 // =============================================================================
 // Tests
 // =============================================================================
@@ -1144,6 +1210,56 @@ mod tests {
         shared.config().set_node_name("S3", None);
         shared.name_software_node("S3");
         assert_eq!(shared.config().node_name("S3"), Some(format!("{host} 3")));
+    }
+
+    #[test]
+    fn what_is_done_to_a_joycon_pair_is_done_to_both_halves() {
+        const LEFT: &str = "28:CD:C1:00:00:A2";
+        const RIGHT: &str = "28:CD:C1:00:00:A3";
+        let shared = Shared::new(Config::default(), None, Arc::new(LogRing::default()));
+        shared.model().node_found("N1", model::Link::Usb);
+        for (dev, last) in [(0, 0xA2), (1, 0xA3)] {
+            let joycon = DevConnected {
+                dev,
+                transport: Transport::Classic,
+                address_type: 0,
+                address: [0x28, 0xCD, 0xC1, 0, 0, last],
+                id_source: IdSource::UsbIf,
+                vendor_id: 0x057E,
+                product_id: 0x2006 + u16::from(dev),
+                version: 0,
+                name: "Joy-Con".into(),
+                descriptor: Vec::new(),
+            };
+            let presented = model::Presented {
+                dev: &joycon,
+                family: "Switch",
+                busid: "1-1",
+            };
+            shared.model().device_connected("N1", &presented);
+        }
+        let set = |address: &str| shared.config().device(address);
+        let patch = |address: &str, patch: serde_json::Value| {
+            shared.patch_device(address, &patch, "test").unwrap();
+        };
+        patch(LEFT, json!({"player": "2"}));
+        let all = json!({"presentation": "xbox360", "color": "#112233", "player": "3",
+            "name": "Mine", "joycon": "single"});
+        patch(RIGHT, all);
+        for half in [LEFT, RIGHT] {
+            assert_eq!(set(half).presentation, "xbox360");
+            assert_eq!(set(half).color, "#112233");
+            assert_eq!(set(half).joycon, "single");
+        }
+        // One number for the pair, and each half's own name.
+        assert_eq!(
+            (set(RIGHT).player, set(LEFT).player),
+            ("3".into(), "auto".into())
+        );
+        assert_eq!(set(LEFT).name, None);
+
+        shared.forget_whole([0x28, 0xCD, 0xC1, 0, 0, 0xA3], true);
+        assert!(shared.config().devices.is_empty(), "both are forgotten");
     }
 
     #[test]

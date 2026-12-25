@@ -215,19 +215,21 @@ impl Shared {
         self.check_plays(crate::computers::THIS)?;
         let from_id = plays_at(device, &own_id).unwrap_or_default();
         let here = json!({"computer": crate::computers::THIS});
-        let mut before = Vec::new();
-        for one in self.with_joycon_mate(address, &state) {
-            let set = self.config().device(&one).computer;
-            // Set to play here all along, and played there for want of this
-            // computer: back means there.
-            let set = if set == crate::computers::THIS {
-                from_id.clone()
-            } else {
-                set
-            };
-            self.patch_device(&one, &here, "steal device")?;
-            before.push((one, set));
-        }
+        // Read before the change, which is made to both halves of a pair.
+        let before: Vec<(String, String)> = {
+            let both = self.with_joycon_mate(address, &state);
+            let config = self.config();
+            both.into_iter()
+                .map(|one| {
+                    let set = config.device(&one).computer;
+                    // Set to play here all along, and played there for want
+                    // of this computer: back means there.
+                    let here = set == crate::computers::THIS;
+                    (one, if here { from_id.clone() } else { set })
+                })
+                .collect()
+        };
+        self.patch_device(address, &here, "steal device")?;
         self.stolen().insert(address.to_owned(), before);
         Ok(json!({"name": name, "from": from}))
     }
@@ -240,6 +242,8 @@ impl Shared {
     /// why the settings can't be changed.
     pub fn give_back(&self, address: &str) -> Result<Value, Refused> {
         let before = self.stolen().get(address).cloned();
+        // Borrowed before the service last stopped.
+        let before = before.or_else(|| self.config().borrowed_devices.get(address).cloned());
         let before = before.ok_or_else(|| Refused {
             status: 404,
             text: "That device wasn't taken from another PC".into(),
@@ -255,6 +259,7 @@ impl Shared {
         }
         // Both halves of a pair or neither.
         self.edit_settings(|c| {
+            c.borrowed_devices.remove(address);
             before.iter().try_for_each(|(one, computer)| {
                 let patch = json!({ "computer": computer });
                 c.patch_device(one, &patch).map(|_| ())
@@ -274,6 +279,11 @@ impl Shared {
     /// As [`Self::play_here`].
     pub fn borrow_device(&self, address: &str) -> Result<Value, Refused> {
         let taken = self.play_here(address)?;
+        // Kept, so it goes back even if the service is killed meanwhile.
+        let before = self.stolen().get(address).cloned().unwrap_or_default();
+        self.edit_settings_anyway(|c| {
+            c.borrowed_devices.insert(address.to_owned(), before);
+        });
         self.loans()
             .insert(address.to_owned(), Instant::now() + LOAN_FOR);
         log::info!("test: {address} is borrowed while the Test page is open");
@@ -301,12 +311,17 @@ impl Shared {
     /// Gives back what was borrowed by a page that is gone by `now`; `None`:
     /// everything, as the service stops.
     pub fn end_loans(&self, now: Option<Instant>) {
-        let over: Vec<String> = self
-            .loans()
-            .iter()
-            .filter(|(_, until)| now.is_none_or(|now| **until <= now))
-            .map(|(address, _)| address.clone())
-            .collect();
+        let kept: Vec<String> = self.config().borrowed_devices.keys().cloned().collect();
+        let over: BTreeSet<String> = {
+            let loans = self.loans();
+            let ended = loans
+                .iter()
+                .filter(|(_, until)| now.is_none_or(|now| **until <= now))
+                .map(|(address, _)| address.clone());
+            // Those of a service that was killed have no page any more.
+            let left = kept.into_iter().filter(|a| !loans.contains_key(a));
+            ended.chain(left).collect()
+        };
         for address in over {
             // Moved again meanwhile, or its PC plays no devices now: then
             // it stays where it is.
@@ -314,6 +329,11 @@ impl Shared {
                 log::warn!("test: {address} isn't given back: {}", why.text);
             }
             self.loans().remove(&address);
+            if self.config().borrowed_devices.contains_key(&address) {
+                self.edit_settings_anyway(|c| {
+                    c.borrowed_devices.remove(&address);
+                });
+            }
         }
     }
 
@@ -325,13 +345,19 @@ impl Shared {
         self.stolen.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The device at `address`, and the other half of its Joy-Con pair now:
+    /// the window shows them as one, so what is done to one is to both.
+    pub(crate) fn whole_pair(&self, address: &str) -> BTreeSet<String> {
+        self.with_joycon_mate(address, &self.state_now())
+    }
+
     /// `address`, and the other half when it's in a Joy-Con pair, here or on
     /// another server. `state`: the window's.
     pub(super) fn with_joycon_mate(&self, address: &str, state: &Value) -> BTreeSet<String> {
         let remote = self.computers().remote_status();
         let lists = remote
             .iter()
-            .map(|(_, _, status)| &status["devices"])
+            .flat_map(|(_, _, status)| [&status["devices"], &status["playing"]])
             .chain([&state["devices"]]);
         with_mate(address, lists)
     }
@@ -434,6 +460,17 @@ mod tests {
         lend(start + LOAN_FOR);
         shared.end_loans(None);
         assert_eq!(plays_on(), crate::computers::DEFAULT);
+        // It was killed: the next one gives it back.
+        let here = json!({"computer": crate::computers::THIS});
+        shared.config().patch_device(PAD, &here).unwrap();
+        let before = vec![(PAD.to_owned(), DESK.to_owned())];
+        let saved = |c: &mut crate::web::settings::Config| {
+            c.borrowed_devices.insert(PAD.into(), before);
+        };
+        saved(&mut shared.config());
+        shared.end_loans(Some(start));
+        assert_eq!(plays_on(), DESK);
+        assert!(shared.config().borrowed_devices.is_empty());
     }
 
     #[test]

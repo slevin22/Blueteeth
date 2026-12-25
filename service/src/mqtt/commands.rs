@@ -441,57 +441,38 @@ impl Actions for Shared {
     }
 
     fn reconnect(&self, address: &str) -> Result<String, String> {
-        Shared::reconnect(self, address).map_err(refusal)?;
+        if let Some(id) = self.played_elsewhere(address) {
+            let path = format!("/api/v1/devices/{address}/reconnect");
+            pass_on(self, &id, &path, &json!({}))?;
+        } else {
+            Shared::reconnect(self, address).map_err(refusal)?;
+        }
         Ok("Reconnecting".into())
     }
 
     fn reconnect_bluetooth(&self, address: &str) -> Result<String, String> {
-        if let Some(id) = self.device_elsewhere(address) {
-            pass_on(
-                self,
-                &id,
-                &format!("/api/v1/devices/{address}/reconnect-bluetooth"),
-                &json!({}),
-            )?;
-            return Ok("Reconnecting".into());
-        }
-        Shared::reconnect_bluetooth(self, address).map_err(refusal)?;
+        self.drop_bluetooth(address, true).map_err(refusal)?;
         Ok("Reconnecting".into())
     }
 
     fn disconnect_bluetooth(&self, address: &str) -> Result<String, String> {
-        if let Some(id) = self.device_elsewhere(address) {
-            pass_on(
-                self,
-                &id,
-                &format!("/api/v1/devices/{address}/disconnect-bluetooth"),
-                &json!({}),
-            )?;
-        } else {
-            Shared::disconnect_bluetooth(self, address).map_err(refusal)?;
-        }
+        self.drop_bluetooth(address, false).map_err(refusal)?;
         Ok("Disconnecting".into())
     }
 
     fn identify_device(&self, address: &str) -> Result<String, String> {
-        // As Reconnect Bluetooth: a device connected through another
-        // server's node is identified there.
-        if let Some(id) = self.device_elsewhere(address) {
-            pass_on(
-                self,
-                &id,
-                &format!("/api/v1/devices/{address}/identify"),
-                &json!({}),
-            )?;
-            return Ok("Rumbling".into());
+        if let Some(id) = self.played_elsewhere(address) {
+            let path = format!("/api/v1/devices/{address}/identify");
+            pass_on(self, &id, &path, &json!({}))?;
+        } else {
+            Shared::identify_device(self, address).map_err(refusal)?;
         }
-        Shared::identify_device(self, address).map_err(refusal)?;
         Ok("Rumbling".into())
     }
 
     fn forget(&self, address: &str) -> Result<String, String> {
         let bytes = crate::hex::address(address).ok_or("No such device")?;
-        let done = self.forget_device(bytes, false);
+        let done = self.forget_whole(bytes, false);
         Ok(format!(
             "Forgotten: removed from {} node(s) now, {} when they connect",
             done["nodes_now"], done["nodes_later"]

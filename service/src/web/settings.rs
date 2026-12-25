@@ -711,6 +711,10 @@ pub struct Config {
     /// Never shared.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub borrowed_nodes: BTreeMap<String, BorrowedNode>,
+    /// Devices the Test page borrowed from another PC, by address: each half
+    /// with the computer it was set to play on (`super::plays`). Never shared.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub borrowed_devices: BTreeMap<String, Vec<(String, String)>>,
 }
 
 /// The home server of a borrowed node (`super::node_loans`).
@@ -722,6 +726,9 @@ pub struct BorrowedNode {
     pub before: Option<String>,
     /// What it is set to meanwhile.
     pub now: String,
+    /// The server it goes back to: its id and name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lender: Option<(String, String)>,
 }
 
 /// What a controller's buttons do (docs/button-profiles.md), keyed by its id.

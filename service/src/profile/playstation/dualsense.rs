@@ -111,6 +111,9 @@ mod output {
     /// haptics select, which older firmware wants with it.
     pub const RUMBLE_V1         : u8 = 0x01;
     pub const HAPTICS_SELECT    : u8 = 0x02;
+    /// valid_flag0: each trigger's resistance (11 bytes, from 11 and 22).
+    pub const RIGHT_TRIGGER     : u8 = 0x04;
+    pub const LEFT_TRIGGER      : u8 = 0x08;
     /// valid_flag1: lightbar colour; player LEDs.
     pub const LIGHTBAR_COLOUR   : u8 = 0x04;
     pub const PLAYER_INDICATOR  : u8 = 0x10;
@@ -205,6 +208,9 @@ struct Shared {
     firmware: Option<Vec<u8>>,
     /// The host's last USB output report, as the host sent it.
     last_output: Option<Vec<u8>>,
+    /// All its outputs so far set, as one ([`with_earlier`]): what a pad that
+    /// comes back is told.
+    host_state: Option<Vec<u8>>,
     /// The output showing the player number, once there is one: sent
     /// again after the connect animation, before the host's.
     player: Option<Vec<u8>>,
@@ -328,6 +334,7 @@ fn new_shared(
         calibration: None,
         firmware: None,
         last_output: None,
+        host_state: None,
         player: None,
         seq: 0,
         tuning,
@@ -362,7 +369,7 @@ impl Converter {
         let mut converter = Self::new(self.shared.clone(), self.xbox360);
         converter.status = self.status;
         let mut shared = lock(&self.shared);
-        if let Some(usb) = shared.last_output.clone() {
+        if let Some(usb) = shared.host_state.clone() {
             shared.send_host(&usb);
         }
         drop(shared);
@@ -456,7 +463,7 @@ impl Converter {
         if let Some(usb) = shared.player.clone() {
             shared.send(&usb);
         }
-        if let Some(usb) = shared.last_output.clone() {
+        if let Some(usb) = shared.host_state.clone() {
             shared.send_host(&usb);
         }
     }
@@ -503,9 +510,16 @@ impl Converter {
         if let Some(player) = shared.player.clone().filter(|_| !self.xbox360) {
             shared.send(&player);
         }
-        if let Some(host) = shared.last_output.clone() {
+        if let Some(host) = shared.host_state.clone() {
             shared.send_host(&host);
         }
+    }
+
+    /// Stops the rumble, whatever the host last said.
+    pub fn stop_rumble(&mut self) {
+        let mut shared = lock(&self.shared);
+        let usb = shared.rumble_output(0);
+        shared.send(&usb);
     }
 
     /// Sends an output that makes the pad send full reports and fades out
@@ -533,6 +547,47 @@ impl Converter {
 /// The player LEDs for player slot `slot` (1-8; more shows 8's).
 pub fn player_leds(slot: u8) -> u8 {
     PLAYER_LEDS[usize::from(slot.clamp(1, 8)) - 1]
+}
+
+/// The host's output `new` with what `earlier` ones set and it leaves alone:
+/// each says by its flags which of its parts count.
+fn with_earlier(new: &[u8], earlier: Option<&[u8]>) -> Vec<u8> {
+    let mut all = new.to_vec();
+    let Some(old) = earlier.filter(|old| old.len() == new.len() && new.len() > 47) else {
+        return all;
+    };
+    let rumble = |usb: &[u8]| {
+        usb[output::VALID_FLAG0] & (output::RUMBLE_V1 | output::HAPTICS_SELECT) != 0
+            || usb[output::VALID_FLAG2] & output::RUMBLE_V2 != 0
+    };
+    if rumble(old) && !rumble(new) {
+        let v1 = output::RUMBLE_V1 | output::HAPTICS_SELECT;
+        all[output::VALID_FLAG0] |= old[output::VALID_FLAG0] & v1;
+        all[output::VALID_FLAG2] |= old[output::VALID_FLAG2] & output::RUMBLE_V2;
+        let motors = output::WEAK_MOTOR..=output::STRONG_MOTOR;
+        all[motors.clone()].copy_from_slice(&old[motors]);
+    }
+    let parts = [
+        (output::VALID_FLAG0, output::RIGHT_TRIGGER, 11..22),
+        (output::VALID_FLAG0, output::LEFT_TRIGGER, 22..33),
+        (
+            output::VALID_FLAG1,
+            output::PLAYER_INDICATOR,
+            output::PLAYER_LEDS..output::PLAYER_LEDS + 1,
+        ),
+        (
+            output::VALID_FLAG1,
+            output::LIGHTBAR_COLOUR,
+            output::LIGHTBAR..output::LIGHTBAR + 3,
+        ),
+    ];
+    for (flags, flag, bytes) in parts {
+        if old[flags] & flag != 0 && new[flags] & flag == 0 {
+            all[flags] |= flag;
+            all[bytes.clone()].copy_from_slice(&old[bytes]);
+        }
+    }
+    all
 }
 
 /// Bluetooth 0x31 to USB 0x01.
@@ -715,6 +770,7 @@ impl Shared {
             return;
         }
         self.last_output = Some(usb.to_vec());
+        self.host_state = Some(with_earlier(usb, self.host_state.as_deref()));
         self.send_host(usb);
     }
 
@@ -745,6 +801,28 @@ mod tests {
     use crate::hid_report::InputMap;
     use crate::profile::playstation::crc_ok;
     use crate::tunnel::message::Transport;
+
+    #[test]
+    fn a_pad_that_comes_back_is_told_all_the_host_set() {
+        let mut lights = vec![0u8; report::USB_OUTPUT_LEN];
+        lights[0] = report::USB_OUTPUT;
+        lights[output::VALID_FLAG1] = output::LIGHTBAR_COLOUR;
+        lights[output::LIGHTBAR..output::LIGHTBAR + 3].copy_from_slice(&[1, 2, 3]);
+        let mut rumble = vec![0u8; report::USB_OUTPUT_LEN];
+        rumble[0] = report::USB_OUTPUT;
+        rumble[output::VALID_FLAG0] = output::RUMBLE_V1 | output::LEFT_TRIGGER;
+        rumble[output::STRONG_MOTOR] = 90;
+        rumble[22] = 7;
+        let first = with_earlier(&lights, None);
+        let both = with_earlier(&rumble, Some(&first));
+        assert_eq!(both[output::LIGHTBAR..output::LIGHTBAR + 3], [1, 2, 3]);
+        assert_eq!(both[output::VALID_FLAG1], output::LIGHTBAR_COLOUR);
+        assert_eq!((both[output::STRONG_MOTOR], both[22]), (90, 7));
+        // Set again, the newer counts.
+        lights[output::LIGHTBAR] = 9;
+        let all = with_earlier(&lights, Some(&both));
+        assert_eq!((all[output::LIGHTBAR], all[output::STRONG_MOTOR]), (9, 90));
+    }
 
     fn dualsense(product_id: u16) -> DevConnected {
         DevConnected {

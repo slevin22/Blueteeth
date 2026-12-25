@@ -33,7 +33,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
-use log::warn;
+use log::{debug, warn};
 
 use super::link::{Event, FULL_LEN};
 use super::{ack, pack, report, sub, unpack};
@@ -361,7 +361,12 @@ impl Link {
             .waiting
             .take_if(|w| now.duration_since(w.sent) >= REPLY_WAIT)
         {
-            if waiting.command.tries < TRIES {
+            // A newer value of the lights is queued: not the old again.
+            let replaced = waiting.command.command == CMD_LEDS
+                && self.queue.iter().any(|c| c.command == CMD_LEDS);
+            if replaced {
+                debug!("dev {}: newer lights are queued", self.dev);
+            } else if waiting.command.tries < TRIES {
                 self.queue.push_front(waiting.command);
             } else {
                 warn!(
@@ -987,6 +992,17 @@ mod tests {
         let leds: Vec<_> = writes.iter().filter(|w| w[1] == CMD_LEDS).collect();
         assert!(!leds.is_empty());
         assert!(leds.iter().all(|w| w[9] == 0x03));
+        // Unanswered, and another number since: only that is sent again.
+        now += COMMAND_GAP;
+        link.waiting = None;
+        link.queue.clear();
+        link.request_latest(sub::PLAYER_LIGHTS, &[0x01]);
+        link.pump(now);
+        link.request_latest(sub::PLAYER_LIGHTS, &[0x07]);
+        now += REPLY_WAIT;
+        link.pump(now);
+        let lights: Vec<u8> = sent(&rx).iter().map(|w| w[9]).collect();
+        assert_eq!(lights, [0x01, 0x07]);
     }
 
     #[test]

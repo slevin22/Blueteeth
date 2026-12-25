@@ -368,8 +368,11 @@ pub enum Route {
 enum About<'a> {
     /// A node, by serial.
     Node(&'a str),
-    /// A device, by address (its node's holder runs it).
-    Device(&'a str),
+    /// A device's Bluetooth link: its node's holder runs it, and
+    /// [`Shared::drop_bluetooth`] asks there, for each half of a pair.
+    Link,
+    /// A device, by address: the server it plays on runs it.
+    Played(&'a str),
 }
 
 /// The node or device `route` acts on, if it's one a window passes on to
@@ -387,9 +390,8 @@ fn passed_on_about(route: &Route) -> Option<About<'_>> {
         | Route::NodeIdentity(s)
         | Route::ForgetNode(s)
         | Route::Radio(s, _) => Some(About::Node(s)),
-        Route::ReconnectBluetooth(a) | Route::DisconnectBluetooth(a) | Route::IdentifyDevice(a) => {
-            Some(About::Device(a))
-        }
+        Route::ReconnectBluetooth(_) | Route::DisconnectBluetooth(_) => Some(About::Link),
+        Route::ReconnectDevice(a) | Route::IdentifyDevice(a) => Some(About::Played(a)),
         _ => None,
     }
 }
@@ -880,7 +882,8 @@ impl Window {
     fn holder_elsewhere(&self, route: &Route) -> Option<String> {
         match passed_on_about(route)? {
             About::Node(serial) => self.shared.node_elsewhere(serial),
-            About::Device(address) => self.shared.device_elsewhere(address),
+            About::Link => None,
+            About::Played(address) => self.shared.played_elsewhere(address),
         }
     }
 
@@ -1595,7 +1598,7 @@ impl Window {
                         .ok()
                         .and_then(|v| v["completely"].as_bool())
                         .unwrap_or(false);
-                    ok(&self.shared.forget_device(bytes, completely))
+                    ok(&self.shared.forget_whole(bytes, completely))
                 }
                 None => error(404, "not found"),
             },
@@ -1647,6 +1650,12 @@ impl Window {
             Route::ConnectThrough(address) => self.quick_edit(&request.body, |shared, body| {
                 shared.connect_through(&address, body)
             }),
+            Route::ReconnectBluetooth(address) if !passed_on => {
+                refusable(self.shared.drop_bluetooth(&address, true), 202)
+            }
+            Route::DisconnectBluetooth(address) if !passed_on => {
+                refusable(self.shared.drop_bluetooth(&address, false), 202)
+            }
             Route::ReconnectBluetooth(address) => {
                 refusable(self.shared.reconnect_bluetooth(&address), 202)
             }

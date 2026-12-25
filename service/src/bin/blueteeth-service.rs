@@ -901,7 +901,12 @@ impl Presenting {
     /// other Joy-Con of its pair keeps it).
     fn release(&mut self, server: &Server, options: &Options, node: &str, dev: u8) {
         let held = self.held.remove(&dev);
-        if let Some(old) = self.devices.remove(&dev) {
+        if let Some(mut old) = self.devices.remove(&dev) {
+            let (tx, rx) = mpsc::channel();
+            old.1.stop_rumble(dev, &tx);
+            for message in rx.try_iter() {
+                options.shared.send_to_node(node, message);
+            }
             if let Some((announced, _)) = self.announced.get(&dev) {
                 let_go(node, dev, &old, &announced.descriptor);
             }
@@ -6222,6 +6227,30 @@ mod tests {
                 d["address"] == address(&dev.address).as_str() && d["via"]["node"] == NODE_SERIAL
             })
         });
+
+        // Main shows what only the desk knows, and has it identified there.
+        let on_main = || {
+            let state = main.shared().state_now();
+            let devices = state["devices"].as_array().cloned().unwrap_or_default();
+            let pad = address(&dev.address);
+            devices.into_iter().find(|d| d["address"] == pad.as_str())
+        };
+        wait_until("the desk's player number on main", || {
+            on_main().is_some_and(|d| d["player_slot"] == 1 && d["identify"] == true)
+        });
+        let identify = http::Incoming {
+            method: "POST".into(),
+            url: format!("/api/v1/devices/{}/identify", address(&dev.address)),
+            headers: live.headers.clone(),
+            body: Vec::new(),
+            body_too_large: false,
+            passed_on: false,
+        };
+        let http::Reply::Answer(answer) = main_window.handle(&identify) else {
+            panic!("no answer");
+        };
+        let said = String::from_utf8_lossy(&answer.body).into_owned();
+        assert_eq!(answer.status, 202, "{said}");
 
         // Plays here now: unplugged on the desk, presented on main.
         patch_device(&main.options, &dev, &json!({"computer": "this"}));

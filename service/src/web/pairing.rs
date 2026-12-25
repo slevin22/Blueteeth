@@ -1692,7 +1692,8 @@ impl Shared {
             .collect()
     }
 
-    pub(crate) fn send_to_node(&self, serial: &str, message: Message) -> bool {
+    /// Sends `message` to node `serial`. Whether it could.
+    pub fn send_to_node(&self, serial: &str, message: Message) -> bool {
         self.outputs()
             .get(serial)
             .is_some_and(|o| o.send(message).is_ok())
@@ -1968,6 +1969,17 @@ impl Shared {
             return Ok(json!({ "rejected": true }));
         }
         Ok(json!({ "cleared": true }))
+    }
+
+    /// [`Self::forget_device`] for the device at `address` and the other half
+    /// of its Joy-Con pair.
+    pub fn forget_whole(&self, address: Address, completely: bool) -> Value {
+        let text = address_text(&address);
+        let mates = self.whole_pair(&text).into_iter().filter(|a| *a != text);
+        for mate in mates.filter_map(|a| crate::hex::address(&a)) {
+            self.forget_device(mate, completely);
+        }
+        self.forget_device(address, completely)
     }
 
     /// `POST /api/v1/devices/<address>/forget`: drops the device's bond from

@@ -1884,7 +1884,7 @@ impl Computers {
         let name = self.name_of(home).unwrap_or_else(|| home.to_owned());
         let now = Instant::now();
         let mut cluster = lock(&self.cluster);
-        match cluster.homing.get(serial) {
+        match cluster.homing.get_mut(serial) {
             Some(Homing::Held(until)) if now < *until => false,
             Some(Homing::Released(at)) if !arrived && now.duration_since(*at) > HOME_WAIT => {
                 warn!("node {serial}: it didn't reach its home server {name}; it stays with this PC for 10 minutes");
@@ -1893,7 +1893,14 @@ impl Computers {
                     .insert(serial.to_owned(), Homing::Held(now + HOME_RETRY));
                 false
             }
-            Some(Homing::Released(_)) => true,
+            Some(Homing::Released(at)) => {
+                // While it's there, the wait counts from now: it isn't
+                // called back when it restarts at home.
+                if arrived {
+                    *at = now;
+                }
+                true
+            }
             _ => {
                 if !arrived {
                     info!("node {serial}: its home server {name} is connected; letting the node go there");
@@ -3320,6 +3327,19 @@ mod tests {
         hub.inner().joined.insert(NEW.into(), peer);
         assert!(hub.leaves_for_home(NODE, Some(NEW)));
         assert!(lock(&hub.cluster).homing.contains_key(NODE));
+        // At home for long, it isn't called back when it restarts there.
+        let long_ago = Instant::now().checked_sub(HOME_WAIT * 2).unwrap();
+        let let_go = Homing::Released(long_ago);
+        lock(&hub.cluster).homing.insert(NODE.into(), let_go);
+        let holds = |plugged_in: bool| {
+            let status = json!({"nodes": [{"serial": NODE, "plugged_in": plugged_in}]});
+            let entry = (Instant::now(), Arc::new(status));
+            lock(&hub.cluster).remote.insert(NEW.into(), entry);
+        };
+        holds(true);
+        assert!(hub.leaves_for_home(NODE, Some(NEW)));
+        holds(false);
+        assert!(hub.leaves_for_home(NODE, Some(NEW)), "restarting there");
         assert!(!hub.leaves_for_home(NODE, None), "its home was taken away");
         assert!(lock(&hub.cluster).homing.is_empty(), "and starts afresh");
     }

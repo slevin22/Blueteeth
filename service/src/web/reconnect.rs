@@ -109,6 +109,41 @@ impl Shared {
         self.reconnects().asked.remove(node).unwrap_or_default()
     }
 
+    /// "Reconnect Bluetooth" (`again`) or "Disconnect Bluetooth" for the
+    /// device at `address` and the other half of its Joy-Con pair, each at
+    /// the server whose node holds it. Answers for `address`.
+    ///
+    /// # Errors
+    /// Why `address` couldn't be; the other half's is logged.
+    pub fn drop_bluetooth(&self, address: &str, again: bool) -> Result<Value, Refused> {
+        let one = |address: &str| match self.device_elsewhere(address) {
+            Some(id) => {
+                let act = if again { "reconnect" } else { "disconnect" };
+                let path = format!("/api/v1/devices/{address}/{act}-bluetooth");
+                self.ask_server(&id, "POST", &path, &json!({}))
+            }
+            None if again => self.reconnect_bluetooth(address),
+            None => self.disconnect_bluetooth(address),
+        };
+        // Known before the first drop splits the pair.
+        let both = self.whole_pair(address);
+        let done = one(address)?;
+        for mate in both.iter().filter(|a| *a != address) {
+            if let Err(why) = one(mate) {
+                log::warn!("window: {mate}, its other half: {}", why.text);
+            }
+        }
+        Ok(done)
+    }
+
+    /// The server to replug or identify the device at `address` on: the one
+    /// it plays on, if that isn't this one.
+    #[must_use]
+    pub fn played_elsewhere(&self, address: &str) -> Option<String> {
+        self.device_plays_at(address)
+            .filter(|id| *id != self.computers().own_id())
+    }
+
     /// "Reconnect Bluetooth": sends `DEV_DROP` to the device's node, if its
     /// firmware takes it, and notes that its disconnect is expected.
     ///

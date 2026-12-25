@@ -168,6 +168,8 @@ pub struct Pad {
     tuning: TuningCell,
     /// Identify is rumbling the controllers.
     identifying: bool,
+    /// The player lights last set.
+    lights: Option<u8>,
 }
 
 /// The virtual device's host side.
@@ -217,6 +219,7 @@ impl Pad {
             xbox_rumble: x360::RUMBLE_OFF,
             tuning: TuningCell::default(),
             identifying: false,
+            lights: None,
         }
     }
 
@@ -271,6 +274,10 @@ impl Pad {
     /// node, or a half whose place a chosen partner takes). Returns the
     /// token that [`Self::leave`] and [`Self::holds`] take.
     pub fn join(&mut self, role: Role, address: [u8; 6], mut link: Backend, now: Instant) -> u64 {
+        // The Xbox 360 host gives its number once, and nothing here does.
+        if let Some(lights) = self.lights.filter(|_| self.xbox360) {
+            link.request_latest(sub::PLAYER_LIGHTS, &[lights]);
+        }
         link.pump(now);
         self.halves.retain(|h| h.role != role);
         let token = self.next_token;
@@ -292,6 +299,22 @@ impl Pad {
     /// Removes the controller that joined with `token`, if it's still in.
     pub fn leave(&mut self, token: u64) {
         self.halves.retain(|h| h.token != token);
+        // The one Identify was for may be the one that left, and nothing
+        // else would stop the other.
+        if self.identifying && !self.halves.is_empty() {
+            let now = Instant::now();
+            self.identify(false, now);
+            if let Some(lights) = self.lights {
+                self.show_player(lights, now);
+            }
+        }
+    }
+
+    /// The virtual device goes, but its controllers stay: they stop
+    /// rumbling, as its host can't tell them any more.
+    pub fn stop_rumble(&mut self) {
+        self.xbox_rumble = x360::RUMBLE_OFF;
+        self.identify(false, Instant::now());
     }
 
     /// Whether the controller that joined with `token` is still in.
@@ -415,6 +438,7 @@ impl Pad {
     /// joins would show another number than the host left on the first. The
     /// host's own lights, sent later, win.
     pub fn show_player(&mut self, lights: u8, now: Instant) {
+        self.lights = Some(lights & 0x0F);
         for half in &mut self.halves {
             half.link
                 .request_latest(sub::PLAYER_LIGHTS, &[lights & 0x0F]);
@@ -537,9 +561,9 @@ impl Pad {
                 let info = self.info();
                 self.reply(ack::DEVICE_INFO, id, &info);
             }
-            // Motion stays on whatever the host asks: one program turning it
-            // off would take it from a game or the Test page.
-            sub::INPUT_MODE | sub::SHIPMENT | sub::PAIRING | sub::IMU => {
+            // Motion and rumble stay on whatever the host asks: one program
+            // turning them off would take them from a game or the Test page.
+            sub::INPUT_MODE | sub::SHIPMENT | sub::PAIRING | sub::IMU | sub::VIBRATION => {
                 self.reply(ack::OK, id, &[]);
             }
             sub::SPI_READ if args.len() == 5 => {
@@ -554,8 +578,11 @@ impl Pad {
                     None => self.relay(id, args),
                 }
             }
-            sub::PLAYER_LIGHTS | sub::IMU_SENSITIVITY | sub::VIBRATION => {
+            sub::PLAYER_LIGHTS | sub::IMU_SENSITIVITY => {
                 self.reply(ack::OK, id, &[]);
+                if id == sub::PLAYER_LIGHTS {
+                    self.lights = args.first().copied();
+                }
                 for half in &mut self.halves {
                     half.link.request_latest(id, args);
                 }

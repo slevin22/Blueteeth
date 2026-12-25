@@ -150,10 +150,29 @@ impl Shared {
         is_newer(&image, node).then_some(image)
     }
 
+    /// The nodes this server is borrowing now: the others leave them be.
+    pub(super) fn nodes_being_borrowed(&self) -> Vec<String> {
+        let loans = self.node_loans();
+        let going = loans.iter().filter(|(_, l)| l.step != Step::Over);
+        going.map(|(serial, _)| serial.clone()).collect()
+    }
+
     /// Why `node`, held by server `lender`, can't be borrowed.
     fn why_not_borrowed(&self, node: &Value, lender: &str) -> Option<String> {
+        let updating = node["update"]["state"].as_str();
+        let borrowed = || {
+            let remote = self.computers().remote_status();
+            remote.iter().any(|(_, _, status)| {
+                let all = super::plays::list(&status["borrowing"]);
+                all.contains(&node["serial"])
+            })
+        };
         if node["link"] != "wifi" {
             Some(format!("It's on USB at {lender}, so it can't come over"))
+        } else if updating.is_some_and(|s| ["sending", "verifying", "restarting"].contains(&s)) {
+            Some(format!("{lender} is updating it now"))
+        } else if borrowed() {
+            Some("Another PC is borrowing it now".to_owned())
         } else if !self.config().settings.network.wifi_nodes {
             Some("This PC doesn't take nodes on Wi-Fi (Network page)".to_owned())
         } else if self.computers().paused() {
@@ -219,7 +238,7 @@ impl Shared {
         }
         let version = image.version_text();
         let loan = NodeLoan {
-            lender: (id, name.clone()),
+            lender: (id.clone(), name.clone()),
             version: version.clone(),
             step: Step::Coming,
             since: Instant::now(),
@@ -233,6 +252,7 @@ impl Shared {
             let borrowed = BorrowedNode {
                 before,
                 now: own.clone(),
+                lender: Some((id.clone(), name.clone())),
             };
             c.borrowed_nodes.insert(serial.to_owned(), borrowed);
             c.set_node_home(serial, Some(&own));
@@ -273,7 +293,7 @@ impl Shared {
                 .get(&serial)
                 .is_some_and(|l| l.step != Step::Over);
             if !live {
-                self.put_home_back(&serial);
+                self.resume_return(&serial, now);
             }
         }
         for (serial, loan) in loans.iter().filter(|(_, l)| l.step != Step::Over) {
@@ -287,6 +307,27 @@ impl Shared {
         for serial in all {
             self.put_home_back(&serial);
         }
+    }
+
+    /// A node borrowed before the service was killed: it goes back to the
+    /// server it's from, then its home is as it was.
+    fn resume_return(&self, serial: &str, now: Instant) {
+        let borrowed = self.config().borrowed_nodes.get(serial).cloned();
+        let Some(lender) = borrowed.and_then(|b| b.lender) else {
+            self.put_home_back(serial);
+            return;
+        };
+        let loan = NodeLoan {
+            lender,
+            version: String::new(),
+            step: Step::Returning,
+            since: now,
+            error: None,
+            stayed: false,
+        };
+        self.node_loans().insert(serial.to_owned(), loan.clone());
+        let why = "Blueteeth restarted while it was here".to_owned();
+        self.send_back(serial, &loan, Some(why), now);
     }
 
     fn move_loan_on(&self, serial: &str, loan: &NodeLoan, now: Instant) {
@@ -419,6 +460,7 @@ fn loan_json(loan: &NodeLoan) -> Value {
 // =============================================================================
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)] // tests fail loudly by design
 mod tests {
     use super::*;
     use crate::web::settings::Config;
@@ -475,6 +517,7 @@ mod tests {
             let borrowed = BorrowedNode {
                 before: before.map(str::to_owned),
                 now: HERE.into(),
+                lender: None,
             };
             c.borrowed_nodes.insert(NODE.into(), borrowed);
         };
@@ -486,6 +529,17 @@ mod tests {
         shared.node_loans_tick(Instant::now());
         assert_eq!(home(), None);
         assert!(shared.config().borrowed_nodes.is_empty());
+        // Known where it's from: there first, for as long as that may take.
+        lend(Some(HOME));
+        let from = Some((DESK.to_owned(), "Desk".to_owned()));
+        shared.config().borrowed_nodes.get_mut(NODE).unwrap().lender = from;
+        let start = Instant::now();
+        shared.node_loans_tick(start);
+        assert_eq!(home().as_deref(), Some(DESK));
+        assert_eq!(shared.nodes_being_borrowed(), [NODE]);
+        shared.node_loans_tick(start + MOVE_FOR + Duration::from_secs(1));
+        assert_eq!(home().as_deref(), Some(HOME));
+        assert!(shared.nodes_being_borrowed().is_empty());
         lend(Some(HOME));
         shared.config().set_node_home(NODE, Some(DESK));
         shared.end_node_loans();

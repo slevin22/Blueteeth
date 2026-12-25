@@ -263,7 +263,13 @@ impl Snapshot {
                 let address = text(&d["address"])?;
                 let connected = d["connected"].as_bool().unwrap_or(false);
                 let node = text(&d["node"]).filter(|_| connected);
-                let name = text(&d["label"])
+                // Each half of a Joy-Con pair is a device of its own there,
+                // so it has its own name, not the pair's.
+                let half = d["pair_with"].is_string();
+                let own = text(&d["settings"]["name"]).or_else(|| text(&d["name"]));
+                let name = own
+                    .filter(|_| half)
+                    .or_else(|| text(&d["label"]))
                     .or_else(|| text(&d["name"]))
                     .unwrap_or_else(|| "Device".into());
                 let plays_on = connected.then(|| match d["plays_on"].as_str() {

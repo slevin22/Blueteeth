@@ -127,6 +127,7 @@ impl Pad {
             }
             Some(Output::Led(pattern)) => {
                 if let Some(lights) = player_lights(pattern) {
+                    self.lights = Some(lights);
                     for half in &mut self.halves {
                         half.link.request_latest(sub::PLAYER_LIGHTS, &[lights]);
                     }
@@ -557,6 +558,17 @@ mod tests {
         assert_eq!(&out[0][2..10], &crate::profile::switch::NEUTRAL_RUMBLE);
         rig.step(Duration::from_millis(60));
         assert!(rig.outputs(Role::Left).is_empty(), "not given again");
+
+        // Identified again, and one half goes: the other stops.
+        rig.pad.identify(true, rig.now);
+        let right = rig.pad.half(Role::Right).unwrap().token;
+        rig.pad.leave(right);
+        assert!(!rig.pad.identifying);
+        rig.step(Duration::from_millis(60));
+        rig.step(Duration::from_millis(60));
+        let out = rig.outputs(Role::Left);
+        let last = out.last().unwrap();
+        assert_eq!(&last[2..10], &crate::profile::switch::NEUTRAL_RUMBLE);
     }
 
     #[test]
@@ -569,6 +581,12 @@ mod tests {
         rig.step(Duration::from_millis(60));
         let out = rig.outputs(Role::Whole);
         assert_eq!((out[0][0], out[0][10], out[0][11]), (0x01, 0x30, 0x03));
+        // Back after a gap, it's told again: the host won't say it twice.
+        rig.links.clear();
+        rig.add(Role::Whole, 4);
+        rig.run();
+        rig.step(Duration::from_millis(60));
+        assert_eq!(rig.pad.lights, Some(0x03));
         assert_eq!(player_lights(2), Some(0x01));
         assert_eq!(player_lights(9), Some(0x0F));
         assert_eq!(player_lights(0), None);

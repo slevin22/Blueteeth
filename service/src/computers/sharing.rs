@@ -78,7 +78,12 @@ const RETIRED: &[&str] = &["mqtt/"];
 /// server could otherwise point at its own files (a firmware image to sign,
 /// a certificate authority to trust with the MQTT password); and the nodes it
 /// has borrowed. A field, or a whole section.
-pub const ONLY_HERE: &[&str] = &["advanced/firmware_file", "mqtt/ca_file", "borrowed_nodes"];
+pub const ONLY_HERE: &[&str] = &[
+    "advanced/firmware_file",
+    "mqtt/ca_file",
+    "borrowed_nodes",
+    "borrowed_devices",
+];
 /// Fields about one server (paths in the settings document, `/` between
 /// levels; a whole section when it names one): shared under [`PER_SERVER`],
 /// never as plain settings.
@@ -102,6 +107,7 @@ pub const LOCAL: &[&str] = &[
     "advanced/update_url",
     "advanced/tray_only",
     "borrowed_nodes",
+    "borrowed_devices",
 ];
 /// Fields of [`LOCAL`] a joining server takes from the cluster rather than
 /// keeping its own (owner, 2026-12-23): a new server has Wi-Fi nodes off, and

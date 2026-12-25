@@ -375,6 +375,11 @@ impl Converter {
         lock(&self.pad).identify(on, Instant::now());
     }
 
+    /// Stops the rumble, whatever the host last said.
+    pub fn stop_rumble(&mut self) {
+        lock(&self.pad).stop_rumble();
+    }
+
     /// The presented controls as an Xbox 360 controller's, with the dead
     /// zone ([`pro::Pad::controls`]).
     pub fn controls(&self) -> xbox360::State {

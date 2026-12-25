@@ -278,6 +278,18 @@ impl Converter {
         true
     }
 
+    /// Its virtual device goes and the device stays (played elsewhere, or
+    /// plugged in again): stops the rumble the host can't stop any more.
+    pub fn stop_rumble(&mut self, dev: u8, outputs: &Sender<Message>) {
+        match self {
+            Self::DualSense(c) => c.stop_rumble(),
+            Self::Switch(c) => c.stop_rumble(),
+            _ => {
+                self.identify(false, dev, outputs);
+            }
+        }
+    }
+
     fn convert(&mut self, report: Vec<u8>) -> Option<(u8, Vec<u8>)> {
         match self {
             Self::Passthrough => Some((passthrough::IN_ENDPOINT, report)),

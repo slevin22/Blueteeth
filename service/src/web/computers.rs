@@ -544,6 +544,21 @@ impl Shared {
                     .collect()
             })
             .unwrap_or_default();
+        // Those that play here through another server's node. Apart from
+        // `devices`, whose server holds the node.
+        let playing: Vec<Value> = super::plays::list(&state["devices"])
+            .iter()
+            .filter(|d| {
+                let node = d["node"].as_str();
+                d["connected"] == true && node.is_some_and(computers::is_computer_id)
+            })
+            .map(|d| {
+                let known = PLAYER_KNOWS.iter().map(|key| (*key, &d[*key]));
+                let mut entry = json!(known.collect::<BTreeMap<_, _>>());
+                entry["address"] = d["address"].clone();
+                entry
+            })
+            .collect();
         // The latest runs will do for the others: this goes out each second.
         let mut automations = self.automations_status();
         if let Some(runs) = automations["runs"].as_array_mut() {
@@ -554,6 +569,8 @@ impl Shared {
         json!({
             "nodes": nodes,
             "devices": devices,
+            "playing": playing,
+            "borrowing": self.nodes_being_borrowed(),
             "pairing": state["pairing"],
             "upgrade": self.upgrades().status_json(),
             "automations": automations,
@@ -567,9 +584,10 @@ impl Shared {
     /// the node or has the device connected.
     fn merge_remote(&self, state: &mut Value) {
         state["players_on"] = json!({});
-        for (id, name, status) in self.computers.remote_status() {
+        let remote = self.computers.remote_status();
+        for (id, name, status) in &remote {
             if status["players"].is_object() {
-                state["players_on"][&id] = status["players"].clone();
+                state["players_on"][id] = status["players"].clone();
             }
             let held_by = json!({ "id": id, "name": name });
             for (list, key, live) in [
@@ -585,14 +603,9 @@ impl Shared {
                 for entry in theirs {
                     let mut entry = entry.clone();
                     entry["held_by"] = held_by.clone();
-                    let mut known = ours.iter_mut().find(|o| o[key] == entry[key]);
-                    if let Some(o) = known.as_mut().filter(|o| o[live] == true) {
-                        tell_pair(o, &entry);
-                    }
-                    match known {
+                    match ours.iter_mut().find(|o| o[key] == entry[key]) {
                         // Playing here through a link from the server whose
-                        // node holds it: that server knows if it can rumble,
-                        // and which node that is.
+                        // node holds it: that server knows which node that is.
                         Some(o)
                             if o[live] == true
                                 && list == "devices"
@@ -601,7 +614,6 @@ impl Shared {
                                     .is_some_and(crate::computers::is_computer_id) =>
                         {
                             if entry[live] == true {
-                                o["identify"] = entry["identify"].clone();
                                 o["via"] = json!({ "node": entry["node"], "server": name });
                                 if o["rssi"].is_null() {
                                     o["rssi"] = entry["rssi"].clone();
@@ -615,6 +627,7 @@ impl Shared {
                 }
             }
         }
+        tell_played(&mut state["devices"], &remote, &self.computers.own_id());
     }
 
     /// Adds the cluster's nodes that no server holds now, offline, so every
@@ -874,19 +887,35 @@ impl Shared {
     }
 }
 
-/// Tells `ours`, a connected device as listed so far, what `theirs`, another
-/// server's entry for it, knows of its Joy-Con pair: only the server a pair
-/// plays on knows the halves are one.
-fn tell_pair(ours: &mut Value, theirs: &Value) {
-    if theirs["connected"] != true || theirs["pair_with"].is_null() {
-        return;
-    }
-    // Played here, this server knows best; with a mate, it's told already.
-    if !ours["busid"].is_null() || !ours["pair_with"].is_null() {
-        return;
-    }
-    for field in ["pair_with", "label", "family"] {
-        ours[field] = theirs[field].clone();
+/// What only the server a device plays on knows of it: the halves of a
+/// Joy-Con pair are one there, and it reads and drives the device.
+const PLAYER_KNOWS: [&str; 6] = [
+    "pair_with",
+    "label",
+    "family",
+    "player_slot",
+    "identify",
+    "battery",
+];
+
+/// Tells the listed `devices` what the servers they play on know of them
+/// (`playing` in each one's status). After every server's own devices are
+/// listed, so the servers' order makes no difference.
+fn tell_played(devices: &mut Value, remote: &[(String, String, Arc<Value>)], own_id: &str) {
+    for device in devices.as_array_mut().into_iter().flatten() {
+        let Some(at) = super::plays::plays_at(device, own_id).filter(|at| at != own_id) else {
+            continue;
+        };
+        let theirs = remote
+            .iter()
+            .filter(|(id, _, _)| *id == at)
+            .flat_map(|(_, _, status)| super::plays::list(&status["playing"]))
+            .find(|d| d["address"] == device["address"]);
+        for key in PLAYER_KNOWS {
+            if let Some(known) = theirs.map(|d| &d[key]).filter(|known| !known.is_null()) {
+                device[key] = known.clone();
+            }
+        }
     }
 }
 
@@ -1209,29 +1238,36 @@ mod pairing_merge_tests {
     }
 
     #[test]
-    fn a_pair_playing_elsewhere_is_a_pair_here_too() {
-        let alone = json!({"connected": true, "busid": null, "pair_with": null,
-            "label": "Joy-Con 2 (R)", "family": "", "rssi": -60});
-        let theirs = json!({"connected": true, "busid": "1-1", "pair_with": "L",
-            "label": "Joy-Con 2 (L) + (R)", "family": "Switch", "rssi": null});
-        let mut ours = alone.clone();
-        tell_pair(&mut ours, &theirs);
-        assert_eq!(
-            ours,
-            json!({"connected": true, "busid": null, "pair_with": "L",
-                "label": "Joy-Con 2 (L) + (R)", "family": "Switch", "rssi": -60})
-        );
-        // Not from one that has it no more, nor over what plays here.
-        let mut gone = theirs.clone();
-        gone["connected"] = json!(false);
-        let mut ours = alone.clone();
-        tell_pair(&mut ours, &gone);
-        assert_eq!(ours, alone);
-        let mut here = alone.clone();
-        here["busid"] = json!("1-2");
-        let before = here.clone();
-        tell_pair(&mut here, &theirs);
-        assert_eq!(here, before);
+    fn what_plays_elsewhere_is_shown_as_its_player_knows_it() {
+        let half = |address: &str| {
+            json!({"address": address, "connected": true, "plays_on": "B", "pair_with": null,
+                "label": address, "family": "", "player_slot": null, "identify": false,
+                "battery": 60, "rssi": -60})
+        };
+        let theirs = |address: &str, mate: &str| {
+            json!({"address": address, "pair_with": mate, "label": "Joy-Con 2 (L) + (R)",
+                "family": "Switch", "player_slot": 2, "identify": true, "battery": null})
+        };
+        let holder = json!({"playing": []});
+        let player = json!({"playing": [theirs("L", "R"), theirs("R", "L"), theirs("X", "Y")]});
+        let one =
+            |id: &str, status: &Value| (id.to_owned(), id.to_owned(), Arc::new(status.clone()));
+        let (a, b) = (one("A", &holder), one("B", &player));
+        // On the node's server, and on a third, whichever is heard first.
+        for remote in [vec![b.clone()], vec![a.clone(), b.clone()], vec![b, a]] {
+            let mut here = half("X");
+            here["plays_on"] = Value::Null;
+            let mut devices = json!([half("L"), half("R"), here]);
+            tell_played(&mut devices, &remote, "C");
+            for (at, mate) in [(0, "R"), (1, "L")] {
+                assert_eq!(devices[at]["pair_with"], mate);
+                assert_eq!(devices[at]["label"], "Joy-Con 2 (L) + (R)");
+                assert_eq!(devices[at]["player_slot"], 2);
+                assert_eq!(devices[at]["identify"], true);
+                assert_eq!(devices[at]["battery"], 60, "kept: the player has none");
+            }
+            assert_eq!(devices[2]["label"], "X", "plays here");
+        }
     }
 
     #[test]
