@@ -1111,7 +1111,7 @@ impl Quick {
 /// Reads the keyboards and mice on a Test page (`blueteeth::web::testing`),
 /// by address, from when it's opened until it's closed.
 #[derive(Debug, Default)]
-struct Testers(HashMap<String, (Keys, Mover)>);
+struct Testers(HashMap<String, Option<(Keys, Mover)>>);
 
 impl Testers {
     /// The device `announced`, if it's on a Test page now.
@@ -1131,14 +1131,17 @@ impl Testers {
 
     /// A report of it: tells what is held, for a keyboard or mouse.
     fn keys(&mut self, options: &Options, address: &str, dev: &DevConnected, report: &[u8]) {
-        let kind = hid_kind::classify(&dev.descriptor, dev.id_source, dev.vendor_id);
-        if !matches!(kind, Kind::Keyboard | Kind::Mouse) {
-            return;
+        // What kind it is, read from its descriptor once, not per report:
+        // the Test page shows the rate and delay this would add to.
+        if !self.0.contains_key(address) {
+            let kind = hid_kind::classify(&dev.descriptor, dev.id_source, dev.vendor_id);
+            let reads = matches!(kind, Kind::Keyboard | Kind::Mouse)
+                .then(|| (Keys::new(&dev.descriptor), Mover::new(&dev.descriptor)));
+            self.0.insert(address.to_owned(), reads);
         }
-        let (keys, mover) = self
-            .0
-            .entry(address.to_owned())
-            .or_insert_with(|| (Keys::new(&dev.descriptor), Mover::new(&dev.descriptor)));
+        let Some(Some((keys, mover))) = self.0.get_mut(address) else {
+            return;
+        };
         let held = keys.input(report);
         options
             .shared

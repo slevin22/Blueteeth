@@ -23,9 +23,10 @@
 // Imports
 // =============================================================================
 
+use std::collections::VecDeque;
 use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -251,6 +252,7 @@ fn write(
     let mut next_ping = Instant::now() + PING_INTERVAL;
     // The share digest goes when synced, then every minute (clusters).
     let mut next_digest: Option<Instant> = None;
+    let mut shares: VecDeque<Message> = VecDeque::new();
     let send = |writer: &mut LinkWriter, message: &Message| {
         writer.send(message).map_err(|e| e.to_string())
     };
@@ -269,7 +271,8 @@ fn write(
             )?;
             next_ping = now + PING_INTERVAL;
         }
-        if next_digest.is_some_and(|at| now >= at) {
+        // Not between the parts of a message that is still going out.
+        if shares.is_empty() && next_digest.is_some_and(|at| now >= at) {
             if !hub.link_paused(id) {
                 for part in hub.sharing().greeting() {
                     send(writer, &part)?;
@@ -277,10 +280,27 @@ fn write(
             }
             next_digest = Some(now + DIGEST_INTERVAL);
         }
-        let item = match rx.recv_timeout(TICK) {
-            Ok(item) => item,
-            Err(RecvTimeoutError::Timeout) => continue,
-            Err(RecvTimeoutError::Disconnected) => return Ok(()),
+        // Input first: share parts (settings and bonds, up to hundreds of
+        // 2 KB parts at a time, and each status) wait in `shares` and go one
+        // at a time, whenever nothing of the device stream is waiting. Each
+        // kind keeps its own order.
+        let item = if shares.is_empty() {
+            match rx.recv_timeout(TICK) {
+                Ok(item) => item,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            }
+        } else {
+            match rx.try_recv() {
+                Ok(item) => item,
+                Err(TryRecvError::Empty) => {
+                    if let Some(part) = shares.pop_front() {
+                        send(writer, &part)?;
+                    }
+                    continue;
+                }
+                Err(TryRecvError::Disconnected) => return Ok(()),
+            }
         };
         match item {
             Out::Frame(seq, message) => {
@@ -314,7 +334,7 @@ fn write(
             Out::Control(g, message) if g == generation => send(writer, &message)?,
             Out::Share(message) => {
                 if synced.is_some() {
-                    send(writer, &message)?;
+                    shares.push_back(message);
                 }
             }
             Out::Closed(g) if g == generation => return Err("the link closed".into()),
