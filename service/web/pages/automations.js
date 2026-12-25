@@ -1,7 +1,7 @@
 // Play → Automations (docs/automations.md): when something happens, only if conditions hold, do things. The parts and
 // what they need are the service's (service/src/automation.rs); it checks them again.
 import { store, emit, saveAutomation, removeAutomation, tryAutomation, listPrograms, listenQuick, stopQuick, LAN, ONLY_HERE } from '../api.js';
-import { h, group, choose, notice, savedBadge, saveFailed, devLabel, visibleDevices, realNodes, hhmm } from '../dom.js';
+import { h, group, choose, notice, savedBadge, saveFailed, devLabel, visibleDevices, realNodes, hhmm, nodeLabel, confirmBox } from '../dom.js';
 import { combo, ruleChoices, ruleName, inRule, HOLDS } from './quick.js';
 import { profiles } from './buttons.js';
 
@@ -250,7 +250,7 @@ function field(st, f, what, p, need, id) {
     case 'profile': return h('label', { class: 'autofld' }, h('span', { class: 'sm muted' }, 'Profile'), choose({ label: 'Profile', value: p.value || '', options: withChosen([['', 'Same as usual'], ['none', 'None'], ...profiles(st).map((x) => [x.id, x.name])], p.value, goneProfile(st, p.value)), onPick: (v) => set('value', v) }));
     case 'plays': return sel('Then it', p.value, [['on', 'plays devices again'], ['off', 'plays no devices']], (v) => set('value', v));
     case 'onoff': return sel('Bluetooth', p.value, [['on', 'On'], ['off', 'Off']], (v) => set('value', v));
-    case 'node': return sel('Node', p.node, [...(p.node ? [] : [['', 'Choose a node']]), ...realNodes(st).map((n) => [n.serial, n.name || n.serial.slice(-4)])], (v) => set('node', v), goneNode(st, p.node));
+    case 'node': return sel('Node', p.node, [...(p.node ? [] : [['', 'Choose a node']]), ...realNodes(st).map((n) => [n.serial, nodeLabel(n)])], (v) => set('node', v), goneNode(st, p.node));
     case 'text': return h('label', { class: 'autofld wide' }, h('span', { class: 'sm muted' }, 'It says'), h('input', { class: 'fld', value: p.value || '', maxlength: 200, placeholder: 'Such as Time for bed', oninput: (e) => { p.value = e.target.value; } }));
     default: return null;
   }
@@ -388,9 +388,8 @@ function card(st, a) {
       h('p', { class: 'sm muted nomar' }, (a.ask ? 'Asks first' + (a.on_time_out === 'do' ? ', then does it after ' + a.wait_s + ' s' : '') : 'Doesn’t ask') + (a.undo ? ' · puts everything back' : '')
         + (run ? ' · ' + hhmm(run.at) + ' ' + (OUTCOME[run.outcome] || run.outcome).toLowerCase() : ''))),
     asking
-      ? h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Remove ' + a.name + '?' }, h('b', null, 'Remove ' + a.name + '?'),
-        h('button', { type: 'button', class: 'act danger', onclick: () => { store.ui.confirmAutomation = null; removeAutomation(a.id); } }, 'Remove'),
-        h('button', { type: 'button', class: 'act', onclick: () => { store.ui.confirmAutomation = null; emit(); } }, 'Cancel'))
+      ? confirmBox({ id: 'rmauto-' + a.id, title: 'Remove ' + a.name + '?', yes: 'Remove',
+        onYes: () => { store.ui.confirmAutomation = null; removeAutomation(a.id); }, onNo: () => { store.ui.confirmAutomation = null; emit(); } })
       : h('div', { class: 'wrap gap8' },
         group({ label: a.name, value: a.on, options: [[true, 'On'], [false, 'Off']], onPick: (v) => saveAutomation(a.id, { on: v }) }),
         h('button', { type: 'button', class: 'act', 'aria-label': 'Change ' + a.name, onclick: () => edit(a) }, 'Change'),

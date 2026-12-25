@@ -1,6 +1,6 @@
-import { store, emit, flashBoard, flashSerial, LAN, ONLY_HERE } from '../api.js';
-import { h, s, mark, notice, updateNotice, checkIcon, nodeName, realNodes } from '../dom.js';
-import { newestFirmware, isOlder, updateInfo, updateText, updateButton, updateAsk, availFor, boardUpdates } from './nodes.js';
+import { store, emit, flashBoard, flashSerial, updateNode, LAN, ONLY_HERE } from '../api.js';
+import { h, s, mark, notice, updateNotice, checkIcon, nodeName, nodeLabel, realNodes, confirmBox } from '../dom.js';
+import { newestFirmware, isOlder, updateInfo, updateText, updateButton, updateAsk, availFor, boardUpdates, updatable } from './nodes.js';
 import { offlineText, isSoftware } from '../wifi.js';
 
 const STEPS = [
@@ -158,10 +158,8 @@ function serialArea(st) {
       const why = p.node
         ? 'It is offline for about 3 minutes' + (on ? ', and its ' + (on === 1 ? 'device disconnects' : on + ' devices disconnect') : '') + '. Its pairings, Wi-Fi and settings stay. Leave it plugged in.'
         : 'This replaces whatever is on the board on that port. It can’t be undone.';
-      out.push(h('div', { class: 'confirm topgap12', role: 'alertdialog', 'aria-label': title, 'aria-describedby': 'ser-why-' + p.port },
-        h('span', { id: 'ser-why-' + p.port }, h('b', null, title + ' '), why),
-        h('button', { type: 'button', class: 'act danger', onclick: () => { store.ui.serialAsk = null; flashSerial(p.port, as, p.node); } }, p.node ? 'Reflash it' : 'Replace it and flash'),
-        h('button', { type: 'button', class: 'act', onclick: () => { store.ui.serialAsk = null; emit(); } }, 'Cancel')));
+      out.push(confirmBox({ id: 'ser-' + p.port, cls: 'topgap12', title, why, yes: p.node ? 'Reflash it' : 'Replace it and flash',
+        onYes: () => { store.ui.serialAsk = null; flashSerial(p.port, as, p.node); }, onNo: () => { store.ui.serialAsk = null; emit(); } }));
       continue;
     }
     out.push(h('button', { type: 'button', class: (p.node ? 'act' : 'pri') + ' topgap12', disabled: busy || LAN, title: LAN ? ONLY_HERE : null, onclick: () => { store.ui.serialAsk = { port: p.port, node: p.node || null }; emit(); } },
@@ -193,6 +191,39 @@ function signingNote(st) {
   return notice('Make a signing key first: run `' + sg.command + '` on this PC. Nodes on ' + sg.first_signed + ' or later take only updates signed by it.', 'warn');
 }
 
+// "Update all": one node after the other, so no two rooms are without their node at once. It goes on if the page is
+// left; it stops at the first that fails, leaving the rest as they were. store.ui.updateAll: { at, of, failed }.
+const UPDATING = ['sending', 'verifying', 'restarting', 'confirming'];
+async function updateAll(serials) {
+  const run = store.ui.updateAll = { at: 0, of: serials.length, failed: null };
+  const node = (serial) => store.state.nodes.find((n) => n.serial === serial);
+  for (const serial of serials) {
+    run.at += 1; emit();
+    const n = node(serial);
+    if (!n || !updatable(store.state).some((x) => x.serial === serial)) continue; // updated or gone meanwhile
+    let ok = await updateNode(serial);
+    // Until the node says how it ended; ten minutes is far beyond any update.
+    for (let i = 0; ok && i < 600 && UPDATING.includes(node(serial)?.update?.state); i++) await new Promise((done) => setTimeout(done, 1000));
+    const state = node(serial)?.update?.state;
+    ok = ok && state !== 'failed' && !UPDATING.includes(state);
+    if (!ok) { run.failed = nodeLabel(n); break; }
+  }
+  run.done = true;
+  emit();
+}
+function updateAllRow(st) {
+  const run = store.ui.updateAll;
+  if (run && !run.done) return h('p', { class: 'sm muted nomar', role: 'status' }, 'Updating all: node ' + run.at + ' of ' + run.of + '. Keep this window open until the last one is done.');
+  const due = updatable(st).map((n) => n.serial);
+  const failed = run?.failed ? h('p', { class: 'sm bad nomar', role: 'alert' }, 'Stopped: ' + run.failed + ' didn’t update. The nodes after it were left as they are.') : null;
+  if (due.length < 2) return failed;
+  return h('div', null, failed, store.ui.updateAllAsk
+    ? confirmBox({ id: 'updall', title: 'Update ' + due.length + ' nodes?', yes: 'Update all',
+      why: 'They update one at a time. Each restarts: its devices drop for a few seconds and may reconnect through another node meanwhile. Keep this window open until the last one is done.',
+      onYes: () => { store.ui.updateAllAsk = null; updateAll(due); }, onNo: () => { store.ui.updateAllAsk = null; emit(); } })
+    : h('button', { type: 'button', class: 'act solid', onclick: () => { store.ui.updateAllAsk = true; emit(); } }, 'Update all…'));
+}
+
 export default function firmware({ chip }) {
   const st = { ...store.state, nodes: realNodes(store.state) }; // no main computers' links
   const flashing = !!st.features?.flashing;
@@ -202,7 +233,9 @@ export default function firmware({ chip }) {
   const head = h('header', { class: 'panel head' }, h('h1', { class: 'h1' }, 'Firmware'), chip(),
     h('span', { class: 'muted' }, newest ? ['Newest node firmware seen: ', h('b', { class: 'mono text' }, newest), '.'] : 'Node firmware for the Pimoroni Pico Plus 2 W, the Pico 2 W, the Pico W and ESP32 boards.'));
 
-  const guide = h('section', { class: 'panel c-tl grow2', 'aria-labelledby': 'new-h' },
+  // With nodes, they come first and the setup guide after.
+  const first = st.nodes.length > 0;
+  const guide = h('section', { class: 'panel grow2 ' + (first ? 'c-br' : 'c-tl'), 'aria-labelledby': 'new-h' },
     h('h2', { id: 'new-h', class: 'h2 indent' }, 'Set up a new node'),
     h('p', { class: 'sm muted indent' }, 'About two minutes. You need the board and a USB cable that carries data (some charging cables don’t).'),
     h('ol', { class: 'guide' }, STEPS.map(([t, b], i) => h('li', { class: 'gstep' },
@@ -221,8 +254,9 @@ export default function firmware({ chip }) {
         h('li', null, 'No drive at all? Try another cable or USB port, and hold BOOTSEL until it’s fully plugged in.'))));
 
   // Every Blueteeth service with this window updates nodes itself (features.ota); without it, by hand.
-  const list = h('section', { class: 'panel c-br col3', 'aria-labelledby': 'up-h' },
+  const list = h('section', { class: 'panel col3 ' + (first ? 'c-tl' : 'c-br'), 'aria-labelledby': 'up-h' },
     h('h2', { id: 'up-h', class: 'h2' }, 'Your nodes'),
+    ota ? updateAllRow(st) : null,
     st.nodes.length ? st.nodes.map((n) => {
       const avail = availFor(st, n);
       // A software node is updated with Blueteeth itself, never from here.
@@ -234,11 +268,12 @@ export default function firmware({ chip }) {
       const ask = can ? updateAsk(st, n) : null;
       return h('div', { class: 'frow', 'data-key': 'fw-' + n.serial },
         mark(n.plugged_in ? 'nodeok' : 'nodeoff'),
-        h('span', { class: 'grow0' }, h('span', { class: 'block strong' }, n.name || '…' + n.serial.slice(-4)),
+        h('span', { class: 'grow0' }, h('span', { class: 'block strong' }, nodeLabel(n)),
           h('span', { class: 'mono sm block ' + (old ? 'changed' : 'muted') }, (n.firmware || '?') + (n.board ? ' · ' + n.board.name : '') + (old ? ' ▲ ' + (avail || newest) + ' available' : n.plugged_in ? ' · current' : ' · ' + offlineText(n))),
-          u.text ? h('span', { class: 'sm block ' + (u.kind === 'bad' ? 'bad' : 'muted') }, updateText(u)) : null),
+          u.text ? h('span', { class: 'sm block ' + (u.kind === 'bad' ? 'bad' : 'muted') }, updateText(u)) : null,
+          !boardUpdates(n) && n.board.why ? h('span', { class: 'sm muted block' }, n.board.why) : null),
         can ? (ask ? h('span') : updateButton(n, 'Update', busy))
-          : h('span', { class: 'sm muted', title: !boardUpdates(n) ? n.board.why : null }, !n.plugged_in ? 'Offline' : soft ? 'Comes with Blueteeth' : !old && avail && isOlder(avail, n.firmware) ? 'Newer than this PC’s' : !old ? 'Up to date' : !boardUpdates(n) ? 'USB drive only' : ota ? 'Flash by USB once' : 'Flash by hand'),
+          : h('span', { class: 'sm muted' }, !n.plugged_in ? 'Offline' : soft ? 'Comes with Blueteeth' : !old && avail && isOlder(avail, n.firmware) ? 'Newer than this PC’s' : !old ? 'Up to date' : !boardUpdates(n) ? 'USB drive only' : ota ? 'Flash by USB once' : 'Flash by hand'),
         ask);
     }) : h('p', { class: 'sm muted' }, 'No nodes yet.'),
     ota ? signingNote(st) : null,
@@ -248,5 +283,5 @@ export default function firmware({ chip }) {
 
   // ESP32 boards: a second guide, only for a service that knows them (serial_boards in its state).
   const esp = Array.isArray(st.serial_boards) ? esp32Guide(st, flashing) : null;
-  return h('main', { class: 'main' }, head, updateNotice(store.state), h('div', { class: 'row grow' }, guide, list), esp);
+  return h('main', { class: 'main' }, head, updateNotice(store.state), h('div', { class: 'row grow' }, first ? [list, guide] : [guide, list]), esp);
 }

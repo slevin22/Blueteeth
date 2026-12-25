@@ -1,7 +1,7 @@
 import { store, looksOnly } from '../api.js';
 import { roomsPanel } from '../places.js';
-import { bluetoothInfo } from './nodes.js';
-import { h, s, checkIcon, triIcon, updateNotice, hhmm, devLabel, visibleDevices, liveSlots, realNodes } from '../dom.js';
+import { bluetoothInfo, updatable } from './nodes.js';
+import { h, s, checkIcon, triIcon, updateNotice, hhmm, devLabel, visibleDevices, liveSlots, realNodes, weakLevel } from '../dom.js';
 
 function ring(taken, total) {
   const f = total ? Math.min(1, taken / total) : 0;
@@ -28,7 +28,7 @@ function setupPanel(st, boards, devs) {
     [boards.some((n) => n.plugged_in), 'Connect a node',
       ['Plug a new board into this PC: the ', link('#/firmware', 'Firmware page'), ' sets it up. Or run a spare USB Bluetooth adapter as one, on the ', link('#/nodes', 'Nodes page'), '.']],
     [!!st.shared_identity || st.features?.identity === false, 'Get the shared Bluetooth address',
-      'Taken from the first node by itself, a few seconds after it connects. Every node then uses it. To add this PC to a cluster, join before pairing anything here.'],
+      ['Taken from the first node by itself, a few seconds after it connects. Every node then uses it. To add this PC to a cluster, ', link('#/network/join', 'join it'), ' before pairing anything here.']],
     [devs.length > 0, 'Pair your first device',
       ['Put a controller in pairing mode, then look for it on the ', link('#/pair', 'Pair page'), '.']],
   ];
@@ -47,8 +47,7 @@ function setupPanel(st, boards, devs) {
 export default function home({ chip }) {
   const st = store.state;
   const devs = visibleDevices(st);
-  const weakSet = store.settings?.roaming?.weak_dbm;
-  const weakDbm = weakSet < 0 ? weakSet : -80; // 0: never dropped; still shown as weak below −80
+  const weakDbm = weakLevel(store.settings);
   const connected = devs.filter((d) => d.connected);
   const boards = realNodes(st); // without main computers' links
   const plugged = boards.filter((n) => n.plugged_in).length;
@@ -80,6 +79,10 @@ export default function home({ chip }) {
     looksOnly() ? null : h('a', { class: 'pri add', href: '#/pair' }, s('svg', { width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': 2.4, 'stroke-linecap': 'round', 'aria-hidden': 'true' }, s('path', { d: 'M12 5v14M5 12h14' })), 'Pair a device'));
 
   const rooms = roomsPanel(st, devs, weakDbm, bluetoothInfo);
+  // Node firmware behind what this PC has: said once, with the way there.
+  const behind = st.service.role === 'client' ? 0 : updatable(st).length;
+  const firmware = behind ? h('div', { class: 'notice info', role: 'note' }, h('span', null, behind === 1 ? '1 node can be updated. ' : behind + ' nodes can be updated. ',
+    h('a', { class: 'link', href: '#/firmware' }, 'Open the Firmware page'))) : null;
 
   const setup = setupPanel(st, boards, devs);
 
@@ -108,6 +111,6 @@ export default function home({ chip }) {
     lines.length ? lines.map((l) => h('div', { class: 'ev' }, h('span', { class: 'mono muted' }, hhmm(l.time)), h('span', null, l.text))) : h('p', { class: 'sm muted' }, 'Nothing yet.'),
     h('a', { class: 'link', href: '#/diagnose' }, 'What happened →'));
 
-  return h('main', { class: 'main' }, header, updateNotice(st),
+  return h('main', { class: 'main' }, header, updateNotice(st), firmware,
     h('div', { class: 'row grow' + (setup ? ' insetup' : '') }, h('div', { class: 'col grow2 homemain' }, setup, setup && !boards.length ? null : rooms), h('aside', { class: 'col side homeside' }, players, recent)));
 }

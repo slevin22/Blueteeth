@@ -1,7 +1,7 @@
 // Network → Servers: the cluster (docs/clustering.md).
 import { store, patchSettings, emit, addComputer, removeComputer, openJoinCode, cancelJoinCode, pauseServer, setServerPlays, bringBack, leaveCluster, lostServer, newKeys, setServerAddress, setServerName, LAN, ONLY_HERE } from '../api.js';
 import { scopePicker, scoped } from '../scope.js';
-import { h, mark, group, field, badInput, inputNote, savedBadge, notice, num } from '../dom.js';
+import { h, mark, group, badInput, inputNote, numberField, savedBadge, notice, num, mmss, confirmBox, errorLine, realNodes } from '../dom.js';
 
 // A server's ⋯ menu closes when something else is clicked or tabbed to.
 const closeMenu = (e) => { if (store.ui.serverMenu && !e.target.closest?.('.srvmenu')) { store.ui.serverMenu = null; emit(); } };
@@ -45,7 +45,7 @@ function netSettings(st, set) {
     h('div', { class: 'cols gapabove' },
       h('div', { class: 'colc stackg' },
         h('div', null, h('p', { class: 'lbl' }, 'Allow nodes over Wi-Fi'), group({ label: 'Allow nodes over Wi-Fi', disabled: !set, value: wifiNodes.value, onPick: wifiNodes.onPick, options: [[false, 'Off'], [true, 'On']] }), wifiNodes.tag, h('p', { class: 'note' }, 'Off by default. When off, no node can connect over the network. This PC still listens on the network while it is in a cluster, a join code is showing, or \u201cOpen this window from phones and tablets\u201d is on.')),
-        h('div', null, h('label', { for: 'port', class: 'lbl block' }, 'Port nodes and servers connect to'), field({ id: 'port', mono: true, type: 'number', min: 1024, max: 65535, value: port.value, label: 'Port nodes and servers connect to', width: 110, disabled: dis, onCommit: (v) => { const x = Math.round(Number(v)); if (!badInput(store.ui.portErr, 'port', v.trim() !== '' && x >= 1024 && x <= 65535, 'Use a number from 1024 to 65535.')) port.onPick(x); else emit(); } }), inputNote(store.ui.portErr, 'port'), port.tag)),
+        h('div', null, h('label', { for: 'port', class: 'lbl block' }, 'Port nodes and servers connect to'), numberField(store.ui.portErr, 'port', 1024, 65535, port.onPick, { id: 'port', value: port.value, label: 'Port nodes and servers connect to', width: 110, disabled: dis, redraw: emit }), port.tag)),
       h('div', { class: 'colc stackg' },
         h('div', null, h('p', { class: 'lbl' }, 'Find nodes by'), group({ label: 'Find nodes by', disabled: dis, value: discovery.value, onPick: discovery.onPick, options: [['mdns', 'Automatically'], ['manual', 'Fixed addresses']] }), discovery.tag, h('p', { class: 'note' }, 'Automatically: this PC sends a signed beacon on the network, so nodes on firmware 0.11.11 or later find it again if its address changes. A node only follows it while it can’t reach this PC. Fixed addresses: nodes keep the address they were given by USB.')),
         st.features?.quiet_wifi ? h('div', null, h('p', { class: 'lbl' }, 'Hold off Wi-Fi scans while playing'), group({ label: 'Hold off Wi-Fi scans while playing', disabled: !set, value: quietWifi.value, onPick: quietWifi.onPick, options: [[false, 'Off'], [true, 'On']] }), quietWifi.tag,
@@ -85,7 +85,6 @@ function pausedNote(members, cl) {
   return notice(who + ' paused: no settings or pairings are shared, no devices go to or from ' + (paused.length === 1 ? 'it' : 'them') + ', and nodes on Wi-Fi use the other servers. You can still see it and manage its nodes here. Resume it in its ⋯ menu.', 'info');
 }
 
-const mmss = (s) => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
 
 function computers(st, set) {
   const c = st.computers;
@@ -96,10 +95,15 @@ function computers(st, set) {
   const others = members.filter((x) => !x.this);
   const join = c.join || {};
   const busy = (x) => store.saved['computer:' + x.id]?.state === 'saving';
-  const err = (x) => store.saved['computer:' + x.id]?.state === 'error' ? h('span', { class: 'bad sm', role: 'alert' }, store.saved['computer:' + x.id].msg) : null;
+  const err = (x) => {
+    const said = store.saved['computer:' + x.id];
+    if (said?.state === 'error') return errorLine('That didn’t work', said.msg, 'Check that the server is connected, then try again.');
+    return said?.what === 'new-keys' && Date.now() - said.at < 8000 ? h('span', { class: 'sm muted', role: 'status' }, 'New keys made.') : null;
+  };
   const ask = (x, kind) => { ui.confirmComputer = { id: x.id, kind }; emit(); };
   const asking = (x) => ui.confirmComputer && ui.confirmComputer.id === x.id ? ui.confirmComputer.kind : null;
   const CONFIRM = {
+    keys: (x) => ['Make new keys for ' + (x.this ? 'this PC' : x.name) + '?', 'The nodes are given its new key and key slot as they report, and the old slot is disabled. A node that is off gets the new key when it next connects.', 'Make new keys', () => newKeys(x.id)],
     remove: (x) => ['Remove ' + x.name + '?', 'Its key slot is disabled on every node, every server drops its link to it, and the devices that play there follow the default again.', 'Remove', () => removeComputer(x.id)],
     lost: (x) => [x.name + ' is lost or compromised?', 'It is removed and its key slot disabled on every node, then every server makes new keys. A node it holds right now keeps it until that link drops: restart the node, or plug it into a server by USB. It still has its copy of your pairings and the shared Bluetooth address, which can’t be taken back: if it was stolen, pair your controllers again.', 'Remove and make new keys', () => lostServer(x.id)],
     leave: () => ['Leave the cluster?', 'This PC’s key slot is disabled on every node and its links to the other servers end. It goes on alone, with new keys and the settings it has now.', 'Leave', () => leaveCluster()],
@@ -129,12 +133,9 @@ function computers(st, set) {
       h('button', { type: 'submit', class: 'act', disabled: busy(x) }, 'Save'),
       h('button', { type: 'button', class: 'act', onclick: () => { ui.editName = null; emit(); } }, 'Cancel'))));
   };
-  const confirmBox = (kind, x) => {
-    const [title, text, yes, go] = CONFIRM[kind](x);
-    return h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': title },
-      h('span', null, h('b', null, title + ' '), text),
-      h('button', { type: 'button', class: 'act danger', onclick: () => { ui.confirmComputer = null; go(); } }, yes),
-      h('button', { type: 'button', class: 'act', onclick: () => { ui.confirmComputer = null; emit(); } }, 'Cancel'));
+  const question = (kind, x) => {
+    const [title, why, yes, go] = CONFIRM[kind](x);
+    return confirmBox({ id: 'srv-' + kind + '-' + x.id, title, why, yes, onYes: () => { ui.confirmComputer = null; go(); }, onNo: () => { ui.confirmComputer = null; emit(); } });
   };
   const confirmRow = (x) => {
     const kind = asking(x);
@@ -147,7 +148,7 @@ function computers(st, set) {
         h('button', { type: 'button', class: 'act', disabled: busy(x), onclick: () => bringBack(x.id, true) }, 'Bring them back'),
         h('button', { type: 'button', class: 'act', disabled: busy(x), onclick: () => bringBack(x.id, false) }, 'Leave them'))));
     }
-    return kind ? h('tr', null, h('td', { colspan: 6 }, confirmBox(kind, x))) : null;
+    return kind ? h('tr', null, h('td', { colspan: 6 }, question(kind, x))) : null;
   };
   const actions = (x) => {
     if (asking(x)) return null;
@@ -159,7 +160,9 @@ function computers(st, set) {
     const pick = (fn) => () => { ui.serverMenu = null; fn(); };
     const cantKeys = !x.this && x.state !== 'connected';
     const client = st.service?.role === 'client';
-    const item = (label, fn, opts = {}) => h('button', { type: 'button', role: 'menuitem', class: 'srvitem' + (opts.danger ? ' danger' : ''), disabled: off || opts.disabled, title: title || opts.title || null, onclick: pick(fn) }, label);
+    const item = (label, fn, opts = {}) => h('button', { type: 'button', role: 'menuitem', class: 'srvitem' + (opts.danger ? ' danger' : ''), disabled: off || opts.disabled, title: title || opts.title || null, onclick: pick(fn) }, label,
+      // Why it's greyed out, in words: a phone shows no title.
+      LAN || (opts.disabled && opts.why) ? h('span', { class: 'sm muted block' }, LAN ? ONLY_HERE : opts.why) : null);
     const given = x.host_name && x.name !== x.host_name ? x.name : '';
     const items = [
       cl.in_cluster ? item(x.paused ? 'Resume' : 'Pause', () => pauseServer(x.id, !x.paused), { title: x.paused ? 'Takes part again; what changed meanwhile is shared' : 'For an update: no shared settings, devices or nodes until you resume it' }) : null,
@@ -168,7 +171,7 @@ function computers(st, set) {
           ? item('Play no devices', () => setServerPlays(x.id, false), { title: 'For a server nobody sits at: devices never play on it, and quick switches skip it. Its nodes keep working' })
           : item('Play devices', () => setServerPlays(x.id, true), { title: 'Devices can play on it again' }),
       client ? null : item('Rename…', () => { ui.editName = { id: x.id, text: given }; ui.editAddress = null; emit(); }),
-      item('New keys', () => newKeys(x.id), { disabled: cantKeys, title: cantKeys ? 'It has to be connected' : 'A new signing key and key slot; the nodes are given them as they report' }),
+      item('New keys…', () => ask(x, 'keys'), { disabled: cantKeys, why: 'It has to be connected', title: cantKeys ? 'It has to be connected' : 'A new signing key and key slot; the nodes are given them as they report' }),
       x.this
         ? (cl.in_cluster ? item('Leave the cluster…', () => ask(x, 'leave'), { danger: true }) : null)
         : [item('Change address…', () => { ui.editAddress = { id: x.id, text: x.host || '' }; ui.editName = null; emit(); }),
@@ -229,26 +232,41 @@ function computers(st, set) {
     ui.joinError ? h('p', { class: 'bad sm', role: 'alert' }, ui.joinError) : null);
 
   const added = ui.computer;
+  // Joining replaces what is here: asked first when there is something to lose.
+  const paired = st.devices.filter((d) => d.paired).length, nodes = realNodes(st).length;
+  const joinErr = ui.joinErr || (ui.joinErr = {});
+  const typed = () => [document.getElementById('jc'), document.getElementById('ja')];
+  const join_ = () => {
+    const [codeEl, address] = typed();
+    ui.joinAsk = false;
+    addComputer(codeEl.value.trim(), address.value.trim()).then((ok) => { if (ok) { codeEl.value = ''; address.value = ''; } });
+  };
+  const joinSubmit = (e) => {
+    e.preventDefault();
+    const [codeEl, address] = typed();
+    const noCode = badInput(joinErr, 'jc', !!codeEl.value.trim(), 'Type the join code.');
+    const noName = badInput(joinErr, 'ja', !!address.value.trim(), 'Type the server’s name or address.');
+    if (noCode || noName) { emit(); return; }
+    if (paired || nodes) { ui.joinAsk = true; emit(); } else { join_(); emit(); }
+  };
   const joinBox = h('div', { class: 'raisedbox' },
-    h('h3', { class: 'h3' }, 'Join a cluster'),
+    h('h3', { class: 'h3', 'data-focus': '', 'data-scroll': '' }, 'Join a cluster'),
     cl.in_cluster ? h('p', { class: 'sm muted' }, 'This PC is in a cluster. To join another, leave this one first.')
       : [h('ol', { class: 'joinsteps' },
         h('li', null, 'On a server already in the cluster (or the first Blueteeth PC): Network → Servers → Add a server → Show a code.'),
         h('li', null, 'Here: type that code and that server’s name, or its address if the name isn’t found.')),
-      h('form', { class: 'wrap gap12 endalign', onsubmit: (e) => {
-        e.preventDefault();
-        const codeEl = document.getElementById('jc');
-        const address = document.getElementById('ja');
-        if (!codeEl.value.trim() || !address.value.trim()) return;
-        addComputer(codeEl.value.trim(), address.value.trim()).then((ok) => { if (ok) { codeEl.value = ''; address.value = ''; } });
-      } },
+      h('form', { class: 'wrap gap12 endalign', onsubmit: joinSubmit },
       h('div', null, h('label', { for: 'jc', class: 'lbl block' }, 'Join code'),
-        h('input', { id: 'jc', class: 'fld mono', 'data-keep': '', autocomplete: 'off', spellcheck: 'false', placeholder: 'XXXX-XXXX-XXXX-XXXX-XXXX', maxlength: 32, style: { width: '260px', maxWidth: '100%' } })),
+        h('input', { id: 'jc', class: 'fld mono', 'data-keep': '', autocomplete: 'off', spellcheck: 'false', placeholder: 'XXXX-XXXX-XXXX-XXXX-XXXX', maxlength: 32, style: { width: '260px', maxWidth: '100%' } }), inputNote(joinErr, 'jc')),
       h('div', null, h('label', { for: 'ja', class: 'lbl block' }, 'Its name or address'),
-        h('input', { id: 'ja', class: 'fld mono', 'data-keep': '', autocomplete: 'off', spellcheck: 'false', placeholder: 'DESK-PC or 192.168.1.23', maxlength: 64, style: { width: '200px', maxWidth: '100%' } })),
-      h('button', { type: 'submit', class: 'pri', disabled: LAN || added?.state === 'adding' }, added?.state === 'adding' ? 'Joining…' : 'Join')),
+        h('input', { id: 'ja', class: 'fld mono', 'data-keep': '', autocomplete: 'off', spellcheck: 'false', placeholder: 'DESK-PC or 192.168.1.23', maxlength: 64, style: { width: '200px', maxWidth: '100%' } }), inputNote(joinErr, 'ja')),
+      h('button', { type: 'submit', class: 'pri', disabled: LAN || ui.joinAsk || added?.state === 'adding' }, added?.state === 'adding' ? 'Joining…' : 'Join')),
+      ui.joinAsk ? confirmBox({ id: 'join', title: 'Join and replace this PC’s settings and pairings?', yes: 'Join and replace',
+        why: ['This PC has ' + paired + ' paired device' + (paired === 1 ? '' : 's') + ' and ' + nodes + ' node' + (nodes === 1 ? '' : 's') + '. It takes the cluster’s settings and pairings in place of its own. To keep a copy of its pairings, ',
+          h('a', { class: 'link', href: '#/settings/pairing' }, 'export them first under Settings → Pairing'), '.'],
+        onYes: () => { join_(); emit(); }, onNo: () => { ui.joinAsk = false; emit(); } }) : null,
       h('p', { class: 'note' }, 'This PC then takes the cluster’s settings and pairings in place of its own.')],
-    added?.state === 'error' ? h('p', { class: 'bad sm', role: 'alert' }, added.msg) : null,
+    added?.state === 'error' ? errorLine('Couldn’t join', added.msg, 'Check the code and the server’s name or address, then try again.') : null,
     added?.state === 'added' && Date.now() - added.at < 10000 ? h('p', { class: 'sm', role: 'status' }, 'Joined the cluster through ' + added.name + '.') : null);
 
   const pick = h('div', { class: 'wrap gap12' },
@@ -270,16 +288,16 @@ function computers(st, set) {
       savedBadge(store, 'computers')),
     cl.removed ? notice('Another server removed this PC from the cluster. Leave the cluster to go on alone, then join again if you want it back.', 'warn') : null,
     pausedNote(members, cl),
-    !cl.removed ? null : asking({ id: 'removed' }) ? confirmBox('leave')
+    !cl.removed ? null : asking({ id: 'removed' }) ? question('leave', { id: 'removed' })
       : h('button', { type: 'button', class: 'act danger self', disabled: LAN || busy({ id: c.this.id }), title: LAN ? ONLY_HERE : null, onclick: () => ask({ id: 'removed' }, 'leave') }, 'Leave the cluster…'),
     h('p', { class: 'sm' }, cl.in_cluster
       ? 'Every server in the cluster shares settings and pairings, and any of them can manage the nodes. Each has its own key slot on every node.'
       : 'Only this PC. To share the nodes with another PC: on the PC that already has your nodes and pairings, Add a server; on the other, Join a cluster. The PC that joins takes the cluster’s settings and pairings.'),
     list,
-    h('h3', { class: 'h3 topgap12' }, 'Key slots'),
-    h('p', { class: 'note nomar' }, 'Each node trusts up to 8 key slots: one for each server, and one every server shares, so a node that has been online once can reach any of them. A disabled slot is refused by every node until it gets new keys.'),
-    slots,
-    others.length ? pick : null,
     LAN ? h('p', { class: 'note' }, ONLY_HERE + ': adding, joining, removing and new keys.') : null,
-    h('div', { class: 'row wrap gap12' }, addBox, joinBox));
+    h('div', { class: 'row wrap gap12' }, addBox, joinBox),
+    others.length ? pick : null,
+    h('details', { class: 'techbox topgap12', 'data-key': 'keyslots' }, h('summary', null, 'Key slots'),
+      h('p', { class: 'note nomar' }, 'Each node trusts up to 8 key slots: one for each server, and one every server shares, so a node that has been online once can reach any of them. A disabled slot is refused by every node until it gets new keys.'),
+      slots));
 }

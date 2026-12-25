@@ -1,7 +1,7 @@
 // Quick switching (docs/quick-switching.md): buttons or keys that move a device, or a group, to the next computer.
 // The Play page's Quick switches tab.
 import { store, emit, patchSettings, saveQuick, removeQuick, runQuick, listenQuick, stopQuick, isAdmin, ONLY_ADMIN } from '../api.js';
-import { spent, h, group, choose, notice, savedBadge, saveFailed, devLabel, visibleDevices, isPlayer, idleServers } from '../dom.js';
+import { spent, h, group, choose, notice, savedBadge, saveFailed, devLabel, visibleDevices, isPlayer, idleServers, confirmBox, errorLine } from '../dom.js';
 
 const MAX = 16;
 export const HOLDS = [[0, 'At once'], [500, '½ s'], [1000, '1 s'], [2000, '2 s']];
@@ -294,12 +294,10 @@ function card(st, q) {
           h('p', { class: 'sm muted nomar' }, 'Moves ' + movesText(st, q) + ' to ' + toText(st, q) + '.')]
         : h('p', { class: 'sm bad nomar' }, 'Not complete, so it does nothing. Change it or remove it.'),
       run?.state === 'saved' ? h('p', { class: 'sm nomar' + spent(run.at), role: 'status' }, 'Moving to ' + run.to + '.') : null,
-      run?.state === 'error' ? h('p', { class: 'sm bad nomar', role: 'alert' }, run.msg) : null),
+      run?.state === 'error' ? errorLine('Couldn’t switch', run.msg, 'Check that the devices are awake and that PC is connected.') : null),
     asking
-      ? h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Remove ' + q.name + '?' },
-        h('span', null, h('b', null, 'Remove ' + q.name + '? '), 'The devices stay where they are.'),
-        h('button', { type: 'button', class: 'act danger', onclick: () => { store.ui.confirmQuick = null; removeQuick(q.id); } }, 'Remove'),
-        h('button', { type: 'button', class: 'act', onclick: () => { store.ui.confirmQuick = null; emit(); } }, 'Cancel'))
+      ? confirmBox({ id: 'rmquick-' + q.id, title: 'Remove ' + q.name + '?', why: 'The devices stay where they are.', yes: 'Remove',
+        onYes: () => { store.ui.confirmQuick = null; removeQuick(q.id); }, onNo: () => { store.ui.confirmQuick = null; emit(); } })
       : h('div', { class: 'wrap gap8' },
         byItself ? null : h('button', { type: 'button', class: 'act', disabled: !whole || run?.state === 'saving', 'aria-label': 'Switch now: ' + q.name, onclick: () => runQuick(q.id) }, 'Switch now'),
         h('button', { type: 'button', class: 'act', 'aria-label': 'Change ' + q.name, onclick: () => edit(q) }, 'Change'),

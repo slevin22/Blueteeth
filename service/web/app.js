@@ -2,6 +2,7 @@ import { store, init, subscribe, LAN, signIn, signInAccount, signOut, retryNow, 
 import { h, s, morph, icon, triIcon } from './dom.js';
 import { askBanner, automationAsk } from './ask.js';
 import { pausedStrip } from './paused.js';
+import { closeResetAsk } from './tools.js';
 
 // The bar's pages (docs/rooms.md, Pages). One with several parts shows them as tabs; each part keeps its own address,
 // so links from before the tabs still open the right one.
@@ -368,7 +369,7 @@ function render() {
     // Picking another device or node on a wide window keeps the place; a new page, or a phone
     // (where the list gives way to the detail), starts at the top with focus on its heading.
     // The guide's own links move to their section.
-    if (samePage && !phone() && route.page !== 'guide') { keepFocus(before); return; }
+    if (samePage && (!phone() || route.page === 'settings') && route.page !== 'guide') { keepFocus(before); return; }
     window.scrollTo(0, 0);
     if (root.querySelector('main')) focusPage(!!route.arg);
     return;
@@ -384,12 +385,22 @@ function redirect() {
   return true;
 }
 
+// The questions asked before something is lost (store.ui): none is still open on the next page, or on coming back.
+const ASKS = ['roomAsk', 'confirmForget', 'dropAsk', 'serialAsk', 'confirmComputer', 'joinAsk', 'confirmAutomation', 'confirmButtons', 'confirmQuick', 'confirmLan', 'confirmAccount',
+  'adapterAsk', 'adapterBackAsk', 'backAsk', 'btAsk', 'soloAsk', 'updateAsk', 'updateAllAsk', 'identityAsk', 'removeNodeAsk', 'restartAsk', 'upgradeAsk', 'wifiForget', 'serverMenu'];
+function closeAsks() {
+  for (const k of ASKS) store.ui[k] = null;
+  store.ui.joinErr = {};
+  closeResetAsk();
+}
+
 async function go() {
   if (redirect()) return; // the hashchange that follows comes back here
   const from = route.page;
   route = parseRoute();
   routeChanged = true;
   moreOpen = false;
+  closeAsks();
   if (!modules[route.page]) modules[route.page] = await loaders[route.page]();
   // Settings can change behind our back (the tray, another window or server) and aren't in the live state: read again
   // on the way into a page. The page is rebuilt around what is being typed or chosen there (dom.js morph).

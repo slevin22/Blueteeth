@@ -1,7 +1,8 @@
 // Shared wording for a node's Wi-Fi state (used by the Nodes and Network pages).
-import { h, dbm, num } from './dom.js';
+import { h, dbm, num, agoText } from './dom.js';
+export { agoText };
 
-const TUNNEL = { idle: 'tunnel idle', connecting: 'tunnel connecting…', handshake: 'tunnel handshaking…', connected: 'tunnel connected' };
+const TUNNEL = { idle: 'tunnel idle', connecting: 'Connecting…', handshake: 'Connecting…', connected: 'tunnel connected' };
 
 export function linkName(n) { return n.link === 'wifi' ? 'Wi-Fi' : isSoftware(n) ? 'software' : 'USB'; }
 
@@ -22,14 +23,7 @@ function seenWhen(d) {
   return d.toLocaleString([], { day: 'numeric', month: 'short', ...year, hour: '2-digit', minute: '2-digit', hour12: false });
 }
 
-// "5 min ago", "2 h ago", "3 days ago".
-function seenAgo(d) {
-  const m = Math.max(0, Math.round((Date.now() - d.getTime()) / MIN));
-  if (m < 1) return 'just now';
-  if (m < 60) return m + ' min ago';
-  if (m < 48 * 60) return Math.round(m / 60) + ' h ago';
-  return Math.round(m / 1440) + ' days ago';
-}
+const seenAgo = (d) => agoText(Math.max(0, (Date.now() - d.getTime()) / 1000));
 
 // A <time> that shows `text` and has the exact date, time and zone as its title.
 function timeEl(ls, d, text) {
@@ -99,15 +93,6 @@ export function delayTitle(n) {
   return n.delay.from === 'checks' ? 'Last minute, from the checks the service sends (no input came in)' : 'Last minute, from every input that reached this PC';
 }
 
-// "just now", "40 s ago", "3 min ago", "2 h ago", "3 days ago".
-export function agoText(sec) {
-  if (sec < 10) return 'just now';
-  if (sec < 60) return Math.round(sec) + ' s ago';
-  const m = Math.round(sec / 60);
-  if (m < 60) return m + ' min ago';
-  if (m < 48 * 60) return Math.round(m / 60) + ' h ago';
-  return Math.round(m / 1440) + ' days ago';
-}
 
 // The stutter of a node, only if it is going on or ended within `maxS` seconds.
 export function recentStutter(n, maxS) {

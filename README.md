@@ -183,8 +183,8 @@ room, flash another board and plug it in there, or give it your Wi-Fi on its **N
 runs as a systemd system service, started at boot. It needs no desktop: see
 [Headless server](docs/headless.md).
 
-**Phones and tablets** open the window over HTTPS on port 47801. Turn it on under **Network →
-Phone access**. On Windows, allow the port on private networks:
+**Phones and tablets** open the window over HTTPS on port 47801. Turn on **Open this window from
+phones and tablets** under **Network → Phones**. On Windows, allow the port on private networks:
 
 ```powershell
 netsh advfirewall firewall add rule name="Blueteeth window (HTTPS)" dir=in action=allow protocol=TCP localport=47801 profile=private

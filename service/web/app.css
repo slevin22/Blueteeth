@@ -175,7 +175,7 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--live)}
 
 /* Home */
 /* Rooms: a room holds its PCs, nodes and devices (docs/rooms.md) */
-.places{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px;align-items:start}
+.places{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr));gap:12px;align-items:start}
 .place{background:var(--page);border-radius:14px;padding:12px;min-width:0;display:flex;flex-direction:column;gap:10px}
 .place.dropping,.pcrow.dropping{box-shadow:inset 0 0 0 2px var(--live)}
 .placehead{display:flex;align-items:center;gap:8px;min-height:32px}
@@ -247,23 +247,18 @@ button.dev{width:100%}
 .swpop .on .swdot{background:var(--page)}
 .btnmap{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:6px 20px}
 .btnrow{display:grid;grid-template-columns:minmax(0,1fr) 140px;gap:10px;align-items:center;min-height:44px;padding:4px 8px;border-radius:8px}
-.btnrow.changed{background:var(--raised)}
+.btnrow.remapped{background:var(--raised)}
 .btnrow .fld{width:100%}
 
 /* Diagnose: what's wrong now, and the timeline */
 .finds{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
 .find{display:grid;grid-template-columns:16px minmax(0,1fr) auto;gap:10px;align-items:start;padding:12px 14px;border-radius:10px;background:var(--raised)}
 .find>svg{margin-top:3px;color:var(--changed)}
+.find ol{margin:4px 0 0;padding-left:18px}
 .tl{list-style:none;margin:0;padding:0}
 .tl>li{display:grid;grid-template-columns:64px 12px minmax(0,1fr);gap:12px;padding:8px 0;border-top:1px solid var(--line)}
 .tl .mark{margin-top:4px}
 .homemain>.panel:first-child{flex:1 1 auto}
-.rooms{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
-.room{background:var(--page);border-radius:12px;padding:10px;min-width:0}
-.roomlink{color:inherit;text-decoration:none;border-radius:8px}
-.roomlink:hover{background:var(--raised)}
-.roomlink:focus-visible{outline:2px solid var(--focus,var(--live));outline-offset:2px}
-.roomhead{display:flex;align-items:center;gap:8px;padding:4px 6px 10px;border-bottom:1px solid var(--line);margin-bottom:8px}
 .dev{display:grid;grid-template-columns:34px minmax(0,1fr);gap:10px;align-items:center;padding:8px 10px;border-radius:10px;background:var(--raised)}
 .dev:hover{background:var(--line)}
 .devbody{min-width:0;display:block}
@@ -300,11 +295,8 @@ button.dev{width:100%}
 .partner{display:flex;flex-direction:column;gap:6px;margin-top:10px;max-width:420px}
 .partner .fld{width:100%}
 .trow{display:grid;grid-template-columns:1fr auto auto;gap:12px;align-items:center;min-height:28px;border-bottom:1px solid var(--line)}
-.r84{width:60px;text-align:right}
 .sparkbox{padding:10px 12px;border-radius:12px;background:var(--page);margin-bottom:8px}
 .srow{min-height:24px}
-.lrow.qsrow{margin-top:8px}
-.mark.tri{width:0;height:0;border-radius:0;border-left:9px solid var(--live);border-top:6px solid transparent;border-bottom:6px solid transparent;background:none;justify-self:center}
 .qslist{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
 .qscard{display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:12px;border-radius:10px;background:var(--raised)}
 .qscard>.grow{flex:1 1 260px;min-width:0;display:flex;flex-direction:column;gap:2px}
@@ -342,15 +334,10 @@ button.dev{width:100%}
 .bigdisc.free{border:2px dashed var(--edge)}
 .baseline{height:3px;background:var(--edge);box-shadow:0 6px 0 var(--line)}
 .putbox{margin-top:28px}
-.chipbtn{height:32px;display:inline-flex;align-items:center;gap:8px;padding:0 12px;border-radius:8px;background:var(--raised)}
-.chipbtn[aria-pressed="true"]{box-shadow:inset 0 0 0 2px var(--text)}
-.chipbtn:hover:not(:disabled){background:var(--line)}
-.dashedbtn{background:none;border:1px dashed var(--edge);color:var(--muted)}
 .kv{display:grid;grid-template-columns:140px 1fr;gap:8px 14px;font-size:13px}
 .hints{grid-template-columns:110px 1fr}
 
 /* Add */
-.plain{list-style:none;margin:0;padding:0}
 .steps{display:flex;flex-wrap:wrap;gap:3px;list-style:none;margin:0 0 0 auto;padding:0}
 .step{display:flex;align-items:center;gap:8px;height:32px;padding:0 14px 0 6px;border-radius:6px;background:var(--raised);color:var(--muted)}
 .step:first-child{border-radius:16px 6px 6px 16px}
@@ -363,7 +350,6 @@ button.dev{width:100%}
 .res>.sm{grid-column:1}
 .sigs{grid-column:2;grid-row:1/3;display:flex;flex-direction:column;gap:4px}
 .sig{display:grid;grid-template-columns:78px 1fr 62px;gap:6px;align-items:center}
-.fakebtn{grid-column:3;grid-row:1/3;height:30px;display:grid;place-items:center;border-radius:15px 6px 6px 6px;background:var(--brand);color:var(--page);font-weight:600;opacity:.5}
 .pairbtn{grid-column:3;grid-row:1/3;height:32px;padding:0;justify-content:center}
 .pairbtn:disabled{opacity:.5}
 .sig.best>.sm{color:var(--text);font-weight:600}
@@ -372,7 +358,6 @@ button.dev{width:100%}
 .promptbox p,.promptbox label{margin:0;font-weight:500}
 .passkey{font-size:44px;line-height:1.1;font-weight:700;letter-spacing:.08em;color:var(--live)}
 .passkeyin{width:150px;height:44px;font-size:24px;letter-spacing:.1em}
-.nsrow{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 
 /* Nodes, Firmware */
 .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
@@ -380,8 +365,6 @@ button.dev{width:100%}
 .ncard.sel{background:var(--raised);box-shadow:inset 0 3px 0 var(--text)}
 .ncard.btoff>:not(:first-child){opacity:.55}
 .btbadge{margin-left:auto;height:22px;border:1.5px solid var(--failed);color:var(--failed);background:color-mix(in srgb,var(--failed) 14%,transparent);font-weight:700;white-space:nowrap}
-.pausedroom{box-shadow:inset 0 0 0 1.5px var(--failed)}
-.pausedroom .stack6>:not(.dashed){opacity:.55}
 /* Something switched off, counted at the top of Home. */
 .offfact{display:inline-flex;align-items:center;gap:6px;color:var(--failed);font-weight:700;text-decoration:none}
 .offfact:hover{text-decoration:underline}
@@ -455,13 +438,14 @@ button.dev{width:100%}
 /* On a phone each server is a block: name and menu, then the rest under it (the menu mustn't be cut off, so the
    table can't scroll by itself). */
 @media (max-width:700px){
-  .srvtbl,.srvtbl tbody{display:block}
-  .srvtbl thead{display:none}
-  .srvtbl tr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;padding:10px 0;border-top:1px solid var(--edge)}
-  .srvtbl td{display:block;padding:0;border:0;white-space:normal;overflow-wrap:anywhere}
-  .srvtbl td[data-l]::before{content:attr(data-l) ": ";color:var(--muted);font-family:Inter,system-ui,sans-serif}
-  .srvtbl td:not(:first-child):not(:last-child){grid-column:1/-1}
-  .srvtbl td:last-child{grid-column:2;grid-row:1;width:auto}
+  .srvtbl,.srvtbl tbody,.lantbl,.lantbl tbody{display:block}
+  .srvtbl thead,.lantbl thead{display:none}
+  .srvtbl tr,.lantbl tr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;padding:10px 0;border-top:1px solid var(--edge)}
+  .srvtbl td,.lantbl td{display:block;padding:0;border:0;white-space:normal;overflow-wrap:anywhere}
+  .srvtbl td[data-l]::before,.lantbl td[data-l]::before{content:attr(data-l) ": ";color:var(--muted);font-family:Inter,system-ui,sans-serif}
+  .srvtbl td:not(:first-child):not(:last-child),.lantbl td:not(:first-child):not(:last-child){grid-column:1/-1}
+  .srvtbl td:last-child,.lantbl td:last-child{grid-column:2;grid-row:1;width:auto}
+  .lantbl td.asking:last-child{grid-column:1/-1;grid-row:auto}
   .srvtbl td[colspan]{grid-column:1/-1;grid-row:auto}
 }
 .addrform label{display:flex;flex-direction:column;gap:4px;min-width:260px}
@@ -626,11 +610,9 @@ button.dev{width:100%}
 .phead2{display:flex;flex-direction:column;gap:6px}
 .phead2 .phead{margin-bottom:6px}
 .pd-main{display:flex;flex-direction:column;gap:16px}
-.pd-pick{max-width:100%}
 .pd-conn{display:flex;flex-direction:column;gap:10px;padding:12px;border-radius:10px;background:var(--raised)}
 .pd-conn .dgrid{grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr))}
 .pd-signal{display:flex;flex-direction:column;gap:6px}
-.pd-pick .ell{max-width:340px}
 .pd-svg{width:100%;max-width:380px;display:block;margin:0 auto}
 .pd-touch rect{fill:var(--raised);stroke:var(--edge);stroke-width:1.5}
 .pd-touch circle{fill:var(--live)}
@@ -659,9 +641,6 @@ button.dev{width:100%}
 .pd-b.on rect,.pd-b.on circle{fill:var(--live);stroke:var(--text)}
 .pd-b.on text{fill:var(--page)}
 .pd-cap{fill:var(--muted);font-family:Inter,system-ui,sans-serif}
-.pd-sticks{display:flex;flex-wrap:wrap;justify-content:center;gap:24px;margin-top:16px}
-.pd-stick{display:flex;flex-direction:column;align-items:center;gap:2px}
-.pd-ring{fill:var(--page);stroke:var(--edge);stroke-width:2}
 .pd-cross{fill:none;stroke:var(--line);stroke-width:1}
 .pd-dot{fill:var(--live);stroke:var(--text);stroke-width:1.5}
 .pd-trigs{display:flex;flex-direction:column;gap:8px;margin-top:16px}
@@ -720,6 +699,7 @@ button.dev{width:100%}
 .help{flex:none;display:inline-grid;place-items:center;width:28px;height:28px;border-radius:50%;box-shadow:inset 0 0 0 1.5px var(--edge);color:var(--muted);font-weight:600;font-size:15px;line-height:1}
 .help:hover{background:var(--raised);color:var(--text)}
 .gtoc{align-self:flex-start;position:sticky;top:12px;max-width:270px}
+.snav .sbtn{display:flex;align-items:center;text-decoration:none;line-height:18px}
 .gtoc .sbtn{display:flex;align-items:center;height:auto;min-height:34px;padding:6px 12px;line-height:18px}
 .gpage{display:flex;flex-direction:column;gap:32px}
 .gsec{max-width:780px;display:flex;flex-direction:column;gap:10px;font-size:15px;line-height:23px}
@@ -780,7 +760,7 @@ button.dev{width:100%}
 }
 /* Touch targets at least 44 px, on a phone and wherever a finger is the pointer. A link in a sentence stays as it is. */
 @media (max-width:640px),(pointer:coarse){
-  .act,.pri,.grp>button,.grp>.grpa,.chipbtn{height:auto;min-height:44px}
+  .act,.pri,.grp>button,.grp>.grpa{height:auto;min-height:44px}
   .sbtn,.lrow,.netrow,.prow,.moremenu a,.moremenu button,.srvitem,.pickrow,.check,.checkline,a.pill,.offfact{min-height:44px}
   .fld{height:44px}
   .act,.grp>button{min-width:44px}

@@ -1,8 +1,9 @@
 // The file tools (gui-plan §9, "Pairings file, diagnostics and reset"): export and import pairings,
 // save a diagnostics file, reset settings. The service writes and reads the files; the page only ever
 // sends a passphrase (and, to import, the encrypted file) and shows a path and counts. No key reaches it.
+// Diagnostics come back as text, which the browser downloads.
 import { store, emit, post, refreshSettings, LAN, ONLY_HERE } from './api.js';
-import { h, row, notice, refusal } from './dom.js';
+import { h, row, notice, refusal, confirmBox } from './dom.js';
 
 const MIN_PASS = 8;
 const MAX_FILE = 1024 * 1024;
@@ -34,13 +35,45 @@ function failure(key) {
 
 const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many);
 
+// Copies an address or a path (to paste into a message to the phone, say). Without clipboard access (an unfocused window,
+// say) it tries the older copy command, and failing that selects the address so Ctrl+C copies it.
+const copied = {};
+function copyOld(text) {
+  const t = document.createElement('textarea');
+  t.value = text;
+  t.setAttribute('readonly', '');
+  t.className = 'sr';
+  document.body.appendChild(t);
+  t.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+  t.remove();
+  return ok;
+}
+export function copyButton(text, id) {
+  const st = copied[text];
+  const done = (v) => {
+    copied[text] = v;
+    emit();
+    if (v === 'sel') requestAnimationFrame(() => requestAnimationFrame(() => { const el = document.getElementById(id); if (el) window.getSelection().selectAllChildren(el); }));
+    setTimeout(() => { if (copied[text] === v) { copied[text] = null; emit(); } }, 4000);
+  };
+  const fallback = () => done(copyOld(text) ? 'ok' : 'sel');
+  return h('span', { class: 'wrap gap8' },
+    h('button', { type: 'button', class: 'act', 'data-view': '', 'aria-label': 'Copy ' + text, onclick: () => {
+      if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(() => done('ok'), fallback);
+      else fallback();
+    } }, 'Copy'),
+    st ? h('span', { class: 'sm ' + (st === 'ok' ? 'okline' : 'muted'), role: 'status' }, st === 'ok' ? 'Copied' : 'Selected: press Ctrl+C to copy it') : null);
+}
+
 // ---------- pairings ----------
 async function doExport() {
   ui.busy = true; ui.pairMsg = null; emit();
   const r = await post('/pairings/export', { passphrase: ui.pass1 }, 'tools:export');
   if (!r) { ui.busy = false; ui.pairMsg = { kind: 'bad', text: failure('tools:export') }; emit(); return; }
   const what = plural(r.count, 'pairing', 'pairings') + (r.identity ? ' and the shared Bluetooth address' : '');
-  closePairForm({ kind: 'ok', text: 'Saved ' + what + ' to ' + r.path + '. Keep the passphrase: Blueteeth can’t recover it.' });
+  closePairForm({ kind: 'ok', text: 'Saved ' + what + ' on the PC running Blueteeth, in a folder only an administrator can open. Keep the passphrase: Blueteeth can’t recover it.', path: r.path });
 }
 
 async function doImport() {
@@ -85,7 +118,7 @@ function exportForm() {
   const name = 'Blueteeth pairings ' + new Date().toISOString().slice(0, 10) + '.blueteeth';
   return h('form', { class: 'toolbox', 'aria-label': 'Export pairings', onsubmit: (e) => { e.preventDefault(); if (ok && !ui.busy) doExport(); } },
     h('p', { class: 'sm nomar' }, 'Saves every pairing and the shared Bluetooth address to ', h('b', null, name),
-      ' in your Documents folder, encrypted with a passphrase. Import it on another PC running Blueteeth, or here after a reinstall.'),
+      ' on the PC running Blueteeth, in a folder only an administrator can open, encrypted with a passphrase. Import it on another PC running Blueteeth, or here after a reinstall.'),
     h('div', { class: 'wrap gap12' },
       passField('tp-1', 'Passphrase', 'pass1', 'new-password'),
       passField('tp-2', 'Passphrase again', 'pass2', 'new-password')),
@@ -112,7 +145,9 @@ function importForm() {
 
 function message(m) {
   if (!m) return null;
-  return m.kind === 'ok' ? h('p', { class: 'sm okline nomar wrapany', role: 'status' }, m.text) : notice(m.text);
+  if (m.kind !== 'ok') return notice(m.text);
+  const said = h('p', { class: 'sm okline nomar wrapany', role: 'status' }, m.text);
+  return m.path ? [said, h('p', { class: 'sm mono nomar wrapany', id: 'tp-path' }, m.path), copyButton(m.path, 'tp-path')] : said;
 }
 
 // Over the network (docs/lan-window.md) pairings files and reset stay on this PC.
@@ -135,8 +170,19 @@ async function saveDiagnostics() {
   ui.diagBusy = true; ui.diag = null; emit();
   const r = await post('/diagnostics', {}, 'tools:diag');
   ui.diagBusy = false;
-  ui.diag = r ? { kind: 'ok', text: 'Saved to ' + r.path } : { kind: 'bad', text: 'Couldn’t save diagnostics: ' + failure('tools:diag') };
+  if (r) download(r.name, r.text);
+  ui.diag = r ? { kind: 'ok', text: 'Downloaded ' + r.name } : { kind: 'bad', text: 'Couldn’t save diagnostics: ' + failure('tools:diag') };
   emit();
+}
+
+// Hands a text to the browser as a file to download.
+function download(name, text) {
+  const url = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
+  const a = h('a', { href: url, download: name });
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 
 // Allowed for every role (service: web/lan.rs role_allows).
@@ -144,12 +190,12 @@ export function diagnosticsButton(label) {
   return h('button', { type: 'button', class: 'act', 'data-anyrole': '', disabled: ui.diagBusy, onclick: saveDiagnostics }, ui.diagBusy ? 'Saving…' : label);
 }
 
-// The "Saved to …" line (null until a file is saved).
+// The "Downloaded …" line (null until a file is saved).
 export function diagnosticsLine() { return message(ui.diag); }
 
 export function diagnosticsRow() {
   return row({ label: 'Diagnostics', control: h('div', { class: 'toolcol' }, h('div', null, diagnosticsButton('Save diagnostics')), diagnosticsLine()),
-    hint: 'A text file in your Documents folder for a bug report: nodes, devices, settings and the log. No keys or passwords.' });
+    hint: 'Downloads a text file for a bug report: nodes, devices, settings and the log. No keys or passwords.' });
 }
 
 // ---------- reset ----------
@@ -164,15 +210,15 @@ async function doReset() {
   emit();
 }
 
+// A question left open isn't there on the next visit.
+export const closeResetAsk = () => { ui.resetAsk = false; };
+
 export function resetRow() {
   if (LAN) return lanOnly('Start over', ONLY_HERE + ': reset settings from Blueteeth on the PC.');
   const control = h('div', { class: 'toolcol' },
     ui.resetAsk
-      ? h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Reset all settings to defaults?', 'aria-describedby': 'rs-why' },
-        h('span', { id: 'rs-why' }, h('b', null, 'Reset all settings to defaults? '),
-          'Pairings, Wi-Fi setups and node keys are kept. Room names, player slots and device settings go back to defaults.'),
-        h('button', { type: 'button', class: 'act danger', onclick: doReset }, 'Reset settings'),
-        h('button', { type: 'button', class: 'act', onclick: () => { ui.resetAsk = false; emit(); } }, 'Cancel'))
+      ? confirmBox({ id: 'rs', title: 'Reset all settings to defaults?', why: 'Pairings, Wi-Fi setups and node keys are kept. Room names, player slots and device settings go back to defaults.',
+        yes: 'Reset settings', onYes: doReset, onNo: () => { ui.resetAsk = false; emit(); } })
       : h('div', null, h('button', { type: 'button', class: 'act danger', disabled: ui.resetBusy, onclick: () => { ui.resetAsk = true; ui.resetMsg = null; emit(); } }, ui.resetBusy ? 'Resetting…' : 'Reset settings to defaults…')),
     message(ui.resetMsg));
   return row({ label: 'Start over', control, hint: ui.resetAsk ? null : 'Pairings, Wi-Fi setups and node keys are kept.' });

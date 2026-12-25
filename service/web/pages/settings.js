@@ -1,13 +1,12 @@
 import { store, patchSettings, emit, LAN, ONLY_HERE, loadAccounts, saveAccount, removeAccount } from '../api.js';
 import { scopePicker, scoped } from '../scope.js';
-import { h, group, choose, slider, field, row, savedBadge, notice, folderNotice, badInput, inputNote, hhmm } from '../dom.js';
+import { h, group, choose, slider, field, row, savedBadge, notice, folderNotice, badInput, inputNote, numberField, confirmBox, hhmm } from '../dom.js';
 import { pairingsRow, diagnosticsRow, resetRow } from '../tools.js';
 import { ROOM, ON_OFF } from '../rooms.js';
 import { mqttRows } from './mqtt.js';
 import { upgradeRow } from './upgrade.js';
 
 const SECTIONS = [['general', 'General'], ['controllers', 'Controller defaults'], ['pairing', 'Pairing'], ['rooms', 'Choosing a node'], ['mqtt', 'Home Assistant'], ['access', 'Sign-in'], ['advanced', 'Advanced']];
-const onOff = [[true, 'On'], [false, 'Off']];
 
 const minus = (v) => (v < 0 ? '−' + Math.abs(v) : String(v));
 
@@ -63,10 +62,11 @@ function notificationRows(g, p) {
   const set = (key) => (v) => p({ notifications: { [key]: v } });
   const master = perServer('general/notifications/on', { label: 'Notifications', mine: !!n.on, setMine: set('on'),
     hint: 'Shown by the tray icon. Off turns every one of them off. A node or server going offline is never a notification: the window shows it.',
-    make: ({ value, onPick }) => group({ label: 'Notifications', value: !!value, onPick, options: onOff }) });
+    make: ({ value, onPick }) => group({ label: 'Notifications', value: !!value, onPick, options: ON_OFF }) });
   const masterOn = scoped('general/notifications/on', !!n.on, set('on')).value;
-  return [master, ...KINDS.map(([key, label, hint]) => perServer('general/notifications/' + key, { label, hint, mine: !!n[key], setMine: set(key),
-    make: ({ value, onPick }) => group({ label, value: !!value, onPick, options: onOff, disabled: !masterOn }) }))].map((r, i) => i ? h('div', { class: 'subset' }, r) : r);
+  // The kinds show only while notifications are on.
+  return [master, ...(masterOn ? KINDS.map(([key, label, hint]) => h('div', { class: 'subset' }, perServer('general/notifications/' + key, { label, hint, mine: !!n[key], setMine: set(key),
+    make: ({ value, onPick }) => group({ label, value: !!value, onPick, options: ON_OFF }) }))) : [])];
 }
 
 function lock(rows, said = false) {
@@ -100,14 +100,11 @@ function localRows(o, p) {
   };
   const item = (a) => h('li', { class: 'wrap gap12 center' }, h('b', { class: 'wrapany' }, a.user),
     ui.confirmAccount === a.user
-      ? h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Remove ' + a.user + '?' },
-        h('b', null, 'Remove ' + a.user + '?'),
-        h('button', { type: 'button', class: 'act danger', onclick: () => removeAccount(a.user) }, 'Remove'),
-        h('button', { type: 'button', class: 'act', onclick: () => { ui.confirmAccount = null; emit(); } }, 'Cancel'))
+      ? confirmBox({ id: 'rmacct-' + a.user, title: 'Remove ' + a.user + '?', yes: 'Remove', onYes: () => removeAccount(a.user), onNo: () => { ui.confirmAccount = null; emit(); } })
       : h('button', { type: 'button', class: 'act', onclick: () => { ui.confirmAccount = a.user; emit(); } }, 'Remove\u2026'));
   return [
     h('h3', { class: 'h3' }, 'Blueteeth accounts'),
-    row({ label: 'Sign in with a Blueteeth account', control: group({ label: 'Sign in with a Blueteeth account', value: !!o.on, onPick: (v) => p({ on: v }), options: onOff }),
+    row({ label: 'Sign in with a Blueteeth account', control: group({ label: 'Sign in with a Blueteeth account', value: !!o.on, onPick: (v) => p({ on: v }), options: ON_OFF }),
       hint: 'Adds a user name and password form under the code, for the accounts below. Only a salted hash of each password is kept, the same on every server of the cluster. Wrong passwords count like wrong codes.' }),
     row({ label: 'Accounts', hint: list.length ? 'Removing an account doesn’t sign out devices already signed in with it: remove those under Network → Phones.' : 'None yet.',
       control: h('div', { class: 'stack6' },
@@ -136,17 +133,20 @@ function whoNote(kind, o, p) {
       h('button', { type: 'button', class: 'act', onclick: () => p({ allowed: (o.allowed || []).concat(account) }) }, 'Add ' + account)) : null);
 }
 
+// A text setting that is checked before it's saved; errKey keeps its message.
+const textRows = (o, p, prefix) => (key, id, label, hint, check, why, mono = true) => row({ label, forId: id, hint,
+  control: h('div', null, field({ id, mono, value: o[key] || '', label, width: 300, onCommit: (v) => { const x = v.trim(); if (!badInput(store.ui.portErr, prefix + key, check(x), why)) p({ [key]: x }); else emit(); } }), inputNote(store.ui.portErr, prefix + key)) });
+
 function accessRows(o, p) {
   const url = (store.state?.lan?.urls || [])[0];
   const back = url ? url.replace(/\/+$/, '') + '/api/v1/lan/oidc/back' : 'https://<this PC’s name>:47801/api/v1/lan/oidc/back';
-  const text = (key, id, label, hint, check, why) => row({ label, forId: id, hint,
-    control: h('div', null, field({ id, mono: key !== 'name', value: o[key] || '', label, width: 300, onCommit: (v) => { const x = v.trim(); if (!badInput(store.ui.portErr, 'oidc_' + key, check(x), why)) p({ [key]: x }); else emit(); } }), inputNote(store.ui.portErr, 'oidc_' + key)) });
+  const text = textRows(o, p, 'oidc_');
   return [
     h('h3', { class: 'h3' }, 'OpenID Connect'),
     notice('Besides the code shown on this PC, phones, tablets and other PCs can sign in with an account from an OpenID Connect provider (such as Authentik, Keycloak, Microsoft Entra ID or Google). Make Blueteeth a public client there with PKCE, and give it this address to send people back to: ' + back, 'info'),
-    row({ label: 'Sign in with an account', control: group({ label: 'Sign in with an account', value: !!o.on, onPick: (v) => p({ on: v }), options: onOff }),
+    row({ label: 'Sign in with an account', control: group({ label: 'Sign in with an account', value: !!o.on, onPick: (v) => p({ on: v }), options: ON_OFF }),
       hint: 'Adds a “Sign in with …” button under the code. Needs the issuer and the client id first. The code still works.' }),
-    text('name', 'o-name', 'Provider’s name', 'On the button: “Sign in with Authentik”.', (x) => x.length <= 60, 'At most 60 characters.'),
+    text('name', 'o-name', 'Provider’s name', 'On the button: “Sign in with Authentik”.', (x) => x.length <= 60, 'At most 60 characters.', false),
     text('issuer', 'o-iss', 'Issuer', 'From the provider, an https:// address such as https://auth.example.com/application/o/blueteeth/.', (x) => x === '' || /^https:\/\/\S+$/.test(x), 'Start with https://.'),
     text('client_id', 'o-cid', 'Client id', 'From the provider.', (x) => x.length <= 200, 'Too long.'),
     row({ label: 'Who may sign in', forId: 'o-allow', hint: 'Accounts (e-mail or user name) and groups as group:name, separated by commas. Nobody else gets in; empty lets nobody in.',
@@ -168,11 +168,10 @@ export function splitNames(text) {
 
 // LDAP (docs/sign-in.md): a user name and password form on the sign-in page, checked against a directory over LDAPS.
 function ldapRows(o, p) {
-  const text = (key, id, label, hint, check, why, mono = true) => row({ label, forId: id, hint,
-    control: h('div', null, field({ id, mono, value: o[key] || '', label, width: 300, onCommit: (v) => { const x = v.trim(); if (!badInput(store.ui.portErr, 'ldap_' + key, check(x), why)) p({ [key]: x }); else emit(); } }), inputNote(store.ui.portErr, 'ldap_' + key)) });
+  const text = textRows(o, p, 'ldap_');
   return [
     h('h3', { class: 'h3' }, 'LDAP'),
-    row({ label: 'Sign in with a directory', control: group({ label: 'Sign in with a directory', value: !!o.on, onPick: (v) => p({ on: v }), options: onOff }),
+    row({ label: 'Sign in with a directory', control: group({ label: 'Sign in with a directory', value: !!o.on, onPick: (v) => p({ on: v }), options: ON_OFF }),
       hint: 'Adds a user name and password form under the code, checked against an LDAP directory (such as Active Directory, FreeIPA or OpenLDAP) over LDAPS only. The password is used once and never kept. Wrong passwords count like wrong codes.' }),
     text('name', 'l-name', 'Directory’s name', 'Above the form: “Sign in with Home directory”.', (x) => x.length <= 60, 'At most 60 characters.', false),
     text('url', 'l-url', 'Address', 'ldaps://host, or ldaps://host:port (636 if not given).', (x) => x === '' || /^ldaps:\/\/[^\s/@?]+\/?$/.test(x), 'Start with ldaps:// (never plain ldap://).'),
@@ -195,7 +194,7 @@ function roleRows(o, p) {
       ? 'Everyone who signs in with an account is an admin. Name admins or operators below, and everyone else who may sign in can only look.'
       : 'Everyone else who may sign in can only look. Devices signed in with the code shown on a PC are admins. Each role applies from the next sign-in.', 'info'),
     list('admins', 'r-adm', 'Admins', 'Full control. Accounts (e-mail or user name) and groups as group:name, separated by commas, as in “Who may sign in”; groups work with OpenID Connect and LDAP.'),
-    list('operators', 'r-op', 'Operators', 'Full control of devices: their settings and buttons, pairing and forgetting. Not nodes, settings, PCs or accounts.'),
+    list('operators', 'r-op', 'Operators', 'Devices (settings, pairing, forgetting, moving), button profiles, quick switches (only an admin sets their buttons) and rooms, with the nodes and PCs in them. Not a node’s or PC’s own settings, the server’s settings, or accounts.'),
   ];
 }
 
@@ -206,13 +205,13 @@ function sectionBody(sec, set) {
     const G = (key, label, options, hint) => perServer('general/' + key, { label, hint, mine: g[key], setMine: (v) => p({ [key]: v }),
       make: ({ value, onPick, disabled }) => (options.length > 2 ? choose : group)({ label, value, onPick, options, disabled }) });
     return [
-      G('autostart', 'Start at sign-in', onOff, 'The tray icon. The service always runs.'),
+      G('autostart', 'Start at sign-in', ON_OFF, 'The tray icon. The service always runs.'),
       G('open_on_start', 'Open the window when it starts', [['always', 'Always'], ['first_run', 'First run only'], ['never', 'Never']], 'When the tray icon starts, as at sign-in.'),
       G('window', 'Window opens in', [['app', 'Its own app window'], ['browser', 'My browser']], 'From the tray icon. Its own app window needs Microsoft Edge on Windows, or a Chromium browser on Linux; without one, your browser.'),
       G('theme', 'Look', [['dark', 'Dark'], ['light', 'Light'], ['system', 'Follow the system']], 'Follow the system: light or dark as this PC, phone or tablet is set. Changes at once.'),
-      ...notificationRows(g, p),
-      G('check_updates', 'Check for new versions of Blueteeth', onOff, 'Once a day. Only a version signed by Blueteeth’s release key is shown, on Home and the Firmware page. Nothing is installed until you ask for it below.' + checkedText()),
+      G('check_updates', 'Check for new versions of Blueteeth', ON_OFF, 'Once a day. Only a version signed by Blueteeth’s release key is shown, on Home and the Firmware page. Nothing is installed until you ask for it below.' + checkedText()),
       upgradeRow(store.state),
+      ...notificationRows(g, p),
     ];
   }
   if (sec === 'controllers') {
@@ -231,7 +230,7 @@ function sectionBody(sec, set) {
     const c = set.pairing, p = P('pairing');
     return [
       row({ label: 'Look for devices for', control: choose({ label: 'Look for devices for', value: c.scan_seconds, onPick: (v) => p({ scan_seconds: v }), options: [[10, '10 s'], [20, '20 s'], [40, '40 s'], [60, '60 s']] }), hint: 'How long the Pair page looks each time you press Start looking.' }),
-      row({ label: 'Pair from a node’s BOOTSEL button', control: group({ label: 'Pair from a node’s BOOTSEL button', value: c.bootsel_pairing, onPick: (v) => p({ bootsel_pairing: v }), options: onOff }), hint: 'A short press while the node runs pairs the first controller, keyboard or mouse in pairing mode, without this window; its light blinks fast meanwhile. Hold it 2 s to stop. Nodes on firmware 0.11.10.' }),
+      row({ label: 'Pair from a node’s BOOTSEL button', control: group({ label: 'Pair from a node’s BOOTSEL button', value: c.bootsel_pairing, onPick: (v) => p({ bootsel_pairing: v }), options: ON_OFF }), hint: 'A short press while the node runs pairs the first controller, keyboard or mouse in pairing mode, without this window; its light blinks fast meanwhile. Hold it 2 s to stop. Nodes on firmware 0.11.10.' }),
       row({ label: 'Unknown devices that try to connect', control: group({ label: 'Unknown devices that try to connect', value: c.unknown, onPick: (v) => p({ unknown: v }), options: [['refuse', 'Refuse'], ['ask', 'Ask me']] }), hint: 'A device that isn’t paired is refused. With Ask me, every page shows it for 20 s with Allow and Refuse. Nodes on firmware 0.11.10.' }),
       pairingsRow(),
     ];
@@ -248,7 +247,7 @@ function sectionBody(sec, set) {
   // Both ports are read when the service starts (the badge says "applies on restart"). The service writes the
   // window's port beside its token, where the tray finds it; usbip-win2 is told the USB/IP port.
   const port = (key, id, label, max, hint) => perServer('advanced/' + key, { label, id, hint, mine: a[key], setMine: (x) => p({ [key]: x }),
-    make: ({ value, onPick, id: fid, disabled }) => h('div', null, field({ id: fid, mono: true, type: 'number', min: 1024, max, value, label, width: 100, disabled, onCommit: (v) => { const x = Math.round(Number(v)); if (!badInput(store.ui.portErr, key, v.trim() !== '' && x >= 1024 && x <= max, 'Use a number from 1024 to ' + max + '.')) onPick(x); else emit(); } }), inputNote(store.ui.portErr, key)) });
+    make: ({ value, onPick, id: fid, disabled }) => h('div', null, numberField(store.ui.portErr, key, 1024, max, onPick, { id: fid, value, label, width: 100, disabled, redraw: emit })) });
   const A = (key, label, options, hint) => perServer('advanced/' + key, { label, hint, mine: a[key], setMine: (v) => p({ [key]: v }),
     make: ({ value, onPick, disabled }) => group({ label, value, onPick, options, disabled }) });
   const top = [
@@ -256,10 +255,10 @@ function sectionBody(sec, set) {
     port('window_port', 'a-win', 'Window port', 65534, 'Default 47800. Applies when Blueteeth restarts; the tray icon finds the new port by itself. Reachable only from this PC. With “Open this window from phones and tablets” on (Network → Phones), phones and tablets use the next port (' + (a.window_port + 1) + '), over HTTPS.'),
     row({ label: 'Pass these through unchanged', forId: 'a-pass', hint: 'VID:PID, comma separated.',
       control: field({ id: 'a-pass', mono: true, value: (a.passthrough || []).join(', '), label: 'Pass-through list', width: 260, onCommit: (v) => p({ passthrough: v.split(/[,\s]+/).map((x) => x.trim().toUpperCase()).filter(Boolean) }) }) }),
-    row({ label: 'Read reports when a device connects', control: group({ label: 'Read reports when a device connects', value: a.read_reports, onPick: (v) => p({ read_reports: v }), options: onOff }) }),
+    row({ label: 'Read reports when a device connects', control: group({ label: 'Read reports when a device connects', value: a.read_reports, onPick: (v) => p({ read_reports: v }), options: ON_OFF }) }),
     A('log_detail', 'Log detail', [['normal', 'Normal'], ['detailed', 'Detailed']], 'Detailed adds the service’s debug lines, for a bug report. Changes at once. Never records keys, passwords or the window’s token.'),
     A('keep_logs_days', 'Keep logs for', [[0, 'No files'], [1, '1 day'], [7, '7 days'], [30, '30 days']], 'A file a day in ' + (store.state?.service?.system === 'Linux' ? '/var/lib/blueteeth/.config/blueteeth/logs' : '%ProgramData%\\Blueteeth\\logs') + '; older ones are deleted. The Log page always shows the last 500 lines.'),
-    A('tray_only', 'Only open from the tray icon', onOff, 'On: this window opens only from the Blueteeth tray icon. Off: http://127.0.0.1:' + a.window_port + ' opens in any browser on this PC. Other websites can’t reach it either way. Phones and tablets sign in either way.'),
+    A('tray_only', 'Only open from the tray icon', ON_OFF, 'On: this window opens only from the Blueteeth tray icon. Off: http://127.0.0.1:' + a.window_port + ' opens in any browser on this PC. Other websites can’t reach it either way. Phones and tablets sign in either way.'),
     perServer('advanced/update_url', { label: 'Update address', id: 'a-upd', hint: 'Where Blueteeth looks for new versions: an https:// address. Empty: Blueteeth’s own releases on GitHub. To stop checking, turn it off in General.',
       mine: a.update_url || '', setMine: (x) => p({ update_url: x }),
       make: ({ value, onPick, id, disabled }) => h('div', null, field({ id, mono: true, value: value || '', label: 'Update address', width: 260, disabled, onCommit: (v) => { const x = v.trim(); if (!badInput(store.ui.portErr, 'update_url', x === '' || /^https:\/\/\S+$/.test(x), 'Leave it empty, or start with https://.')) onPick(x); else emit(); } }), inputNote(store.ui.portErr, 'update_url')) }),
@@ -268,13 +267,15 @@ function sectionBody(sec, set) {
   return [...lock(top), diagnosticsRow(), ...lock([resetRow()], true)];
 }
 
-export default function settings({ chip }) {
+export default function settings({ chip, route }) {
   const set = store.settings;
+  // Each section has its own address (#/settings/general); plain #/settings stays on the last one.
+  if (SECTIONS.some(([id]) => id === route.arg)) store.ui.settingsSec = route.arg;
   const sec = store.ui.settingsSec;
   const title = Object.fromEntries(SECTIONS)[sec];
   const navp = h('nav', { class: 'panel snav', 'aria-label': 'Settings sections', 'data-view': '' },
     h('div', { class: 'between' }, h('h1', { class: 'h1 tight2' }, 'Settings'), chip()),
-    h('div', { class: 'stabs' }, SECTIONS.map(([id, l]) => h('button', { type: 'button', class: 'sbtn', 'aria-current': id === sec ? 'true' : null, onclick: () => { store.ui.settingsSec = id; emit(); } }, l))),
+    h('div', { class: 'stabs' }, SECTIONS.map(([id, l]) => h('a', { class: 'sbtn', href: '#/settings/' + id, 'aria-current': id === sec ? 'true' : null }, l))),
     h('p', { class: 'sm muted pad10' }, 'Each device can override the controller defaults on its own page. Players live on the Players page; each node’s signal correction on the Nodes page.'));
   const body = h('section', { class: 'panel c-tr grow2', 'aria-label': title },
     h('div', { class: 'between' }, h('h2', { class: 'h2' }, title), savedBadge(store, 'settings')),

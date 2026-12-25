@@ -53,8 +53,52 @@ export function morph(old, neu) {
   // another row's, or another choice was saved: then it would show a choice nobody made.
   const stale = old.nodeName === 'SELECT' && neu.nodeName === 'SELECT' && offered(old) !== offered(neu);
   syncAttrs(old, neu);
-  const ok = Array.from(old.childNodes);
   const nk = Array.from(neu.childNodes);
+  if (nk.some((n) => keyOf(n) !== null)) morphKeyed(old, nk); else morphInPlace(old, nk);
+  const tag = old.nodeName;
+  if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') {
+    if ((old !== document.activeElement || stale) && !old.hasAttribute('data-keep')) {
+      if (old.value !== neu.value) old.value = neu.value;
+      if (old.checked !== neu.checked) old.checked = neu.checked;
+    }
+  }
+}
+
+const keyOf = (n) => (n.nodeType === 1 ? n.getAttribute('data-key') : null);
+const sameKind = (o, n) => o.nodeType === n.nodeType && o.nodeName === n.nodeName;
+function morphText(o, n) { if (o.nodeValue !== n.nodeValue) o.nodeValue = n.nodeValue; }
+
+// Children with a `data-key` (rows of a list) are matched by it and moved, not rebuilt: a new log line or a
+// device that wakes leaves the others as they are (a selection, a drag and a focused field stay), and a form
+// with another key is never taken for the one it replaces.
+function morphKeyed(old, nk) {
+  const wanted = new Set(nk.map(keyOf).filter((k) => k !== null));
+  const have = new Map();
+  for (const o of Array.from(old.childNodes)) {
+    const k = keyOf(o);
+    if (k === null) continue;
+    if (wanted.has(k) && !have.has(k)) have.set(k, o); else o.remove(); // gone, or a second with its key
+  }
+  nk.forEach((n, i) => {
+    const cur = old.childNodes[i] || null;
+    const k = keyOf(n);
+    const o = k !== null ? have.get(k) : null;
+    if (o && sameKind(o, n)) {
+      have.delete(k);
+      if (o !== cur) old.insertBefore(o, cur);
+      morph(o, n);
+    } else if (k === null && cur && keyOf(cur) === null && sameKind(cur, n)) {
+      if (cur.nodeType === 3) morphText(cur, n); else if (cur.nodeType === 1) morph(cur, n);
+    } else {
+      if (o) { have.delete(k); o.remove(); } // its key on another kind of element
+      old.insertBefore(n, old.childNodes[i] || null);
+    }
+  });
+  while (old.childNodes.length > nk.length) old.lastChild.remove();
+}
+
+function morphInPlace(old, nk) {
+  const ok = Array.from(old.childNodes);
   const max = Math.max(ok.length, nk.length);
   for (let i = 0; i < max; i++) {
     const o = ok[i], n = nk[i];
@@ -65,15 +109,8 @@ export function morph(old, neu) {
       old.replaceChild(n, o);
       continue;
     }
-    if (o.nodeType === 3) { if (o.nodeValue !== n.nodeValue) o.nodeValue = n.nodeValue; continue; }
+    if (o.nodeType === 3) { morphText(o, n); continue; }
     if (o.nodeType === 1) morph(o, n);
-  }
-  const tag = old.nodeName;
-  if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') {
-    if ((old !== document.activeElement || stale) && !old.hasAttribute('data-keep')) {
-      if (old.value !== neu.value) old.value = neu.value;
-      if (old.checked !== neu.checked) old.checked = neu.checked;
-    }
   }
 }
 
@@ -115,10 +152,10 @@ export function batteryOf(d) {
   return { percent: last.percent, old };
 }
 
-const battSaid = (b) => b.percent + ' %' + (b.old ? ', ' + b.old : '');
+export const battSaid = (b) => b.percent + ' %' + (b.old ? ', ' + b.old : '');
 
 // The batteries behind one row: [text, level], both halves of Joy-Cons used together, left first.
-function batteries(st, d) {
+export function batteries(st, d) {
   const mate = d.settings?.joycon === 'pair' && d.pair_with ? st.devices.find((x) => x.address === d.pair_with) : null;
   if (!mate) return [['', batteryOf(d)]].filter(([, b]) => b);
   const left = d.joycon?.side ? d.joycon.side === 'left' : /\(L\)/.test(d.name || '');
@@ -171,7 +208,7 @@ export function updateNotice(st) {
     ? h('a', { class: 'link', href: a.notes_url, target: '_blank', rel: 'noopener noreferrer' }, 'What’s new') : null;
   return h('div', { class: 'notice info', role: 'note' },
     h('span', null, 'Blueteeth ' + a.version + ' is available (this PC has ' + (st.update.current || 'an older version') + '). ', link,
-      st.service?.role === 'client' ? null : [link ? ' · ' : null, h('a', { class: 'link', href: '#/settings' }, 'Upgrade in Settings')]));
+      st.service?.role === 'client' ? null : [link ? ' · ' : null, h('a', { class: 'link', href: '#/settings/general' }, 'Upgrade in Settings')]));
 }
 
 // view: the choice only changes what the page shows (a filter, a tab), so it stays usable while offline.
@@ -261,6 +298,29 @@ function savedText(st) {
   return 'Saved · applies ' + (when === 'now' ? 'now' : 'at ' + when);
 }
 
+// Why something that isn't a Save failed: what couldn't be done, the reason, and what to do next where it's known.
+export function errorLine(what, msg, next) {
+  const why = refusal(msg).replace(/[.\s]+$/, '');
+  return h('p', { class: 'sm bad nomar wrapany', role: 'alert' }, what + ': ' + why + '.' + (next ? ' ' + next : ''));
+}
+
+// Asks before something is lost or hard to undo. The safe choice comes last, so it gets the focus (app.js keepFocus).
+// why may be left out; danger: false for a choice that loses nothing.
+export function confirmBox({ id, title, why, yes, no = 'Cancel', danger = true, disabled, cls, onYes, onNo }) {
+  return h('div', { class: 'confirm' + (cls ? ' ' + cls : ''), role: 'alertdialog', 'aria-labelledby': id + '-t', 'aria-describedby': why ? id + '-why' : null },
+    h('span', null, h('b', { id: id + '-t' }, title + (why ? ' ' : '')), why ? h('span', { id: id + '-why' }, why) : null),
+    h('button', { type: 'button', class: 'act ' + (danger ? 'danger' : 'solid'), disabled, onclick: onYes }, yes),
+    h('button', { type: 'button', class: 'act', onclick: onNo }, no));
+}
+
+// A number field that only passes on what is in range (a port). redraw (emit) shows the note when it isn't.
+export function numberField(errs, key, min, max, onPick, { redraw, ...opts }) {
+  return [field({ mono: true, type: 'number', min, max, ...opts, onCommit: (v) => {
+    const x = Math.round(Number(v));
+    if (!badInput(errs, key, v.trim() !== '' && x >= min && x <= max, 'Use a number from ' + min + ' to ' + max + '.')) onPick(x); else redraw();
+  } }), inputNote(errs, key)];
+}
+
 // Nothing until something is changed (an "All saved" before any edit says nothing); idleText for a page
 // that needs to say something else, such as "Not available yet".
 export function savedBadge(store, key, idleText) {
@@ -280,6 +340,24 @@ export function savedBadge(store, key, idleText) {
 
 export function mark(kind) { return h('span', { class: 'mark ' + kind, 'aria-hidden': 'true' }); }
 
+// "just now", "40 s ago", "3 min ago", "2 h ago", "3 days ago".
+export function agoText(sec) {
+  if (sec < 10) return 'just now';
+  if (sec < 60) return Math.round(sec) + ' s ago';
+  const m = Math.round(sec / 60);
+  if (m < 60) return m + ' min ago';
+  if (m < 48 * 60) return Math.round(m / 60) + ' h ago';
+  return Math.round(m / 1440) + ' days ago';
+}
+// A countdown: "4:05".
+export const mmss = (s) => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+
+export function progressBar(percent, label) {
+  const p = Math.max(0, Math.min(100, Math.round(percent || 0)));
+  return h('span', { class: 'progbar', role: 'progressbar', 'aria-label': label, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': p },
+    h('span', { style: { width: p + '%' } }));
+}
+
 export function hhmm(iso) {
   const d = new Date(iso);
   return isNaN(d) ? '' : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
@@ -297,11 +375,16 @@ export function devLabel(d) { return d.label || d.settings?.name || d.name || d.
 export function nodeBySerial(st, serial) { return st.nodes.find((n) => n.serial === serial); }
 // The nodes, without the links of main Blueteeth computers that use this PC (they're no boards: no node actions).
 export function realNodes(st) { return st.nodes.filter((n) => !n.computer); }
+// Its name, else the end of its serial.
+export const nodeLabel = (n) => n.name || '…' + String(n.serial || '').slice(-4);
 export function nodeName(st, serial) {
   if (!serial) return null;
   const n = nodeBySerial(st, serial);
-  return n ? (n.name || '…' + String(n.serial || '').slice(-4)) : '…' + String(serial).slice(-4);
+  return n ? nodeLabel(n) : '…' + String(serial).slice(-4);
 }
+// Below this a signal shows as weak (settings.roaming.weak_dbm; 0, "never dropped", still shows weak below −80).
+export const weakLevel = (settings) => { const w = settings?.roaming?.weak_dbm; return w < 0 ? w : -80; };
+export const andList = (xs) => (xs.length < 2 ? xs.join('') : xs.slice(0, -1).join(', ') + ' and ' + xs[xs.length - 1]);
 // The node a device is connected to. Playing here through another server's node, `node` is the link to that server and
 // `via` says which node it is.
 export const nodeOf = (d) => d?.via?.node || d?.node || null;

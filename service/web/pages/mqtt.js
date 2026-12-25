@@ -4,9 +4,9 @@
 // last error come from GET /mqtt, asked every few seconds while this section is open. Only on this PC: phones and
 // tablets can't reach /mqtt.
 import { store, patchSettings, emit, LAN, ONLY_HERE, mqttGet, mqttSend } from '../api.js';
-import { h, group, field, row, hhmm, notice, badInput, inputNote } from '../dom.js';
+import { h, group, field, row, hhmm, notice, numberField } from '../dom.js';
+import { ON_OFF } from '../rooms.js';
 
-const onOff = [[true, 'On'], [false, 'Off']];
 const POLL_MS = 3000;
 let asked = 0;
 
@@ -81,16 +81,15 @@ export function mqttRows(set) {
   const m = set.mqtt || {};
   const p = (o) => patchSettings({ mqtt: o });
   const v = ui().view;
-  const num = (x) => Math.round(Number(x));
   return [
     statusLine(m, v),
-    row({ label: 'Connect to an MQTT broker', control: group({ label: 'Connect to an MQTT broker', value: !!m.enabled, onPick: (x) => p({ enabled: x }), options: onOff }),
+    row({ label: 'Connect to an MQTT broker', control: group({ label: 'Connect to an MQTT broker', value: !!m.enabled, onPick: (x) => p({ enabled: x }), options: ON_OFF }),
       hint: 'Shows each node and device in Home Assistant (or anything that speaks MQTT), and takes commands back: Bluetooth on or off, restart, pairing, reconnect and forget.' }),
     row({ label: 'Broker address', forId: 'mq-host', hint: 'Its host name or IP address, such as homeassistant.local or 192.168.1.10.',
       control: field({ id: 'mq-host', mono: true, value: m.host, label: 'Broker address', width: 220, placeholder: 'homeassistant.local', onCommit: (x) => p({ host: x.trim() }) }) }),
     row({ label: 'Port', forId: 'mq-port', hint: '1883, or 8883 with TLS.',
-      control: h('div', null, field({ id: 'mq-port', mono: true, type: 'number', min: 1, max: 65535, value: m.port, label: 'Port', width: 100, onCommit: (x) => { const n = num(x); if (!badInput(store.ui.portErr, 'mqtt', x.trim() !== '' && n >= 1 && n <= 65535, 'Use a number from 1 to 65535.')) p({ port: n }); else emit(); } }), inputNote(store.ui.portErr, 'mqtt')) }),
-    row({ label: 'TLS', control: group({ label: 'TLS', value: !!m.tls, onPick: (x) => p(Object.assign({ tls: x }, x && m.port === 1883 ? { port: 8883 } : !x && m.port === 8883 ? { port: 1883 } : {})), options: onOff }),
+      control: h('div', null, numberField(store.ui.portErr, 'mqtt', 1, 65535, (port) => p({ port }), { id: 'mq-port', value: m.port, label: 'Port', width: 100, redraw: emit })) }),
+    row({ label: 'TLS', control: group({ label: 'TLS', value: !!m.tls, onPick: (x) => p(Object.assign({ tls: x }, x && m.port === 1883 ? { port: 8883 } : !x && m.port === 8883 ? { port: 1883 } : {})), options: ON_OFF }),
       hint: 'Encrypts the connection and checks the broker’s certificate against the ones this PC trusts, or a CA file you give.' }),
     m.tls ? row({ label: 'CA file', forId: 'mq-ca', hint: 'Only for a broker with its own certificate authority: its PEM file on this PC. Empty trusts the certificates this PC trusts.' + (store.state?.computers?.cluster?.in_cluster ? ' Each server keeps its own: set it on each.' : ''),
       control: field({ id: 'mq-ca', mono: true, value: m.ca_file, label: 'CA file', width: 260, placeholder: store.state?.service?.system === 'Linux' ? '/etc/ssl/broker-ca.pem' : 'C:\\certs\\broker-ca.pem', onCommit: (x) => p({ ca_file: x.trim() }) }) }) : null,
@@ -99,7 +98,7 @@ export function mqttRows(set) {
     passwordRow(v),
     row({ label: 'Base topic', forId: 'mq-base', hint: 'Every Blueteeth topic starts with this, such as blueteeth/node/…/state.' + (store.state?.computers?.cluster?.in_cluster ? ' One for the whole cluster.' : ''),
       control: field({ id: 'mq-base', mono: true, value: m.base_topic, label: 'Base topic', width: 160, onCommit: (x) => p({ base_topic: x.trim() }) }) }),
-    row({ label: 'Home Assistant discovery', control: group({ label: 'Home Assistant discovery', value: !!m.discovery, onPick: (x) => p({ discovery: x }), options: onOff }),
+    row({ label: 'Home Assistant discovery', control: group({ label: 'Home Assistant discovery', value: !!m.discovery, onPick: (x) => p({ discovery: x }), options: ON_OFF }),
       hint: 'Each node and paired device appears in Home Assistant by itself, with its sensors and buttons. Off removes them from Home Assistant.' }),
     m.discovery ? row({ label: 'Discovery prefix', forId: 'mq-prefix', hint: 'Home Assistant’s, homeassistant unless you changed it.',
       control: field({ id: 'mq-prefix', mono: true, value: m.discovery_prefix, label: 'Discovery prefix', width: 160, onCommit: (x) => p({ discovery_prefix: x.trim() }) }) }) : null,

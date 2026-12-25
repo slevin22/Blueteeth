@@ -4,7 +4,7 @@
 // and opens the Pair page, which shows the pairing (and any passkey);
 // Refuse, or no answer within the node's 20 s, turns it away.
 import { store, emit, pairDevice, pairInput, answerAutomation, role, isAdmin } from './api.js';
-import { h, nodeName, triIcon } from './dom.js';
+import { h, nodeName, triIcon, refusal } from './dom.js';
 
 const KIND = { gamepad: 'controller', keyboard: 'keyboard', mouse: 'mouse', audio: 'audio device', other: 'device' };
 
@@ -14,7 +14,7 @@ async function answer(ask, allow) {
   emit();
   const ok = allow ? await pairDevice(ask.address, null) : await pairInput('refuse', ask.id);
   store.ui.askBusy = null;
-  if (!ok) store.ui.askError = store.ui.pairError;
+  if (!ok) store.ui.askError = { id: ask.id, text: refusal(store.ui.pairError) }; // said by this ask only
   else if (allow) location.hash = '#/pair';
   emit();
 }
@@ -79,7 +79,7 @@ export function askBanner() {
         again ? h('b', { class: 'block clash' }, triIcon(14), ' Allow it only if you just put this device in pairing mode. Its name and settings stay.') : null,
         taken ? h('b', { class: 'block clash' }, triIcon(14), ' A device you’ve paired already uses this name — make sure it’s yours.') : null),
       h('span', { class: 'muted' }, ' ' + a.seconds_left + ' s left' + (asks.length > 1 ? ' · ' + (asks.length - 1) + ' more waiting' : '')),
-      store.ui.askError ? h('span', { class: 'sm block bad', role: 'alert' }, store.ui.askError) : null),
+      store.ui.askError?.id === a.id ? h('span', { class: 'sm block bad', role: 'alert' }, store.ui.askError.text) : null),
     role() === 'read_only' ? h('span', { class: 'sm muted' }, 'An operator or an admin can answer this.')
       : h('span', { class: 'askbtns' }, careful ? [refuse, allow] : [allow, refuse]));
 }

@@ -1,5 +1,5 @@
 import { store, patchSettings, emit, fetchSignal } from '../api.js';
-import { h, s, group, choose, slider, notice, savedBadge, devLabel, nodeName, nodeOf, nodeBySerial, visibleDevices, isPad, weakPct } from '../dom.js';
+import { h, s, group, choose, slider, notice, savedBadge, devLabel, nodeName, nodeOf, nodeBySerial, visibleDevices, isPad, weakPct, weakLevel, agoText as ago, hhmm } from '../dom.js';
 import { isOlder } from './nodes.js';
 import { ROOM, ON_OFF } from '../rooms.js';
 
@@ -103,7 +103,6 @@ function choiceTable(st, d) {
 
 // Recent handoffs, weak-link drops and failed connects, newest first.
 export function roomEvents(d) {
-  const ago = (s) => (s < 60 ? s + ' s' : Math.round(s / 60) + ' min') + ' ago';
   return (d.room_events || []).slice(0, 4).map((e) => {
     if (e.kind === 'handoff') return 'Handed off by ' + e.node_name + ' at ' + dbmText(e.rssi) + ' dBm, ' + ago(e.ago_s) + '.';
     if (e.kind === 'link_weak') return e.node_name + ' dropped its weak link (' + dbmText(e.rssi) + ' dBm) and refused it for ' + e.seconds + ' s, ' + ago(e.ago_s) + '.';
@@ -119,7 +118,7 @@ function decisions(st, d) {
   const names = [devLabel(d), d.name, d.address, mate && mate.name, mate && mate.address].filter(Boolean).map((x) => x.toLowerCase());
   const mine = store.log.filter((l) => /^rooms:|connected|let go|refus/i.test(l.text) && names.some((n) => l.text.toLowerCase().includes(n)));
   if (!mine.length) return h('p', { class: 'sm muted' }, 'No recent log lines about ' + devLabel(d) + '.');
-  return mine.slice(-4).reverse().map((l) => h('div', { class: 'decision' }, h('span', { class: 'mono sm muted' }, new Date(l.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })), h('span', null, l.text)));
+  return mine.slice(-4).reverse().map((l) => h('div', { class: 'decision' }, h('span', { class: 'mono sm muted' }, hhmm(l.time)), h('span', null, l.text)));
 }
 
 export default function signal({ chip }) {
@@ -131,7 +130,7 @@ export default function signal({ chip }) {
   const all = visibleDevices(st).filter((d) => d.connected);
   const list = all.filter(isPad).concat(all.filter((d) => !isPad(d)));
   const d = list.find((x) => x.address === store.ui.signalDev) || list[0];
-  const weak = r?.weak_dbm < 0 ? r.weak_dbm : -80;
+  const weak = weakLevel({ roaming: r });
   const dis = !set;
   if (f.signal) follow(d && d.address);
   const nd = nodeOf(d) ? nodeBySerial(st, nodeOf(d)) : null;
@@ -204,7 +203,7 @@ export default function signal({ chip }) {
     choice('prefer_last', r?.prefer_last, (v) => P({ prefer_last: v })),
     wired,
     choice('handoff', r?.handoff, (v) => P({ handoff: v })),
-    h('a', { class: 'link', href: '#/settings', onclick: () => { store.ui.settingsSec = 'rooms'; } }, 'All of these settings →'));
+    h('a', { class: 'link', href: '#/settings/rooms', }, 'All of these settings →'));
 
   return h('main', { class: 'main' }, h('div', { class: 'row grow' }, h('div', { class: 'col grow2' }, top, why), rules));
 }

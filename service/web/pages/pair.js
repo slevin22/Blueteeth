@@ -1,5 +1,5 @@
 import { store, emit, patchSettings, startScan, stopScan, clearScan, pairDevice, pairInput, dismissPair, isAdmin } from '../api.js';
-import { h, group, choose, notice, savedBadge, nodeName, weakPct, realNodes } from '../dom.js';
+import { h, group, choose, notice, savedBadge, nodeName, nodeLabel, andList, refusal, weakPct, realNodes } from '../dom.js';
 
 const HINTS = [
   ['PlayStation', 'Hold Create (Share) and PS until the light flashes'],
@@ -28,7 +28,6 @@ const RESULT = {
   failed: 'Pairing failed. Try again.',
 };
 // Names joined for a sentence: "A", "A and B", "A, B and C".
-const andList = (xs) => xs.length < 2 ? xs.join('') : xs.slice(0, -1).join(', ') + ' and ' + xs[xs.length - 1];
 
 // Six digits in two groups of three, spaced by CSS: a typed-in space would be a wrong passkey.
 function passkeyText(n) {
@@ -113,7 +112,7 @@ function findPanel(st, scan, able, which, old) {
           st.features?.scan_clear && all.length ? h('button', { type: 'button', class: 'act', onclick: () => { clearScan(); } }, 'Clear') : null,
           h('button', { type: 'button', class: 'pri', disabled: !able.length, onclick: look }, scan ? 'Look again' : 'Start looking'))),
     ui.scanError ? notice(ui.scanError) : null,
-    ui.pairError ? notice(ui.pairError) : null,
+    ui.pairError ? notice(refusal(ui.pairError)) : null,
     nodes, skipped, list,
     hidden ? h('p', { class: 'sm muted' }, hidden + ' other ' + (hidden === 1 ? 'device' : 'devices') + ' hidden. Tick “Show keyboards, mice and other devices” to see ' + (hidden === 1 ? 'it' : 'them') + '.') : null,
     h('p', { class: 'note topgap' }, 'Most devices remember only one host, so once paired with Blueteeth a device forgets its pairing with this PC’s own Bluetooth.'));
@@ -179,9 +178,9 @@ function pairPanel(st, job) {
     return h('section', { class: 'panel c-tr grow2', 'aria-labelledby': 'fail-h' },
       h('h2', { id: 'fail-h', class: 'h2' }, 'Couldn’t pair ' + job.name),
       h('p', { role: 'alert' }, RESULT[job.result] || RESULT.failed),
-      ui.pairError ? notice(ui.pairError) : null,
+      ui.pairError ? notice(refusal(ui.pairError)) : null,
       h('div', { class: 'wrap gap8' },
-        h('button', { type: 'button', class: 'pri', disabled: !!ui.pairBusy, onclick: async () => { if (await dismissPair()) pairDevice(job.address, null); } }, 'Try again'),
+        h('button', { type: 'button', class: 'pri', disabled: !!ui.pairBusy, onclick: async () => { if (await dismissPair()) pairDevice(job.address, job.node || null); } }, 'Try again'),
         h('button', { type: 'button', class: 'act', onclick: () => { dismissPair(); } }, 'Back to the list')));
   }
   return h('section', { class: 'panel c-tr grow2', 'aria-labelledby': 'pairing-h' },
@@ -194,7 +193,7 @@ function pairPanel(st, job) {
         h('span', { class: 'sn' + (n < job.step ? ' done' : '') }, n < job.step ? '✓' : String(n)), h('span', null, t));
     })),
     promptBox(job),
-    ui.pairError ? notice(ui.pairError) : null,
+    ui.pairError ? notice(refusal(ui.pairError)) : null,
     job.elapsed_s > 25 && !job.prompt ? h('p', { class: 'sm muted', role: 'status' }, 'Taking a while… The node gives up after 30 seconds.') : null,
     job.prompt ? null : h('div', { class: 'wrap gap8 topgap' }, h('button', { type: 'button', class: 'act', onclick: () => { pairInput('reject'); } }, 'Cancel')));
 }
@@ -238,7 +237,7 @@ export default function pair({ chip }) {
     h('div', { class: 'kv hints' }, HINTS.map(([a, b]) => [h('span', { class: 'muted' }, a), h('span', null, b)])),
     h('div', null, h('div', { class: 'between' }, h('p', { class: 'lbl' }, 'Where to look'), savedBadge(store, 'pairnode')),
       choose({ label: 'Where to look', value: which, disabled: !!job, onPick: (v) => { ui.pairNode = v; if (isAdmin()) patchSettings({ pairing: { search_node: v === 'all' ? '' : v } }, 'pairnode'); else emit(); },
-        options: [['all', 'Every node']].concat(able.map((n) => [n.serial, n.name || '…' + String(n.serial || '').slice(-4)])) }),
+        options: [['all', 'Every node']].concat(able.map((n) => [n.serial, nodeLabel(n)])) }),
       h('p', { class: 'note' }, 'With every node, the one that hears it best pairs it. It works with all of them afterwards.'),
       old.length && able.length ? h('p', { class: 'note' }, names(old) + (old.length === 1 ? ' needs' : ' need') + ' node firmware 0.10 or later to look.') : null),
     h('label', { class: 'check', 'data-view': '' }, h('input', { type: 'checkbox', checked: ui.pairOthers !== false, onchange: (e) => { ui.pairOthers = e.target.checked; emit(); } }), 'Show keyboards, mice and other devices'),

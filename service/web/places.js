@@ -3,7 +3,7 @@
 // and puts nodes and PCs in them; dragging one into another room does the same.
 import { store, emit, patchDevice, connectThrough, addRoom, patchRoom, removeRoom, orderRooms, placeServer, placeNode, looksOnly } from './api.js';
 import { offlineText, linkName, recentStutter, stutterShort } from './wifi.js';
-import { h, icon, triIcon, mark, dbm, devLabel, slotOf, weakPct, nodeName, realNodes, isJoyCon, savedBadge, notice, nodeOf, playsAt } from './dom.js';
+import { h, icon, triIcon, mark, dbm, devLabel, slotOf, weakPct, nodeName, nodeLabel, realNodes, visibleDevices, batteries, battSaid, savedBadge, saveFailed, spent, refusal, confirmBox, notice, nodeOf, playsAt } from './dom.js';
 
 const NODE = 'M7 3h10v18H7zM10 7h4M12 17h.01';
 const PC = 'M3 5h18v11H3zM9 20h6M12 16v4';
@@ -25,11 +25,34 @@ const waiting = (d) => d.wish?.state === 'waiting';
 // What became of choosing a node, or null.
 function wishText(d) {
   const asked = store.saved['through:' + d.address];
-  if (asked?.state === 'error') return { bad: true, text: asked.msg };
+  // A failed try is said for a while, not for ever.
+  if (asked?.state === 'error' && Date.now() - asked.at < 30000) return { bad: true, text: 'Couldn’t connect it through that node: ' + refusal(asked.msg).replace(/[.\s]+$/, '') + '. Wake it and try again.' };
   if (waiting(d)) return { text: 'Connecting through ' + d.wish.node_name + '… If it doesn’t come, press its home button, or a key.' };
   return d.wish ? { bad: true, text: 'It didn’t reach ' + d.wish.node_name + '.' + (d.connected ? '' : ' Wake it closer to that node.') } : null;
 }
-const wishLine = (d) => { const w = wishText(d); return w ? h('p', { class: 'sm nomar ' + (w.bad ? 'warnv' : 'muted'), role: 'status' }, w.text) : null; };
+export const wishLine = (d) => { const w = wishText(d); return w ? h('p', { class: 'sm nomar ' + (w.bad ? 'warnv' : 'muted'), role: 'status' }, w.text) : null; };
+
+// The nodes it can connect through, to pick one; null with fewer than two. Home's card and the device page show it.
+export function throughPick(st, d, after) {
+  const nodes = realNodes(st);
+  if (nodes.length < 2) return null;
+  return [h('p', { class: 'lbl nomar' }, 'Connect through'),
+    h('div', { class: 'picklist' }, nodes.map((n) => {
+      const now = d.connected && nodeOf(d) === n.serial;
+      return h('button', { type: 'button', class: 'pickrow', 'aria-pressed': now || (waiting(d) && d.wish.node === n.serial), disabled: now || !nodeReady(n),
+        onclick: () => { connectThrough(d.address, n.serial); after?.(); emit(); } },
+      h('span', { class: 'ell', title: n.name || null }, nodeLabel(n)), h('span', { class: 'sm muted' }, now ? 'now' : !n.plugged_in ? 'offline' : !nodeReady(n) ? 'Bluetooth off' : n.room_name && n.room_name !== n.name ? n.room_name : ''));
+    }))];
+}
+
+// How a change of "Plays on" went, on the card (the picker it was made in has closed by then).
+function playSaved(st, d) {
+  const keys = [d.address].concat(d.settings?.joycon === 'pair' && d.pair_with ? [d.pair_with] : []).map((a) => 'device:' + a);
+  const failed = keys.find((k) => store.saved[k]?.state === 'error' && Date.now() - store.saved[k].at < 30000);
+  if (failed) return saveFailed(store, failed);
+  const saved = store.saved[keys[0]];
+  return saved?.state === 'saved' && Date.now() - saved.at < 8000 ? h('p', { class: 'sm muted nomar' + spent(saved.at), role: 'status' }, 'Saved') : null;
+}
 
 // The PCs a device can play on: those that play devices, and are there to play them.
 const choices = (st) => members(st).filter((m) => m.plays_devices !== false);
@@ -37,8 +60,6 @@ const choices = (st) => members(st).filter((m) => m.plays_devices !== false);
 function playPicker(st, d) {
   const all = choices(st);
   const at = playsAt(st, d);
-  const saved = store.saved['device:' + d.address];
-  const nodes = realNodes(st);
   return h('div', { class: 'playpick', role: 'group', 'aria-label': 'Where ' + devLabel(d) + ' plays and connects' },
     all.length > 1 ? [h('p', { class: 'lbl nomar' }, d.connected ? 'Plays on' : 'Plays on, when it wakes'),
       h('div', { class: 'picklist' }, all.map((m) => {
@@ -47,21 +68,15 @@ function playPicker(st, d) {
         return h('button', { type: 'button', class: 'pickrow', 'aria-pressed': chosen, disabled: off,
           onclick: () => { playOn(st, d, m); store.ui.playPick = null; emit(); } },
         h('span', { class: 'ell', title: m.name }, m.name), h('span', { class: 'sm muted' }, off ? 'offline' : m.this ? 'this PC' : m.room_name || ''));
-      }))] : h('p', { class: 'sm muted nomar' }, 'It plays on this PC. Add another PC on the Network page to choose between them.'),
-    nodes.length > 1 ? [h('p', { class: 'lbl nomar' }, 'Connect through'),
-      h('div', { class: 'picklist' }, nodes.map((n) => {
-        const now = d.connected && nodeOf(d) === n.serial;
-        return h('button', { type: 'button', class: 'pickrow', 'aria-pressed': now || (waiting(d) && d.wish.node === n.serial), disabled: now || !nodeReady(n),
-          onclick: () => { connectThrough(d.address, n.serial); store.ui.playPick = null; emit(); } },
-        h('span', { class: 'ell', title: n.name || null }, n.name || '…' + n.serial.slice(-4)), h('span', { class: 'sm muted' }, now ? 'now' : !n.plugged_in ? 'offline' : !nodeReady(n) ? 'Bluetooth off' : n.room_name && n.room_name !== n.name ? n.room_name : ''));
-      }))] : null,
-    saved?.state === 'error' ? h('p', { class: 'sm bad nomar', role: 'alert' }, saved.msg) : null,
+      }))] : h('p', { class: 'sm muted nomar' }, 'It plays on this PC. To choose between PCs, add one under ', h('a', { class: 'link nomar', href: '#/network' }, 'Network → Servers'), '.'),
+    throughPick(st, d, () => { store.ui.playPick = null; }),
     h('a', { class: 'link nomar', href: '#/devices/' + d.address }, 'All its settings →'));
 }
 
 // ---------- dragging ----------
 // What is dragged: { kind: 'device' | 'node' | 'pc', id }. Kept here, since a page can't read it from the event until it's dropped.
 let dragged = null, over = null;
+let addingRoom = false;
 const drag = (kind, id) => ({
   draggable: 'true',
   ondragstart: (e) => { dragged = { kind, id }; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', id); },
@@ -80,13 +95,9 @@ function deviceCard(st, d, weakDbm, many) {
   const open = store.ui.playPick === d.address;
   const extra = [];
   // Joy-Con used together: each half's battery, left first.
-  const mate = d.settings?.joycon === 'pair' && d.pair_with ? st.devices.find((x) => x.address === d.pair_with) : null;
-  if (mate) {
-    const isLeft = d.joycon?.side ? d.joycon.side === 'left' : /\(L\)/.test(d.name || '');
-    const [left, right] = isLeft ? [d, mate] : [mate, d];
-    const b = (x) => (x.battery != null ? Math.round(x.battery) + ' %' : '—');
-    extra.push(left.battery != null || right.battery != null ? 'L ' + b(left) + ' · R ' + b(right) : 'together');
-  } else if (d.battery != null && d.connected) extra.push('battery ' + Math.round(d.battery) + ' %');
+  const batts = batteries(st, d); // the last level known while it isn't connected
+  if (d.settings?.joycon === 'pair' && d.pair_with) extra.push(batts.length ? batts.map(([who, b]) => who.charAt(0) + ' ' + battSaid(b)).join(' · ') : 'together');
+  else if (batts.length) extra.push('battery ' + battSaid(batts[0][1]));
   const at = members(st).find((m) => m.id === playsAt(st, d));
   const where = !d.connected ? 'Asleep' : d.waiting ? 'Waiting for ' + (d.plays_on_name || 'its PC')
     : members(st).length > 1 || d.plays_on ? 'Plays on ' + (at ? (at.this ? 'this PC' : at.name) : d.plays_on_name || 'another PC') : 'Connected';
@@ -98,7 +109,7 @@ function deviceCard(st, d, weakDbm, many) {
       d.connected ? h('span', { class: 'bar' },
         d.rssi != null ? h('span', { class: 'fill' + (weak ? ' weak' : ''), style: { width: weakPct(d.rssi) + '%' } }) : null,
         h('span', { class: 'tick', style: { left: weakPct(weakDbm) + '%' } })) : null,
-      h('span', { class: 'between sm muted' }, h('span', null, where + (via ? ' · through ' + via : '')), h('span', null, (weak ? ['weak signal'] : []).concat(extra).join(' · '))), wishLine(d))];
+      h('span', { class: 'between sm muted' }, h('span', null, where + (via ? ' · through ' + via : '')), h('span', null, (weak ? ['weak signal'] : []).concat(extra).join(' · '))), wishLine(d), playSaved(st, d))];
   // Where nothing can be changed, its cards open the device's page.
   if (looksOnly()) return h('a', { class: 'dev', href: '#/devices/' + d.address }, inside);
   return h('div', { class: 'stack2', 'data-key': 'dev-' + d.address },
@@ -110,7 +121,7 @@ function deviceCard(st, d, weakDbm, many) {
 function pcRow(st, m, room) {
   const off = m.state !== 'this' && m.state !== 'connected';
   const held = m.paused || m.unfit;
-  const n = st.devices.filter((d) => d.connected && playsAt(st, d) === m.id && !(isJoyCon(d) && /\(L\)/.test(d.name || '') && d.settings?.joycon === 'pair' && d.pair_with)).length;
+  const n = visibleDevices(st).filter((d) => d.connected && playsAt(st, d) === m.id).length;
   const say = [m.this ? 'This PC' : STATE[m.state] || 'Connecting', m.role === 'client' ? 'client' : null,
     m.plays_devices === false ? 'plays no devices' : off ? null : n === 1 ? '1 playing here' : n + ' playing here'].filter(Boolean).join(' · ');
   const key = 'pc-' + m.id;
@@ -129,7 +140,7 @@ function nodeRow(st, n, bluetoothInfo) {
   const takes = (x) => { const d = x.kind === 'device' && st.devices.find((y) => y.address === x.id); return !!d && nodeReady(n) && !(d.connected && nodeOf(d) === n.serial); };
   return h('a', { class: 'pcrow' + (over === key ? ' dropping' : ''), ...(can ? target(key, takes, (x) => connectThrough(x.id, n.serial)) : {}), href: '#/nodes/' + encodeURIComponent(n.serial), 'data-key': 'node-' + n.serial, ...(can ? drag('node', n.serial) : {}) },
     icon(NODE, 20, { class: 'kindicon' }),
-    h('div', { class: 'grow0' }, h('div', { class: 'strong500 wrapany' }, n.name || '…' + n.serial.slice(-4)),
+    h('div', { class: 'grow0' }, h('div', { class: 'strong500 wrapany' }, nodeLabel(n)),
       h('div', { class: 'sm muted' }, n.plugged_in ? 'Node · ' + linkName(n) + ' · ' + n.devices + ' of ' + n.max_devices : offlineText(n),
         n.plugged_in && n.latency_warning ? h('span', { class: 'warnv' }, ' · slow, ' + n.round_trip_ms + ' ms') : null,
         n.held_by ? ' · held by ' + n.held_by.name : null),
@@ -155,12 +166,10 @@ function editBox(st, room, nodes, pcs, at) {
         h('option', { value: '', selected: !room.pc }, 'None chosen'), pcs.map((m) => h('option', { value: m.id, selected: room.pc === m.id }, m.name)))) : null,
     pcs.length + nodes.length ? h('div', { class: 'placeedit' },
       pcs.map((m) => roomSelect(st, 'rs-' + m.id, m.name, room?.id, (r) => placeServer(m.id, r))),
-      nodes.map((n) => roomSelect(st, 'rn-' + n.serial, n.name || '…' + n.serial.slice(-4), room?.id, (r) => placeNode(n.serial, r)))) : null,
+      nodes.map((n) => roomSelect(st, 'rn-' + n.serial, nodeLabel(n), room?.id, (r) => placeNode(n.serial, r)))) : null,
     !room ? null : asking
-      ? h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Remove ' + room.name + '?' },
-        h('span', null, h('b', null, 'Remove ' + room.name + '? '), 'What’s in it stays set up, in no room.'),
-        h('button', { type: 'button', class: 'act danger', onclick: () => { store.ui.roomAsk = null; removeRoom(room.id); } }, 'Remove'),
-        h('button', { type: 'button', class: 'act', onclick: () => { store.ui.roomAsk = null; emit(); } }, 'Cancel'))
+      ? confirmBox({ id: 'rmroom-' + room.id, title: 'Remove ' + room.name + '?', why: 'What’s in it stays set up, in no room.', yes: 'Remove',
+        onYes: () => { store.ui.roomAsk = null; removeRoom(room.id); }, onNo: () => { store.ui.roomAsk = null; emit(); } })
       : h('div', { class: 'wrap gap6' },
         h('button', { type: 'button', class: 'act', disabled: at === 0, 'aria-label': 'Move ' + room.name + ' earlier', onclick: () => move(-1) }, '←'),
         h('button', { type: 'button', class: 'act', disabled: at === ids.length - 1, 'aria-label': 'Move ' + room.name + ' later', onclick: () => move(1) }, '→'),
@@ -204,7 +213,9 @@ export function roomsPanel(st, devs, weakDbm, bluetoothInfo) {
   const add = async (e) => {
     e.preventDefault();
     const f = document.getElementById('newroom');
-    if (f.value.trim() && await addRoom(f.value.trim())) f.value = '';
+    if (addingRoom || !f.value.trim()) return; // a second Enter would add it twice
+    addingRoom = true; emit();
+    try { if (await addRoom(f.value.trim())) f.value = ''; } finally { addingRoom = false; emit(); }
   };
   return h('section', { class: 'panel c-tl grow2', 'aria-labelledby': 'map-h' },
     h('div', { class: 'phead' }, h('h2', { id: 'map-h', class: 'h2' }, 'Rooms'),
@@ -215,7 +226,7 @@ export function roomsPanel(st, devs, weakDbm, bluetoothInfo) {
     !boards.length ? notice('No nodes yet. Plug a node in by USB: the Firmware page shows how to set up a new board.', 'info') : null,
     editing ? h('form', { class: 'newroom topgap12', onsubmit: add }, h('label', { for: 'newroom', class: 'sr' }, 'New room’s name'),
       h('input', { id: 'newroom', class: 'fld', 'data-keep': '', maxlength: 64, autocomplete: 'off', placeholder: 'New room, such as Den' }),
-      h('button', { type: 'submit', class: 'act' }, 'Add room')) : null,
+      h('button', { type: 'submit', class: 'act', disabled: addingRoom }, addingRoom ? 'Adding…' : 'Add room')) : null,
     h('div', { class: 'places topgap12' },
       rooms.map((r, i) => placeCard(st, r, i, inRoom(r.id), weakDbm, bluetoothInfo)),
       none.nodes.length + none.pcs.length + none.devs.length ? placeCard(st, null, 0, none, weakDbm, bluetoothInfo) : null),

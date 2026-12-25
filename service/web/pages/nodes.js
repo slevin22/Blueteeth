@@ -1,6 +1,6 @@
-import { store, emit, patchSettings, setNodeWifi, forgetNodeWifi, scanNodeWifi, updateNode, setNodeBluetooth, setNodeSettings, nodeAction, useSharedIdentity, LAN, loadAdapters, useAdapter, removeAdapter, adapterRun } from '../api.js';
+import { store, emit, patchSettings, setNodeWifi, forgetNodeWifi, scanNodeWifi, updateNode, setNodeBluetooth, setNodeSettings, nodeAction, useSharedIdentity, LAN, wantAdapters, useAdapter, removeAdapter, adapterRun } from '../api.js';
 import { removeNode } from '../api.js';
-import { spent, h, mark, notice, num, triIcon, group, choose, field, slider, dbm, savedBadge, nodeOf, realNodes, badInput, inputNote } from '../dom.js';
+import { spent, h, mark, notice, num, triIcon, group, choose, field, slider, dbm, savedBadge, nodeOf, realNodes, badInput, inputNote, confirmBox, errorLine, saveFailed, refusal, nodeLabel, andList, progressBar } from '../dom.js';
 import { wifiInfo, linkName, offlineText, isSoftware, seenLine, seenShort, typicalMs, delayTitle, recentStutter, stutterShort, stutterParagraphs } from '../wifi.js';
 
 export function newestFirmware(st) {
@@ -23,6 +23,16 @@ const OTA_FIRMWARE = '0.9.0';
 const GO_BACK_FIRMWARE = '0.11.25';
 const GO_BACK_FLOOR = '0.11.13';
 const RUNNING = ['sending', 'verifying', 'restarting', 'confirming'];
+// Whether this window can update a node: it's behind what this PC has for its board, and takes it over its link.
+export function canUpdate(st, n) {
+  const avail = availFor(st, n);
+  return !!st.features?.ota && !isSoftware(n) && n.plugged_in && !!avail && isOlder(n.firmware, avail) && boardUpdates(n) && !isOlder(n.firmware, OTA_FIRMWARE);
+}
+// Those that can be updated now: not already updating, and with the key their firmware asks for.
+export function updatable(st) {
+  const key = st.firmware_signing;
+  return realNodes(st).filter((n) => canUpdate(st, n) && !RUNNING.includes(n.update?.state) && !(key && !key.key && !isOlder(n.firmware, key.first_signed)));
+}
 // The first node firmware that can switch its Bluetooth off.
 const BLUETOOTH_FIRMWARE = '0.9.2';
 
@@ -33,7 +43,7 @@ export function updateInfo(st, n) {
   const u = n.update || { state: 'idle', percent: 0 };
   const to = u.version || availFor(st, n);
   if (local && local.state === 'starting') return { state: 'starting', percent: 0, text: 'Starting the update…', kind: 'busy' };
-  if (local && local.state === 'error') return { state: 'error', percent: 0, text: local.msg, kind: 'bad' };
+  if (local && local.state === 'error') return { state: 'error', percent: 0, text: refusal(local.msg), kind: 'bad' };
   switch (u.state) {
     case 'sending': return { state: u.state, percent: u.percent, text: 'Sending firmware ' + to + '…', kind: 'busy' };
     case 'verifying': return { state: u.state, percent: 100, text: 'Sent. The node is checking the firmware…', kind: 'busy' };
@@ -47,12 +57,6 @@ export function updateInfo(st, n) {
 
 // Its text with the percent sent, which isn't read out each time it changes (the bar says it when asked).
 export const updateText = (u) => [u.text, u.state === 'sending' ? h('span', { 'aria-hidden': 'true' }, ' ' + u.percent + ' %') : null];
-
-function progress(percent, label) {
-  const p = Math.max(0, Math.min(100, Math.round(percent || 0)));
-  return h('span', { class: 'progbar', role: 'progressbar', 'aria-label': label, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': p },
-    h('span', { style: { width: p + '%' } }));
-}
 
 // A node's Bluetooth switch as the window shows it.
 // -> { wanted, enabled (true | false | null), unsupported, off (it is or will be off), waiting }
@@ -92,10 +96,10 @@ function card(st, n, sel) {
   const id = st.features?.identity ? n.identity : null;
   if (id) kv.push([id.shared === false ? 'Own address' : 'Bluetooth', id.address, id.shared === false ? 'changed' : '']);
   // A link with a short name: the whole card read out would be far too long (the details follow it).
-  const label = (n.name || '…' + n.serial.slice(-4)) + ', ' + (n.held_by ? 'held by ' + n.held_by.name + ', ' : '') + (n.plugged_in ? linkName(n) + ', ' + text : offlineText(n)) + (old && boardUpdates(n) ? ', firmware update available' : '');
+  const label = nodeLabel(n) + ', ' + (n.held_by ? 'held by ' + n.held_by.name + ', ' : '') + (n.plugged_in ? linkName(n) + ', ' + text : offlineText(n)) + (old && boardUpdates(n) ? ', firmware update available' : '');
   return h('a', { class: 'ncard' + (on ? ' sel' : '') + (bt && bt.off ? ' btoff' : ''), href: '#/nodes/' + encodeURIComponent(n.serial), 'aria-current': on ? 'true' : null, 'aria-label': label,
     onclick: () => { store.ui.node = n.serial; } },
-    h('span', { class: 'inl' }, mark(n.plugged_in ? 'nodeok' : 'nodeoff'), h('span', { class: 'h2' }, n.name || '…' + n.serial.slice(-4)),
+    h('span', { class: 'inl' }, mark(n.plugged_in ? 'nodeok' : 'nodeoff'), h('span', { class: 'h2' }, nodeLabel(n)),
       bt && bt.off ? h('span', { class: 'pill btbadge' }, bt.enabled === false ? 'Bluetooth off' : 'Bluetooth off soon') : null),
     h('span', { class: 'sm muted' }, 'Serial …' + n.serial.slice(-8) + ' · ' + linkName(n)),
     // Clusters: a node another server holds; changes made here are passed on to it.
@@ -121,7 +125,7 @@ function identitySection(st, n) {
   const act = store.saved['identity:' + n.serial];
   const ask = ui.identityAsk === n.serial;
   let status = null;
-  if (act && act.state === 'error') status = h('p', { class: 'sm bad', role: 'alert' }, act.msg);
+  if (act && act.state === 'error') status = errorLine('Couldn’t give it the shared address', act.msg, 'Check that the node is connected, then try again.');
   else if (id.pushing || (act && act.state === 'saving')) status = h('p', { class: 'sm muted', role: 'status' }, 'Giving it the shared Bluetooth address… Its Bluetooth restarts, so its devices drop for a moment.');
   else if (id.push && id.push.status === 'busy') status = h('p', { class: 'sm muted', role: 'status' }, 'It is pairing a device. It gets the shared Bluetooth address when that ends.');
   else if (id.push && id.push.status === 'stored' && !id.shared) status = h('p', { class: 'sm muted', role: 'status' }, 'Stored. It takes the shared Bluetooth address when its Bluetooth is switched on.');
@@ -138,10 +142,8 @@ function identitySection(st, n) {
     body = [
       notice('Own address: it doesn’t use the shared Bluetooth address, so devices paired on other nodes can’t connect to it.', 'info'),
       ask
-        ? h('span', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Use the shared Bluetooth address on ' + name + '?' },
-          h('span', null, 'Use the shared Bluetooth address on ' + name + '? Devices paired only on this node will need pairing again.'),
-          h('button', { type: 'button', class: 'act danger', onclick: () => { ui.identityAsk = null; useSharedIdentity(n.serial); } }, 'Use the shared address'),
-          h('button', { type: 'button', class: 'act', onclick: () => { ui.identityAsk = null; emit(); } }, 'Cancel'))
+        ? confirmBox({ id: 'idn-' + n.serial, title: 'Use the shared Bluetooth address on ' + name + '?', why: 'Devices paired only on this node will need pairing again.', yes: 'Use the shared address',
+          onYes: () => { ui.identityAsk = null; useSharedIdentity(n.serial); }, onNo: () => { ui.identityAsk = null; emit(); } })
         : h('div', { class: 'wrap gap8' },
           h('button', { type: 'button', class: 'act solid', disabled: !n.plugged_in || id.pushing, onclick: () => { ui.identityAsk = n.serial; emit(); } }, 'Use the shared address…'),
           h('span', { class: 'sm muted' }, n.plugged_in ? 'Devices paired only on this node will need pairing again.' : 'Connect the node first. Devices paired only on it will need pairing again.')),
@@ -160,7 +162,7 @@ function cardUpdate(st, n) {
   if (!u.text || u.state === 'error') return null;
   const words = { starting: 'Starting update…', sending: 'Updating… ' + u.percent + ' %', verifying: 'Checking firmware…', restarting: 'Restarting…', confirming: 'Confirming…', done: u.text, failed: 'Update failed' };
   return h('span', { class: 'cardupd' },
-    u.state === 'sending' ? progress(u.percent, 'Firmware sent') : null,
+    u.state === 'sending' ? progressBar(u.percent, 'Firmware sent') : null,
     h('span', { class: 'sm ' + (u.kind === 'bad' ? 'bad' : 'muted') }, words[u.state] || u.text));
 }
 
@@ -178,10 +180,8 @@ export function updateAsk(st, n) {
   const wifi = n.link === 'wifi';
   const why = [];
   if (n.devices > 0) why.push('Its ' + (n.devices === 1 ? 'device drops' : n.devices + ' devices drop') + ' for a few seconds while it restarts, and may reconnect through another node meanwhile.');
-  return h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Update ' + name + (wifi ? ' over Wi-Fi' : '') + '?', 'aria-describedby': 'upd-why-' + n.serial },
-    h('span', { id: 'upd-why-' + n.serial }, h('b', null, 'Update ' + name + ' to ' + availFor(st, n) + (wifi ? ' over Wi-Fi' : '') + '? '), why.join(' ')),
-    h('button', { type: 'button', class: 'act danger', onclick: () => { store.ui.updateAsk = null; updateNode(n.serial); } }, wifi ? 'Update over Wi-Fi' : 'Update'),
-    h('button', { type: 'button', class: 'act', onclick: () => { store.ui.updateAsk = null; emit(); } }, 'Cancel'));
+  return confirmBox({ id: 'upd-' + n.serial, title: 'Update ' + name + ' to ' + availFor(st, n) + (wifi ? ' over Wi-Fi' : '') + '?', why: why.join(' '), yes: wifi ? 'Update over Wi-Fi' : 'Update',
+    onYes: () => { store.ui.updateAsk = null; updateNode(n.serial); }, onNo: () => { store.ui.updateAsk = null; emit(); } });
 }
 
 // Going back to the older firmware this PC has: always asked first.
@@ -192,10 +192,8 @@ function backAsk(st, n) {
   const wifi = n.link === 'wifi';
   const why = ['It replaces ' + n.firmware + ' with older firmware: fixes and features added since ' + avail + ' stop working on this node until you update it again.'];
   if (n.devices > 0) why.push('Its ' + (n.devices === 1 ? 'device drops' : n.devices + ' devices drop') + ' for a few seconds while it restarts, and may reconnect through another node meanwhile.');
-  return h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Go back to ' + avail + ' on ' + name + '?', 'aria-describedby': 'back-why-' + n.serial },
-    h('span', { id: 'back-why-' + n.serial }, h('b', null, 'Go back to ' + avail + ' on ' + name + '? '), why.join(' ')),
-    h('button', { type: 'button', class: 'act danger', onclick: () => { store.ui.backAsk = null; updateNode(n.serial, true); } }, 'Go back to ' + avail),
-    h('button', { type: 'button', class: 'act', onclick: () => { store.ui.backAsk = null; emit(); } }, 'Cancel'));
+  return confirmBox({ id: 'back-' + n.serial, title: 'Go back to ' + avail + ' on ' + name + '?', why: why.join(' '), yes: 'Go back to ' + avail,
+    onYes: () => { store.ui.backAsk = null; updateNode(n.serial, true); }, onNo: () => { store.ui.backAsk = null; emit(); } });
 }
 
 // Firmware: the version, the update button when the service has a newer one (or going back,
@@ -233,15 +231,13 @@ function updateSection(st, n) {
     back && n.plugged_in && canBack ? (backAsk(st, n) || h('div', { class: 'wrap gap8' },
       h('button', { type: 'button', class: 'act', disabled: running, onclick: () => { store.ui.backAsk = n.serial; emit(); } }, 'Go back to ' + avail + '…'),
       h('span', { class: 'sm muted' }, 'Installs the older firmware this PC has. You’re asked to confirm first.'))) : null,
-    u.state === 'sending' ? progress(u.percent, 'Firmware sent') : null,
+    u.state === 'sending' ? progressBar(u.percent, 'Firmware sent') : null,
     u.text ? h('p', { class: 'sm ' + (u.kind === 'bad' ? 'bad' : u.kind === 'ok' ? 'strong' : 'muted'), role: u.kind === 'bad' ? 'alert' : 'status' }, updateText(u)) : null);
 }
 
 // Bluetooth on or off for the whole node; the service remembers it and the node keeps it across restarts.
-const andNames = (list) => {
-  const xs = list.map((o) => o.name || '…' + String(o.serial || '').slice(-4));
-  return xs.length < 2 ? xs.join('') : xs.slice(0, -1).join(', ') + ' and ' + xs[xs.length - 1];
-};
+const andNames = (list) => andList(list.map(nodeLabel));
+
 
 function bluetoothSection(st, n) {
   const bt = bluetoothInfo(n);
@@ -274,18 +270,14 @@ function bluetoothSection(st, n) {
     setNodeBluetooth(n.serial, v === 'on');
   };
   const name = n.name || 'this node';
-  const confirmSolo = askSolo ? h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Solo ' + name + '?', 'aria-describedby': 'solo-why-' + n.serial },
-    h('span', { id: 'solo-why-' + n.serial }, h('b', null, 'Solo ' + name + '? '),
-      'Bluetooth goes off on ' + (othersOn.length === 1 ? (othersOn[0].name || 'the other node') : othersOn.length + ' other nodes') + ', and the ' + (dropping === 1 ? 'device' : dropping + ' devices') + ' connected through ' + (othersOn.length === 1 ? 'it' : 'them') + ' disconnect now.'),
-    h('button', { type: 'button', class: 'act danger', onclick: goSolo }, 'Solo'),
-    h('button', { type: 'button', class: 'act', onclick: () => { store.ui.soloAsk = null; emit(); } }, 'Cancel')) : null;
-  const confirm = ask ? h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Turn Bluetooth off on ' + name + '?', 'aria-describedby': 'bt-why-' + n.serial },
-    h('span', { id: 'bt-why-' + n.serial }, h('b', null, 'Turn Bluetooth off on ' + name + '? '),
-      'The ' + (n.devices === 1 ? 'device' : n.devices + ' devices') + ' connected through it disconnect now, and no controllers connect through it until you turn it back on.'),
-    h('button', { type: 'button', class: 'act danger', onclick: () => { store.ui.btAsk = null; setNodeBluetooth(n.serial, false); } }, 'Turn off'),
-    h('button', { type: 'button', class: 'act', onclick: () => { store.ui.btAsk = null; emit(); } }, 'Keep it on')) : null;
+  const confirmSolo = askSolo ? confirmBox({ id: 'solo-' + n.serial, title: 'Solo ' + name + '?', yes: 'Solo',
+    why: 'Bluetooth goes off on ' + (othersOn.length === 1 ? (othersOn[0].name || 'the other node') : othersOn.length + ' other nodes') + ', and the ' + (dropping === 1 ? 'device' : dropping + ' devices') + ' connected through ' + (othersOn.length === 1 ? 'it' : 'them') + ' disconnect now.',
+    onYes: goSolo, onNo: () => { store.ui.soloAsk = null; emit(); } }) : null;
+  const confirm = ask ? confirmBox({ id: 'bt-' + n.serial, title: 'Turn Bluetooth off on ' + name + '?', yes: 'Turn off', no: 'Keep it on',
+    why: 'The ' + (n.devices === 1 ? 'device' : n.devices + ' devices') + ' connected through it disconnect now, and no controllers connect through it until you turn it back on.',
+    onYes: () => { store.ui.btAsk = null; setNodeBluetooth(n.serial, false); }, onNo: () => { store.ui.btAsk = null; emit(); } }) : null;
   let status = null;
-  if (local && local.state === 'error') status = h('p', { class: 'sm bad', role: 'alert' }, local.msg);
+  if (local && local.state === 'error') status = errorLine('Couldn’t change its Bluetooth', local.msg, 'Check that the node is connected, then try again.');
   else if (sending) status = h('p', { class: 'sm muted', role: 'status' }, 'Saving…');
   else if (bt.waiting) status = h('p', { class: 'sm muted', role: 'status' }, 'Waiting for the node…' + (n.plugged_in ? '' : ' It changes when the node next connects.'));
   else if (bt.enabled === false) status = h('p', { class: 'sm strong', role: 'status' }, 'The node has Bluetooth off.');
@@ -329,7 +321,7 @@ function scanBox(n, blocked) {
   const nets = scan && scan.networks || [];
   const picked = ui.wifiPick[n.serial];
   let status = null;
-  if (local && local.state === 'error') status = h('p', { class: 'sm bad', role: 'alert' }, local.msg);
+  if (local && local.state === 'error') status = errorLine('Couldn’t look for networks', local.msg, 'Try again, or type the network’s name.');
   else if (scanning) status = h('p', { class: 'sm muted', role: 'status' }, 'Scanning… (2.4 GHz networks only)');
   else if (scan && scan.ok === false) status = h('p', { class: 'sm bad', role: 'alert' }, 'The node couldn’t scan. Try again.');
   else if (scan && !nets.length) status = h('p', { class: 'sm muted', role: 'status' }, 'No networks found. The node only sees 2.4 GHz networks.');
@@ -376,7 +368,7 @@ function wifiSection(st, n) {
   };
 
   let msg = null;
-  if (sent && sent.state === 'error') msg = h('p', { class: 'sm bad', role: 'alert' }, sent.msg);
+  if (sent && sent.state === 'error') msg = errorLine('Couldn’t change the node’s Wi-Fi', sent.msg, 'Check that the node is connected, then try again.');
   else if (sent && sent.state === 'sending') msg = h('p', { class: 'sm muted', role: 'status' }, 'Sending…');
   else if (sent && sent.state === 'sent' && (joining || Date.now() - sent.at < 10000)) msg = h('p', { class: 'sm muted', role: 'status' }, 'Sent. The node is joining…');
   else if (sent && sent.state === 'forgot' && Date.now() - sent.at < 10000) msg = h('p', { class: 'sm muted', role: 'status' }, 'Sent. The node is forgetting the network.');
@@ -396,10 +388,8 @@ function wifiSection(st, n) {
   const actions = h('div', { class: 'wrap gap8' },
     open ? null : h('button', { type: 'button', class: 'act solid', disabled: blocked, onclick: () => { ui.wifiForm = n.serial; ui.wifiForget = null; if (ui.wifi[n.serial] && ui.wifi[n.serial].state === 'error') ui.wifi[n.serial] = undefined; emit(); } }, configured ? 'Change network' : 'Set up Wi-Fi'),
     configured && !askForget ? h('button', { type: 'button', class: 'act danger', disabled: blocked, onclick: () => { ui.wifiForget = n.serial; emit(); } }, 'Forget network…') : null,
-    configured && askForget ? h('span', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Forget the network on ' + (n.name || 'this node') + '?' },
-      h('span', null, 'Forget ' + (n.wifi.ssid || 'this network') + ' on ' + (n.name || 'this node') + '? It will only work over USB until you set Wi-Fi up again.'),
-      h('button', { type: 'button', class: 'act danger', disabled: blocked, onclick: async () => { ui.wifiForget = null; await forgetNodeWifi(n.serial); } }, 'Forget network'),
-      h('button', { type: 'button', class: 'act', onclick: () => { ui.wifiForget = null; emit(); } }, 'Cancel')) : null);
+    configured && askForget ? confirmBox({ id: 'wff-' + n.serial, title: 'Forget ' + (n.wifi.ssid || 'this network') + ' on ' + (n.name || 'this node') + '?', why: 'It will only work over USB until you set Wi-Fi up again.', yes: 'Forget network', disabled: blocked,
+      onYes: async () => { ui.wifiForget = null; await forgetNodeWifi(n.serial); }, onNo: () => { ui.wifiForget = null; emit(); } }) : null);
 
   const allow = set && set.network && !set.network.wifi_nodes ? h('div', { class: 'notice info', role: 'note' },
     h('span', null, 'Allowing nodes over Wi-Fi is off. Turn it on and this node will connect to this PC over Wi-Fi when you unplug it from USB.'),
@@ -471,9 +461,9 @@ function fittedLight(n, ns, save) {
         ? choose({ label: 'Colour order', value: shown.rgb_order ? 'rgb' : 'grb', onPick: (v) => { edit().rgb_order = v === 'rgb'; emit(); }, options: [['grb', 'Green, red, blue (most)'], ['rgb', 'Red, green, blue']] })
         : choose({ label: 'Lit when the pin is', value: shown.inverted ? 'low' : 'high', onPick: (v) => { edit().inverted = v === 'low'; emit(); }, options: [['high', 'Lit when high'], ['low', 'Lit when low (common anode)']] }),
       draft ? h('div', { class: 'actions' },
-        h('button', { type: 'button', class: 'act primary', disabled: !pinsOk, onclick: use }, 'Use this light'),
+        h('button', { type: 'button', class: 'act solid', disabled: !pinsOk, onclick: use }, 'Use this light'),
         h('button', { type: 'button', class: 'act', onclick: () => { ui.lightDraft = null; emit(); } }, 'Cancel'),
-        store.saved['node:' + n.serial]?.state === 'error' ? h('span', { class: 'sm bad', role: 'alert' }, store.saved['node:' + n.serial].msg) : null) : null) : null,
+        saveFailed(store, 'node:' + n.serial)) : null) : null,
     h('p', { class: 'note' }, shown.kind === 'board'
       ? 'The LED on the board: on or off only. Fit your own on a GPIO for colours and dimming.'
       : 'Standing by: a slow blue pulse. Pairing: flashing blue. Connected: dim green. Bluetooth off: three amber flashes. A one-colour LED shows the same in its colour. GPIO 0, 1, 23, 24, 25, 29 and 47 are the board’s own.'),
@@ -497,7 +487,7 @@ function statusPage(n, ns, on, save) {
   const old = ns.supported === false || (ns.supported === true && !listed);
   return h('div', null, h('p', { class: 'lbl' }, 'Status page'),
     group({ label: 'Status page', value: pageOn ? 'on' : 'off', disabled: !enabled, onPick: (v) => save({ status_page: v === 'on' }), options: [['on', 'On'], ['off', 'Off']] }),
-    h('p', { class: 'note' }, 'A small read-only page' + (url ? ' at ' + url : '') + ' showing this node’s name, Wi-Fi and devices.'),
+    h('p', { class: 'note' }, 'A small read-only page' + (pageOn && url ? ' at ' + url : '') + ' showing this node’s name, Wi-Fi and devices to anyone on your network. Off unless you turn it on.'),
     old ? h('p', { class: 'sm muted' }, 'Needs node firmware ' + STATUS_PAGE_FIRMWARE + ' — update it from the Firmware page.') : null,
     enabled && pageOn && url ? h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, 'Open ' + url) : null);
 }
@@ -548,10 +538,10 @@ function settingsSection(st, n, f) {
   else if (ns.supported !== true) nodeNote = h('p', { class: 'sm muted', role: 'status' }, 'Waiting for the node to send its settings…');
   const askRestart = ui.restartAsk === n.serial;
   let actMsg = null;
-  if (act && act.state === 'error') actMsg = h('p', { class: 'sm bad', role: 'alert' }, act.msg);
+  if (act && act.state === 'error') actMsg = errorLine('Couldn’t do that', act.msg, 'Check that the node is connected, then try again.');
   else if (act && act.state === 'saved') actMsg = h('p', { class: 'sm muted' + spent(act.at), role: 'status' }, act.what === 'restart' ? 'Restarting… Its devices drop for a few seconds.' : 'Blinking for 10 seconds.');
   const drops = n.devices > 0 ? ' Its ' + (n.devices === 1 ? 'device drops' : n.devices + ' devices drop') + ' for a few seconds.' : '';
-  return h('div', { class: 'cols' },
+  return h('div', { class: 'cols', 'data-key': 'node-' + n.serial }, // by node: what is typed stays with it
     h('div', { class: 'colc stackg' },
       h('div', null, h('label', { for: 'nname', class: 'lbl block' }, 'Name'),
         field({ id: 'nname', value: n.name || '', label: 'Name', width: 260, placeholder: 'Such as TV shelf',
@@ -583,10 +573,8 @@ function settingsSection(st, n, f) {
       h('div', { class: 'actions' },
         h('button', { type: 'button', class: 'act', disabled: !on, title: 'Blinks its light for 10 seconds', onclick: () => { nodeAction(n.serial, 'identify'); } }, 'Identify'),
         askRestart
-          ? h('span', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Restart ' + (n.name || 'this node') + '?' },
-            h('span', null, 'Restart ' + (n.name || 'this node') + '?' + drops),
-            h('button', { type: 'button', class: 'act danger', onclick: () => { ui.restartAsk = null; nodeAction(n.serial, 'restart'); } }, 'Restart'),
-            h('button', { type: 'button', class: 'act', onclick: () => { ui.restartAsk = null; emit(); } }, 'Cancel'))
+          ? confirmBox({ id: 'rst-' + n.serial, title: 'Restart ' + (n.name || 'this node') + '?', why: drops.trim(), yes: 'Restart',
+            onYes: () => { ui.restartAsk = null; nodeAction(n.serial, 'restart'); }, onNo: () => { ui.restartAsk = null; emit(); } })
           : h('button', { type: 'button', class: 'act', disabled: !on, onclick: () => { ui.restartAsk = n.serial; emit(); } }, 'Restart…'),
         !on ? h('span', { class: 'sm muted' }, !n.plugged_in ? 'Identify and Restart need the node connected.' : ns.supported === false ? 'Identify and Restart need node firmware ' + SETTINGS_FIRMWARE + '.' : 'Waiting for the node…') : null),
       actMsg,
@@ -620,7 +608,7 @@ function adaptersOf(server, name) {
     h('div', { class: 'adhead' }, h('h3', { class: 'h3' }, server ? name : name || 'This PC'), !server && name ? h('span', { class: 'pill' }, 'This PC') : null, system ? h('span', { class: 'sm muted' }, system) : null),
     inside);
   const page = store.ui.adapters?.[server];
-  if (!page || Date.now() - page.at > 10000) setTimeout(() => loadAdapters(server), 0);
+  wantAdapters(server);
   if (!page) return null;
   if (!page.supported) {
     return server ? part(null, h('p', { class: 'sm muted nomar' }, (page.why || 'It can’t run adapters as nodes').replace(/\.$/, '') + '.')) : null;
@@ -653,18 +641,14 @@ function adaptersOf(server, name) {
       : [h('button', { type: 'button', class: 'pri self', disabled: busy, onclick: () => {
         if (a.ready) useAdapter(server, a.key); else { store.ui.adapterAsk = id(a.key); emit(); }
       } }, a.ready ? 'Use as a node' : 'Use as a node…')];
-    const confirmUse = askUse === id(a.key) ? h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Use this adapter as a node?', 'aria-describedby': 'ad-why-' + server + a.key },
-      h('span', { id: 'ad-why-' + server + a.key }, h('b', null, 'Use this adapter as a node? '),
-        server ? 'This is on ' + where + ': make sure nobody there needs it for a keyboard or mouse. ' : null,
+    const confirmUse = askUse === id(a.key) ? confirmBox({ id: 'ad-' + server + a.key, title: 'Use this adapter as a node?', yes: 'Use it',
+      why: [server ? 'This is on ' + where + ': make sure nobody there needs it for a keyboard or mouse. ' : null,
         windows ? 'Windows stops using it for its own Bluetooth. Blueteeth gives it Windows’ WinUSB driver, signed with a certificate made for that PC only, whose private key is deleted straight away. You can give it back to Windows later.'
-          : 'Linux stops using it for its own Bluetooth, and devices connected through it now disconnect. Nothing is installed, and you can give it back to Linux later.'),
-      h('button', { type: 'button', class: 'act danger', onclick: () => { store.ui.adapterAsk = null; useAdapter(server, a.key); } }, 'Use it'),
-      h('button', { type: 'button', class: 'act', onclick: () => { store.ui.adapterAsk = null; emit(); } }, 'Cancel')) : null;
-    const confirmBack = askBack === id(a.key) ? h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Give this adapter back to ' + system + '?', 'aria-describedby': 'ad-back-' + server + a.key },
-      h('span', { id: 'ad-back-' + server + a.key }, h('b', null, 'Give it back to ' + system + '? '),
-        'Its software node stops and leaves the Nodes page, and devices connected through it disconnect. ' + (windows ? 'Blueteeth removes its driver and certificate, and Windows' : 'Linux') + ' uses the adapter for its own Bluetooth again.'),
-      h('button', { type: 'button', class: 'act danger', onclick: () => { store.ui.adapterBackAsk = null; removeAdapter(server, a.key, true); } }, 'Give back'),
-      h('button', { type: 'button', class: 'act', onclick: () => { store.ui.adapterBackAsk = null; emit(); } }, 'Cancel')) : null;
+          : 'Linux stops using it for its own Bluetooth, and devices connected through it now disconnect. Nothing is installed, and you can give it back to Linux later.'],
+      onYes: () => { store.ui.adapterAsk = null; useAdapter(server, a.key); }, onNo: () => { store.ui.adapterAsk = null; emit(); } }) : null;
+    const confirmBack = askBack === id(a.key) ? confirmBox({ id: 'adb-' + server + a.key, title: 'Give this adapter back to ' + system + '?', yes: 'Give back',
+      why: 'Its software node stops and leaves the Nodes page, and devices connected through it disconnect. ' + (windows ? 'Blueteeth removes its driver and certificate, and Windows' : 'Linux') + ' uses the adapter for its own Bluetooth again.',
+      onYes: () => { store.ui.adapterBackAsk = null; removeAdapter(server, a.key, true); }, onNo: () => { store.ui.adapterBackAsk = null; emit(); } }) : null;
     let result = null;
     if (working) result = h('p', { class: 'sm muted', role: 'status' }, job.doing === 'use' ? 'Setting it up… This can take a minute.' : 'Stopping it…');
     else if (job && job.done && job.key === a.key && !job.ok) result = h('p', { class: 'sm bad', role: 'alert' }, job.message);
@@ -688,7 +672,7 @@ function removeSection(st, n) {
   if (st.service?.role === 'client') return null; // changes are made from a server
   const ui = store.ui;
   const saved = store.saved['node-remove:' + n.serial];
-  const name = n.name || '…' + n.serial.slice(-4);
+  const name = nodeLabel(n);
   const head = h('h3', { class: 'h3' }, 'Remove this node');
   if (isSoftware(n)) {
     return h('div', { class: 'wifibox removebox', 'data-key': 'remove-' + n.serial },
@@ -704,16 +688,14 @@ function removeSection(st, n) {
   return h('div', { class: 'wifibox removebox', 'data-key': 'remove-' + n.serial },
     head,
     asking
-      ? h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Remove ' + name + '?' },
-        h('span', null, h('b', null, 'Remove ' + name + '? '),
-          drops + ' The node leaves the list and the settings of every server in the cluster. To use it again, plug it into a PC by USB once.'),
-        h('button', { type: 'button', class: 'act danger', onclick: () => removeNode(n.serial) }, 'Remove node'),
-        h('button', { type: 'button', class: 'act', onclick: () => { ui.removeNodeAsk = null; emit(); } }, 'Cancel'))
+      ? confirmBox({ id: 'rmn-' + n.serial, title: 'Remove ' + name + '?', yes: 'Remove node',
+        why: drops + ' The node leaves the list and the settings of every server in the cluster. To use it again, plug it into a PC by USB once.',
+        onYes: () => removeNode(n.serial), onNo: () => { ui.removeNodeAsk = null; emit(); } })
       : h('div', { class: 'wrap gap8' },
         h('button', { type: 'button', class: 'act danger', disabled: busy || usb, title: usb ? 'Unplug it from its PC first' : null, onclick: () => { ui.removeNodeAsk = n.serial; emit(); } }, 'Remove node…'),
         usb ? h('span', { class: 'sm muted' }, 'Unplug it from its PC first: while it’s plugged in by USB it stays connected, and would just show up again.')
           : h('span', { class: 'sm muted' }, n.plugged_in ? 'Its connection ends, and it leaves every server’s list.' : 'It leaves every server’s list.')),
-    saved?.state === 'error' ? h('p', { class: 'sm bad', role: 'alert' }, saved.msg) : null);
+    saved?.state === 'error' ? errorLine('Couldn’t remove it', saved.msg, 'Try again.') : null);
 }
 
 // A Wi-Fi node's last stutter, said in full, with its cause only when it is known (state `stutter`). It is there
@@ -750,7 +732,7 @@ export default function nodes({ route, chip }) {
   const settings = sel ? h('section', { class: 'panel c-br grow2 nset', 'aria-labelledby': 'ns-h' },
     h('a', { class: 'back', href: '#/nodes' }, '← All nodes'),
     h('div', { class: 'between wrap gap12' },
-      h('h2', { id: 'ns-h', class: 'h2', 'data-focus': '' }, (sel.name || '…' + sel.serial.slice(-4)) + ' settings'),
+      h('h2', { id: 'ns-h', class: 'h2', 'data-focus': '' }, nodeLabel(sel) + ' settings'),
       f.node_settings ? savedBadge(store, 'node:' + sel.serial) : null),
     seenLine(sel) ? h('p', { class: 'sm muted nomar wrapany' }, offlineText(sel) + '. ', seenLine(sel), '.') : null,
     stutterSection(st, sel),

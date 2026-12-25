@@ -1,7 +1,7 @@
 // Play → Buttons (docs/button-profiles.md): what each button of a controller does. A profile is a list of changes; a
 // device takes one on its own page, and a different one per PC. Automations can set one while a game runs.
 import { store, emit, saveButtons, removeButtons } from '../api.js';
-import { h, savedBadge, saveFailed, devLabel, visibleDevices, notice } from '../dom.js';
+import { h, savedBadge, saveFailed, devLabel, visibleDevices, notice, confirmBox } from '../dom.js';
 
 const MAX = 64;
 // The buttons by position, with what they are on the other controllers.
@@ -53,7 +53,7 @@ function form(f) {
       h('button', { type: 'button', class: 'act', onclick: () => { swap('A', 'B'); swap('X', 'Y'); } }, 'Swap A/B and X/Y'),
       h('button', { type: 'button', class: 'act', onclick: () => { swap('LB', 'LT'); swap('RB', 'RT'); } }, 'Swap bumpers and triggers'),
       h('button', { type: 'button', class: 'act', disabled: !Object.keys(f.buttons).length, onclick: () => { f.buttons = {}; emit(); } }, 'Clear all')),
-    h('div', { class: 'btnmap' }, BUTTONS.map(([id, label, other]) => h('div', { class: 'btnrow' + (f.buttons[id] ? ' changed' : '') },
+    h('div', { class: 'btnmap' }, BUTTONS.map(([id, label, other]) => h('div', { class: 'btnrow' + (f.buttons[id] ? ' remapped' : '') },
       h('label', { for: 'bm-' + id }, h('span', { class: 'strong500' }, label), other ? h('span', { class: 'block sm muted' }, other) : null),
       h('select', { id: 'bm-' + id, class: 'fld', onchange: (e) => set(id, e.target.value) },
         h('option', { value: id, selected: !f.buttons[id] }, 'As pressed'),
@@ -73,10 +73,8 @@ function card(st, p) {
     h('div', { class: 'grow' }, h('p', { class: 'strong nomar wrapany' }, p.name), h('p', { class: 'sm nomar' }, mapText(p.buttons)),
       h('p', { class: 'sm muted nomar' }, used.length ? 'Used by ' + used.map(devLabel).join(', ') : 'No device uses it. Choose it on a device’s page.')),
     asking
-      ? h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Remove ' + p.name + '?' },
-        h('span', null, h('b', null, 'Remove ' + p.name + '? '), used.length ? 'The buttons of devices that use it do their own work again.' : 'No device uses it.'),
-        h('button', { type: 'button', class: 'act danger', onclick: () => { store.ui.confirmButtons = null; removeButtons(p.id); } }, 'Remove'),
-        h('button', { type: 'button', class: 'act', onclick: () => { store.ui.confirmButtons = null; emit(); } }, 'Cancel'))
+      ? confirmBox({ id: 'rmbtn-' + p.id, title: 'Remove ' + p.name + '?', why: used.length ? 'The buttons of devices that use it do their own work again.' : 'No device uses it.', yes: 'Remove',
+        onYes: () => { store.ui.confirmButtons = null; removeButtons(p.id); }, onNo: () => { store.ui.confirmButtons = null; emit(); } })
       : h('div', { class: 'wrap gap8' },
         h('button', { type: 'button', class: 'act', 'aria-label': 'Change ' + p.name, onclick: () => edit(p) }, 'Change'),
         h('button', { type: 'button', class: 'act danger', 'aria-label': 'Remove ' + p.name, onclick: () => { store.ui.confirmButtons = p.id; emit(); } }, 'Remove…')));

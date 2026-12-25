@@ -94,8 +94,18 @@ function dispatch(frame, handlers) {
     else if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''));
   }
   const f = handlers[event];
-  if (f && data.length) { try { f(JSON.parse(data.join('\n'))); } catch (err) { /* ignore a bad frame */ } }
+  if (!f || !data.length) return;
+  const text = data.join('\n');
+  // The state comes every second, mostly as it was: then it isn't parsed again.
+  if (event === 'state' && text === handlers.shown) { if (handlers.same) handlers.same(); return; }
+  try { if (f(JSON.parse(text)) !== false && event === 'state') handlers.shown = text; } catch (err) { /* ignore a bad frame */ }
 }
+
+// How long a request may take before the page gives up on it: one that never answers would otherwise hold
+// back every live update (see applyState). Most are answered at once, or within the 15 s a server waits for
+// another; these few work for longer.
+const SLOW = [/\/upgrade/, /\/update$/, /\/flash$/, /^\/pairings\//, /^\/computers(\/|$)/, /\/wifi(\/|$)/, /^\/scan/, /^\/pair/, /\/adapters\//, /^\/settings\/reset$/];
+const timeLimit = (method, path) => (method !== 'GET' && SLOW.some((p) => p.test(path)) ? 150000 : 25000);
 
 class HttpError extends Error { constructor(status, msg) { super(msg || 'HTTP ' + status); this.status = status; } }
 
@@ -113,13 +123,18 @@ const real = {
     if (method !== 'GET' && store.offlineSince && !store.live && !SIGN_INS.includes(path)) throw new HttpError(503, 'Not connected to the Blueteeth service. Try again when it’s back');
     const opt = { method, credentials: CREDENTIALS, cache: 'no-store', headers: authHeaders({ Accept: 'application/json' }) };
     if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
-    const r = await fetch('/api/v1' + path, opt);
+    if (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) opt.signal = AbortSignal.timeout(timeLimit(method, path));
+    let r;
+    try { r = await fetch('/api/v1' + path, opt); } catch (e) {
+      if (e && e.name === 'TimeoutError') throw new HttpError(504, 'The Blueteeth service took too long to answer. Check that it’s running, then try again');
+      throw e;
+    }
     if (r.status === 401) {
       await noteAccounts(r);
       throw new HttpError(401, 'Unauthorized');
     }
     if (!r.ok) {
-      let msg = 'HTTP ' + r.status;
+      let msg = 'The Blueteeth service couldn’t do that (error ' + r.status + '). Try again';
       try { const j = await r.json(); if (j && (j.error || j.message)) msg = String(j.error || j.message); } catch (e) { /* not JSON */ }
       throw new HttpError(r.status, msg);
     }
@@ -133,7 +148,7 @@ const real = {
   // The live stream, read with fetch so it can send the token header (EventSource can't). Reconnects after
   // 1 s, doubling to 15 s while it keeps failing; stops for good on 401 (a new token is needed).
   events(onState, onLog, onStatus) {
-    const handlers = { state: onState, log: onLog };
+    const handlers = { state: onState, log: onLog, same: sameState, shown: null };
     let stopped = false;
     let ctrl = null;
     let timer = null;
@@ -206,20 +221,38 @@ if (mq) mq.addEventListener('change', () => { if (themePref === 'system') applyT
 try { applyTheme(localStorage.getItem('blueteeth-theme') || localStorage.getItem('roambt-theme') || localStorage.getItem('roamba-theme') || 'dark'); } catch (e) { applyTheme('dark'); }
 
 // ---------- loading ----------
+// Whether it was taken (the live stream then knows what is shown).
 function applyState(st) {
-  if (pending > 0) return; // don't let a poll overwrite an edit that is still in flight
+  if (pending > 0) return false; // don't let a poll overwrite an edit that is still in flight
   // Another version of the service: this page is the old one's.
   const had = store.state?.service?.version;
-  if (had && st.service?.version && st.service.version !== had && !store.demo) { location.reload(); return; }
+  if (had && st.service?.version && st.service.version !== had && !store.demo) { location.reload(); return false; }
   store.state = st;
+  noteSignal(st);
+  emit();
+  return true;
+}
+
+// Each second's signal strength goes to the graphs' history; whether there was any.
+function noteSignal(st) {
   const now = Date.now();
+  let any = false;
   for (const d of st.devices || []) {
     if (typeof d.rssi === 'number') {
       const a = (store.history[d.address] ||= []);
       a.push({ t: now, v: d.rssi, node: nodeOf(d), live: true });
       if (a.length > 700) a.splice(0, a.length - 700);
+      any = true;
     }
   }
+  return any;
+}
+
+// The state came again unchanged: nothing to parse or take in, but the graphs move on, and the page is drawn
+// for what goes by the clock (countdowns, "2 min ago", notes that fade).
+function sameState() {
+  if (pending > 0 || !store.state) return;
+  noteSignal(store.state);
   emit();
 }
 
@@ -261,9 +294,13 @@ const RETRY_MS = [2000, 4000, 8000, 15000];
 let retryTimer = null;
 let retries = 0;
 
+let streamed = false; // the live stream has been up once
 function setOffline(up) {
   // The settings aren't in the live state: they may have changed meanwhile.
   if (up && store.offlineSince) { reloadLog(); refreshSettings(); }
+  // The stream sends lines from when it opens: those written since the log was first read are read now.
+  else if (up && !streamed && !store.demo) reloadLog();
+  if (up) streamed = true;
   store.live = up;
   if (up) store.offlineSince = null;
   else if (!store.offlineSince) store.offlineSince = Date.now();
@@ -311,8 +348,9 @@ export function retryNow() {
   init();
 }
 
+// As a live update is: not over an edit still in flight, and with the version check and the graphs' history.
 export async function refreshState() {
-  try { store.state = await backend.get('/state'); emit(); } catch (e) { /* the next event will fix it */ }
+  try { applyState(await backend.get('/state')); } catch (e) { /* the next event will fix it */ }
 }
 let settingsEdits = 0; // goes up as an edit of the settings starts and ends
 let settingsPending = 0;
@@ -332,6 +370,24 @@ function setSaved(key, v) {
   store.saved[key] = Object.assign({ at: Date.now() }, v);
   if (v.state === 'saved') setTimeout(emit, 8200);
   emit();
+}
+
+// The shape most changes share: marked as saving under store.saved[key], sent, the state read again, then how it
+// went. -> the answer ({} for none), or null when it failed.
+// applies: what a "saved" says ('now'), or worked out from the answer; false: nothing is said, the key is cleared.
+// after: what to read again. what: kept with the "saved", for the page's own words.
+async function act(key, method, path, body, { applies = 'now', after = refreshState, what } = {}) {
+  setSaved(key, { state: 'saving' });
+  try {
+    const r = await backend.send(method, path, body);
+    await after();
+    if (applies === false) { store.saved[key] = undefined; emit(); }
+    else setSaved(key, { state: 'saved', applies: typeof applies === 'function' ? applies(r) : applies, what });
+    return r || {};
+  } catch (e) {
+    setSaved(key, { state: 'error', msg: failed(e) });
+    return null;
+  }
 }
 
 // ---------- edits ----------
@@ -455,8 +511,10 @@ export async function fetchSignal(address) {
 export const readControls = (address) => backend.get('/devices/' + address + '/diagnose');
 
 // ---------- Diagnose ----------
-// A device's live facts and controls, polled four times a second while its panel is open on the
-// Devices page; stopped when the panel closes or the page shows another device.
+// A device's live facts and controls, asked for again a quarter of a second after each answer while its panel
+// is open on the Devices page (never two at once: a slow answer, from another server, would pile them up and
+// hold back everything else); not while the tab is hidden; stopped when the panel closes or the page shows
+// another device.
 let diagTimer = null;
 export async function fetchDiagnose(address) {
   try {
@@ -470,33 +528,27 @@ export async function fetchDiagnose(address) {
 export function watchDiagnose(address) {
   stopDiagnose();
   store.ui.diagnose = address;
-  const tick = () => {
+  const mine = {};
+  watching = mine;
+  const tick = async () => {
+    if (watching !== mine) return;
     if (store.ui.diagnose !== address || !location.hash.startsWith('#/devices') || (location.hash.split('/')[2] && location.hash.split('/')[2] !== address)) { stopDiagnose(); emit(); return; }
-    fetchDiagnose(address);
+    if (!document.hidden) await fetchDiagnose(address);
+    if (watching === mine) diagTimer = setTimeout(tick, 250);
   };
   tick();
-  diagTimer = setInterval(tick, 250);
   emit();
 }
+let watching = null;
 export function stopDiagnose() {
-  if (diagTimer) clearInterval(diagTimer);
+  watching = null;
+  if (diagTimer) clearTimeout(diagTimer);
   diagTimer = null;
   store.ui.diagnose = null;
 }
 
 // ---------- rooms (docs/rooms.md) ----------
-async function roomEdit(method, path, body) {
-  setSaved('rooms', { state: 'saving' });
-  try {
-    const r = await backend.send(method, path, body);
-    await refreshState();
-    setSaved('rooms', { state: 'saved', applies: 'now' });
-    return r || {};
-  } catch (e) {
-    setSaved('rooms', { state: 'error', msg: failed(e) });
-    return null;
-  }
-}
+const roomEdit = (method, path, body) => act('rooms', method, path, body);
 export const addRoom = (name) => roomEdit('POST', '/rooms', { name });
 export const patchRoom = (id, body) => roomEdit('PATCH', '/rooms/' + id, body);
 export const removeRoom = (id) => roomEdit('DELETE', '/rooms/' + id);
@@ -506,36 +558,13 @@ export const placeServer = (server, room) => roomEdit('POST', '/rooms/place', { 
 export const placeNode = (serial, room) => roomEdit('POST', '/rooms/place', { node: serial, room });
 
 // ---------- quick switching (docs/quick-switching.md) ----------
-export async function saveQuick(id, body) {
-  setSaved('quick', { state: 'saving' });
-  try {
-    await backend.send(id ? 'PATCH' : 'POST', '/quick-switches' + (id ? '/' + id : ''), body);
-    await refreshState();
-    setSaved('quick', { state: 'saved', applies: 'now' });
-    return true;
-  } catch (e) {
-    setSaved('quick', { state: 'error', msg: failed(e) });
-    return false;
-  } finally { emit(); }
-}
+export const saveQuick = async (id, body) => !!await act('quick', id ? 'PATCH' : 'POST', '/quick-switches' + (id ? '/' + id : ''), body);
 // ---------- button profiles (docs/button-profiles.md) ----------
-async function listEdit(key, method, path, body) {
-  setSaved(key, { state: 'saving' });
-  try {
-    const r = await backend.send(method, path, body);
-    await refreshState();
-    setSaved(key, { state: 'saved', applies: 'now' });
-    return r || {};
-  } catch (e) {
-    setSaved(key, { state: 'error', msg: failed(e) });
-    return null;
-  }
-}
-export const saveButtons = (id, body) => listEdit('buttons', id ? 'PATCH' : 'POST', '/button-profiles' + (id ? '/' + id : ''), body);
-export const removeButtons = (id) => listEdit('buttons', 'DELETE', '/button-profiles/' + id);
+export const saveButtons = (id, body) => act('buttons', id ? 'PATCH' : 'POST', '/button-profiles' + (id ? '/' + id : ''), body);
+export const removeButtons = (id) => act('buttons', 'DELETE', '/button-profiles/' + id);
 // ---------- automations (docs/automations.md) ----------
-export const saveAutomation = (id, body) => listEdit('automation', id ? 'PATCH' : 'POST', '/automations' + (id ? '/' + id : ''), body);
-export const removeAutomation = (id) => listEdit('automation', 'DELETE', '/automations/' + id);
+export const saveAutomation = (id, body) => act('automation', id ? 'PATCH' : 'POST', '/automations' + (id ? '/' + id : ''), body);
+export const removeAutomation = (id) => act('automation', 'DELETE', '/automations/' + id);
 export async function tryAutomation(body) {
   try { return await backend.send('POST', '/automations/try', body); } catch (e) { return { error: failed(e) }; }
 }
@@ -559,15 +588,7 @@ export async function listPrograms(part, pc) {
   mine.busy = false; emit();
 }
 
-export async function removeQuick(id) {
-  setSaved('quick', { state: 'saving' });
-  try {
-    await backend.send('DELETE', '/quick-switches/' + id);
-    await refreshState();
-    setSaved('quick', { state: 'saved', applies: 'now' });
-  } catch (e) { setSaved('quick', { state: 'error', msg: failed(e) }); }
-  emit();
-}
+export const removeQuick = (id) => act('quick', 'DELETE', '/quick-switches/' + id);
 export async function runQuick(id) {
   setSaved('quick:' + id, { state: 'saving' });
   try {
@@ -736,7 +757,28 @@ export async function loadAdapters(server = '') {
   adaptersLoading.delete(server);
   store.ui.adapters = { ...store.ui.adapters, [server]: { ...page, at: Date.now() } };
   emit();
-  if (page.job && !page.job.done) setTimeout(() => loadAdapters(server), 1500);
+  pollAdapters(server);
+}
+
+const adapterTimers = new Map(); // server -> the one timer set for it
+const adapterSoon = {}; // server -> times to look again, after its program was started or stopped
+const nodesShown = () => /^#\/nodes\b/.test(location.hash);
+function pollAdapters(server) {
+  clearTimeout(adapterTimers.get(server));
+  adapterTimers.delete(server);
+  if (!nodesShown()) return;
+  const job = store.ui.adapters?.[server]?.job;
+  const now = Date.now();
+  const soon = adapterSoon[server] = (adapterSoon[server] || []).filter((t) => t > now);
+  const at = job && !job.done ? now + 1500 : soon[0];
+  if (at) adapterTimers.set(server, setTimeout(() => { adapterTimers.delete(server); if (nodesShown()) loadAdapters(server); }, at - now));
+}
+// Asked by the page as it draws: loads a list that is stale, and takes up following a job again after the page was left.
+export function wantAdapters(server) {
+  if (LAN || adaptersLoading.has(server) || adapterTimers.has(server)) return;
+  const page = store.ui.adapters?.[server];
+  if (!page || Date.now() - page.at > 10000) adapterTimers.set(server, setTimeout(() => { adapterTimers.delete(server); loadAdapters(server); }, 0));
+  else if (page.job && !page.job.done) pollAdapters(server);
 }
 
 async function adapterAction(server, key, action, body) {
@@ -755,7 +797,8 @@ export function removeAdapter(server, key, giveBack) { return adapterAction(serv
 export async function adapterRun(server, key, action) {
   await adapterAction(server, key, action);
   // The service acts within a couple of seconds; the program takes a few more to come up.
-  for (const ms of [2500, 6000, 12000]) setTimeout(() => loadAdapters(server), ms);
+  adapterSoon[server] = [2500, 6000, 12000].map((ms) => Date.now() + ms);
+  pollAdapters(server);
 }
 
 // ---------- flashing a new board ----------
@@ -889,69 +932,28 @@ export async function forgetDevice(address, completely = false) {
 
 // The name and settings kept for a forgotten device: removed.
 export async function dropForgotten(address) {
-  try { await backend.send('DELETE', '/forgotten/' + address); await refreshState(); return true; } catch (e) { store.ui.pairError = failed(e); emit(); return false; }
+  return !!await act('forgotten:' + address, 'DELETE', '/forgotten/' + address, undefined, { applies: false });
 }
 
 // ---------- device actions ----------
 // Connects a device through a node: drops it from the one it's on, and that one takes it next (service/src/web/through.rs).
 export async function connectThrough(address, node) {
-  const key = 'through:' + address;
-  setSaved(key, { state: 'saving' });
-  try {
-    await backend.send('POST', '/devices/' + address + '/node', { node });
-    setSaved(key, { state: 'saved', applies: 'now' });
-    await refreshState();
-  } catch (e) { setSaved(key, { state: 'error', msg: failed(e) }); }
+  await act('through:' + address, 'POST', '/devices/' + address + '/node', { node });
+  setTimeout(emit, 30200); // a failure is said for 30 s (places.js)
 }
 // action: 'reconnect' (unplug and plug in again, in Windows) | 'disconnect-bluetooth' (the node drops the link and
 // nothing waits for it) | 'reconnect-bluetooth' (the node drops the link, tunnel
 // §16). The service answers 202 at once; a Bluetooth reconnect's progress is the device's `bluetooth_reconnect`.
-export async function deviceAction(address, action) {
-  const key = action + ':' + address;
-  setSaved(key, { state: 'saving' });
-  try {
-    await backend.send('POST', '/devices/' + address + '/' + action, {});
-    setSaved(key, { state: 'saved', applies: 'now' });
-    await refreshState();
-    return true;
-  } catch (e) {
-    setSaved(key, { state: 'error', msg: failed(e) });
-    return false;
-  }
-}
+export const deviceAction = async (address, action) => !!await act(action + ':' + address, 'POST', '/devices/' + address + '/' + action, {});
 
 // ---------- node settings (service: tunnel §13) ----------
 // partial: { name, signal_offset_db } kept by the service (the name also goes to 0.11.15 nodes for their own page);
 // { max_devices, status_light ('on' | 'quiet' | 'off'), tx_power_dbm, status_page } sent to the node,
 // which answers with its full list (in the node's `settings` in the state).
-export async function setNodeSettings(serial, partial) {
-  const key = 'node:' + serial;
-  setSaved(key, { state: 'saving' });
-  try {
-    const r = await backend.send('POST', '/nodes/' + encodeURIComponent(serial) + '/settings', partial);
-    setSaved(key, { state: 'saved', applies: r.applies || 'now' });
-    await refreshState();
-    return true;
-  } catch (e) {
-    setSaved(key, { state: 'error', msg: failed(e) });
-    return false;
-  }
-}
+export const setNodeSettings = async (serial, partial) => !!await act('node:' + serial, 'POST', '/nodes/' + encodeURIComponent(serial) + '/settings', partial, { applies: (r) => r.applies || 'now' });
 
 // action: 'identify' | 'restart'.
-export async function nodeAction(serial, action) {
-  const key = 'node-action:' + serial;
-  setSaved(key, { state: 'saving' });
-  try {
-    await backend.send('POST', '/nodes/' + encodeURIComponent(serial) + '/' + action, action === 'identify' ? { seconds: 10 } : {});
-    setSaved(key, { state: 'saved', applies: 'now', what: action });
-    await refreshState();
-    return true;
-  } catch (e) {
-    setSaved(key, { state: 'error', msg: failed(e) });
-    return false;
-  }
-}
+export const nodeAction = async (serial, action) => !!await act('node-action:' + serial, 'POST', '/nodes/' + encodeURIComponent(serial) + '/' + action, action === 'identify' ? { seconds: 10 } : {}, { what: action });
 
 // Removes a node from every server's list and settings (docs/clustering.md, "Removing a node"). The service ends its
 // Wi-Fi session first; a node on USB is refused until it's unplugged.
@@ -975,19 +977,7 @@ export async function removeNode(serial) {
 // ---------- the shared identity (service: tunnel §15) ----------
 // Gives a node with pairings of its own the shared Bluetooth identity; the node restarts its Bluetooth, and its
 // `identity` in the state follows.
-export async function useSharedIdentity(serial) {
-  const key = 'identity:' + serial;
-  setSaved(key, { state: 'saving' });
-  try {
-    await backend.send('POST', '/nodes/' + encodeURIComponent(serial) + '/identity', {});
-    setSaved(key, { state: 'saved', applies: 'now' });
-    await refreshState();
-    return true;
-  } catch (e) {
-    setSaved(key, { state: 'error', msg: failed(e) });
-    return false;
-  }
-}
+export const useSharedIdentity = async (serial) => !!await act('identity:' + serial, 'POST', '/nodes/' + encodeURIComponent(serial) + '/identity', {});
 
 // ---------- several Blueteeth computers (protocol/tunnel.md §19) ----------
 // The join code is only ever a function argument (main) or held in memory while it's shown (the joined PC): it is
@@ -1024,52 +1014,19 @@ export async function removeComputer(id) {
 }
 
 // Cluster actions on a server (docs/clustering.md): lost or compromised, new keys, and leaving.
-async function serverAction(id, path, body) {
-  setSaved('computer:' + id, { state: 'saving' });
-  try {
-    await backend.send('POST', path, body);
-    store.saved['computer:' + id] = undefined;
-    await refreshState();
-    await refreshSettings();
-    return true;
-  } catch (e) {
-    setSaved('computer:' + id, { state: 'error', msg: failed(e) });
-    return false;
-  }
-}
+const serverAction = async (id, path, body, what) => !!await act('computer:' + id, 'POST', path, body, {
+  applies: what ? 'now' : false, what, after: async () => { await refreshState(); await refreshSettings(); } });
 export const lostServer = (id) => serverAction(id, '/computers/' + encodeURIComponent(id) + '/lost');
 // The address this server reaches another at: a host name or an IP address, with :port or not; '' is automatic.
-export async function setServerAddress(id, address) {
-  setSaved('computer:' + id, { state: 'saving' });
-  try {
-    await backend.send('POST', '/computers/' + encodeURIComponent(id) + '/address', { address });
-    store.saved['computer:' + id] = undefined;
-    await refreshState();
-    return true;
-  } catch (e) {
-    setSaved('computer:' + id, { state: 'error', msg: failed(e) });
-    return false;
-  }
-}
+export const setServerAddress = async (id, address) => !!await act('computer:' + id, 'POST', '/computers/' + encodeURIComponent(id) + '/address', { address }, { applies: false });
 // The name shown for a server, this one or another, online or not: the owner's, 1 to 64 characters; '' goes back to
 // its host name, which the other servers still find it by.
-export async function setServerName(id, name) {
-  setSaved('computer:' + id, { state: 'saving' });
-  try {
-    await backend.send('POST', '/computers/' + encodeURIComponent(id) + '/name', { name });
-    store.saved['computer:' + id] = undefined;
-    await refreshState();
-    return true;
-  } catch (e) {
-    setSaved('computer:' + id, { state: 'error', msg: failed(e) });
-    return false;
-  }
-}
+export const setServerName = async (id, name) => !!await act('computer:' + id, 'POST', '/computers/' + encodeURIComponent(id) + '/name', { name }, { applies: false });
 export const pauseServer = (id, on) => serverAction(id, '/computers/' + encodeURIComponent(id) + '/pause', { on });
 // Whether devices can play on a server (docs/clustering.md): off for one nobody sits at.
 export const setServerPlays = (id, on) => serverAction(id, '/computers/' + encodeURIComponent(id) + '/plays', { on });
 export const bringBack = (id, yes) => serverAction(id, '/computers/' + encodeURIComponent(id) + '/bring-back', { yes });
-export const newKeys = (id) => serverAction(id, '/computers/' + encodeURIComponent(id) + '/new-keys');
+export const newKeys = (id) => serverAction(id, '/computers/' + encodeURIComponent(id) + '/new-keys', undefined, 'new-keys');
 // Clusters: a setting that can differ per server: the cluster default (server 'default') or one server's own value
 // (value null: back to the default). The server applies it if it changes its own value.
 export async function setPerServer(server, path, value) {

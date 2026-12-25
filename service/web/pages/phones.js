@@ -1,7 +1,8 @@
 // Network → Phones: the window over the network (docs/lan-window.md), and the devices signed in to it.
 import { store, patchSettings, emit, LAN, openLanCode, cancelLanCode, removeLanSession, lanQrImage } from '../api.js';
 import { scopePicker, scoped } from '../scope.js';
-import { h, group, savedBadge, notice } from '../dom.js';
+import { copyButton } from '../tools.js';
+import { h, group, savedBadge, notice, mmss, confirmBox, errorLine } from '../dom.js';
 
 export default function phones({ chip }) {
   const st = store.state;
@@ -17,40 +18,7 @@ export default function phones({ chip }) {
   return h('main', { class: 'main' }, head, choose, lanPanel(st));
 }
 
-const mmssL = (s) => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
 const when = (iso) => { const d = new Date(iso); return isNaN(d) ? '—' : d.toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }); };
-
-// Copies an address for pasting into a message to the phone. Without clipboard access (an unfocused window,
-// say) it tries the older copy command, and failing that selects the address so Ctrl+C copies it.
-const copied = {};
-function copyOld(text) {
-  const t = document.createElement('textarea');
-  t.value = text;
-  t.setAttribute('readonly', '');
-  t.className = 'sr';
-  document.body.appendChild(t);
-  t.select();
-  let ok = false;
-  try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
-  t.remove();
-  return ok;
-}
-function copyButton(text, id) {
-  const st = copied[text];
-  const done = (v) => {
-    copied[text] = v;
-    emit();
-    if (v === 'sel') requestAnimationFrame(() => requestAnimationFrame(() => { const el = document.getElementById(id); if (el) window.getSelection().selectAllChildren(el); }));
-    setTimeout(() => { if (copied[text] === v) { copied[text] = null; emit(); } }, 4000);
-  };
-  const fallback = () => done(copyOld(text) ? 'ok' : 'sel');
-  return h('span', { class: 'wrap gap8' },
-    h('button', { type: 'button', class: 'act', 'data-view': '', 'aria-label': 'Copy ' + text, onclick: () => {
-      if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(() => done('ok'), fallback);
-      else fallback();
-    } }, 'Copy'),
-    st ? h('span', { class: 'sm ' + (st === 'ok' ? 'okline' : 'muted'), role: 'status' }, st === 'ok' ? 'Copied' : 'Selected: press Ctrl+C to copy it') : null);
-}
 
 function lanPanel(st) {
   const l = st.lan;
@@ -91,7 +59,7 @@ function lanPanel(st) {
     : code ? h('div', { class: 'stack6' },
       h('p', { class: 'sm' }, cluster ? 'On the other device, open the address of any server of the cluster in a browser and type:' : 'On the other device, open the address above in a browser and type:'),
       h('span', { class: 'mono strong joincode' }, code.code),
-      h('p', { class: 'sm muted', role: 'timer' }, 'Works once. Expires in ' + mmssL(l.code_open_s) + '. Five wrong tries and it stops working.'),
+      h('p', { class: 'sm muted', role: 'timer' }, 'Works once. Expires in ' + mmss(l.code_open_s) + '. Five wrong tries and it stops working.'),
       h('button', { type: 'button', class: 'act self', onclick: () => cancelLanCode() }, 'Cancel code'))
       : h('div', { class: 'stack6' },
         h('p', { class: 'sm muted' }, 'Shows a 6-digit code for 2 minutes. Typing it on the other device signs that browser in for 30 days.'),
@@ -101,24 +69,22 @@ function lanPanel(st) {
   const sessions = l.sessions || [];
   const remove = (x) => {
     const key = 'lan:' + x.id;
-    const err = store.saved[key]?.state === 'error' ? h('span', { class: 'bad sm' }, store.saved[key].msg) : null;
+    const err = store.saved[key]?.state === 'error' ? errorLine('Couldn’t remove it', store.saved[key].msg, 'Try again.') : null;
     if (ui.confirmLan === x.id) {
-      return h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Remove ' + x.agent + '?' },
-        h('span', null, h('b', null, 'Remove ' + x.agent + '? '), 'It is signed out at once and needs to sign in again to come back.'),
-        h('button', { type: 'button', class: 'act danger', onclick: () => removeLanSession(x.id) }, 'Remove'),
-        h('button', { type: 'button', class: 'act', onclick: () => { ui.confirmLan = null; emit(); } }, 'Cancel'));
+      return confirmBox({ id: 'rmlan-' + x.id, title: 'Remove ' + x.agent + '?', why: 'It is signed out at once and needs to sign in again to come back.', yes: 'Remove',
+        onYes: () => removeLanSession(x.id), onNo: () => { ui.confirmLan = null; emit(); } });
     }
     return h('span', { class: 'wrap gap8' }, err, h('button', { type: 'button', class: 'act danger', 'aria-label': 'Remove ' + x.agent + ' at ' + x.ip,
       disabled: store.saved[key]?.state === 'saving', onclick: () => { ui.confirmLan = x.id; emit(); } }, 'Remove\u2026'));
   };
-  const list = sessions.length ? h('div', { class: 'tablewrap' }, h('table', { class: 'tbl' },
+  const list = sessions.length ? h('div', { class: 'tablewrap' }, h('table', { class: 'tbl lantbl' },
     h('thead', null, h('tr', null, ['Device', 'Address', 'Signed in', 'Last seen', ''].map((t) => h('th', { scope: 'col' }, t)))),
     h('tbody', null, sessions.map((x) => h('tr', null,
       h('td', { class: 'strong wrapany' }, x.agent, x.id === l.session ? ' (this browser)' : null, x.account || x.role ? h('div', { class: 'muted sm' }, [x.account, x.role === 'read_only' ? 'read only' : x.role].filter(Boolean).join(' · ')) : null),
-      h('td', { class: 'mono' }, x.ip),
-      h('td', { class: 'muted' }, when(x.signed_in)),
-      h('td', { class: 'muted' }, when(x.last_seen)),
-      h('td', null, remove(x)))))))
+      h('td', { class: 'mono', 'data-l': 'Address' }, x.ip),
+      h('td', { class: 'muted', 'data-l': 'Signed in' }, when(x.signed_in)),
+      h('td', { class: 'muted', 'data-l': 'Last seen' }, when(x.last_seen)),
+      h('td', { class: ui.confirmLan === x.id ? 'asking' : null }, remove(x)))))))
     : h('p', { class: 'sm muted' }, 'No devices are signed in.');
 
   return h('section', { class: 'panel c-br', 'aria-labelledby': 'lan-h' },

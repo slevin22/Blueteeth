@@ -1,5 +1,5 @@
 import { store, emit, LAN, readControls, deviceAction, role } from '../api.js';
-import { h, s, mark, choose, dbm, num, batteryText, refusal, devLabel, visibleDevices, nodeBySerial, nodeName, nodeOf, isPlayer, weakPct } from '../dom.js';
+import { h, s, mark, choose, dbm, num, batteryText, devLabel, visibleDevices, nodeBySerial, nodeName, nodeOf, isPlayer, weakPct, weakLevel, errorLine } from '../dom.js';
 import { controller, familyOf, familyInfo, paintKnobs, paintTouch, motionView, paintMotion, keyboard, mouse, paintHeld } from '../testviews.js';
 import { buttonName } from './quick.js';
 
@@ -85,8 +85,7 @@ async function readLive(address) {
 
 // ---------- how it's connected ----------
 function connection(st, d) {
-  const set = store.settings?.roaming?.weak_dbm;
-  const weakAt = set < 0 ? set : -80;
+  const weakAt = weakLevel(store.settings);
   const weak = typeof d.rssi === 'number' && d.rssi <= weakAt;
   const node = nodeOf(d);
   const n = nodeBySerial(st, node);
@@ -321,7 +320,8 @@ export default function test({ route, chip }) {
         : h('p', { class: 'nomar', role: 'status' }, (live?.address === d.address && live.error) || 'Reading its buttons…'),
       keys ? null : fromServer ? h('div', { class: 'actions' },
         h('button', { type: 'button', class: 'act', disabled: !!idWhy || id?.state === 'saving', title: idWhy || 'Rumbles it for a moment and flashes its lights where it has them', onclick: () => deviceAction(d.address, 'identify') }, 'Identify'),
-        id?.state === 'error' ? h('span', { class: 'sm bad', role: 'alert' }, 'Couldn’t identify it: ' + refusal(id.msg)) : null)
+        idWhy ? h('span', { class: 'sm muted' }, idWhy + '.') : null,
+        id?.state === 'error' ? errorLine('Couldn’t identify it', id.msg, 'Check that it’s awake, then try again.') : null)
         : h('div', { class: 'actions' },
         h('span', { class: 'lbl nomar' }, 'Rumble'),
         h('button', { type: 'button', class: 'act', disabled: !rumbleOk, onclick: () => rumble('weak') }, 'Weak, short'),

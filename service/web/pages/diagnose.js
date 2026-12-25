@@ -1,7 +1,7 @@
 // Diagnose → What happened (docs/rooms.md, Pages): what's wrong now with advice, and one timeline of connections, weak
 // links, moves and stutters, told from the service's log.
 import { store, emit } from '../api.js';
-import { h, triIcon, checkIcon, mark, group, hhmmss, dbm, devLabel, nodeName, nodeOf, realNodes, visibleDevices } from '../dom.js';
+import { h, triIcon, checkIcon, mark, group, hhmmss, dbm, devLabel, batteryOf, nodeName, nodeLabel, nodeOf, realNodes, visibleDevices, weakLevel } from '../dom.js';
 import { offlineText, recentStutter, stutterParagraphs, typicalMs } from '../wifi.js';
 import { bluetoothInfo } from './nodes.js';
 import { runList } from './automations.js';
@@ -9,17 +9,30 @@ import { runList } from './automations.js';
 const SPANS = [[10, '10 min'], [60, '1 hour'], [0, 'Everything']];
 
 // ---------- what's wrong now ----------
+// For a device picked that isn't connected: what to check, in order.
+function checks(st, d) {
+  const last = d.room?.node ? realNodes(st).find((n) => n.serial === d.room.node) : null;
+  const b = batteryOf(d);
+  return [
+    'Press a button on it to wake it.',
+    b ? 'Check its battery: it was at ' + b.percent + ' %' + (b.old ? ', ' + b.old : '') + '.' : 'Charge it for a while: its battery may be empty.',
+    last ? 'It last used ' + nodeLabel(last) + ', which is ' + (!last.plugged_in ? 'offline.' : st.features?.node_bluetooth && bluetoothInfo(last).off ? 'connected, but has Bluetooth off.' : 'connected.')
+      : 'Check that a node near it is connected, with Bluetooth on.',
+    'Still nothing? Pair it again on the Pair page.',
+  ];
+}
 // -> [{ title, advice, link: [href, text], devices: [addresses], node }], the likeliest cause of trouble first.
 function findings(st, weakDbm) {
   const out = [];
   const add = (title, advice, href, text, about = {}) => out.push({ title, advice, link: [href, text], ...about });
   const nodes = realNodes(st);
+  if (st.service?.role !== 'client' && !nodes.some((n) => n.plugged_in)) add('No node is connected', nodes.length ? 'No controller can connect until one is. Plug one in by USB, or check its power and Wi-Fi.' : 'No controller can connect without one. Plug a node in by USB: the Firmware page sets up a new board.', '#/nodes', 'Nodes');
   if (st.service?.usbip === false) add('The USB/IP driver isn’t installed', 'Without it, no controller reaches this PC.', '#/', 'Setup steps');
   for (const m of st.computers?.cluster?.members || []) {
     if (m.paused || m.unfit) add(m.name + ' is paused', m.unfit ? 'Its version doesn’t fit this PC’s. Update the older one.' : 'It plays and sends no devices until it’s resumed.', '#/network', 'Network');
   }
   for (const n of nodes) {
-    const name = n.name || '…' + n.serial.slice(-4);
+    const name = nodeLabel(n);
     const to = '#/nodes/' + encodeURIComponent(n.serial);
     if (!n.plugged_in) { add(name + ' is offline', offlineText(n).replace(/^Offline: /, 'Likely reason: ') + '. Devices connect through your other nodes meanwhile.', to, 'Its page', { node: n.serial }); continue; }
     if (st.features?.node_bluetooth && bluetoothInfo(n).off) add(name + ' has Bluetooth off', 'Nothing connects through it until it’s on again.', to, 'Turn it on', { node: n.serial });
@@ -53,8 +66,7 @@ function told(l) {
 
 export default function diagnose({ chip }) {
   const st = store.state;
-  const weakSet = store.settings?.roaming?.weak_dbm;
-  const found = findings(st, weakSet < 0 ? weakSet : -80);
+  const found = findings(st, weakLevel(store.settings));
   const ui = store.ui;
   const span = ui.diagSpan ?? 60;
   const devs = visibleDevices(st);
@@ -65,7 +77,10 @@ export default function diagnose({ chip }) {
   const lines = store.log.filter((l) => new Date(l.time).getTime() >= since)
     .map((l) => ({ l, say: told(l) })).filter((x) => x.say)
     .filter(({ l }) => !names || names.some((n) => (l.source + ' ' + l.text).toLowerCase().includes(n))).slice(-100).reverse();
-  const shownFinds = about ? found.filter((f) => f.device === about.address || (f.node && f.node === nodeOf(about))) : found;
+  // What isn't about one device or node (the driver, a paused server, no node at all) shows whatever is picked.
+  const its = about && (nodeOf(about) || about.room?.node);
+  const shownFinds = about ? found.filter((f) => (!f.device && !f.node) || f.device === about.address || (f.node && f.node === its)) : found;
+  if (about && !about.connected) shownFinds.push({ title: devLabel(about) + ' isn’t connected', steps: checks(st, about), link: ['#/devices/' + about.address, 'Its page'] });
 
   const pick = h('label', { class: 'inl push' }, h('span', { class: 'sm muted' }, 'About'),
     h('select', { class: 'fld', 'data-view': '', 'aria-label': 'About which device', onchange: (e) => { ui.diagDev = e.target.value || null; emit(); } },
@@ -76,7 +91,7 @@ export default function diagnose({ chip }) {
     h('section', { class: 'panel c-tl', 'aria-labelledby': 'dg-h' },
       h('div', { class: 'phead wrap' }, h('h1', { id: 'dg-h', class: 'h1' }, 'What happened'), chip(), pick),
       shownFinds.length ? h('ul', { class: 'finds', 'aria-label': 'Needs a look now' }, shownFinds.map((f) => h('li', { class: 'find', 'data-key': f.title.replace(/\(.*?\)/, '') }, triIcon(14),
-        h('div', null, h('p', { class: 'strong nomar' }, f.title), h('p', { class: 'sm muted nomar' }, f.advice)),
+        h('div', null, h('p', { class: 'strong nomar' }, f.title), f.steps ? h('ol', { class: 'sm muted nomar' }, f.steps.map((t) => h('li', null, t))) : h('p', { class: 'sm muted nomar' }, f.advice)),
         h('a', { class: 'link nomar', href: f.link[0] }, f.link[1]))))
         : h('p', { class: 'inl nomar' }, checkIcon(), about ? 'Nothing wrong with ' + devLabel(about) + ' right now.' : 'Nothing wrong right now.')),
     h('section', { class: 'panel c-br grow2', 'aria-labelledby': 'tl-h' },

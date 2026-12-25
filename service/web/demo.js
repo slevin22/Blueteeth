@@ -1118,7 +1118,7 @@ export function createBackend() {
       if (path === '/pairings/export' && method === 'POST') {
         if (!body || [...(body.passphrase || '')].length < 8) throw err(400, 'The passphrase needs at least 8 characters');
         const n = ++files.pairings;
-        return { path: 'C:\\Users\\you\\Documents\\Blueteeth pairings ' + new Date().toISOString().slice(0, 10) + (n > 1 ? ' (' + n + ')' : '') + '.blueteeth',
+        return { path: 'C:\\ProgramData\\Blueteeth\\exports\\Blueteeth pairings ' + new Date().toISOString().slice(0, 10) + (n > 1 ? ' (' + n + ')' : '') + '.blueteeth',
           count: state.devices.filter((d) => d.paired).length, identity: true };
       }
       if (path === '/pairings/import' && method === 'POST') {
@@ -1129,7 +1129,7 @@ export function createBackend() {
       }
       if (path === '/diagnostics' && method === 'POST') {
         const t = new Date().toISOString();
-        return { path: 'C:\\Users\\you\\Documents\\Blueteeth diagnostics ' + t.slice(0, 10) + ' ' + t.slice(11, 13) + t.slice(14, 16) + '.txt' };
+        return { name: 'Blueteeth diagnostics ' + t.slice(0, 10) + ' ' + t.slice(11, 13) + t.slice(14, 16) + '.txt', text: 'Blueteeth diagnostics (demo)\n' + state.nodes.length + ' nodes, ' + state.devices.length + ' devices\n' };
       }
       if (path === '/settings/reset' && method === 'POST') {
         const fresh = defaults();

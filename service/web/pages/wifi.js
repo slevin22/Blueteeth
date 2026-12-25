@@ -1,6 +1,6 @@
 // Network → Wi-Fi: how each node reaches its server, and nodes over Wi-Fi.
-import { store, patchSettings, emit } from '../api.js';
-import { h, mark, group, savedBadge, notice, folderNotice, num, dbm, realNodes } from '../dom.js';
+import { store, patchSettings } from '../api.js';
+import { h, mark, group, savedBadge, notice, folderNotice, num, dbm, realNodes, nodeLabel } from '../dom.js';
 import { wifiInfo, linkName, offlineText, typicalMs } from '../wifi.js';
 
 export default function wifi({ chip }) {
@@ -20,14 +20,14 @@ export default function wifi({ chip }) {
     h('span', { class: 'pcbox' }, nd.held_by ? nd.held_by.name : 'This PC'),
     h('span', { class: 'wirecell' }, h('span', { class: 'wire ' + (!nd.plugged_in ? 'off' : wifiOn(nd) ? 'wifi' : 'usb'), 'aria-hidden': 'true' }),
       h('span', { class: 'wirelbl' }, !nd.plugged_in ? offlineText(nd) : wifiOn(nd) ? 'Wi-Fi' + (nd.wifi && nd.wifi.rssi != null ? ' · ' + dbm(nd.wifi.rssi) : '') : 'USB cable')),
-    h('span', { class: 'nodebox' }, mark(nd.plugged_in ? 'nodeok' : 'nodeoff'), h('span', null, h('span', { class: 'block strong' }, nd.name || '…' + nd.serial.slice(-4)), h('span', { class: 'block mono sm muted' }, nd.plugged_in ? [rt(nd), nd.delay ? ' typical delay' : ' round trip'] : 'offline'))),
+    h('span', { class: 'nodebox' }, mark(nd.plugged_in ? 'nodeok' : 'nodeoff'), h('span', null, h('span', { class: 'block strong' }, nodeLabel(nd)), h('span', { class: 'block mono sm muted' }, nd.plugged_in ? [rt(nd), nd.delay ? ' typical delay' : ' round trip'] : 'offline'))),
   ]));
 
   const table = h('div', { class: 'tablewrap' }, h('table', { class: 'tbl' },
     h('thead', null, h('tr', null, ['Node', 'By', 'Wi-Fi network', 'Wi-Fi state', 'Wi-Fi signal', 'Typical delay'].map((t) => h('th', { scope: 'col' }, t)))),
     h('tbody', null, st.nodes.map((nd) => {
       const info = wifiInfo(nd);
-      return h('tr', null, h('td', null, nd.name || '…' + nd.serial.slice(-4)), h('td', null, linkName(nd)),
+      return h('tr', null, h('td', null, nodeLabel(nd)), h('td', null, linkName(nd)),
         h('td', { class: nd.wifi && nd.wifi.ssid ? '' : 'muted' }, nd.wifi && nd.wifi.ssid ? nd.wifi.ssid : '—'),
         h('td', { class: info.kind === 'bad' ? 'bad' : 'muted' }, info.short),
         h('td', { class: nd.wifi && nd.wifi.rssi != null ? 'mono' : 'muted' }, nd.wifi && nd.wifi.rssi != null ? dbm(nd.wifi.rssi) + (nd.wifi.channel ? ', channel ' + nd.wifi.channel : '') : '—'),
@@ -53,7 +53,7 @@ export default function wifi({ chip }) {
   const right = h('section', { class: 'panel c-br col3 stackg', 'aria-labelledby': 'set-h' },
     h('div', { class: 'between' }, h('h2', { id: 'set-h', class: 'h2' }, 'When Wi-Fi is weak'), savedBadge(store, 'network')),
     h('div', null, h('p', { class: 'lbl' }, 'If a node’s Wi-Fi drops'), h('p', { class: 'note nomar' }, 'Its devices are kept for the time set in ',
-      h('a', { class: 'link', href: '#/settings', onclick: () => { store.ui.settingsSec = 'rooms'; emit(); } }, 'Settings → Choosing a node → \u201cKeep a dropped controller for\u201d'))),
+      h('a', { class: 'link', href: '#/settings/rooms', }, 'Settings → Choosing a node → \u201cKeep a dropped controller for\u201d'))),
     h('div', null, h('p', { class: 'lbl' }, 'Warn when the round trip is over'), group({ label: 'Warn when the round trip is over', disabled: !set, value: n?.latency_warn_ms, onPick: (v) => P({ latency_warn_ms: v }), options: [[5, '5 ms'], [15, '15 ms'], [30, '30 ms']] }), h('p', { class: 'note' }, 'A node over it shows its round trip as slow, here and on Home.')));
 
   return h('main', { class: 'main' }, head, h('div', { class: 'row grow' }, left, right));
