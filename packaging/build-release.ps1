@@ -7,7 +7,7 @@ calls this.
 
 The crates are built into %USERPROFILE%\.cache\blueteeth\target-release, or
 $env:BLUETEETH_RELEASE_TARGET (a developer's CARGO_TARGET_DIR is left alone);
-the software node and blueteeth-winusb into %USERPROFILE%\.cache\blueteeth\build.
+the firmware, software node and blueteeth-winusb into %USERPROFILE%\.cache\blueteeth\build.
 What the build needs is checked before anything is built.
 
 .PARAMETER OutDir
@@ -256,6 +256,9 @@ $Stage = Join-Path $OutDir 'stage'
 $FirmwareOut = Join-Path $OutDir 'firmware'
 $BuildFirmware = -not $FirmwareFrom -and -not $SkipFirmware
 $BuildSoftwareNode = -not $SkipSoftwareNode
+# Build folders kept from one release to the next. Not a developer's own
+# (firmware/CMakePresets.json), which may be of another checkout.
+$Builds = Join-Path $env:USERPROFILE '.cache\blueteeth\build'
 $sdk = if ($env:PICO_SDK_PATH) { $env:PICO_SDK_PATH } else { Join-Path $env:USERPROFILE '.pico-sdk\sdk\2.2.0' }
 $btstack = Join-Path $sdk 'lib\btstack'
 if (-not $IdfPath) { $IdfPath = if ($env:IDF_PATH) { $env:IDF_PATH } else { Join-Path $env:USERPROFILE 'esp\esp-idf' } }
@@ -359,9 +362,11 @@ try {
     if ($BuildFirmware) {
         if (Test-Path $FirmwareOut) { Remove-Item -Recurse -Force $FirmwareOut }
         foreach ($board in $Boards) {
+            $build = Join-Path $Builds "firmware-$board"
+            Remove-ForeignBuild $build (Join-Path $Repo 'firmware')
             Start-Step "firmware $board" (Join-Path $Logs "firmware-$board.log") (Join-Path $Repo 'firmware') @(
-                @{ Exe = 'cmake'; Args = @('--preset', $board) },
-                @{ Exe = 'cmake'; Args = @('--build', '--preset', $board) })
+                @{ Exe = 'cmake'; Args = @('--preset', $board, '-B', $build) },
+                @{ Exe = 'cmake'; Args = @('--build', $build) })
         }
         # ESP32 boards: an ESP-IDF build each, in its own PowerShell, so ESP-IDF's
         # environment stays there. (They share firmware\esp32\sdkconfig: with a
@@ -369,7 +374,8 @@ try {
         if (Test-Path $export) {
             foreach ($board in $EspBoards) {
                 $folder = "esp32_$board"
-                $build = Join-Path $env:USERPROFILE ".cache\blueteeth\firmware\$folder"
+                $build = Join-Path $Builds "firmware-$folder"
+                Remove-ForeignBuild $build (Join-Path $Repo 'firmware\esp32')
                 $command = ". '$export' *> `$null; idf.py -B '$build' -DBLUETEETH_ESP32_BOARD=$board build"
                 Start-Step "firmware $folder" (Join-Path $Logs "firmware-$folder.log") (Join-Path $Repo 'firmware\esp32') @(
                     @{ Exe = 'powershell'; Args = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', $command) })
@@ -401,8 +407,7 @@ try {
     # The software node (below) too. Their build folders are kept from one release
     # to the next, so BTstack isn't compiled, nor libwdi fetched, every time.
     if ($BuildSoftwareNode) {
-        $builds = Join-Path $env:USERPROFILE '.cache\blueteeth\build'
-        $nodeBuild = Join-Path $builds 'software-node'
+        $nodeBuild = Join-Path $Builds 'software-node'
         Remove-ForeignBuild $nodeBuild (Join-Path $Repo 'firmware\pc')
         # The C runtime built in (/MT): the installer carries no runtime of its own.
         Start-Step 'blueteeth-pc' (Join-Path $Logs 'software-node.log') $Repo @(
@@ -412,7 +417,7 @@ try {
             @{ Exe = 'cmake'; Args = @('--build', $nodeBuild, '--config', 'Release', '--parallel', '--target', 'blueteeth-pc') }) $releaseEnv
         # blueteeth-winusb: gives the adapter WinUSB with a driver package signed on
         # the owner's PC (libwdi, LGPL-3.0, fetched at a pinned commit).
-        $winusbBuild = Join-Path $builds 'winusb'
+        $winusbBuild = Join-Path $Builds 'winusb'
         Remove-ForeignBuild $winusbBuild (Join-Path $Repo 'firmware\pc\winusb')
         Start-Step 'blueteeth-winusb' (Join-Path $Logs 'winusb.log') $Repo @(
             @{ Exe = 'cmake'; Args = @('-S', 'firmware\pc\winusb', '-B', $winusbBuild, '-G', 'Visual Studio 17 2022', '-A', 'x64') },
@@ -450,7 +455,7 @@ try {
     } else {
         foreach ($board in $Boards) {
             $ok = Wait-Step "firmware $board"
-            $build = Join-Path $env:USERPROFILE ".cache\blueteeth\firmware\$board"
+            $build = Join-Path $Builds "firmware-$board"
             $uf2 = Join-Path $build 'blueteeth_m4.uf2'
             if ($ok -and (Test-Path $uf2)) {
                 $dest = Join-Path $FirmwareOut $board
@@ -474,7 +479,7 @@ try {
         # partition table, update data).
         foreach ($board in $EspBoards) {
             $folder = "esp32_$board"
-            $build = Join-Path $env:USERPROFILE ".cache\blueteeth\firmware\$folder"
+            $build = Join-Path $Builds "firmware-$folder"
             $ok = $false
             $why = 'did not build'
             if (-not (Test-Path $export)) {
