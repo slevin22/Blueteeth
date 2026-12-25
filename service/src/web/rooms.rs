@@ -39,6 +39,7 @@
 // Imports
 // =============================================================================
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::mpsc;
 use std::sync::{Arc, MutexGuard, PoisonError};
@@ -842,6 +843,12 @@ impl Rooms {
             .insert(node.to_owned(), (server.to_owned(), view, now));
     }
 
+    /// Another server lists this node as one that can take a device: it's
+    /// waited for like one of ours, though it may not have reported yet.
+    pub fn remote_listed(&mut self, node: &str) {
+        self.nodes.entry(node.to_owned()).or_default().capable = true;
+    }
+
     /// The server holding `node`, if it's another server's.
     #[must_use]
     pub fn remote_server(&self, node: &str) -> Option<String> {
@@ -1165,6 +1172,23 @@ fn push_event(
     });
 }
 
+/// A node as another server's status lists it, if it can take a device by
+/// signal ([`takes_devices`]).
+fn listed_view(node: &Value) -> Option<(String, NodeView)> {
+    if !takes_devices(node) {
+        return None;
+    }
+    let most = node["max_devices"].as_u64().unwrap_or(u64::MAX);
+    let view = NodeView {
+        name: node["name"].as_str().unwrap_or_default().to_owned(),
+        offset_db: 0, // comes with its report
+        usb: node["link"] == "usb",
+        bluetooth_off: false,
+        full: node["devices"].as_u64().is_some_and(|n| n >= most),
+    };
+    Some((node["serial"].as_str()?.to_owned(), view))
+}
+
 /// Whether a node, as another server's status lists it, can take a device by
 /// signal: connected there, on firmware 0.11, with its Bluetooth on.
 fn takes_devices(node: &Value) -> bool {
@@ -1436,12 +1460,27 @@ impl Shared {
     }
 
     /// What's known of every node to choose from: this server's, and, when
-    /// it chooses for the cluster, other servers' that report here.
+    /// it chooses for the cluster, other servers' too. Those that reported
+    /// lately are as they said then, the rest as their server lists them:
+    /// left out, this server's own node would get every device it hears
+    /// first, as the only one there.
     fn node_views(&self) -> BTreeMap<String, NodeView> {
         let mut views = self.own_node_views();
         if self.computers().room_chooser().is_none() {
             for (node, view) in self.rooms().remote_views(Instant::now()) {
                 views.entry(node).or_insert(view);
+            }
+            let status = self.computers().remote_status();
+            let listed = status
+                .iter()
+                .filter_map(|(_, _, status)| status["nodes"].as_array())
+                .flatten()
+                .filter_map(listed_view);
+            for (node, view) in listed {
+                if let Entry::Vacant(entry) = views.entry(node) {
+                    self.rooms().remote_listed(entry.key());
+                    entry.insert(view);
+                }
             }
         }
         views
@@ -2098,6 +2137,39 @@ mod tests {
         assert!(rooms
             .remote_views(later + REMOTE_NODE_FRESH + Duration::from_secs(1))
             .is_empty());
+    }
+
+    #[test]
+    fn another_servers_quiet_node_is_waited_for() {
+        let t0 = Instant::now();
+        let r = rules();
+        let node = json!({"serial": "B", "name": "Desk", "plugged_in": true, "link": "usb",
+            "firmware": "0.11.18", "bluetooth": {"enabled": true},
+            "devices": 1, "max_devices": 5});
+        let (serial, listed) = listed_view(&node).unwrap();
+        assert_eq!(serial, "B");
+        assert!(listed.usb && !listed.full);
+        let with = |key: &str, value: Value| {
+            let mut node = node.clone();
+            node[key] = value;
+            listed_view(&node)
+        };
+        assert!(with("devices", json!(5)).unwrap().1.full);
+        assert!(with("plugged_in", json!(false)).is_none());
+        assert!(with("bluetooth", json!({"enabled": false})).is_none());
+
+        let mut rooms = Rooms::default();
+        rooms.node_hello("A", [0, 11, 0]);
+        rooms.remote_listed("B");
+        let all = views(&[("A", view(0)), ("B", listed)]);
+        // This server's node hears it first; B hasn't reported for a while.
+        rooms.advert("A", 0, PAD, -75, false, t0);
+        assert!(rooms.tick(t0, &r, &all).is_empty(), "B is waited for");
+        let soon = t0 + Duration::from_millis(30);
+        rooms.remote_node("B", "RC2", view(0), soon);
+        rooms.advert("B", 0, PAD, -55, false, soon);
+        let decided = rooms.tick(soon, &r, &all);
+        assert_eq!(decided[0].node.as_deref(), Some("B"), "the stronger one");
     }
 
     #[test]

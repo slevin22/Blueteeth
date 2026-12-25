@@ -38,6 +38,8 @@ connections, never mid-session.
   not refusing it), otherwise after 150 ms (configurable 50–500 ms). A device may advertise
   for under half a second per press, so waiting longer than needed costs connections. Use the average of each node's readings in the window, plus that node's
   "signal correction for this spot" (Nodes page).
+- In a cluster one server chooses for every node. It waits for the other servers' nodes too, by the
+  status they send, also when those haven't reported for a while.
 - Prefer the node the device used last unless another is better by the margin (default
   6 dB, configurable 0–20 dB). Ties go to the last node, then USB-linked over Wi-Fi.
 - Skip nodes with Bluetooth switched off, at their device limit, or that refused the device
