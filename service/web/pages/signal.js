@@ -195,6 +195,7 @@ export default function signal({ chip }) {
     h('div', { class: 'between' }, h('h2', { id: 'r-h', class: 'h2' }, 'Choosing a node'), savedBadge(store, 'roaming')),
     choice('by_signal', r?.by_signal, (v) => P({ by_signal: v }), ROOM.by_signal.options),
     knob('window_ms', 'k-win', 50, 500, r?.window_ms, (v) => v + ' ms', 10),
+    knob('weak_wait_ms', 'k-weakwait', 0, 3000, r?.weak_wait_ms ?? 1500, (v) => (v ? (v / 1000).toFixed(1) + ' s' : 'Off'), 100),
     knob('margin_db', 'k-mar', 0, 20, r?.margin_db, (v) => v + ' dB'),
     choice('weak_on', weakOn, (v) => P({ weak_dbm: v ? -85 : 0 })),
     weakOn ? knob('weak_dbm', 'k-thr', -100, -50, r?.weak_dbm, (v) => '−' + Math.abs(v) + ' dBm')

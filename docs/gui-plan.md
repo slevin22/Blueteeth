@@ -429,6 +429,7 @@ From plan §3.4.
 |---|---|---|---|
 | When a device wakes near two rooms (Bluetooth LE): Strongest signal · First to answer | G | on · off (first come) | on |
 | Listen for | G | 50-500 ms | 150 ms |
+| If the signal is weak, wait up to | G | Off, 0.1-3 s | 1.5 s |
 | Better by at least | G | 0-20 dB | 6 dB |
 | Prefer the room it used last | G | on · off | on |
 | Drop a weak new Classic Bluetooth link / Weak means below | G | off · -100 to -50 dBm (stored -127..0, 0 = off) | -85 dBm |
@@ -839,7 +840,8 @@ The Network page and node "Connection" setting above are its UI.
     takes up to 2000); and the whole state as the window sees it. The window adds the daily log
     files, the newest 4 MiB (`GET /api/v1/logs`, `/logs/<date>?from=<byte>` in 256 KiB parts).
     **Any server's, from any server's window (after 0.9.1):** the Log page picks whose log it
-    shows, and saves that server's file or every server's in one; `server=<id>` on `/log`,
+    shows (**All servers**: every server's lines as one log, by time, each with its server; the
+    times are each server's own clock), and saves that server's file or every server's in one; `server=<id>` on `/log`,
     `/logs` and `/diagnostics` asks that server over the cluster link, servers only. An offline
     server, or one on 0.9.1 or older, is named as not included. Built only from what the window
     is shown, so no Bluetooth or node keys, no Wi-Fi password, no window token. Both buttons

@@ -270,22 +270,26 @@ function addLog(line) {
 }
 
 // Another server's log, for the Log page: read through this one every few seconds while it's shown.
-// { id, lines, last, error }; a server that restarted numbers its lines from 1 again, so it's read afresh.
+// store.serverLogs[id]: { lines, last, error, read }; a server that restarted numbers its lines from 1 again, so it's read afresh.
+const logReads = new Set(); // servers being read now: a slow one isn't asked twice at once
 export async function fetchServerLog(id) {
-  const had = store.serverLog?.id === id ? store.serverLog : { id, lines: [], last: 0, error: null };
-  store.serverLog = had;
+  if (logReads.has(id)) return;
+  logReads.add(id);
+  const had = store.serverLogs?.[id] || { lines: [], last: 0, error: null };
   const read = (after) => backend.get('/log?after=' + after + '&server=' + encodeURIComponent(id));
   let next;
   try {
     let r = await read(had.last), lines = had.lines;
     if (r.last < had.last) { r = await read(0); lines = []; }
     lines = lines.concat(r.lines || []).slice(-500);
-    next = { id, lines, last: lines.length ? lines[lines.length - 1].seq : 0, error: null, read: true };
+    next = { lines, last: lines.length ? lines[lines.length - 1].seq : 0, error: null, read: true };
   } catch (e) {
     if (e.status === 401) store.unauthorized = true;
     next = { ...had, error: failed(e) };
   }
-  if (store.serverLog === had) { store.serverLog = next; emit(); } // else another server was picked meanwhile
+  logReads.delete(id);
+  store.serverLogs = { ...store.serverLogs, [id]: next };
+  emit();
 }
 
 // One server's saved log files as text, oldest day first, at most `most` bytes: the newest are kept.

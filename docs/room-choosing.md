@@ -39,7 +39,7 @@ connections, never mid-session.
   for under half a second per press, so waiting longer than needed costs connections. Use the average of each node's readings in the window, plus that node's
   "signal correction for this spot" (Nodes page).
 - **Only weak readings when the window ends** (best below −75 dBm after corrections, while a node
-  that could take the device hasn't reported): wait up to 600 ms more, and decide at once when a
+  that could take the device hasn't reported): wait up to `weak_wait_ms` more (0–3000, default 1500; 0: off), and decide at once when a
   node hears it at −75 dBm or better or all have reported. A node may miss a few adverts, more so
   while it serves other devices, and a far node then won as "the only one" (seen 2026-12-25: a
   controller beside a busy adapter node went to a Pico rooms away). If a choice made that late
@@ -203,6 +203,7 @@ where this hardware or BTstack forced something close but different:
   answer in 7 s is given up. While a `CONNECT` is out, or the device is connected anywhere,
   readings go only to the Signal page.
 - **Settings** are service-wide (`config.toml` `[settings.roaming]`): `window_ms` 50–500,
+  `weak_wait_ms` 0–3000 (1500; 0 = off),
   `margin_db` 0–20, `prefer_last`, `weak_dbm` −127..0 (0 = never, default −85), `deny_s`
   1–255, `handoff` with `handoff_dbm` (−80), `handoff_s` (3), `handoff_cooldown_s` (30), and
   `grace_s` 0–30 (5). Keys 0x04–0x08 are sent to each 0.11 node that lists them, when it

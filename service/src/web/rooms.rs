@@ -6,7 +6,7 @@
 //! connecting them. The service collects every node's readings from the
 //! first report of a burst, until every node that could take the device has
 //! reported it or a short window is over (longer while only weak readings
-//! are in, [`WEAK_WAIT`]), averages them per node, adds each node's signal
+//! are in, [`Rules::weak_wait`]), averages them per node, adds each node's signal
 //! correction, and sends `CONNECT` to one node:
 //!
 //! - the node the device used last, unless another beats it by the margin;
@@ -95,11 +95,6 @@ pub const CONNECT_GIVE_UP: Duration = Duration::from_secs(7);
 /// is probably near a node that hasn't reported yet.
 pub const WEAK_READING: i16 = -75;
 
-/// How much longer than the window a node that hasn't reported is waited for
-/// while there are only readings below [`WEAK_READING`]. A node may miss a
-/// few adverts in a row, more so while it serves other devices.
-pub const WEAK_WAIT: Duration = Duration::from_millis(600);
-
 /// After a choice made that late came to nothing, the device's next presses
 /// are decided at the usual window for this long: it may advertise too
 /// briefly to be waited for.
@@ -129,6 +124,10 @@ pub struct Rules {
     pub by_signal: bool,
     /// How long readings are collected.
     pub window: Duration,
+    /// How much longer than that a node that hasn't reported is waited for
+    /// while there are only readings below [`WEAK_READING`]. A node may miss
+    /// adverts in a row, more so while it serves other devices.
+    pub weak_wait: Duration,
     /// How much better another node must be than the last one, dB.
     pub margin_db: i16,
     /// Prefer the last node.
@@ -388,6 +387,7 @@ impl Rules {
         Self {
             by_signal: roaming.by_signal,
             window: Duration::from_millis(u64::from(roaming.window_ms)),
+            weak_wait: Duration::from_millis(u64::from(roaming.weak_wait_ms)),
             margin_db: i16::from(roaming.margin_db),
             prefer_last: roaming.prefer_last,
             wired: Wired {
@@ -654,7 +654,7 @@ impl Rooms {
     /// for well under a second, so time spent waiting for readings that
     /// can't come is time the chosen node doesn't have to connect. With only
     /// weak readings by then, a node that hasn't reported is waited for up to
-    /// [`WEAK_WAIT`] more, or until one hears it well. `views`
+    /// [`Rules::weak_wait`] more, or until one hears it well. `views`
     /// has every connected node. Returns the `CONNECT`s to send, and the
     /// decisions to log.
     pub fn tick(
@@ -699,7 +699,9 @@ impl Rooms {
                 }
             }
             let wishing = device.wish.as_ref().is_some_and(|w| w.waiting(now));
-            let may_wait = !wishing && device.no_weak_wait.is_none_or(|until| until <= now);
+            let may_wait = !wishing
+                && !rules.weak_wait.is_zero()
+                && device.no_weak_wait.is_none_or(|until| until <= now);
             let refused = &device.refused;
             let due = wished.is_some()
                 || device.burst.as_mut().is_some_and(|b| {
@@ -730,7 +732,9 @@ impl Rooms {
                     if best.is_none_or(|best| best >= WEAK_READING) {
                         return true;
                     }
-                    let until = *b.until.get_or_insert(b.started + rules.window + WEAK_WAIT);
+                    let until = *b
+                        .until
+                        .get_or_insert(b.started + rules.window + rules.weak_wait);
                     now >= until
                 });
             if !due {
@@ -2111,6 +2115,7 @@ mod tests {
         Rules {
             by_signal: true,
             window: Duration::from_millis(150),
+            weak_wait: Duration::from_millis(1500),
             margin_db: 6,
             prefer_last: true,
             wired: Wired::default(),
@@ -2558,7 +2563,7 @@ mod tests {
         let (mut rooms, v, start) = far_and_near();
         rooms.advert("FAR", 0, PAD, -88, false, start);
         assert!(rooms.tick(start + ms(150), &r, &v).is_empty());
-        assert_eq!(rooms.next_due(&r), Some(start + ms(750)), "no busy loop");
+        assert_eq!(rooms.next_due(&r), Some(start + ms(1650)), "no busy loop");
         // Still weak: still waiting. NEAR reports: decided at once.
         rooms.advert("FAR", 0, PAD, -86, false, start + ms(300));
         assert!(rooms.tick(start + ms(300), &r, &v).is_empty());
@@ -2570,17 +2575,17 @@ mod tests {
         let (mut rooms, v, start) = far_and_near();
         rooms.advert("FAR", 0, PAD, -88, false, start);
         assert!(rooms.tick(start + ms(150), &r, &v).is_empty());
-        assert!(rooms.tick(start + ms(749), &r, &v).is_empty());
-        let out = rooms.tick(start + ms(750), &r, &v);
+        assert!(rooms.tick(start + ms(1649), &r, &v).is_empty());
+        let out = rooms.tick(start + ms(1650), &r, &v);
         assert_eq!(out[0].node.as_deref(), Some("FAR"));
         let text = out[0].text("Pad", &|n| n.to_owned());
         assert_eq!(
             text,
-            "Pad: FAR -88 dBm; NEAR didn't hear it within 750 ms -> FAR (the only node that could take it)"
+            "Pad: FAR -88 dBm; NEAR didn't hear it within 1650 ms -> FAR (the only node that could take it)"
         );
         // NEAR hears it after all: noted once.
         for _ in 0..2 {
-            rooms.advert("NEAR", 0, PAD, -58, false, start + ms(980));
+            rooms.advert("NEAR", 0, PAD, -58, false, start + ms(1880));
         }
         let late = rooms.take_late();
         assert_eq!(late.len(), 1);
@@ -2593,6 +2598,15 @@ mod tests {
         let (mut rooms, v, start) = far_and_near();
         rooms.advert("FAR", 0, PAD, -75, false, start);
         assert_eq!(rooms.tick(start + ms(150), &r, &v).len(), 1, "well heard");
+
+        // Turned off in the settings.
+        let off = Rules {
+            weak_wait: Duration::ZERO,
+            ..rules()
+        };
+        let (mut rooms, v, start) = far_and_near();
+        rooms.advert("FAR", 0, PAD, -88, false, start);
+        assert_eq!(rooms.tick(start + ms(150), &off, &v).len(), 1);
 
         let full = NodeView {
             full: true,
@@ -2616,16 +2630,16 @@ mod tests {
         let (mut rooms, v, start) = far_and_near();
         rooms.advert("FAR", 0, PAD, -88, false, start);
         rooms.tick(start + ms(150), &r, &v);
-        assert_eq!(rooms.tick(start + ms(750), &r, &v).len(), 1);
-        let failed = start + ms(5750);
+        assert_eq!(rooms.tick(start + ms(1650), &r, &v).len(), 1);
+        let failed = start + ms(6650);
         rooms.connect_failed("FAR", PAD, FAILED_TIMED_OUT, failed, &v);
         // Had NEAR heard it since, the next press would wait for it again.
         let (mut other, v2, start2) = far_and_near();
         other.advert("FAR", 0, PAD, -88, false, start2);
         other.tick(start2 + ms(150), &r, &v2);
-        other.tick(start2 + ms(750), &r, &v2);
+        other.tick(start2 + ms(1650), &r, &v2);
         other.advert("NEAR", 0, PAD, -58, false, start2 + ms(2000));
-        let failed2 = start2 + ms(5750);
+        let failed2 = start2 + ms(6650);
         other.connect_failed("FAR", PAD, FAILED_TIMED_OUT, failed2, &v2);
         other.advert("FAR", 0, PAD, -88, false, failed2 + ms(2000));
         assert!(other.tick(failed2 + ms(2150), &r, &v2).is_empty());

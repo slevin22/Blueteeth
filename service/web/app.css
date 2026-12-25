@@ -495,6 +495,7 @@ button.dev{width:100%}
 /* Log */
 .loglist{display:flex;flex-direction:column}
 .ln{display:grid;grid-template-columns:68px 16px 110px minmax(0,1fr);gap:10px;align-items:start;padding:2px 8px;font:12px/20px ui-monospace,Consolas,monospace;border-radius:4px}
+.ln.of{grid-template-columns:68px 16px 130px 110px minmax(0,1fr)}
 .ln:hover{background:var(--raised)}
 .lnicon{margin-top:3px}
 
@@ -538,7 +539,8 @@ button.dev{width:100%}
   .links{grid-template-columns:70px minmax(0,1fr) 150px}
   .steps{margin-left:0}
   .ln{grid-template-columns:60px 16px minmax(0,1fr)}
-  .ln>:nth-child(3){display:none}
+  .ln.of{grid-template-columns:60px 16px 84px minmax(0,1fr)}
+  .ln:not(.of)>:nth-child(3),.ln.of>:nth-child(4){display:none}
   .legend{margin-left:0}
   .actions .right,.confirm{margin-left:0}
   /* Home: Players before the rooms, Recently after them, and a smaller ring */

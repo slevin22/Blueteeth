@@ -162,6 +162,9 @@ pub struct Roaming {
     pub by_signal: bool,
     /// How long nodes' readings are collected before choosing, ms (50-500).
     pub window_ms: u16,
+    /// How much longer a node that hasn't reported is waited for while the
+    /// device is heard only weakly, ms (0-3000; 0: not).
+    pub weak_wait_ms: u16,
     /// How much better another node must be than the last one, dB (0-20).
     pub margin_db: u8,
     /// Prefer the node a device used last.
@@ -820,6 +823,7 @@ impl Default for Roaming {
         Self {
             by_signal: true,
             window_ms: 150,
+            weak_wait_ms: 1500,
             margin_db: 6,
             prefer_last: true,
             weak_dbm: -85,
@@ -1680,6 +1684,7 @@ impl Settings {
         }
         let r = &self.roaming;
         within("roaming.window_ms", r.window_ms, 50, 500)?;
+        within("roaming.weak_wait_ms", r.weak_wait_ms, 0, 3000)?;
         within("roaming.margin_db", r.margin_db, 0, 20)?;
         within("roaming.weak_dbm", r.weak_dbm, -127, 0)?;
         within("roaming.check_ms", r.check_ms, 250, 10_000)?;
@@ -2025,6 +2030,7 @@ fn settings_applies(patch: &Value) -> Applies {
                         "roaming",
                         "by_signal"
                         | "window_ms"
+                        | "weak_wait_ms"
                         | "margin_db"
                         | "prefer_last"
                         | "weak_dbm"
@@ -2393,6 +2399,7 @@ mod tests {
             json!({"players": {"slots": "four"}}),
             json!({"advanced": {"passthrough": ["nope"]}}),
             json!({"roaming": {"window_ms": 501}}),
+            json!({"roaming": {"weak_wait_ms": 3001}}),
             json!({"roaming": {"margin_db": 21}}),
             json!({"roaming": {"weak_dbm": 1}}),
             json!({"roaming": {"deny_s": 0}}),
