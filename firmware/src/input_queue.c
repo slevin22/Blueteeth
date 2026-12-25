@@ -11,6 +11,8 @@
 
 #include <string.h>
 
+#include "le.h"
+
 // =============================================================================
 // Constants
 // =============================================================================
@@ -47,28 +49,6 @@ typedef char kept_covers_entry[(int)KEPT_FIXED >= (int)INPUT_ENTRY_FIXED ? 1 : -
 // Helpers
 // =============================================================================
 
-static void put_u16(uint8_t *out, uint16_t value)
-{
-    out[0] = (uint8_t)value;
-    out[1] = (uint8_t)(value >> 8);
-}
-
-static void put_u32(uint8_t *out, uint32_t value)
-{
-    put_u16(out, (uint16_t)value);
-    put_u16(&out[2], (uint16_t)(value >> 16));
-}
-
-static uint16_t get_u16(const uint8_t *in)
-{
-    return (uint16_t)(in[0] | (in[1] << 8));
-}
-
-static uint32_t get_u32(const uint8_t *in)
-{
-    return (uint32_t)get_u16(in) | ((uint32_t)get_u16(&in[2]) << 16);
-}
-
 // Whether number `a` comes after `b`, across the wrap.
 static bool after(uint32_t a, uint32_t b)
 {
@@ -77,7 +57,7 @@ static bool after(uint32_t a, uint32_t b)
 
 static size_t kept_size(const uint8_t *kept)
 {
-    return (size_t)KEPT_FIXED + get_u16(&kept[8]);
+    return (size_t)KEPT_FIXED + le_rd16(&kept[8]);
 }
 
 static void remove_at(input_queue_t *queue, size_t at)
@@ -89,7 +69,7 @@ static void remove_at(input_queue_t *queue, size_t at)
 
 static void remove_up_to(input_queue_t *queue, uint32_t number)
 {
-    while (queue->used > 0 && !after(get_u32(queue->data), number)) {
+    while (queue->used > 0 && !after(le_rd32(queue->data), number)) {
         remove_at(queue, 0);
     }
 }
@@ -99,7 +79,7 @@ static void remove_up_to(input_queue_t *queue, uint32_t number)
 static bool replaced_by(const uint8_t *older, const uint8_t *newer)
 {
     return older[KEPT_FLAGS] != 0 && newer[KEPT_FLAGS] != 0 && older[10] == newer[10] &&
-           older[11] == newer[11] && get_u16(&older[8]) == get_u16(&newer[8]) &&
+           older[11] == newer[11] && le_rd16(&older[8]) == le_rd16(&newer[8]) &&
            older[KEPT_FIXED] == newer[KEPT_FIXED];
 }
 
@@ -177,7 +157,7 @@ static bool probing(const input_queue_t *queue)
 static bool goes(const input_queue_t *queue, input_send_t send, const uint8_t *kept)
 {
     return queue->road == INPUT_ROAD_UDP ||
-           (send == INPUT_SEND_LINK && after(get_u32(kept), queue->written));
+           (send == INPUT_SEND_LINK && after(le_rd32(kept), queue->written));
 }
 
 // =============================================================================
@@ -205,9 +185,9 @@ bool input_queue_add(input_queue_t *queue, uint8_t dev, uint8_t generation, bool
         return false;
     }
     uint8_t next[KEPT_FIXED + 1]; // as far as replaced_by() looks
-    put_u32(next, queue->last + 1);
-    put_u32(&next[4], timestamp);
-    put_u16(&next[8], length);
+    le_wr32(next, queue->last + 1);
+    le_wr32(&next[4], timestamp);
+    le_wr16(&next[8], length);
     next[10]         = dev;
     next[11]         = generation;
     next[KEPT_FLAGS] = replaces ? 1 : 0;
@@ -253,19 +233,19 @@ void input_queue_encode(const input_queue_t *queue, input_send_t send, uint8_t *
     // carries none, names only what the service has.
     bool     probe = send == INPUT_SEND_UDP && queue->road != INPUT_ROAD_UDP;
     uint32_t last  = probe ? queue->confirmed : queue->last;
-    put_u32(out, last);
+    le_wr32(out, last);
     out += INPUT_BATCH_FIXED;
     for (size_t at = 0; at < queue->used; at += kept_size(&queue->data[at])) {
         const uint8_t *kept = &queue->data[at];
         if (!goes(queue, send, kept)) {
             continue;
         }
-        uint16_t length = get_u16(&kept[8]);
-        put_u16(out, (uint16_t)(last - get_u32(kept)));
+        uint16_t length = le_rd16(&kept[8]);
+        le_wr16(out, (uint16_t)(last - le_rd32(kept)));
         out[2] = kept[10];
         out[3] = kept[11];
         memcpy(&out[4], &kept[4], 4); // the time
-        put_u16(&out[8], length);
+        le_wr16(&out[8], length);
         memcpy(&out[INPUT_ENTRY_FIXED], &kept[KEPT_FIXED], length);
         out += INPUT_ENTRY_FIXED + length;
     }

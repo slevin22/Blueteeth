@@ -72,7 +72,7 @@ static uint8_t  node_settings_light_mode = TUNNEL_LIGHT_ON;
 static uint8_t  node_settings_kinds      = HID_KIND_ALL;
 static bool     node_settings_bootsel_on = true;
 static bool     node_settings_find_on = true;
-static bool     node_settings_page_on = true;
+static bool     node_settings_page_on = false;
 static char     node_settings_room_text[TUNNEL_MAX_ROOM_NAME + 1];
 static uint8_t  node_settings_unknown_mode = TUNNEL_UNKNOWN_DEVICES_REFUSE;
 static int8_t   node_settings_tx_dbm = TX_POWER_DEFAULT;

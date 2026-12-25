@@ -10,6 +10,7 @@
 
 #include <string.h>
 
+#include "le.h"
 #include "mbedtls/ecp.h"
 #include "mbedtls/platform_util.h"
 #include "mbedtls/sha256.h"
@@ -17,20 +18,6 @@
 // =============================================================================
 // Helpers
 // =============================================================================
-
-static void key_slots_put_u32(uint8_t *at, uint32_t value)
-{
-    at[0] = (uint8_t)value;
-    at[1] = (uint8_t)(value >> 8);
-    at[2] = (uint8_t)(value >> 16);
-    at[3] = (uint8_t)(value >> 24);
-}
-
-static uint32_t key_slots_get_u32(const uint8_t *at)
-{
-    return (uint32_t)at[0] | ((uint32_t)at[1] << 8) | ((uint32_t)at[2] << 16) |
-           ((uint32_t)at[3] << 24);
-}
 
 static bool key_slots_all_zero(const uint8_t *data, size_t length)
 {
@@ -138,7 +125,7 @@ void key_slot_encode(const key_slot_t *slot, uint8_t out[KEY_SLOT_RECORD_SIZE])
 {
     uint8_t *at = out;
     *at++       = slot->state;
-    key_slots_put_u32(at, slot->counter);
+    le_wr32(at, slot->counter);
     at += 4;
     *at++ = slot->changed_by;
     memcpy(at, slot->link_key, KEY_SLOT_KEY_SIZE);
@@ -156,7 +143,7 @@ bool key_slot_decode(const uint8_t *data, size_t length, key_slot_t *out)
     }
     const uint8_t *at = data;
     out->state        = *at++;
-    out->counter      = key_slots_get_u32(at);
+    out->counter      = le_rd32(at);
     at += 4;
     out->changed_by = *at++;
     memcpy(out->link_key, at, KEY_SLOT_KEY_SIZE);
@@ -254,7 +241,7 @@ void key_slots_report(const key_slots_t *slots, uint8_t link_slot,
     for (int i = 0; i < KEY_SLOTS; i++) {
         const key_slot_t *slot = &slots->slot[i];
         *at++                  = slot->state;
-        key_slots_put_u32(at, slot->counter);
+        le_wr32(at, slot->counter);
         at += 4;
         *at++ = slot->changed_by;
         if (slot->state == KEY_SLOT_IN_USE) {

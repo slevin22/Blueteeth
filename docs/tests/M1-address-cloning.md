@@ -35,6 +35,9 @@ The TH80 also advertises over BLE as "BT5.0 KB" (`F4:EE:25:00:00:2B`), separatel
 - LED: slow blink means idle, fast blink means scanning, solid means a
   device is connected.
 
+> **Build with `export`:** it is left out of normal builds since firmware 0.14.8. Configure
+> with `-DBLUETEETH_BOND_EXPORT=ON` and build `--target blueteeth_m1` for this test.
+>
 > **Keys warning:** `export` prints link keys. Copy them straight from one
 > terminal to the other, and don't save, paste or share them anywhere else.
 > Delete any terminal log afterwards.

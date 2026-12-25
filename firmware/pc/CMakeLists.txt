@@ -46,7 +46,7 @@ else()
 endif()
 
 # =============================================================================
-# BTstack, as the tests under tools/adapter-test build it, plus the pieces that keep bonds in the TLV file
+# BTstack, plus the pieces that keep bonds in the TLV file
 # =============================================================================
 
 file(GLOB BTSTACK_SOURCES

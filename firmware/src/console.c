@@ -57,7 +57,9 @@ static const char CONSOLE_HELP[] =
     "  scan                 find devices for ~10 s (put the device in pairing mode)\n"
     "  pair <address>       pair a device found by scan\n"
     "  bonds                list bonds (no keys)\n"
+#if BLUETEETH_BOND_EXPORT
     "  export               print identity and bonds as import lines (KEYS!)\n"
+#endif
     "  import <line>        store one exported line; reboot after importing\n"
     "  forget all           delete every bond (keeps the identity)\n"
     "  stats [reset]        report timing per device (M3 capacity test)\n"

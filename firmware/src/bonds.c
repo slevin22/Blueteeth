@@ -240,7 +240,7 @@ void bonds_export(void)
     printf("[bonds] --- end ---\n");
     memset(&record, 0, sizeof record);
 #else
-    printf("[bonds] export is disabled in this build\n");
+    printf("[bonds] export isn't in this build\n");
 #endif
 }
 

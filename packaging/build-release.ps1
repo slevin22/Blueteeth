@@ -301,7 +301,8 @@ if ($BuildFirmware) {
     $presets = Get-Content -Raw (Join-Path $Repo 'firmware\CMakePresets.json') | ConvertFrom-Json
     $base = $presets.configurePresets | Where-Object { $_.name -eq 'windows-base' }
     foreach ($variable in $base.cacheVariables.PSObject.Properties) {
-        $files += $variable.Value.Replace('$env{USERPROFILE}', $env:USERPROFILE)
+        # The paths among them, not the switches (BLUETEETH_BOND_EXPORT).
+        if ("$($variable.Value)" -match '[\\/]') { $files += $variable.Value.Replace('$env{USERPROFILE}', $env:USERPROFILE) }
     }
     $files += $notices.Values
     # Without ESP-IDF the ESP32 boards are only reported as missing when that's allowed.

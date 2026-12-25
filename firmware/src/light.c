@@ -158,7 +158,7 @@ uint64_t light_usable_pins(void)
     light_pin_bit(&mask, CYW43_DEFAULT_PIN_WL_CS);
 #endif
 #ifdef PICO_DEFAULT_UART_TX_PIN
-    light_pin_bit(&mask, PICO_DEFAULT_UART_TX_PIN); // the console (stdio on UART too)
+    light_pin_bit(&mask, PICO_DEFAULT_UART_TX_PIN); // the console's UART: always kept
     light_pin_bit(&mask, PICO_DEFAULT_UART_RX_PIN);
 #endif
 #ifdef PIMORONI_PICO_PLUS2_W_PSRAM_CS_PIN

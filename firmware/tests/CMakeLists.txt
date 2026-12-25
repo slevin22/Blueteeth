@@ -277,7 +277,9 @@ if(BLUETEETH_BTSTACK_PATH AND EXISTS ${BLUETEETH_BTSTACK_PATH}/src/btstack.h AND
     target_include_directories(test_pc_address SYSTEM PRIVATE ${BTSTACK_TEST_INCLUDES}
         ${BLUETEETH_BTSTACK_PATH}/chipset/realtek)
     target_compile_options(test_pc_address PRIVATE ${TEST_WARNINGS})
-    target_compile_definitions(test_pc_address PRIVATE ENABLE_BLE ENABLE_CLASSIC)
+    # _CRT_SECURE_NO_WARNINGS: clang on Windows calls fopen deprecated.
+    target_compile_definitions(test_pc_address PRIVATE ENABLE_BLE ENABLE_CLASSIC
+        _CRT_SECURE_NO_WARNINGS)
     add_test(NAME pc_address COMMAND test_pc_address WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
     # The button's presses, with the test as the button and the timer.

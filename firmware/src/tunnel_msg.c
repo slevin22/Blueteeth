@@ -10,6 +10,7 @@
 
 #include <string.h>
 
+#include "le.h"
 #include "tunnel_frame.h"
 
 // =============================================================================
@@ -68,29 +69,21 @@ static void put_u8(writer_t *writer, uint8_t value)
 
 static void put_u16(writer_t *writer, uint16_t value)
 {
-    uint8_t bytes[2] = {(uint8_t)value, (uint8_t)(value >> 8)};
+    uint8_t bytes[2];
+    le_wr16(bytes, value);
     put_bytes(writer, bytes, sizeof bytes);
 }
 
 static void put_u32(writer_t *writer, uint32_t value)
 {
-    put_u16(writer, (uint16_t)value);
-    put_u16(writer, (uint16_t)(value >> 16));
+    uint8_t bytes[4];
+    le_wr32(bytes, value);
+    put_bytes(writer, bytes, sizeof bytes);
 }
 
 static size_t writer_finish(const writer_t *writer)
 {
     return writer->overflow ? 0 : writer->used;
-}
-
-static uint16_t get_u16(const uint8_t *in)
-{
-    return (uint16_t)(in[0] | (in[1] << 8));
-}
-
-static uint32_t get_u32(const uint8_t *in)
-{
-    return (uint32_t)get_u16(in) | ((uint32_t)get_u16(in + 2) << 16);
 }
 
 // =============================================================================
@@ -219,7 +212,7 @@ bool tunnel_get_report_decode(const uint8_t *payload, size_t length, tunnel_get_
     request->dev         = payload[0];
     request->report_type = payload[1];
     request->report_id   = payload[2];
-    request->request     = get_u16(payload + 3);
+    request->request     = le_rd16(payload + 3);
     return true;
 }
 
@@ -256,7 +249,7 @@ bool tunnel_ping_decode(const uint8_t *payload, size_t length, tunnel_ping_t *pi
     if (length < PING_LEN) {
         return false;
     }
-    ping->cookie    = get_u32(payload);
+    ping->cookie    = le_rd32(payload);
     ping->ping_time = 0;
     return true;
 }
@@ -266,8 +259,8 @@ bool tunnel_pong_decode(const uint8_t *payload, size_t length, tunnel_ping_t *po
     if (length < PONG_LEN) {
         return false;
     }
-    pong->cookie    = get_u32(payload);
-    pong->ping_time = get_u32(payload + 4);
+    pong->cookie    = le_rd32(payload);
+    pong->ping_time = le_rd32(payload + 4);
     return true;
 }
 
@@ -278,7 +271,7 @@ bool tunnel_error_decode(const uint8_t *payload, size_t length, tunnel_error_t *
     }
     error->code       = payload[0];
     error->frame_type = payload[1];
-    error->frame_seq  = get_u16(payload + 2);
+    error->frame_seq  = le_rd16(payload + 2);
     return true;
 }
 
@@ -373,7 +366,7 @@ bool tunnel_pair_input_decode(const uint8_t *payload, size_t length, tunnel_pair
     }
     memcpy(input->address, payload, TUNNEL_ADDRESS_LEN);
     input->kind    = payload[6];
-    input->passkey = get_u32(payload + 7);
+    input->passkey = le_rd32(payload + 7);
     return true;
 }
 
@@ -461,7 +454,7 @@ bool tunnel_bond_record_decode(const uint8_t *payload, size_t length, bond_recor
     memcpy(le->address, payload + 2, TUNNEL_ADDRESS_LEN);
     memcpy(le->irk, at, BOND_TEXT_KEY_LEN);
     at += BOND_TEXT_KEY_LEN;
-    le->ediv = get_u16(at);
+    le->ediv = le_rd16(at);
     at += 2;
     memcpy(le->rand, at, BOND_TEXT_RAND_LEN);
     at += BOND_TEXT_RAND_LEN;

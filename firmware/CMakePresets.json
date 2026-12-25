@@ -13,7 +13,8 @@
                 "PICO_SDK_PATH":       "$env{USERPROFILE}/.pico-sdk/sdk/2.2.0",
                 "PICO_TOOLCHAIN_PATH": "C:/Program Files (x86)/Arm GNU Toolchain arm-none-eabi/14.2 rel1",
                 "picotool_DIR":        "$env{USERPROFILE}/.pico-sdk/picotool/2.2.0-a4/picotool",
-                "pioasm_DIR":          "$env{USERPROFILE}/.pico-sdk/tools/2.2.0/pioasm"
+                "pioasm_DIR":          "$env{USERPROFILE}/.pico-sdk/tools/2.2.0/pioasm",
+                "BLUETEETH_BOND_EXPORT": "OFF"
             }
         },
         {
@@ -24,7 +25,8 @@
             "binaryDir": "$env{HOME}/.cache/blueteeth/firmware/${presetName}",
             "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" },
             "cacheVariables": {
-                "PICO_SDK_PATH": "$env{PICO_SDK_PATH}"
+                "PICO_SDK_PATH": "$env{PICO_SDK_PATH}",
+                "BLUETEETH_BOND_EXPORT": "OFF"
             }
         },
 

@@ -10,6 +10,8 @@
 
 #include <string.h>
 
+#include "le.h"
+
 // =============================================================================
 // Constants
 // =============================================================================
@@ -29,28 +31,6 @@ enum {
 // =============================================================================
 // Helpers
 // =============================================================================
-
-static void put_u16(uint8_t *out, uint16_t value)
-{
-    out[0] = (uint8_t)value;
-    out[1] = (uint8_t)(value >> 8);
-}
-
-static void put_u32(uint8_t *out, uint32_t value)
-{
-    put_u16(out, (uint16_t)value);
-    put_u16(out + 2, (uint16_t)(value >> 16));
-}
-
-static uint16_t get_u16(const uint8_t *in)
-{
-    return (uint16_t)(in[0] | (in[1] << 8));
-}
-
-static uint32_t get_u32(const uint8_t *in)
-{
-    return (uint32_t)get_u16(in) | ((uint32_t)get_u16(in + 2) << 16);
-}
 
 // Removes the first `count` bytes of the buffer. What they leave behind is
 // wiped: a frame may hold a key or a password (standards §1.2).
@@ -103,14 +83,14 @@ size_t tunnel_frame_encode(const tunnel_frame_t *frame, uint8_t *out, size_t out
     out[1]            = TUNNEL_MAGIC_1;
     out[OFFSET_TYPE]  = frame->type;
     out[OFFSET_FLAGS] = frame->flags;
-    put_u16(out + OFFSET_SEQ, frame->seq);
-    put_u16(out + OFFSET_LENGTH, frame->length);
-    put_u32(out + OFFSET_TIMESTAMP, frame->timestamp);
+    le_wr16(out + OFFSET_SEQ, frame->seq);
+    le_wr16(out + OFFSET_LENGTH, frame->length);
+    le_wr32(out + OFFSET_TIMESTAMP, frame->timestamp);
     if (frame->length > 0) {
         memcpy(out + TUNNEL_HEADER_LEN, frame->payload, frame->length);
     }
     size_t crc_at = (size_t)TUNNEL_HEADER_LEN + frame->length;
-    put_u16(out + crc_at, tunnel_crc16(out, crc_at));
+    le_wr16(out + crc_at, tunnel_crc16(out, crc_at));
     return total;
 }
 
@@ -145,7 +125,7 @@ bool tunnel_reader_next(tunnel_reader_t *reader, tunnel_frame_t *frame)
         if (reader->used < TUNNEL_HEADER_LEN) {
             return false;
         }
-        uint16_t length = get_u16(reader->buffer + OFFSET_LENGTH);
+        uint16_t length = le_rd16(reader->buffer + OFFSET_LENGTH);
         if (length > TUNNEL_MAX_PAYLOAD) {
             reader->discarded++;
             reader_drop(reader, 1); // not a frame; look again from the next byte
@@ -155,15 +135,15 @@ bool tunnel_reader_next(tunnel_reader_t *reader, tunnel_frame_t *frame)
         if (reader->used < crc_at + TUNNEL_CRC_LEN) {
             return false;
         }
-        if (get_u16(reader->buffer + crc_at) != tunnel_crc16(reader->buffer, crc_at)) {
+        if (le_rd16(reader->buffer + crc_at) != tunnel_crc16(reader->buffer, crc_at)) {
             reader->discarded++;
             reader_drop(reader, 1);
             continue;
         }
         frame->type      = reader->buffer[OFFSET_TYPE];
         frame->flags     = reader->buffer[OFFSET_FLAGS];
-        frame->seq       = get_u16(reader->buffer + OFFSET_SEQ);
-        frame->timestamp = get_u32(reader->buffer + OFFSET_TIMESTAMP);
+        frame->seq       = le_rd16(reader->buffer + OFFSET_SEQ);
+        frame->timestamp = le_rd32(reader->buffer + OFFSET_TIMESTAMP);
         frame->length    = length;
         frame->payload   = reader->buffer + TUNNEL_HEADER_LEN;
         reader->returned = crc_at + TUNNEL_CRC_LEN;

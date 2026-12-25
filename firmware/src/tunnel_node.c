@@ -48,7 +48,7 @@
 // =============================================================================
 
 enum {
-    TUNNEL_NODE_MAX_DEVICES = 8,   // NODE_SETTINGS_MAX_DEVICES
+    TUNNEL_NODE_MAX_DEVICES = NODE_SETTINGS_MAX_DEVICES,
     TUNNEL_NODE_MAX_OUTPUT  = 255, // BTstack's report length is a uint8_t
     TUNNEL_NODE_NO_ID       = -1,
     // A GET_REPORT the device hasn't answered by then is answered "timed out"

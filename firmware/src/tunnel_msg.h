@@ -293,7 +293,7 @@ enum {
     // Finding the service by its beacon (§18).
     TUNNEL_SETTING_FIND_SERVICE = 0x0B, // u8, 0 off, 1 on (default)
     // The node's own page (§13, firmware 0.11.15).
-    TUNNEL_SETTING_STATUS_PAGE = 0x0C, // u8, 0 off, 1 on (default)
+    TUNNEL_SETTING_STATUS_PAGE = 0x0C, // u8, 0 off (default), 1 on
     TUNNEL_SETTING_ROOM_NAME   = 0x0D, // UTF-8, 0–32 bytes, no NUL (default empty)
     // The status light fitted (§13, Pico firmware 0.13.0): kind, three GPIOs,
     // flags (light_plan.h); and a fitted light's brightness, % (5–100).

@@ -13,7 +13,7 @@ is plugged into the PC it runs on.
 ## Steps
 
 1. Build: in the project's `firmware` folder, run `cmake --preset pimoroni`
-   and then `cmake --build --preset pimoroni`. The image is
+   and then `cmake --build --preset pimoroni --target blueteeth_m0`. The image is
    `%USERPROFILE%\.cache\blueteeth\firmware\pimoroni\blueteeth_m0.uf2`.
 2. Flash: hold **BOOTSEL**, plug the board in, then release. A drive called
    `RP2350` appears. Copy `blueteeth_m0.uf2` onto it. The drive disappears and

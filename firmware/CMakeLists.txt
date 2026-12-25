@@ -41,9 +41,14 @@ pico_sdk_init()
 option(BLUETEETH_DEBUG_HCI_DUMP "Print BTstack's HCI dump and info log (contains KEYS)" OFF)
 option(BLUETEETH_TRACE_HID_START "Print how BLE devices' HID services are read (no keys, no values)" OFF)
 
-# M1 only: the console's `export` prints keys so bonds can be copied between
-# nodes by hand. Removed or gated off before M6 (standards §1.2).
-option(BLUETEETH_BOND_EXPORT "Allow the console's export command (prints keys)" ON)
+# The console's `export` prints keys so bonds can be copied between nodes by
+# hand (M1's test). Off: the released image has the USB console (standards §1.2).
+# The presets set it too, so a build folder configured before doesn't keep ON.
+option(BLUETEETH_BOND_EXPORT "Allow the console's export command (prints keys)" OFF)
+
+# The M4 image's logs also on the UART, for a Debug Probe. Off: at 115200 baud
+# a line takes milliseconds of the loop that carries input. USB logs stay on.
+option(BLUETEETH_UART_LOG "Print blueteeth_m4's logs on the UART too (slows input)" OFF)
 
 # Directory-wide (so before the targets): btstack_config.h reads it, and the
 # SDK's BTstack sources compile into each target with that header.
@@ -62,7 +67,8 @@ set(BLUETEETH_WARNINGS -Wall -Wextra -Werror)
 
 set(M0_SOURCES src/m0_main.c)
 
-add_executable(blueteeth_m0 ${M0_SOURCES})
+# Bring-up images: built only by name (--target blueteeth_m0); nothing ships them.
+add_executable(blueteeth_m0 EXCLUDE_FROM_ALL ${M0_SOURCES})
 set_source_files_properties(${M0_SOURCES} PROPERTIES COMPILE_OPTIONS "${BLUETEETH_WARNINGS}")
 
 target_include_directories(blueteeth_m0 PRIVATE src config)
@@ -114,7 +120,7 @@ set(M1_SOURCES
     src/switch2.c
 )
 
-add_executable(blueteeth_m1 ${M1_SOURCES})
+add_executable(blueteeth_m1 EXCLUDE_FROM_ALL ${M1_SOURCES}) # built by name, as M0
 set_source_files_properties(${M1_SOURCES} PROPERTIES COMPILE_OPTIONS "${BLUETEETH_WARNINGS}")
 
 target_include_directories(blueteeth_m1 PRIVATE src config)
@@ -240,7 +246,7 @@ target_include_directories(blueteeth_m4 PRIVATE config/usb src config
 # the service reads it before sending the image as an update (docs/ota.md §5).
 set(BLUETEETH_VERSION_MAJOR 0)
 set(BLUETEETH_VERSION_MINOR 14)
-set(BLUETEETH_VERSION_PATCH 7)
+set(BLUETEETH_VERSION_PATCH 8)
 pico_set_program_version(blueteeth_m4
     "${BLUETEETH_VERSION_MAJOR}.${BLUETEETH_VERSION_MINOR}.${BLUETEETH_VERSION_PATCH}")
 
@@ -292,7 +298,7 @@ target_link_libraries(blueteeth_m4
 target_link_options(blueteeth_m4 PRIVATE -Wl,--wrap=pico_flash_bank_instance)
 
 pico_enable_stdio_usb(blueteeth_m4 1)
-pico_enable_stdio_uart(blueteeth_m4 1)
+pico_enable_stdio_uart(blueteeth_m4 ${BLUETEETH_UART_LOG})
 
 pico_add_extra_outputs(blueteeth_m4)
 

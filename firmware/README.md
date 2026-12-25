@@ -4,7 +4,8 @@ C firmware for the nodes (plan §4.1): Pico SDK 2.2.0, BTstack, TinyUSB,
 CMake. Targets the Pimoroni Pico Plus 2 W. The `pico2_w` and `pico_w` builds
 are kept working but only built for releases.
 
-**Current state:** two images.
+**Current state:** `blueteeth_m4` is the image that ships. The two bring-up
+images are built only when asked for by name.
 - `blueteeth_m0`: bring-up. It blinks the LED and prints the board's factory
   Bluetooth address every 10 seconds.
 - `blueteeth_m1`: the address-cloning test (plan §7 M1). A Classic + BLE HID
@@ -30,6 +31,7 @@ are kept working but only built for releases.
 | `config/btstack_config.h` | BTstack features and buffer sizes |
 | `src/m0_main.c` | M0 bring-up image |
 | `src/m1_main.c` | M1 image: start-up and LED status |
+| `src/le.h` | Little-endian readers and writers, for the tunnel and flash records |
 | `src/identity.*` | Shared address and LE root keys (IR/ER), kept in BTstack's flash TLV |
 | `src/bonds.*`, `src/bond_text.*` | Listing, exporting and importing bonds; the text line format |
 | `src/console.*`, `src/discovery.*` | Serial console and the `scan` command |
@@ -58,8 +60,13 @@ cmake --build --preset pimoroni
 ```
 
 The first command is only needed once, or after changing `CMakeLists.txt`.
-The images are `%USERPROFILE%\.cache\blueteeth\firmware\pimoroni\blueteeth_m*.uf2`,
-outside the synced folder.
+The image is `%USERPROFILE%\.cache\blueteeth\firmware\pimoroni\blueteeth_m4.uf2`,
+outside the synced folder. `blueteeth_m0` and `blueteeth_m1` are built by name,
+and put their `.uf2` beside it:
+
+```powershell
+cmake --build --preset pimoroni --target blueteeth_m1
+```
 
 `cmake --list-presets` shows the others: `pico2_w` and `pico_w` for releases,
 and `linux-*` versions of all three, which appear only on Linux. The Windows
@@ -71,8 +78,12 @@ For a fresh configure, delete the preset's build folder.
 - `-DBLUETEETH_DEBUG_HCI_DUMP=ON` (default OFF) prints BTstack's HCI dump and
   info log. Both contain link keys and LTKs, so it's for debugging only, and
   its logs must not be shared or kept.
-- `-DBLUETEETH_BOND_EXPORT=OFF` removes the console's `export` command, which
-  prints keys. M1 needs it; it goes before M6.
+- `-DBLUETEETH_BOND_EXPORT=ON` (default OFF) adds the console's `export`
+  command, which prints keys. Only the M1 bond-copying test needs it. The
+  presets set it back to OFF, so give it each time you run `cmake --preset`.
+- `-DBLUETEETH_UART_LOG=ON` (default OFF) also prints `blueteeth_m4`'s logs on
+  the UART (GPIO 0 and 1, 115200 baud), for a Debug Probe. Each line holds up
+  input for milliseconds, so leave it off otherwise. USB logs are always on.
 
 ## Unit tests
 

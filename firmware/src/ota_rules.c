@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "fw_signing_key.h" // generated from firmware/signing/firmware-signing.pub
+#include "le.h"
 #include "ota.h"
 #include "storage.h"
 #if BLUETEETH_WIFI
@@ -49,11 +50,6 @@ static const uint8_t OTA_RULES_RUNNING[3] = {BLUETEETH_VERSION_MAJOR, BLUETEETH_
 // Helpers
 // =============================================================================
 
-static uint32_t ota_rules_get_u32(const uint8_t *p)
-{
-    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
-}
-
 static bool ota_rules_read_minimum(uint8_t out[3])
 {
     return storage_get(OTA_RULES_MINIMUM_TAG, out, 3) == 3;
@@ -74,7 +70,7 @@ uint8_t ota_rules_read(const uint8_t *payload, size_t length, ota_update_t *upda
         length != OTA_RULES_SLOT_SIZE) {
         return OTA_READY_BAD;
     }
-    update->size = ota_rules_get_u32(payload);
+    update->size = le_rd32(payload);
     update->next = 0;
     memcpy(update->hash, payload + OTA_RULES_AT_HASH, sizeof update->hash);
     memcpy(update->version, payload + OTA_RULES_AT_VERSION, sizeof update->version);
@@ -121,23 +117,19 @@ uint8_t ota_rules_check(const ota_update_t *update, const uint8_t signature[FW_S
 size_t ota_rules_ready(uint8_t status, uint16_t chunk, uint8_t *reply)
 {
     reply[0] = status;
-    reply[1] = (uint8_t)chunk;
-    reply[2] = (uint8_t)(chunk >> 8);
+    le_wr16(reply + 1, chunk);
     return 3;
 }
 
 bool ota_rules_data_fits(const ota_update_t *update, const uint8_t *payload, size_t length)
 {
-    return length >= 4 && ota_rules_get_u32(payload) == update->next && length - 4 <= OTA_CHUNK &&
+    return length >= 4 && le_rd32(payload) == update->next && length - 4 <= OTA_CHUNK &&
            length - 4 <= update->size - update->next;
 }
 
 size_t ota_rules_ack(const ota_update_t *update, uint8_t status, uint8_t *reply)
 {
-    reply[0] = (uint8_t)update->next;
-    reply[1] = (uint8_t)(update->next >> 8);
-    reply[2] = (uint8_t)(update->next >> 16);
-    reply[3] = (uint8_t)(update->next >> 24);
+    le_wr32(reply, update->next);
     reply[4] = status;
     return 5;
 }

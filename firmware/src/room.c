@@ -47,7 +47,7 @@ enum {
     ROOM_CHECK_MS   = 1500,
 
     ROOM_MAX_REFUSED = 12,
-    ROOM_MAX_LINKS   = 8, // tunnel_node's devices
+    ROOM_MAX_LINKS   = NODE_SETTINGS_MAX_DEVICES, // tunnel_node's devices
 };
 
 // =============================================================================

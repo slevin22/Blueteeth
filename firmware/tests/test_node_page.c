@@ -69,9 +69,11 @@ void pico_get_unique_board_id_string(char *out, unsigned length)
     snprintf(out, length, "2307530000006681");
 }
 
+static bool test_status_page = true; // the setting, off by default on a node
+
 bool node_settings_status_page(void)
 {
-    return true;
+    return test_status_page;
 }
 const char *node_settings_room_name(void)
 {
@@ -395,6 +397,40 @@ static void an_answer_never_acknowledged_is_given_up(void)
     CHECK(browser->aborted);
 }
 
+// The status page is off by default: Wi-Fi setup, which a new node needs, must
+// serve its page all the same, and only through the setup network.
+static void setup_serves_with_the_status_page_off(void)
+{
+    test_status_page = false;
+    node_page_setting_changed();
+    CHECK(test_listener.closed);
+    memset(&test_listener, 0, sizeof test_listener);
+    setup();
+    CHECK(test_listener.accept == NULL); // nothing listens
+
+    test_ap.up           = true;
+    test_ap.address.addr = 0x0104A8C0u;
+    test_ap.netmask.addr = 0x00FFFFFFu;
+    CHECK(node_page_setup_start(false));
+    CHECK(test_listener.accept != NULL);
+
+    struct tcp_pcb *outside = &test_browsers[0]; // not on the setup network
+    memset(outside, 0, sizeof *outside);
+    CHECK(test_listener.accept(NULL, outside, ERR_OK) == ERR_ABRT);
+
+    struct tcp_pcb *phone = &test_browsers[1];
+    memset(phone, 0, sizeof *phone);
+    phone->local_ip = test_ap.address;
+    CHECK(test_listener.accept(NULL, phone, ERR_OK) == ERR_OK);
+    CHECK(ask(phone) == ERR_OK);
+    check_page_arrives(phone);
+
+    node_page_setup_stop();
+    CHECK(test_listener.closed);
+    test_ap.up       = false;
+    test_status_page = true;
+}
+
 int main(void)
 {
     RUN_TEST(a_browser_gets_the_status_page);
@@ -405,5 +441,6 @@ int main(void)
     RUN_TEST(a_waiting_browser_that_finished_sending_still_gets_its_page);
     RUN_TEST(a_browser_that_leaves_without_asking_is_closed);
     RUN_TEST(an_answer_never_acknowledged_is_given_up);
+    RUN_TEST(setup_serves_with_the_status_page_off);
     return test_harness_summary();
 }

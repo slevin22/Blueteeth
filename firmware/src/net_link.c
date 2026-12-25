@@ -17,6 +17,7 @@
 #include "fw_signing_key.h"
 #include "input_queue.h"
 #include "key_slots.h"
+#include "le.h"
 #include "lwip/ip4_addr.h"
 #include "lwip/tcp.h"
 #include "lwip/udp.h"
@@ -465,9 +466,7 @@ static bool net_start_session(const uint8_t answer[NET_ANSWER_SIZE])
 // The 96-bit nonce: the record counter (LE) then four zero bytes.
 static void net_nonce(uint64_t counter, uint8_t nonce[12])
 {
-    for (int i = 0; i < 8; i++) {
-        nonce[i] = (uint8_t)(counter >> (8 * i));
-    }
+    le_wr64(nonce, counter);
     memset(&nonce[8], 0, 4);
 }
 
@@ -506,7 +505,7 @@ static int net_open_record(void)
     if (net_rx_used < 2) {
         return 0;
     }
-    size_t length = (size_t)net_rx_buffer[0] | ((size_t)net_rx_buffer[1] << 8);
+    size_t length = le_rd16(net_rx_buffer);
     if (length < NET_TAG_SIZE || length > NET_RECORD_MAX) {
         snprintf(net_open_why, sizeof net_open_why,
                  "record %llu: bad length %u (%u buffered; last frame 0x%02x, %lu ms)",
@@ -743,12 +742,9 @@ static void net_input_on_answer(void *arg, struct udp_pcb *pcb, struct pbuf *p,
     if (!right || net_input == NULL || memcmp(data, net_input->id, NET_INPUT_ID_SIZE) != 0) {
         return;
     }
-    uint64_t counter = 0;
-    for (int i = 7; i >= 0; i--) {
-        counter = (counter << 8) | data[NET_INPUT_ID_SIZE + i];
-    }
-    uint8_t nonce[12];
-    uint8_t number[4];
+    uint64_t counter = le_rd64(&data[NET_INPUT_ID_SIZE]);
+    uint8_t  nonce[12];
+    uint8_t  number[4];
     net_nonce(counter, nonce);
     if (counter < net_input->rx_counter ||
         mbedtls_chachapoly_auth_decrypt(&net_input->rx, sizeof number, nonce, data,
@@ -760,10 +756,7 @@ static void net_input_on_answer(void *arg, struct udp_pcb *pcb, struct pbuf *p,
     net_input->rx_counter = counter + 1;
     net_record_ms         = net_now_ms(); // the service is there, though the link may wait
     input_road_t before   = net_input->queue.road;
-    input_queue_confirmed(&net_input->queue,
-                          (uint32_t)number[0] | ((uint32_t)number[1] << 8) |
-                              ((uint32_t)number[2] << 16) | ((uint32_t)number[3] << 24),
-                          net_now_ms());
+    input_queue_confirmed(&net_input->queue, le_rd32(number), net_now_ms());
     if (before != INPUT_ROAD_UDP && net_input->queue.road == INPUT_ROAD_UDP) {
         printf("[net] input goes by UDP\n");
     }
@@ -879,7 +872,7 @@ static void net_connect(void)
     ip_addr_t address;
     IP4_ADDR(ip_2_ip4(&address), net_setup[NET_KEY_SIZE], net_setup[NET_KEY_SIZE + 1],
              net_setup[NET_KEY_SIZE + 2], net_setup[NET_KEY_SIZE + 3]);
-    uint16_t port = (uint16_t)(net_setup[NET_KEY_SIZE + 4] | (net_setup[NET_KEY_SIZE + 5] << 8));
+    uint16_t port = le_rd16(&net_setup[NET_KEY_SIZE + 4]);
 
     // The key pair first, so the hello and public key go out together the
     // moment the connection is up (the service allows 1 s for them).
@@ -927,8 +920,7 @@ static void net_load_replay(void)
     memset(&net_replay, 0, sizeof net_replay);
     if (storage_get(NET_REPLAY_TAG, stored, sizeof stored) == (int)sizeof stored) {
         net_replay.any       = true;
-        net_replay.timestamp = (uint32_t)stored[0] | ((uint32_t)stored[1] << 8) |
-                               ((uint32_t)stored[2] << 16) | ((uint32_t)stored[3] << 24);
+        net_replay.timestamp = le_rd32(stored);
         memcpy(net_replay.nonce, &stored[4], BEACON_NONCE_SIZE);
     }
 }
@@ -945,9 +937,7 @@ static void net_store_move(void)
     net_stored_once = true;
     net_stored_ms   = now;
     uint8_t replay[NET_REPLAY_SIZE];
-    for (int i = 0; i < 4; i++) {
-        replay[i] = (uint8_t)(net_replay.timestamp >> (8 * i));
-    }
+    le_wr32(replay, net_replay.timestamp);
     memcpy(&replay[4], net_replay.nonce, BEACON_NONCE_SIZE);
     // The record of a node set up before key slots also holds its old key:
     // kept, so older firmware still finds it (§20).
@@ -990,8 +980,7 @@ static bool net_beacon_verified(const uint8_t *data, const beacon_t *beacon)
 static void net_move(const beacon_t *beacon)
 {
     memcpy(&net_setup[NET_KEY_SIZE], beacon->address, 4);
-    net_setup[NET_KEY_SIZE + 4] = (uint8_t)beacon->port;
-    net_setup[NET_KEY_SIZE + 5] = (uint8_t)(beacon->port >> 8);
+    le_wr16(&net_setup[NET_KEY_SIZE + 4], beacon->port);
     printf("[net] service moved to %u.%u.%u.%u:%u\n", beacon->address[0], beacon->address[1],
            beacon->address[2], beacon->address[3], (unsigned)beacon->port);
     net_moves++;
@@ -1066,7 +1055,7 @@ static void net_on_beacon(void *arg, struct udp_pcb *pcb, struct pbuf *p, const 
     }
     beacon_accept(&net_replay, &beacon);
     net_beacons_accepted++;
-    uint16_t port = (uint16_t)(net_setup[NET_KEY_SIZE + 4] | (net_setup[NET_KEY_SIZE + 5] << 8));
+    uint16_t port = le_rd16(&net_setup[NET_KEY_SIZE + 4]);
     if (memcmp(&net_setup[NET_KEY_SIZE], beacon.address, 4) != 0 || port != beacon.port) {
         net_move(&beacon);
     }
@@ -1228,8 +1217,7 @@ bool net_link_send(const uint8_t *frame, size_t length)
     }
     uint8_t nonce[12];
     net_nonce(net_tx_counter, nonce);
-    net_record[0] = (uint8_t)record_length;
-    net_record[1] = (uint8_t)(record_length >> 8);
+    le_wr16(net_record, (uint16_t)record_length);
     if (mbedtls_chachapoly_encrypt_and_tag(&net_tx, length, nonce, NULL, 0, frame, &net_record[2],
                                            &net_record[2 + length]) != 0) {
         return false;
@@ -1359,8 +1347,7 @@ void net_link_print_status(void)
     }
     printf("net: service %u.%u.%u.%u:%u, %s; %lu connection(s), %lu failure(s)\n",
            net_setup[NET_KEY_SIZE], net_setup[NET_KEY_SIZE + 1], net_setup[NET_KEY_SIZE + 2],
-           net_setup[NET_KEY_SIZE + 3],
-           (unsigned)(net_setup[NET_KEY_SIZE + 4] | (net_setup[NET_KEY_SIZE + 5] << 8)),
+           net_setup[NET_KEY_SIZE + 3], (unsigned)le_rd16(&net_setup[NET_KEY_SIZE + 4]),
            names[net_state], (unsigned long)net_connections, (unsigned long)net_failures);
     printf("net: link version %d; last key exchange %lu ms (X25519: %lu us key pair, %lu us "
            "shared)\n",

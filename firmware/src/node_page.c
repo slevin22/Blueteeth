@@ -42,7 +42,7 @@ enum {
     PAGE_POLL_TICKS    = 2,    // lwIP's poll: every 2 × 500 ms
     PAGE_IDLE_MS       = 5000, // a request must be complete by then
     PAGE_SEND_MS       = 10000, // ...and the answer acknowledged by then
-    PAGE_DEVICES       = 8,
+    PAGE_DEVICES       = NODE_SETTINGS_MAX_DEVICES,
 
     SETUP_MINUTES      = 10,
     SETUP_CHECK_MS     = 1000,

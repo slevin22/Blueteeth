@@ -26,7 +26,8 @@
 // =============================================================================
 
 enum {
-    // 1–8 (§13). BTstack is built for one link more (btstack_config.h), so
+    // 1–8 (§13). MAX is the node's device table size too (tunnel_node.c,
+    // room.c, node_page.c). BTstack is built for one link more (btstack_config.h), so
     // pairing from the window still works with 8 devices connected.
     NODE_SETTINGS_DEFAULT_DEVICES = 8,
     NODE_SETTINGS_MAX_DEVICES     = 8,
@@ -86,7 +87,7 @@ void node_settings_set_bootsel_pairing(bool on);
 bool node_settings_find_service(void);
 void node_settings_set_find_service(bool on);
 
-// Whether the node serves its read-only status page on Wi-Fi (key 0x0C; the
+// Whether the node serves its read-only status page on Wi-Fi (key 0x0C; off by
 // default). The Wi-Fi setup page from a BOOTSEL hold works either way.
 bool node_settings_status_page(void);
 void node_settings_set_status_page(bool on);
