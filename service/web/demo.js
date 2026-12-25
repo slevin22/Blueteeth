@@ -160,7 +160,8 @@ export function createBackend() {
     let next = 30;
     for (const d of joys) {
       const mate = d.pair_with && state.devices.find((x) => x.address === d.pair_with);
-      d.label = d.settings.name || (mate ? (/^Joy-Con 2/.test(d.name + mate.name) ? 'Joy-Con 2 (L) + (R)' : 'Joy-Con (L) + (R)') : d.name);
+      const right = mate && joySide(d) === 'left' ? mate : d, left = right === d ? mate : d;
+      d.label = right.settings.name || left?.settings.name || (mate ? (/^Joy-Con 2/.test(d.name + mate.name) ? 'Joy-Con 2 (L) + (R)' : 'Joy-Con (L) + (R)') : d.name);
       if (d.connected && !d.busid) d.busid = '1-' + next++;
       if (mate && joySide(d) === 'left') d.busid = mate.busid;
       if (!d.connected) d.busid = null;

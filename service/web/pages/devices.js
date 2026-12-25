@@ -333,8 +333,11 @@ function detail(st, d, features, weakDbm) {
   const numbers = Array.from({ length: slots }, (_, i) => [String(i + 1), 'Player ' + (i + 1)]);
   const joy = isJoyCon(d);
   const single = joy && set.joycon === 'single';
-  const own = d.name;
-  const nm = set.name == null ? own : set.name;
+  // Joy-Cons together have one name, kept with the right half (service: Model::label).
+  const mate = joy && !single && d.pair_with ? st.devices.find((x) => x.address === d.pair_with) : null;
+  const right = mate && (d.joycon?.side ? d.joycon.side === 'left' : /\(L\)/.test(d.name || '')) ? mate : d;
+  const own = mate ? (/^Joy-Con 2/.test(d.name + mate.name) ? 'Joy-Con 2 (L) + (R)' : 'Joy-Con (L) + (R)') : d.name;
+  const nm = mate ? devLabel(d) : set.name == null ? own : set.name;
   const nodeN = nodeName(st, nodeOf(d));
   const ownPcs = ownChoicePcs(st, set.player_on);
   const status = d.connected
@@ -383,7 +386,10 @@ function detail(st, d, features, weakDbm) {
           id: 'nm', class: 'fld bigname', value: nm, placeholder: own, maxlength: 60,
           onchange: (e) => {
             const v = e.target.value.trim();
-            patchDevice(d.address, { name: !v || v === own ? null : v });
+            const name = !v || v === own ? null : v;
+            patchDevice(right.address, { name });
+            const other = right === d ? mate : d;
+            if (!name && other?.settings?.name) patchDevice(other.address, { name: null });
           },
         }),
         h('p', { class: 'status' }, status),

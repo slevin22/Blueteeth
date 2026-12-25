@@ -1277,22 +1277,28 @@ impl Model {
         Some(json!({"side": side, "choices": choices}))
     }
 
-    /// The name shown for a device: the owner's, else a merged pair's, else
-    /// its own.
+    /// The name shown for a device: the owner's, else its own. The halves of
+    /// a merged Joy-Con pair share one: what the owner calls the right half,
+    /// else the left, without its side; else both sides named.
     #[must_use]
     pub fn label(&self, device: &DeviceState, config: &Config) -> String {
-        if let Some(name) = config
-            .devices
-            .get(&device.address)
-            .and_then(|s| s.name.clone())
-        {
-            return name;
-        }
-        match self.pair_with(device) {
-            Some(mate) if is_gen2(device) || is_gen2(mate) => "Joy-Con 2 (L) + (R)".into(),
-            Some(_) => "Joy-Con (L) + (R)".into(),
-            None => device.name.clone(),
-        }
+        let named = |d: &DeviceState| config.devices.get(&d.address).and_then(|s| s.name.clone());
+        let Some(mate) = self.pair_with(device) else {
+            return named(device).unwrap_or_else(|| device.name.clone());
+        };
+        let left = joycon_side(&device.name, device.vendor_id, device.product_id) == Some("left");
+        let (first, second) = if left { (mate, device) } else { (device, mate) };
+        [first, second]
+            .into_iter()
+            .filter_map(named)
+            .find_map(|name| pair_name(&name))
+            .unwrap_or_else(|| {
+                if is_gen2(device) || is_gen2(mate) {
+                    "Joy-Con 2 (L) + (R)".into()
+                } else {
+                    "Joy-Con (L) + (R)".into()
+                }
+            })
     }
 
     /// One device as `GET /api/v1/state` lists it.
@@ -1702,6 +1708,19 @@ fn is_gen2(device: &DeviceState) -> bool {
                 gen2::model(device.product_id),
                 Some(gen2::Model::JoyConL | gen2::Model::JoyConR)
             ))
+}
+
+/// `name`, what the owner calls one half, as the pair's: without its side.
+/// `None` if that leaves only what every Joy-Con is called.
+fn pair_name(name: &str) -> Option<String> {
+    let name = name.trim();
+    let base = ["(L)", "(R)", "(l)", "(r)"]
+        .iter()
+        .find_map(|side| name.strip_suffix(side))
+        .unwrap_or(name)
+        .trim_end();
+    let plain = ["", "joy-con", "joy-con 2"];
+    (!plain.contains(&base.to_lowercase().as_str())).then(|| base.to_owned())
 }
 
 /// Which Joy-Con a device is, `left` or `right`: by its USB IDs if known,
@@ -2367,7 +2386,27 @@ mod tests {
         config
             .patch_device("AA:BB:CC:DD:EE:02", &json!({"name": "Desk"}))
             .unwrap();
-        assert_eq!(model.label(&model.devices[1], &config), "Desk");
+        let both = |config: &Config| {
+            let name = model.label(&model.devices[1], config);
+            assert_eq!(model.label(&model.devices[0], config), name);
+            name
+        };
+        assert_eq!(both(&config), "Desk");
+        // The right half's name counts, without its side.
+        let mut name = |address: &str, name: Value| {
+            config
+                .patch_device(address, &json!({ "name": name }))
+                .unwrap();
+            both(&config)
+        };
+        assert_eq!(name("AA:BB:CC:DD:EE:01", json!("Sofa")), "Desk");
+        assert_eq!(name("AA:BB:CC:DD:EE:02", json!("Red (R)")), "Red");
+        let plain = json!("Joy-Con 2 (R)");
+        assert_eq!(name("AA:BB:CC:DD:EE:02", plain.clone()), "Sofa");
+        assert_eq!(
+            name("AA:BB:CC:DD:EE:01", Value::Null),
+            "Joy-Con 2 (L) + (R)"
+        );
     }
 
     #[test]
