@@ -110,12 +110,13 @@ async function readLive(address) {
   if (live?.address !== address) live = { address, pad: null, error: null, facts: null };
   while (reading === me && shown()) {
     const began = performance.now();
-    const before = live.pad ? 'pad' + !!live.motion : live.error;
+    const viewOf = (l) => (l.pad ? 'pad' + !!l.motion + !!l.right : l.error);
+    const before = viewOf(live);
     let next;
     try {
       const r = await readControls(address);
       const keys = r.held ? { live: true, index: address, id: address, mapping: 'keys', buttons: [], axes: [], held: r.held, moved: r.moved } : null;
-      next = { address, facts: r, pad: keys || (r.controls ? asPad(address, r.controls) : null), motion: r.motion || null, touches: r.touches || null,
+      next = { address, facts: r, pad: keys || (r.controls ? asPad(address, r.controls) : null), motion: r.motion || null, right: r.motion_right || null, touches: r.touches || null,
         error: keys || r.controls ? null : r.keys_hidden ? 'What is typed on it is shown to an admin only.' : r.controls_error ? 'Its buttons couldn’t be read: ' + r.controls_error
           : !r.last_input_s && r.last_input_s !== 0 ? 'Press a button on it.' : 'It is passed through unchanged, so Blueteeth doesn’t read its buttons. Open this page on the PC it plays on to test it.' };
     } catch (e) {
@@ -123,7 +124,7 @@ async function readLive(address) {
     }
     if (reading !== me) return;
     live = next;
-    if ((live.pad ? 'pad' + !!live.motion : live.error) !== before) emit(); // another view
+    if (viewOf(live) !== before) emit(); // another view
     else if (live.pad) { const root = document.getElementById('pad-live'); if (root && root.getAttribute('data-sig') === sigOf(live.pad)) paint(root, live.pad); if (root) paintExtra(root); }
     if (live.pad && !live.pad.held && document.getElementById('pad-live')?.hasAttribute('data-server')) tell(address, live.pad);
     const wait = pause(address);
@@ -312,7 +313,12 @@ function paint(root, gp) {
 }
 
 // What only the server knows: movement, and fingers on a touchpad.
-function paintExtra(root) { paintMotion(root, live?.motion); paintTouch(root, live?.touches); }
+function paintExtra(root) {
+  const views = root.querySelectorAll('.pd-motion');
+  if (views[0]) paintMotion(views[0], live?.motion);
+  if (views[1]) paintMotion(views[1], live?.right);
+  paintTouch(root, live?.touches);
+}
 
 // Shape of the view: when this changes the page is rebuilt (different controller, button count...).
 const sigOf = (gp) => gp.index + '|' + gp.id + '|' + gp.mapping + '|' + gp.buttons.length + '|' + gp.axes.length;
@@ -413,7 +419,7 @@ export default function test({ route, chip }) {
             std ? [controller(family), h('p', { class: 'sm muted center nomar' }, family ? info.name : 'Blueteeth doesn’t know this controller, so this is a general picture.')]
               : h('p', { class: 'sm muted nomar' }, 'This controller has no standard layout, so there’s no picture. The list shows all its buttons and sticks.'),
             std ? h('div', { class: 'pd-trigs' }, stickText('l', info.side ? 'Stick' : 'Left stick'), info.side ? null : stickText('r', 'Right stick'), info.side ? null : [trigBar(6, info.names[6]), trigBar(7, info.names[7])]) : null,
-            motion ? motionView() : null),
+            !motion ? null : live.right ? [motionView('left Joy-Con'), motionView('right Joy-Con'), h('p', { class: 'note' }, 'Games get the left Joy-Con’s.')] : motionView()),
           h('div', { class: 'colc' }, raw(gp, std ? info.names : null))))
         : h('p', { class: 'nomar', role: 'status' }, (live?.address === d.address && live.error) || 'Reading its buttons…'),
       keys ? null : fromServer ? h('div', { class: 'actions' },

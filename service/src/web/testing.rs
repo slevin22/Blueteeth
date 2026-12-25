@@ -46,6 +46,8 @@ pub struct Testing {
 struct Tested {
     until: Instant,
     motion: Option<Motion>,
+    /// The right half's, of a Joy-Con pair: `motion` is the left's.
+    motion_right: Option<Motion>,
     touches: Option<Vec<Touch>>,
     held: Vec<String>,
     /// How far a mouse went since the page last asked.
@@ -81,10 +83,18 @@ impl Shared {
         devices.contains_key(address)
     }
 
-    /// How a controller moves and is touched now.
-    pub fn test_motion(&self, address: &str, motion: Option<Motion>, touches: Option<Vec<Touch>>) {
+    /// How a controller moves (and the right half of a Joy-Con pair) and is
+    /// touched now.
+    pub fn test_motion(
+        &self,
+        address: &str,
+        motion: Option<Motion>,
+        right: Option<Motion>,
+        touches: Option<Vec<Touch>>,
+    ) {
         if let Some(tested) = self.testing.devices().get_mut(address) {
             tested.motion = motion;
+            tested.motion_right = right;
             tested.touches = touches;
         }
     }
@@ -112,6 +122,7 @@ impl Shared {
             Tested {
                 until: now,
                 motion: None,
+                motion_right: None,
                 touches: None,
                 held: Vec::new(),
                 moved: [0; 3],
@@ -120,6 +131,7 @@ impl Shared {
         tested.until = now + ASKED_FOR;
         self.testing.any.store(true, Ordering::Relaxed);
         facts["motion"] = json!(tested.motion);
+        facts["motion_right"] = json!(tested.motion_right);
         facts["touches"] = json!(tested.touches);
         if is_keys {
             facts["held"] = json!(tested.held);
@@ -142,7 +154,14 @@ pub(super) fn with_controls(mut facts: Value, theirs: &Value) -> Value {
     for field in ["controls", "last_input_s"] {
         facts[field] = theirs[field].clone();
     }
-    for field in ["motion", "touches", "held", "moved", "keys_hidden"] {
+    for field in [
+        "motion",
+        "motion_right",
+        "touches",
+        "held",
+        "moved",
+        "keys_hidden",
+    ] {
         // Only what they sent: one that isn't there means something too.
         match theirs.get(field).filter(|v| !v.is_null()) {
             Some(value) => facts[field] = value.clone(),

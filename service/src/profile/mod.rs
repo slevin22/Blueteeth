@@ -245,6 +245,15 @@ impl Converter {
         }
     }
 
+    /// For a Joy-Con pair, the right half's motion as a Switch report: the
+    /// PC gets the left's ([`crate::test_data::of_switch`] reads it).
+    pub fn right_motion(&self) -> Option<Vec<u8>> {
+        match self {
+            Self::Switch(converter) => converter.right_motion().map(|full| full.to_vec()),
+            _ => None,
+        }
+    }
+
     /// Whether [`Self::identify`] can rumble it.
     pub fn can_identify(&self) -> bool {
         !matches!(self, Self::Passthrough | Self::Generic(_))

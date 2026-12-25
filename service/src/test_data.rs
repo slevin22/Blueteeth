@@ -81,7 +81,7 @@ pub fn of_report(dev: &DevConnected, report: &[u8]) -> (Option<Motion>, Option<V
     match (dev.vendor_id, report.first()) {
         (SONY, Some(0x01)) if report.len() == 64 => sony(dev.product_id, report),
         // A full Switch report: accelerometer, then gyro, x, y, z each.
-        (NINTENDO, Some(0x30)) => (switch(report), None),
+        (NINTENDO, Some(0x30)) => (of_switch(report), None),
         _ => (None, None),
     }
 }
@@ -124,7 +124,9 @@ fn sony(product: u16, report: &[u8]) -> (Option<Motion>, Option<Vec<Touch>>) {
     (motion, Some(touches.collect()))
 }
 
-fn switch(report: &[u8]) -> Option<Motion> {
+/// The movement in a Switch controller's full report.
+#[must_use]
+pub fn of_switch(report: &[u8]) -> Option<Motion> {
     // Its x points to its top, y to its left and z up.
     let turned = |[x, y, z]: [f64; 3]| [-y, z, -x];
     Some(Motion {

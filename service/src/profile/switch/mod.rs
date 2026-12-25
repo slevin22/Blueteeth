@@ -351,8 +351,13 @@ impl Converter {
         Pair(self.pad.clone()).join(dev, self.role, outputs)
     }
 
+    /// The right half's motion ([`pro::Pad::right_motion`]).
+    pub fn right_motion(&self) -> Option<[u8; link::FULL_LEN]> {
+        lock(&self.pad).right_motion()
+    }
+
     /// Shows player number `slot` on this controller's player lights
-    /// ([`player_lights`]; a Joy-Con pair's halves each show it). Not as an
+    /// ([`player_lights`]; both halves of a Joy-Con pair). Not as an
     /// Xbox 360 controller, whose lights follow the number Windows gives
     /// it (see [`pro`]). Returns whether it did.
     pub fn show_player(&mut self, slot: u8) -> bool {
@@ -360,7 +365,7 @@ impl Converter {
         if pad.is_xbox360() || !pad.holds(self.token) {
             return false;
         }
-        pad.show_player(self.role, player_lights(slot));
+        pad.show_player(player_lights(slot), Instant::now());
         true
     }
 

@@ -706,6 +706,7 @@ export function createBackend() {
           controls: pad ? { buttons: held ? [face] : [], left_x: Math.round(Math.cos(t) * 24000), left_y: Math.round(Math.sin(t) * 24000), right_x: 0, right_y: Math.round(wave(1.3, 16000)),
             left_trigger: 0, right_trigger: Math.round((Math.sin(t * 2) + 1) * 127) } : null,
           motion: pad && (sony || nintendo) ? { gyro: [wave(1.1, 140), wave(0.7, 90), wave(1.6, 200)], accel: [Math.sin(wave(0.8, 0.5)), Math.cos(wave(0.8, 0.5)), wave(0.6, 0.4)] } : null,
+          motion_right: pad && d.pair_with ? { gyro: [wave(0.9, 110), wave(1.3, 160), wave(0.6, 70)], accel: [Math.sin(wave(0.6, 0.4)), Math.cos(wave(0.6, 0.4)), wave(0.9, 0.3)] } : null,
           touches: sony && Math.sin(t) > 0 ? [{ x: 0.5 + wave(1.4, 0.4), y: 0.5 + wave(2.1, 0.35) }] : [],
           held: d.kind === 'keyboard' ? (step % 2 ? ['key:' + typed[(step >> 1) % typed.length]] : []) : d.kind === 'mouse' ? (step % 4 === 1 ? ['button:' + (1 + (step >> 2) % 5)] : []) : null,
           moved: d.kind === 'mouse' ? { x: wave(1.7, 30), y: wave(2.3, 22), wheel: step % 7 === 3 ? 1 : step % 7 === 5 ? -1 : 0 } : null,

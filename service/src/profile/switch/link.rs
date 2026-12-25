@@ -232,7 +232,15 @@ impl Link {
             .waiting
             .take_if(|w| now.duration_since(w.sent) >= REPLY_WAIT)
         {
-            if waiting.request.tries < TRIES {
+            // A newer value of the same setting is queued: not the old again.
+            let replaced = waiting.request.purpose == Purpose::Host
+                && self
+                    .queue
+                    .iter()
+                    .any(|r| r.sub == waiting.request.sub && r.purpose == Purpose::Host);
+            if replaced {
+                debug!("dev {}: a newer value is queued", self.dev);
+            } else if waiting.request.tries < TRIES {
                 self.queue.push_front(waiting.request);
             } else {
                 warn!(
@@ -552,6 +560,21 @@ mod tests {
         let next = sent(&rx);
         assert_eq!(next.len(), 1);
         assert_eq!(next[0][10], sub::SPI_READ);
+    }
+
+    #[test]
+    fn an_unanswered_setting_is_not_sent_again_over_a_newer_one() {
+        let (tx, rx) = mpsc::channel();
+        let mut link = Link::new(3, tx);
+        let mut now = run_init(&mut link, &rx, Instant::now()) + SEND_GAP;
+        sent(&rx);
+        link.request_latest(sub::PLAYER_LIGHTS, &[1]);
+        link.pump(now);
+        link.request_latest(sub::PLAYER_LIGHTS, &[3]);
+        now += REPLY_WAIT;
+        link.pump(now);
+        let lights: Vec<u8> = sent(&rx).iter().map(|r| r[11]).collect();
+        assert_eq!(lights, [1, 3]);
     }
 
     #[test]

@@ -2382,7 +2382,10 @@ fn run_session(
                         if let Some((address, announced)) = &testing {
                             let (motion, touches) = test_data::of_report(announced, &report);
                             if motion.is_some() || touches.is_some() {
-                                options.shared.test_motion(address, motion, touches);
+                                let right = converter
+                                    .right_motion()
+                                    .and_then(|full| test_data::of_switch(&full));
+                                options.shared.test_motion(address, motion, right, touches);
                             }
                         }
                         if let Err(e) = handle.send_input(endpoint, report) {

@@ -102,11 +102,12 @@ export function paintTouch(root, touches) {
 // ---------- movement ----------
 const TURN = [['Tilt forward and back', 'pitch'], ['Turn left and right', 'yaw'], ['Roll', 'roll']];
 const FULL = 500; // degrees a second at a bar's end
-export function motionView() {
-  return h('div', { class: 'pd-motion', role: 'group', 'aria-label': 'Movement' },
+// title: which half of a Joy-Con pair it is; without one, the whole controller.
+export function motionView(title) {
+  return h('div', { class: 'pd-motion', role: 'group', 'aria-label': title ? 'Movement, ' + title : 'Movement' },
     s('svg', { viewBox: '-70 -50 140 100', class: 'pd-tilt', role: 'img', 'aria-label': 'How it is held' },
       s('path', { class: 'pd-cross', d: 'M-66 0H66M0 -46V46' }), s('polygon', { 'data-slab': '', points: '-50,-26 50,-26 50,26 -50,26' }), s('line', { 'data-nose': '', x1: 0, y1: 0, x2: 0, y2: -26 })),
-    h('div', { class: 'pd-turns' }, h('p', { class: 'lbl nomar' }, 'Gyro'), TURN.map(([name], i) => h('div', { class: 'pd-turn' }, h('span', { class: 'sm' }, name),
+    h('div', { class: 'pd-turns' }, h('p', { class: 'lbl nomar' }, title ? 'Gyro, ' + title : 'Gyro'), TURN.map(([name], i) => h('div', { class: 'pd-turn' }, h('span', { class: 'sm' }, name),
       s('svg', { viewBox: '-50 0 100 8', width: '100%', height: 8, preserveAspectRatio: 'none', 'aria-hidden': 'true' }, s('rect', { class: 'pd-track', x: -50, y: 0, width: 100, height: 8 }), s('rect', { class: 'pd-fill', 'data-gyro': i, x: 0, y: 0, width: 0, height: 8 })),
       h('span', { class: 'mono sm', 'data-gyrov': i }, '0 °/s')))));
 }

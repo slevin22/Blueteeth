@@ -6,8 +6,10 @@
 //!   which full 0x30 reports go to the host as a wired Pro sends them.
 //! - **Subcommands** (output 0x01) are answered here when the answer is
 //!   known (device info, input mode, flash read at connect), so the host
-//!   gets its reply well inside SDL's 100 ms. Lights, IMU and vibration
-//!   settings are acknowledged here and sent on. Reads the service can't
+//!   gets its reply well inside SDL's 100 ms. Lights, IMU sensitivity and
+//!   vibration settings are acknowledged here and sent on. Turning motion
+//!   on or off is only acknowledged: it stays on, since Steam and browsers
+//!   turn it off for everyone when they don't use it themselves. Reads the service can't
 //!   answer (other flash, battery voltage) go to the controller and its
 //!   reply is relayed. Anything that could change the controller for good
 //!   (pairing, flash writes, MCU updates) is never sent on.
@@ -408,14 +410,35 @@ impl Pad {
         state
     }
 
-    /// Sets the `role` controller's player lights to `lights` (bits 0-3
-    /// on), as the host's player lights subcommand would. The host's own
-    /// lights, sent later, win.
-    pub fn show_player(&mut self, role: Role, lights: u8) {
-        if let Some(half) = self.half_mut(role) {
+    /// Sets the player lights to `lights` (bits 0-3 on), as the host's
+    /// player lights subcommand would: on both halves of a pair, or one that
+    /// joins would show another number than the host left on the first. The
+    /// host's own lights, sent later, win.
+    pub fn show_player(&mut self, lights: u8, now: Instant) {
+        for half in &mut self.halves {
             half.link
                 .request_latest(sub::PLAYER_LIGHTS, &[lights & 0x0F]);
+            half.link.pump(now);
         }
+    }
+
+    /// The right Joy-Con's latest report, where the host gets the left's
+    /// motion instead: its motion turned to the left's axes.
+    pub fn right_motion(&self) -> Option<[u8; FULL_LEN]> {
+        if self.xbox360 || !self.pair {
+            return None;
+        }
+        self.half(Role::Left)?;
+        let right = self.half(Role::Right)?;
+        let mut full = right.link.full()?;
+        if matches!(right.link, Backend::One(_)) {
+            // Its y and z point the other way (SDL turns them too).
+            for at in (13..FULL_LEN).step_by(6).flat_map(|at| [at + 2, at + 4]) {
+                let value = i16::from_le_bytes([full[at], full[at + 1]]).saturating_neg();
+                full[at..at + 2].copy_from_slice(&value.to_le_bytes());
+            }
+        }
+        Some(full)
     }
 }
 
@@ -514,7 +537,11 @@ impl Pad {
                 let info = self.info();
                 self.reply(ack::DEVICE_INFO, id, &info);
             }
-            sub::INPUT_MODE | sub::SHIPMENT | sub::PAIRING => self.reply(ack::OK, id, &[]),
+            // Motion stays on whatever the host asks: one program turning it
+            // off would take it from a game or the Test page.
+            sub::INPUT_MODE | sub::SHIPMENT | sub::PAIRING | sub::IMU => {
+                self.reply(ack::OK, id, &[]);
+            }
             sub::SPI_READ if args.len() == 5 => {
                 let address = u32::from_le_bytes([args[0], args[1], args[2], args[3]]);
                 let len = args[4].min(SPI_MAX);
@@ -527,7 +554,7 @@ impl Pad {
                     None => self.relay(id, args),
                 }
             }
-            sub::PLAYER_LIGHTS | sub::IMU | sub::IMU_SENSITIVITY | sub::VIBRATION => {
+            sub::PLAYER_LIGHTS | sub::IMU_SENSITIVITY | sub::VIBRATION => {
                 self.reply(ack::OK, id, &[]);
                 for half in &mut self.halves {
                     half.link.request_latest(id, args);
@@ -1329,29 +1356,50 @@ mod tests {
     }
 
     #[test]
-    fn a_player_number_lights_the_half_it_is_shown_on() {
+    fn a_player_number_lights_both_halves() {
         let mut rig = Rig::new(true);
         rig.add(Role::Left, 1, 0x01, left_flash);
         rig.add(Role::Right, 2, 0x02, right_flash);
         rig.run();
         rig.outputs(Role::Left);
         rig.outputs(Role::Right);
-        rig.pad
-            .show_player(Role::Left, super::super::player_lights(3));
-        rig.pad
-            .pump(Role::Left, rig.now + Duration::from_millis(60));
-        rig.pad
-            .pump(Role::Right, rig.now + Duration::from_millis(60));
-        let out = rig.outputs(Role::Left);
-        assert_eq!((out[0][0], out[0][10], out[0][11]), (0x01, 0x30, 0x07));
-        assert!(
-            rig.outputs(Role::Right).is_empty(),
-            "its own number, its own call"
+        rig.pad.show_player(
+            super::super::player_lights(3),
+            rig.now + Duration::from_millis(60),
         );
+        for role in [Role::Left, Role::Right] {
+            let out = rig.outputs(role);
+            assert_eq!((out[0][0], out[0][10], out[0][11]), (0x01, 0x30, 0x07));
+        }
         assert_eq!(
             (1..=8).map(super::super::player_lights).collect::<Vec<_>>(),
             [0x01, 0x03, 0x07, 0x0F, 0x09, 0x05, 0x0D, 0x06]
         );
+    }
+
+    #[test]
+    fn motion_stays_on_and_the_right_halfs_is_turned() {
+        let mut rig = Rig::new(true);
+        rig.add(Role::Left, 1, 0x01, left_flash);
+        rig.run();
+        rig.outputs(Role::Left);
+        let reply = rig.host(&subcommand(sub::IMU, &[0x00]));
+        assert_eq!(&reply[0][13..15], &[ack::OK, sub::IMU]);
+        rig.run();
+        assert!(rig.outputs(Role::Left).is_empty(), "not sent on");
+        assert_eq!(rig.pad.right_motion(), None, "no right half");
+        rig.add(Role::Right, 2, 0x02, right_flash);
+        rig.run();
+        let mut bt = vec![0u8; FULL_LEN];
+        bt[0] = report::FULL;
+        for (i, v) in [1i16, 2, i16::MIN, 4, 5, 6].iter().enumerate() {
+            bt[13 + i * 2..15 + i * 2].copy_from_slice(&v.to_le_bytes());
+        }
+        rig.pad.input(Role::Right, &bt, rig.now);
+        let full = rig.pad.right_motion().unwrap();
+        let got =
+            [0, 1, 2, 3, 4, 5].map(|i| i16::from_le_bytes([full[13 + i * 2], full[14 + i * 2]]));
+        assert_eq!(got, [1, -2, i16::MAX, 4, -5, -6]);
     }
 
     #[test]
