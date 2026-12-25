@@ -398,3 +398,20 @@ firmware is installed the old way:
 3. Update each node from the window as before: a 0.11.12 node gets the unsigned form and takes
    it. Once it confirms 0.11.13, it stores 0.11.13 as its minimum.
 4. From then on every update is signed by the service, and the nodes refuse anything else.
+
+## 10. A node on another server (borrowing it)
+
+A server offers a node the firmware that server ships with. When a server is behind the one whose
+window is open, the node's entry says so (`newer_here`: the version this PC has, and why the node
+can't come over, if it can't) and offers **Take it to update…** (`service/src/web/node_loans.rs`):
+
+- `POST /api/v1/nodes/<serial>/borrow` (admins) makes this server the node's home server, so the
+  other lets it go (docs/clustering.md "Where a node lives"; from the first version with home
+  servers, nothing new is needed there). It is updated here, its home is the lender until it's
+  back, and then what the owner had set. `borrow` in the node's state says how that goes.
+- Each move has 60 s and the update 15 minutes; then it goes back, updated or not. If it can't go
+  back it stays here, and the window says so.
+- What the home was is kept in this server's own settings (`borrowed_nodes`), so stopping half way
+  puts it back.
+- Only nodes on Wi-Fi: one on USB can't move. Its server needs the newer Blueteeth, or it has to be
+  plugged in here.

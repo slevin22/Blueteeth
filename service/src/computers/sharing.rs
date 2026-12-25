@@ -76,8 +76,9 @@ const RETIRED: &[&str] = &["mqtt/"];
 
 /// Per-server fields never shared at all: paths on that PC, which another
 /// server could otherwise point at its own files (a firmware image to sign,
-/// a certificate authority to trust with the MQTT password).
-pub const ONLY_HERE: &[&str] = &["advanced/firmware_file", "mqtt/ca_file"];
+/// a certificate authority to trust with the MQTT password); and the nodes it
+/// has borrowed. A field, or a whole section.
+pub const ONLY_HERE: &[&str] = &["advanced/firmware_file", "mqtt/ca_file", "borrowed_nodes"];
 /// Fields about one server (paths in the settings document, `/` between
 /// levels; a whole section when it names one): shared under [`PER_SERVER`],
 /// never as plain settings.
@@ -100,6 +101,7 @@ pub const LOCAL: &[&str] = &[
     "advanced/firmware_file",
     "advanced/update_url",
     "advanced/tray_only",
+    "borrowed_nodes",
 ];
 /// Fields of [`LOCAL`] a joining server takes from the cluster rather than
 /// keeping its own (owner, 2026-12-23): a new server has Wi-Fi nodes off, and
@@ -481,7 +483,10 @@ pub fn per_server_fields(config: &Config) -> Vec<(String, Value)> {
             leaves(path, value, &mut out);
         }
     }
-    out.retain(|(path, _)| !ONLY_HERE.iter().any(|only| path == only));
+    out.retain(|(path, _)| {
+        let within = |only: &str| path.strip_prefix(only).is_some_and(|r| r.starts_with('/'));
+        !ONLY_HERE.iter().any(|only| path == only || within(only))
+    });
     out
 }
 

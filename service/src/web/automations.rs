@@ -870,6 +870,7 @@ impl Shared {
                     }
                     if !crate::role::is_client() {
                         shared.end_loans(Some(Instant::now()));
+                        shared.node_loans_tick(Instant::now());
                         shared.automations_tick(&mut clock);
                     }
                     thread::sleep(Duration::from_secs(1));

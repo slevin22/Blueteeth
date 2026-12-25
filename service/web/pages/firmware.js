@@ -1,6 +1,6 @@
 import { store, emit, flashBoard, flashSerial, updateNode, LAN, ONLY_HERE } from '../api.js';
 import { h, s, mark, notice, updateNotice, checkIcon, nodeName, nodeLabel, realNodes, confirmBox } from '../dom.js';
-import { newestFirmware, isOlder, updateInfo, updateText, updateButton, updateAsk, availFor, boardUpdates, updatable } from './nodes.js';
+import { newestFirmware, isOlder, updateInfo, updateText, updateButton, updateAsk, borrowOffer, availFor, boardUpdates, updatable } from './nodes.js';
 import { offlineText, isSoftware } from '../wifi.js';
 
 const STEPS = [
@@ -266,15 +266,17 @@ export default function firmware({ chip }) {
       const can = ota && old && n.plugged_in && avail && boardUpdates(n) && !isOlder(n.firmware, '0.9.0');
       const busy = ['starting', 'sending', 'verifying', 'restarting', 'confirming'].includes(u.state);
       const ask = can ? updateAsk(st, n) : null;
+      const there = n.newer_here; // this PC has newer firmware than the server that holds it
       return h('div', { class: 'frow', 'data-key': 'fw-' + n.serial },
         mark(n.plugged_in ? 'nodeok' : 'nodeoff'),
         h('span', { class: 'grow0' }, h('span', { class: 'block strong' }, nodeLabel(n)),
-          h('span', { class: 'mono sm block ' + (old ? 'changed' : 'muted') }, (n.firmware || '?') + (n.board ? ' · ' + n.board.name : '') + (old ? ' ▲ ' + (avail || newest) + ' available' : n.plugged_in ? ' · current' : ' · ' + offlineText(n))),
+          h('span', { class: 'mono sm block ' + (old || there ? 'changed' : 'muted') }, (n.firmware || '?') + (n.board ? ' · ' + n.board.name : '') + (there ? ' ▲ ' + there.version + ' on this PC' : old ? ' ▲ ' + (avail || newest) + ' available' : n.plugged_in ? ' · current' : ' · ' + offlineText(n))),
           u.text ? h('span', { class: 'sm block ' + (u.kind === 'bad' ? 'bad' : 'muted') }, updateText(u)) : null,
           !boardUpdates(n) && n.board.why ? h('span', { class: 'sm muted block' }, n.board.why) : null),
         can ? (ask ? h('span') : updateButton(n, 'Update', busy))
-          : h('span', { class: 'sm muted' }, !n.plugged_in ? 'Offline' : soft ? 'Comes with Blueteeth' : !old && avail && isOlder(avail, n.firmware) ? 'Newer than this PC’s' : !old ? 'Up to date' : !boardUpdates(n) ? 'USB drive only' : ota ? 'Flash by USB once' : 'Flash by hand'),
-        ask);
+          : there || u.state === 'borrowing' ? h('span')
+          : h('span', { class: 'sm muted' }, !n.plugged_in ? 'Offline' : soft ? 'Comes with Blueteeth' : !old && avail && isOlder(avail, n.firmware) ? 'Newer than ' + (n.held_by?.name || 'this PC') + '’s' : !old ? 'Up to date' : !boardUpdates(n) ? 'USB drive only' : ota ? 'Flash by USB once' : 'Flash by hand'),
+        ask || borrowOffer(n));
     }) : h('p', { class: 'sm muted' }, 'No nodes yet.'),
     ota ? signingNote(st) : null,
     ota ? h('p', { class: 'sm muted' }, 'Nodes on firmware 0.9.0 or later update over USB or Wi-Fi from here. Older ones need the new .uf2 flashed by USB once (see the guide).')

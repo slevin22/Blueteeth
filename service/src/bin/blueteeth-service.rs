@@ -3748,6 +3748,7 @@ fn serve(logs: Arc<LogRing>) -> Result<(), Box<dyn Error>> {
     info!("Blueteeth service stopping");
     // What the Test page borrowed: the next start knows nothing of it.
     shared.end_loans(None);
+    shared.end_node_loans();
     if !options.attach.plugs.wait_unplugged(UNPLUG_AT_END) {
         // The next start clears what is left (`Attach::clear_leftovers`).
         warn!("some virtual devices are still being unplugged");

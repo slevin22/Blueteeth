@@ -74,6 +74,7 @@ pub mod ldap;
 pub mod live;
 pub mod logs;
 pub mod model;
+pub mod node_loans;
 pub mod node_removal;
 pub mod oidc;
 pub mod pairing;
@@ -256,6 +257,7 @@ pub struct Shared {
     stolen: Mutex<plays::Stolen>,
     /// Of those, what the Test page borrowed.
     loans: Mutex<plays::Loans>,
+    node_loans: Mutex<node_loans::NodeLoans>,
     /// Counts changes to the settings that decide how devices are
     /// presented; node threads compare it to rebuild what changed.
     presentation_epoch: AtomicU64,
@@ -345,6 +347,7 @@ impl Shared {
             automation: automations::AutomationTools::default(),
             stolen: Mutex::default(),
             loans: Mutex::default(),
+            node_loans: Mutex::default(),
             presentation_epoch: AtomicU64::new(0),
             live: Mutex::new(live::Live::default()),
             state_changes: AtomicU64::new(0),

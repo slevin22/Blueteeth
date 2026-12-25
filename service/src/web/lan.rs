@@ -1566,6 +1566,7 @@ mod tests {
             ("PATCH", "/api/v1/settings"),
             ("POST", "/api/v1/nodes/N1/restart"),
             ("POST", "/api/v1/nodes/N1/update"),
+            ("POST", "/api/v1/nodes/N1/borrow"),
             ("POST", "/api/v1/pairs"),
         ] {
             assert!(

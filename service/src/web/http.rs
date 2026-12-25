@@ -225,6 +225,9 @@ pub enum Route {
     ScanNodeWifi(String),
     /// `POST /api/v1/nodes/<serial>/update`: install the service's firmware.
     UpdateNode(String),
+    /// `POST /api/v1/nodes/<serial>/borrow`: take it from the server that
+    /// holds it, update it here and give it back.
+    BorrowNode(String),
     /// `POST /api/v1/nodes/<serial>/bluetooth`: turn its Bluetooth on or off.
     SetNodeBluetooth(String),
     /// `POST /api/v1/boards/<drive>/flash`: install Blueteeth on a board in
@@ -1534,6 +1537,7 @@ impl Window {
                 Err(e) => error(409, &e.to_string()),
             },
             Route::UpdateNode(serial) => self.update_node(&serial, &request.body),
+            Route::BorrowNode(serial) => refusable(self.shared.borrow_node(&serial), 202),
             Route::SetNodeBluetooth(serial) => self.set_node_bluetooth(&serial, &request.body),
             Route::FlashBoard(drive) => {
                 match boards::start_flash_request(&self.shared, &drive, &request.body) {
@@ -2535,6 +2539,9 @@ pub fn route(method: &str, url: &str) -> Route {
             }
             ["nodes", serial, "update"] if valid_serial(serial) => {
                 only("POST", Route::UpdateNode((*serial).to_owned()))
+            }
+            ["nodes", serial, "borrow"] if valid_serial(serial) => {
+                only("POST", Route::BorrowNode((*serial).to_owned()))
             }
             ["nodes", serial, "bluetooth"] if valid_serial(serial) => {
                 only("POST", Route::SetNodeBluetooth((*serial).to_owned()))

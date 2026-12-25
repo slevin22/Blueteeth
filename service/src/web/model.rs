@@ -739,6 +739,20 @@ impl Model {
         found
     }
 
+    /// Where node `serial`'s update is, as the state names it.
+    #[must_use]
+    pub fn update_state(&self, serial: &str, now: Instant) -> Option<&'static str> {
+        let node = self.nodes.iter().find(|n| n.serial == serial)?;
+        update_view(node, now).map(|(state, _)| state)
+    }
+
+    /// Why node `serial`'s last update failed.
+    #[must_use]
+    pub fn update_error(&self, serial: &str) -> Option<String> {
+        let node = self.nodes.iter().find(|n| n.serial == serial)?;
+        update_view(node, Instant::now()).and_then(|(_, error)| error)
+    }
+
     /// A node's firmware and how it's connected, while it's connected.
     #[must_use]
     pub fn node_link(&self, serial: &str) -> Option<(Link, Option<[u8; 3]>)> {

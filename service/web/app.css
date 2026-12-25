@@ -684,7 +684,7 @@ button.dev{width:100%}
 .phead>.okline,.phead>.notice{flex-basis:100%;margin:0}
 
 /* An inline confirm across a firmware row (an update that drops devices, or goes over Wi-Fi) */
-.frow>.confirm{grid-column:1/-1;max-width:none;text-align:left;margin-left:0}
+.frow>.confirm,.frow>.offer{grid-column:1/-1;max-width:none;text-align:left;margin-left:0}
 .frow .warnt svg{vertical-align:-1px}
 
 /* The Ask banner: text, then its buttons (below the text on a narrow window) */

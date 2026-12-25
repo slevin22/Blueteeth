@@ -1,5 +1,5 @@
 import { store, emit, patchSettings, setNodeWifi, forgetNodeWifi, scanNodeWifi, updateNode, setNodeBluetooth, setNodeSettings, nodeAction, useSharedIdentity, LAN, wantAdapters, useAdapter, removeAdapter, adapterRun } from '../api.js';
-import { removeNode } from '../api.js';
+import { removeNode, borrowNode } from '../api.js';
 import { spent, h, mark, notice, num, triIcon, group, choose, field, slider, dbm, savedBadge, nodeOf, realNodes, badInput, inputNote, confirmBox, errorLine, saveFailed, refusal, nodeLabel, andList, progressBar } from '../dom.js';
 import { wifiInfo, linkName, offlineText, isSoftware, seenLine, seenShort, typicalMs, delayTitle, recentStutter, stutterShort, stutterParagraphs } from '../wifi.js';
 
@@ -44,12 +44,21 @@ export function updateInfo(st, n) {
   const to = u.version || availFor(st, n);
   if (local && local.state === 'starting') return { state: 'starting', percent: 0, text: 'Starting the update…', kind: 'busy' };
   if (local && local.state === 'error') return { state: 'error', percent: 0, text: refusal(local.msg), kind: 'bad' };
+  const b = n.borrow;
+  const home = b && b.server;
+  if (b) switch (b.state) {
+    case 'coming': return { state: 'borrowing', percent: 0, text: 'Coming over from ' + home + '… Its devices drop meanwhile.', kind: 'busy' };
+    case 'returning': return { state: 'borrowing', percent: 100, text: (b.error ? 'Not updated. ' + sentence(b.error) : 'Updated to ' + b.version + '.') + ' Going back to ' + home + '…', kind: 'busy' };
+    case 'failed': return { state: 'failed', percent: 0, text: 'Not updated. ' + sentence(b.error) + (b.stayed ? ' It’s still on this PC.' : ''), kind: 'bad' };
+    case 'done': return { state: 'done', percent: 100, text: 'Updated to ' + b.version + (b.stayed ? '. It couldn’t go back to ' + home + ', so it’s still on this PC.' : ', and back on ' + home + '.'), kind: 'ok' };
+    default: break; // updating: the update says how far it is
+  }
   switch (u.state) {
     case 'sending': return { state: u.state, percent: u.percent, text: 'Sending firmware ' + to + '…', kind: 'busy' };
     case 'verifying': return { state: u.state, percent: 100, text: 'Sent. The node is checking the firmware…', kind: 'busy' };
     case 'restarting': return { state: u.state, percent: 100, text: 'The node is restarting into ' + to + '. Its devices drop for a few seconds.', kind: 'busy' };
     case 'confirming': return { state: u.state, percent: 100, text: 'Confirming… The node is back on ' + to + ' and has about a minute to keep it, or it goes back to the old firmware.', kind: 'busy' };
-    case 'done': return { state: u.state, percent: 100, text: 'Updated to ' + to + '.', kind: 'ok' };
+    case 'done': return n.newer_here ? { state: 'idle', percent: 0, text: null, kind: null } : { state: u.state, percent: 100, text: 'Updated to ' + to + '.', kind: 'ok' };
     case 'failed': return { state: u.state, percent: 0, text: 'Update failed. ' + (u.error || 'Try again.') + (u.error && !/[.!?]$/.test(u.error) ? '.' : ''), kind: 'bad' };
     default: return { state: 'idle', percent: 0, text: null, kind: null };
   }
@@ -174,6 +183,23 @@ export function updateButton(n, label, busy) {
   return h('button', { type: 'button', class: 'act solid', disabled: busy,
     onclick: () => { if (risky) { store.ui.updateAsk = n.serial; emit(); } else updateNode(n.serial); } }, label + (risky ? '…' : ''));
 }
+// This PC has newer firmware than the server the node is connected to: what to do about it, and an offer to
+// take the node for the update. Null when there's nothing to say.
+export function borrowOffer(n) {
+  const newer = n.newer_here;
+  const going = n.borrow && ['coming', 'updating', 'returning'].includes(n.borrow.state);
+  if (!newer || going || store.ui.update[n.serial]?.state === 'starting') return null;
+  const holder = n.held_by.name;
+  const name = nodeLabel(n);
+  if (store.ui.borrowAsk === n.serial) return confirmBox({ id: 'brw-' + n.serial, title: 'Take ' + name + ' from ' + holder + ' to update it?', yes: 'Take and update',
+    why: 'It comes over to this PC, gets ' + newer.version + ' and goes back to ' + holder + '. That takes a few minutes. Its devices drop when it moves and when it restarts, and may reconnect through another node meanwhile.',
+    onYes: () => { store.ui.borrowAsk = null; borrowNode(n.serial); }, onNo: () => { store.ui.borrowAsk = null; emit(); } });
+  return h('div', { class: 'offer' },
+    h('p', { class: 'sm muted nomar' }, 'It’s connected to ' + holder + ', which doesn’t have ' + newer.version + ' yet. Update Blueteeth on ' + holder + (newer.why_not ? '. ' + sentence(newer.why_not) : ', or take the node for a few minutes.')),
+    newer.why_not ? null : h('button', { type: 'button', class: 'act topgap12', onclick: () => { store.ui.borrowAsk = n.serial; emit(); } }, 'Take it to update…'));
+}
+const sentence = (t) => (/[.!?]$/.test(t) ? t : t + '.');
+
 export function updateAsk(st, n) {
   if (store.ui.updateAsk !== n.serial) return null;
   const name = n.name || 'this node';
@@ -208,13 +234,14 @@ function updateSection(st, n) {
   const belowFloor = back && isOlder(avail, GO_BACK_FLOOR);
   const canBack = back && !belowFloor && !isOlder(n.firmware, GO_BACK_FIRMWARE);
   let status = 'Firmware ' + (n.firmware || 'not known yet');
-  if (avail && !newer && !back && n.firmware) status += ' · up to date';
+  if (avail && !newer && !back && n.firmware && !n.newer_here) status += ' · up to date';
   if (back) status += ' · newer than this PC’s ' + avail;
   if (n.board) status += ' · ' + n.board.name;
   return h('div', { class: 'wifibox', 'data-key': 'fw-' + n.serial, 'aria-labelledby': 'fw-h' },
     h('h3', { id: 'fw-h', class: 'h3' }, 'Firmware'),
     h('div', { class: 'wifist' }, h('span', { class: newer ? 'strong' : 'muted' }, status),
-      newer ? h('span', { class: 'mono sm changed' }, '▲ ' + avail + ' available') : null),
+      newer || n.newer_here ? h('span', { class: 'mono sm changed' }, '▲ ' + (n.newer_here?.version || avail) + (n.newer_here ? ' on this PC' : ' available')) : null),
+    borrowOffer(n),
     // A Pico W: no updates over the link, and why (greyed out rather than hidden).
     isSoftware(n) ? h('p', { class: 'sm muted' }, n.board.why) : null,
     !boardUpdates(n) && !isSoftware(n) ? h('div', { class: 'wrap gap8' }, h('button', { type: 'button', class: 'act', disabled: true, title: n.board.why }, 'Update'), h('span', { class: 'sm muted' }, n.board.why)) : null,

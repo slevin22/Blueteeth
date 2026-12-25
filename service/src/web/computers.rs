@@ -845,6 +845,7 @@ impl Shared {
         merge_pairing(&mut state["pairing"], &remote, &offsets);
         self.add_known_nodes(state, now);
         self.add_last_seen(state);
+        self.decorate_node_loans(state);
         if let Some(nodes) = state["nodes"].as_array_mut() {
             for node in nodes {
                 let serial = node["serial"].as_str().unwrap_or_default().to_owned();

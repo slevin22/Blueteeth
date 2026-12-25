@@ -4,13 +4,14 @@
 # only: nothing that runs day to day calls this.
 #
 #   packaging/test-release.sh --firmware DIR | --no-firmware
-#                             [--engine podman|docker] [--upgrade-test] [--out DIR]
+#                             [--engine podman|docker] [--upgrade-test | --no-test] [--out DIR]
 #
 #   --engine        podman (preferred when both are there) or docker.
 #   --upgrade-test  also test upgrading from the window. Needed when upgrading
 #                   itself changed (packaging/build-release.ps1 says so).
 #   --firmware      a folder of <board>/blueteeth_m4.uf2 (+ blueteeth_pt.uf2) to
 #                   bundle, as build-release.ps1 leaves in its output's firmware/.
+#   --no-test       only build the packages
 #   --no-firmware   build packages with no node firmware in them (not for a
 #                   release). One of these two must be given.
 #   --out           where the packages and logs go
@@ -30,6 +31,7 @@ set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 engine=""
 upgrade=""
+no_test=""
 firmware=""
 no_firmware=""
 out=${BLUETEETH_DIST:-$HOME/.cache/blueteeth/dist/linux}
@@ -38,6 +40,7 @@ while (($#)); do
     case $1 in
     --engine) engine=$2; shift 2 ;;
     --upgrade-test) upgrade=1; shift ;;
+    --no-test) no_test=1; shift ;;
     --firmware) firmware=$(cd "$2" && pwd); shift 2 ;;
     --no-firmware) no_firmware=1; shift ;;
     --out) out=$2; shift 2 ;;
@@ -158,6 +161,7 @@ newer_source() {
 # --- Each package, and its test as soon as it is there -------------------------------
 echo "== building and testing (logs in $out/logs)"
 expected=(build-rpm fedora build-deb debian)
+[[ -z $no_test ]] || expected=(build-rpm build-deb)
 if [[ -n $upgrade ]]; then
     expected+=(build-rpm-newer build-deb-newer upgrade)
     newer_source
@@ -171,7 +175,7 @@ build_and_test() {
     if [[ -n $upgrade ]]; then
         record "build-$format-newer" build_package "$format" "$work/newer" "$out/newer/$format" "blueteeth-target-$format" &
     fi
-    record "$distro" smoke "$format" "$("${format}_file" "$out/$format")" || true
+    [[ -n $no_test ]] || record "$distro" smoke "$format" "$("${format}_file" "$out/$format")" || true
     wait
 }
 build_and_test rpm fedora &

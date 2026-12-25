@@ -770,6 +770,22 @@ export async function updateNode(serial, older = false) {
   }
 }
 
+// Takes the node from the server that holds it, for the newer firmware here; it goes back by itself.
+// How it goes arrives in the node's `borrow` in the state.
+export async function borrowNode(serial) {
+  store.ui.update[serial] = { state: 'starting' };
+  emit();
+  try {
+    await backend.send('POST', '/nodes/' + encodeURIComponent(serial) + '/borrow');
+    store.ui.update[serial] = undefined;
+    await refreshState();
+  } catch (e) {
+    if (e.status === 401) store.unauthorized = true;
+    store.ui.update[serial] = { state: 'error', msg: e.message };
+    emit();
+  }
+}
+
 // ---------- node Bluetooth on/off ----------
 // Keeps the owner's wish in the service; the node's own state arrives in its `bluetooth` in the state.
 export async function setNodeBluetooth(serial, enabled) {

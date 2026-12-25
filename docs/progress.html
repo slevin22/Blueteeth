@@ -34,7 +34,7 @@ small{color:var(--muted);font-size:13px}
 </style><script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 </head><body><main>
 <h1>Blueteeth 0.9.2</h1>
-<p class="lede">25 Dec. 0.9.2 is out on GitHub: devices wait a moment for a nearby node before settling for a far one, and any server’s log, or all of them together, can be read and saved from any window. It has node firmware 0.14.8. Since then, not in a release yet: a Radio page that shows live what a node’s radio does, on Pico and ESP32 nodes too with firmware 0.15.0, a faster Test page that can borrow a device from another PC, and Phones renamed Remote access.</p>
+<p class="lede">25 Dec. 0.9.3, with node firmware 0.15.0: a Radio page that shows live what a node’s radio does, a faster Test page that can borrow a device from another PC, a node taken from a server with older firmware to update it, and Phones renamed Remote access.</p>
 <div class="meter" aria-hidden="true"><span style="width:100%"></span></div>
 
 <table class="stack">
@@ -260,17 +260,20 @@ const tasks=[
 ['done','A node whose connection didn’t hold is noticed at once, not after 7 s (0.9.2)'],
 ['done','Logs of every server from any window, one at a time or all together, with your device names (0.9.2)'],
 ['done','0.9.2 released'],
-['done','Test page as quick as before for Xbox and identical controllers; borrow a device from another PC for the test (next release)'],
-['done','Phones is now Remote access, its QR codes in line (next release)'],
-['done','Radio page: how a node’s radio spends its time, what it hears, the channels it avoids; the node measures only while the page is open (next release, firmware 0.15.0)'],
-['done','Radio plan step A: Windows gets every event of a USB read (next release)'],
+['done','Test page as quick as before for Xbox and identical controllers; borrow a device from another PC for the test (0.9.3)'],
+['done','Phones is now Remote access, its QR codes in line (0.9.3)'],
+['done','Radio page: how a node’s radio spends its time, what it hears, the channels it avoids; the node measures only while the page is open (0.9.3, firmware 0.15.0)'],
+['done','Radio plan step A: Windows gets every event of a USB read (0.9.3)'],
+['done','A node on a server with older firmware: the Firmware page says so and can take it for the update, then give it back (0.9.3)'],
+['done','0.9.3 released'],
 ['wait','Help a busy Bluetooth adapter hear devices sooner: planned, not started'],
 ['wait','Try 0.9.0 on real PCs: pop-ups over a full-screen game, automations, dragging to a node'],
 ['wait','Try 0.8.0 on real PCs, and a first upgrade from the window on Windows']];
 const tests=[
 ['Nearest node (0.9.2)','Turn on a controller beside the desktop PC: it should connect there, not through the Theater. The Signal page and the log say why'],
-['Radio page (next release)','Diagnose → Radio for a PC’s own adapter, a Pico and an ESP32: does it fill, do adverts fall when controllers connect, and is input as fast with the page open?'],
-['Borrow for a test (next release)','Test page: pick a controller that plays on another PC, press Borrow for this test, then leave the page: it should go back'],
+['Radio page (0.9.3)','Diagnose → Radio for a PC’s own adapter, a Pico and an ESP32: does it fill, do adverts fall when controllers connect, and is input as fast with the page open?'],
+['Take a node to update it (0.9.3)','Firmware page on a PC with newer firmware than the node’s server: Take it to update; it should come over, update and go back within a few minutes'],
+['Borrow for a test (0.9.3)','Test page: pick a controller that plays on another PC, press Borrow for this test, then leave the page: it should go back'],
 ['Logs of all servers (0.9.2)','Log page: choose All servers; each one should show its lines. Needs 0.9.2 on every server'],
 ['Node firmware 0.14.8 (after 0.9.1)','Wi-Fi setup of a node still works; plug a Wi-Fi node into USB; fast mouse and keyboard through a USB adapter node'],
 ['Two servers on 0.9.1, and one still on 0.9.0','Each keeps showing the other’s nodes and devices; a device moved while one reconnects arrives'],

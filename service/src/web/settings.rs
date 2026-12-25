@@ -707,6 +707,21 @@ pub struct Config {
     /// id: offered back when it plays devices again.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub moved_away: BTreeMap<String, MovedAway>,
+    /// Nodes this server borrowed from another to update them, by serial.
+    /// Never shared.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub borrowed_nodes: BTreeMap<String, BorrowedNode>,
+}
+
+/// The home server of a borrowed node (`super::node_loans`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BorrowedNode {
+    /// What the owner had set; `None`: any server.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+    /// What it is set to meanwhile.
+    pub now: String,
 }
 
 /// What a controller's buttons do (docs/button-profiles.md), keyed by its id.
