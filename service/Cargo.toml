@@ -9,10 +9,13 @@ license = "GPL-3.0-only"
 [lib]
 name = "blueteeth"
 path = "src/lib.rs"
+# No doc example runs: they are all `text`, `json` or `no_run`.
+doctest = false
 
 [[bin]]
 name = "usbip-demo"
 path = "src/bin/usbip-demo.rs"
+test = false
 
 [[bin]]
 name = "blueteeth-service"
@@ -23,10 +26,12 @@ path = "src/bin/blueteeth-service.rs"
 [[bin]]
 name = "blueteeth-setup"
 path = "src/bin/blueteeth-setup.rs"
+test = false
 
 [[bin]]
 name = "tunnel-check"
 path = "src/bin/tunnel-check.rs"
+test = false
 
 [dependencies]
 # Typed error enums in the library (standards §2.2).
@@ -96,6 +101,42 @@ socket2 = "0.6.7"
 opt-level = 3
 # "thin" works on all cores; true took most of a release build, on one.
 lto = "thin"
+
+# Tests run PBKDF2 at 600,000 rounds and P-256, which crawl unoptimized.
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.hmac]
+opt-level = 3
+[profile.dev.package.digest]
+opt-level = 3
+[profile.dev.package.block-buffer]
+opt-level = 3
+[profile.dev.package.p256]
+opt-level = 3
+[profile.dev.package.primeorder]
+opt-level = 3
+[profile.dev.package.primefield]
+opt-level = 3
+[profile.dev.package.elliptic-curve]
+opt-level = 3
+[profile.dev.package.crypto-bigint]
+opt-level = 3
+[profile.dev.package.ecdsa]
+opt-level = 3
+[profile.dev.package.rfc6979]
+opt-level = 3
+[profile.dev.package.curve25519-dalek]
+opt-level = 3
+[profile.dev.package.x25519-dalek]
+opt-level = 3
+[profile.dev.package.chacha20]
+opt-level = 3
+[profile.dev.package.poly1305]
+opt-level = 3
+[profile.dev.package.chacha20poly1305]
+opt-level = 3
+[profile.dev.package.aws-lc-sys]
+opt-level = 3
 
 [target."cfg(windows)".dependencies]
 # Windows' media streaming mode for Wi-Fi (docs/wifi-quiet.md): this project's

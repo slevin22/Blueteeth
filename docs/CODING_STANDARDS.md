@@ -214,7 +214,8 @@ CI (§4), so:
 
 ## 4. CI and pre-commit checks
 
-Each of these must pass before a change is considered done:
+`packaging/check.ps1` runs the format and lint checks that the changed files need (tests only with
+`-Tests`). Each of these must pass before a change is considered done:
 
 | Check | Command |
 |---|---|

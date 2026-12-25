@@ -33,6 +33,18 @@ Presets: `pimoroni`, `pico2_w`, `pico_w`, plus `linux-*` versions. Builds go to
   packages in Podman or Docker containers, and checks that each installs and runs.
 - Other boards and Linux are built only for releases. See [packaging.md](packaging.md).
 
+**Scripts:**
+- `packaging/check.ps1` runs only the checks that the changed files need. It compares with `main`
+  (`-Base <ref>` for another, `-All` for everything). Tests run only when asked for, with
+  `-Tests <filter>`. Firmware commands are printed, or run with `-Firmware`.
+- `packaging/set-version.ps1 -Version X.Y.Z` sets the version in the three `Cargo.toml` files and
+  both lock files. `-WhatIf` only prints what would change.
+
+**Looking at window changes** needs no rebuild of the service. Serve `service/web` with any static
+file server, for example `python -m http.server 8790 --bind 127.0.0.1 --directory service/web`,
+and open <http://127.0.0.1:8790/?demo>. That shows made-up data (`service/web/demo.js`), so reload
+the page to see a change.
+
 ## Where things are
 
 | Path | What |
