@@ -8,7 +8,7 @@ export const store = {
   history: {},        // address -> [{t, v, node}]
   diagnose: {},       // address -> GET /devices/<address>/diagnose, or { error }
   saved: {},          // key -> {state, applies, msg, at}
-  ui: { slot: 1, devFilter: 'all', node: null, pairNode: null, pairOthers: true, pairPasskey: '', scanSkipped: null, scanError: null, pairError: null, restartAsk: null, identityAsk: null, signalDev: null, settingsSec: 'general', logFilter: 'all', logQuery: '', confirmForget: null, wifiForm: null, wifiShow: false, wifiForget: null, wifi: {}, wifiScan: {}, wifiPick: {}, update: {}, bluetooth: {}, flash: null, flashAs: {}, serialFlash: null, serialAs: {}, computer: null, joinCode: null, joinError: null, confirmComputer: null, lanCode: null, lanError: null, confirmLan: null, serialAsk: null, portErr: {} },
+  ui: { slot: 1, node: null, pairNode: null, pairOthers: true, pairPasskey: '', scanSkipped: null, scanError: null, pairError: null, restartAsk: null, identityAsk: null, signalDev: null, settingsSec: 'general', logFilter: 'all', logQuery: '', confirmForget: null, wifiForm: null, wifiShow: false, wifiForget: null, wifi: {}, wifiScan: {}, wifiPick: {}, update: {}, bluetooth: {}, flash: null, flashAs: {}, serialFlash: null, serialAs: {}, computer: null, joinCode: null, joinError: null, confirmComputer: null, lanCode: null, lanError: null, confirmLan: null, serialAsk: null, portErr: {} },
   demo: false,
   live: false,        // event stream connected
   offlineSince: null, // when the event stream dropped (null: up, or not started yet)

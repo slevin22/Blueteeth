@@ -77,7 +77,7 @@ the slim bar into a bottom row.
 | Slim bar | Answers | Dominant form |
 |---|---|---|
 | **Home** | Is everything working, and where is each device? | **Room map**: one column per node, devices as discs inside, signal as rings; players marked |
-| **Devices** | What's paired, how is each presented, and its settings | Device list (left) with detail (right) |
+| **Devices** | What's paired, how is each presented, and its settings | A table with search, filters and sorting; a device's details open beside it and close again (`devtable.js`) |
 | **Players** | Who is player 1-8? | Eight slots on a baseline, device discs standing on them |
 | **Add** | Pair a new device | A step bar (put in pairing mode → find → pair → set up), scan results with live signal |
 | **Nodes** | The nodes (the boards): where, how connected, firmware, health | One card per node with its link and load |
@@ -210,6 +210,11 @@ Built 2026-12-16 (`service/src/players.rs`, the slot table, is the one source of
   **On its own** (sideways; stored `single`). The global default for new Joy-Cons is **Joy-Con
   halves: Together / On their own**. Home shows each half's battery, "L 60% · R 55%".
 
+- **The Devices table (owner, 2026-12-24).** No device is open at first. A row opens its details beside the table,
+    which keeps name, status and battery; ✕, Esc or the row closes them. Search and the finer filters (type, room, PC,
+    low battery) show from eight devices. Rows hold their order until the sorting or a filter changes, or the page is
+    opened again. Filters and sorting are kept in the browser, the search isn't. Up to 940 px wide the details take the
+    page; on a phone each device is a short stacked row.
 - **Battery on the Devices page (owner, 2026-12-24).** Each device's level in the list and its details; asleep, the
   last one known, dimmed, with its age. The service keeps it in `device-batteries.toml` and the servers tell one
   another (`service/src/web/batteries.rs`; the state's `last_battery`).

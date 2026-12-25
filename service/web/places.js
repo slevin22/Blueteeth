@@ -13,7 +13,7 @@ export const members = (st) => (st.computers?.cluster?.members || []).filter((m)
 
 // ---------- where a device plays ----------
 // A PC as a device's setting names it.
-const asSetting = (m) => (m.this ? 'this' : m.id);
+export const asSetting = (m) => (m.this ? 'this' : m.id);
 export function playOn(st, d, m) {
   // Joy-Cons used together play where the right half's setting says, so both get it.
   const both = d.settings?.joycon === 'pair' && d.pair_with ? [d.address, d.pair_with] : [d.address];
@@ -55,7 +55,7 @@ function playSaved(st, d) {
 }
 
 // The PCs a device can play on: those that play devices, and are there to play them.
-const choices = (st) => members(st).filter((m) => m.plays_devices !== false);
+export const choices = (st) => members(st).filter((m) => m.plays_devices !== false);
 
 function playPicker(st, d) {
   const all = choices(st);

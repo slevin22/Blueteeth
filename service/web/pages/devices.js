@@ -4,6 +4,7 @@ import { roomLine, roomEvents } from './signal.js';
 import { profiles, mapText } from './buttons.js';
 import { KIND, ROOM } from '../rooms.js';
 import { throughPick, wishLine } from '../places.js';
+import { deviceTable, closeButton } from './devtable.js';
 import { spent, batteryText, batteryMark, ownChoicePcs, playerOn, nodeOf, playsAt, playsElsewhere, h, s, group, choose, notice, savedBadge, mark, icon, dbm, pct, num, devLabel, nodeName, visibleDevices, slotOf, isJoyCon, weakPct, idleServers, weakLevel, realNodes, confirmBox, errorLine } from '../dom.js';
 
 // In a cluster: which server the device connects through (its node's), when it isn't this one.
@@ -11,17 +12,6 @@ function viaServer(st, d) {
   const server = d.via?.server || d.held_by?.name;
   if (!d.connected || !server || !st.computers?.cluster?.in_cluster) return '';
   return ' on ' + server;
-}
-
-function listRow(st, d, cur, weakDbm) {
-  const weak = typeof d.rssi === 'number' && d.rssi <= weakDbm;
-  const where = d.connected ? (nodeOf(d) ? 'Connected through ' + nodeName(st, nodeOf(d)) : 'Connected') + viaServer(st, d) + (d.rssi != null ? ' · ' + dbm(d.rssi) + (weak ? ', weak' : '') : '') + playsOn(st, d) : 'Asleep';
-  const slot = slotOf(st, d);
-  return h('a', { class: 'lrow' + (d.address === cur ? ' sel' : ''), href: '#/devices/' + d.address, 'aria-current': d.address === cur ? 'true' : null },
-    mark(!d.connected ? 'asleep' : weak ? 'weak' : 'live'),
-    h('span', { class: 'grow0 iconrow' }, deviceIcon(d, 20),
-      h('span', { class: 'grow0' }, h('span', { class: 'block strong500 wrapany' }, devLabel(d)), h('span', { class: 'block sm muted' }, where))),
-    h('span', { class: 'sm muted nowrap lrside' }, slot ? h('span', null, 'Player ' + slot) : null, batteryMark(st, d)));
 }
 
 // Where a connected device plays, when it isn't this PC (several Blueteeth PCs).
@@ -399,7 +389,7 @@ function detail(st, d, features, weakDbm) {
         h('p', { class: 'status' }, status),
         roomLine(d) ? h('p', { class: 'sm nomar' }, roomLine(d)) : null,
         roomEvents(d).map((t) => h('p', { class: 'sm muted nomar' }, t))),
-      savedBadge(store, key)),
+      savedBadge(store, key), closeButton()),
     h('div', { class: 'wrap gap8' },
       h('a', { class: 'act', href: '#/test/' + d.address }, 'Test'),
       h('button', { type: 'button', class: 'act', disabled: !canId || idBusy, title: canId ? IDENTIFY_HINT : idWhy,
@@ -541,24 +531,18 @@ export default function devices({ route, chip }) {
   const st = store.state;
   const weakDbm = weakLevel(store.settings);
   const all = visibleDevices(st);
-  const nConn = all.filter((d) => d.connected).length;
-  const flt = store.ui.devFilter;
-  const shown = all.filter((d) => flt === 'all' || (flt === 'conn' ? d.connected : !d.connected));
   // The half of a pair that isn't listed opens the pair.
   const half = st.devices.find((d) => d.address === route.arg);
-  const cur = all.find((d) => d.address === route.arg) || (half && all.find((d) => d.address === half.pair_with)) || (route.arg ? null : all[0]);
+  const cur = all.find((d) => d.address === route.arg) || (half && all.find((d) => d.address === half.pair_with)) || null;
 
-  const list = h('section', { class: 'panel listp', 'aria-labelledby': 'list-h' },
-    h('div', { class: 'between pad8' }, h('h1', { id: 'list-h', class: 'h1' }, 'Devices'), chip(),
+  const list = h('section', { class: 'panel listp' + (route.arg ? '' : ' c-tr'), 'aria-labelledby': 'list-h' },
+    h('div', { class: 'between wrap dhead' }, h('h1', { id: 'list-h', class: 'h1' }, 'Devices'), chip(),
       looksOnly() ? null : h('a', { class: 'plus', href: '#/pair', 'aria-label': 'Pair a device' }, icon('M12 5v14M5 12h14', 16))),
-    h('div', { class: 'pad8' }, group({ label: 'Show', view: true, value: flt, onPick: (v) => { store.ui.devFilter = v; emit(); },
-      options: [['all', 'All ' + all.length], ['conn', 'Connected ' + nConn], ['asleep', 'Asleep ' + (all.length - nConn)]] })),
-    shown.length ? h('div', { class: 'stack2' }, shown.map((d) => listRow(st, d, cur && cur.address, weakDbm))) : h('p', { class: 'sm muted pad8' }, all.length ? 'None in this view.' : 'No paired devices yet.'),
+    deviceTable(st, all, cur && cur.address, weakDbm),
     forgottenBox(st));
 
-  let right;
-  if (cur) right = detail(st, cur, st.features || {}, weakDbm);
-  else right = h('section', { class: 'panel c-tr detail' }, backLink(), route.arg ? notice('No device with address ' + route.arg + '. It may have been forgotten.') : notice('No devices are paired yet. Use Pair to pair one.', 'info'));
+  const side = cur ? detail(st, cur, st.features || {}, weakDbm)
+    : route.arg ? h('section', { class: 'panel c-tr detail' }, backLink(), h('div', { class: 'between' }, notice('No device with address ' + route.arg + '. It may have been forgotten.'), closeButton())) : null;
 
-  return h('main', { class: 'main split' + (route.arg ? ' picked' : '') }, h('div', { class: 'row grow' }, list, right));
+  return h('main', { class: 'main split devs' + (route.arg ? ' picked' : '') }, h('div', { class: 'row grow' }, list, side));
 }
