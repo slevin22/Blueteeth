@@ -772,3 +772,62 @@ button.dev{width:100%}
   .slider input{height:44px}
   .link:not(:is(p,span,h2) .link){display:inline-flex;align-items:center;min-height:44px}
 }
+
+/* Devices: a table over the full width. A device's details open beside it, and the table keeps its first columns. */
+.devs .row>.listp{flex:1 1 0;max-width:none}
+.devs.picked .row>.listp{flex:0 1 400px;min-width:360px}
+.devs .row>.detail{align-self:flex-start;position:sticky;top:12px;max-height:calc(100vh - 78px);max-height:calc(100dvh - 78px);overflow-y:auto;scrollbar-width:thin}
+.dhead{padding-bottom:10px;justify-content:flex-start}
+.dhead>.plus{margin-left:auto}
+.dtools{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-bottom:12px}
+.dtools>input{flex:1 1 220px;max-width:340px}
+.picked .dtools>input{max-width:none}
+.dfine{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.dfine .choose{width:auto}
+.dlow[aria-pressed="true"]{background:var(--text);color:var(--page)}
+.dmore,.dphone{display:none}
+.devtbl th{padding:0 10px 6px}
+.devtbl td{padding:8px 10px;height:48px}
+.devtbl th:first-child,.devtbl td:first-child{padding-left:12px}
+.devtbl tbody tr{position:relative}
+.devtbl tbody tr:hover{background:var(--raised)}
+.devtbl tr.sel{background:var(--raised);box-shadow:inset 3px 0 0 var(--text)}
+/* The whole row opens the device; what else can be used in it lies above. */
+.dlink::after{content:"";position:absolute;inset:0}
+.dlink:focus-visible{outline:none}
+.dlink:focus-visible::after{outline:2px solid var(--live);outline-offset:-2px;border-radius:6px}
+.devtbl select{position:relative;z-index:1;width:160px}
+.dsort{display:inline-flex;align-items:center;gap:4px;min-height:28px;color:inherit;font:inherit;white-space:nowrap}
+.dsort:hover,th[aria-sort] .dsort{color:var(--text)}
+.darrow.off{visibility:hidden}
+.dsort:hover .darrow.off{visibility:visible;opacity:.5}
+.dc-battery{white-space:nowrap}
+.dc-signal .bar{width:90px;margin-bottom:4px}
+.devtbl.short :is(.dc-pc,.dc-node,.dc-signal){display:none}
+.dnone{padding:24px 8px;display:flex;flex-direction:column;align-items:flex-start;gap:10px}
+.dclose{flex:none;align-self:flex-start;width:36px;height:36px;display:grid;place-items:center;border-radius:10px;color:var(--muted)}
+.dclose:hover{background:var(--raised);color:var(--text)}
+@media (max-width:1000px){
+  /* No room for both: the details take the page, with a way back. */
+  .devs.picked .listp{display:none}
+  .devs.picked .back{display:inline-flex;align-items:center;gap:6px;min-height:44px;color:var(--live);font-weight:500}
+  .devs .dclose{display:none}
+  .devs .row>.detail{position:static;max-height:none;overflow:visible}
+  .devtbl .dc-signal{display:none}
+  .devtbl .dc-name{width:36%}
+  .devtbl select{width:128px}
+}
+@media (max-width:640px){
+  /* Two lines to a device: its name and battery, then how it is and where. */
+  .dtools>input{flex:1 1 100%;max-width:none}
+  .dmore{display:inline-flex}
+  .dfine{display:none;flex:1 1 100%}
+  .dfine.open{display:grid;grid-template-columns:1fr 1fr}
+  .dfine .choose{width:100%}
+  .devtbl,.devtbl tbody{display:block}
+  .devtbl thead,.devtbl :is(.dc-pc,.dc-node){display:none}
+  .devtbl tbody tr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;align-items:center;padding:8px 10px;border-top:1px solid var(--line)}
+  .devtbl td,.devtbl td:first-child{display:block;width:auto;height:auto;padding:0;border:0}
+  .devtbl .dc-status{grid-column:1/-1;grid-row:2;padding-left:32px;font-size:12px;display:flex;align-items:center;white-space:pre-wrap}
+  .dphone{display:inline}
+}
