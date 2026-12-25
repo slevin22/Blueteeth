@@ -660,12 +660,15 @@ impl Window {
                 | Route::RemoveAdapter(_)
                 | Route::AdapterAction(..)
         );
+        // How well this server's nodes hear a device.
+        let signal = matches!(route(method, path), Route::Signal(Some(_)));
         // Upgrading this server, for the cluster's servers only (the same).
         let upgrade = matches!(route(method, path), Route::Upgrade);
         if passed_on_about(&route(method, path)).is_none()
             && !pairing
             && !buttons
             && !adapters
+            && !signal
             && !upgrade
         {
             warn!(
@@ -1331,13 +1334,7 @@ impl Window {
                 ok(&json!({ "lines": lines }))
             }
             Route::Events => return Reply::Events,
-            Route::Signal(Some(address)) => {
-                ok(&self
-                    .shared
-                    .model()
-                    .signal
-                    .json(&address, Instant::now(), SystemTime::now()))
-            }
+            Route::Signal(Some(address)) => self.signal(&address, passed_on),
             Route::Signal(None) => error(400, "give the device: ?device=AA:BB:CC:DD:EE:FF"),
             Route::SetNodeWifi(serial) => self.set_node_wifi(&serial, &request.body),
             Route::ForgetNodeWifi(serial) => self.send_wifi(
@@ -1801,6 +1798,43 @@ impl Window {
             }
         };
         refusable(answer.map(|f| testing::shown(f, may_see)), 200)
+    }
+
+    /// A device's signal over the last ten minutes. The server holding its
+    /// node hears it, so that one's readings are added to this one's.
+    fn signal(&self, address: &str, passed_on: bool) -> Answer {
+        let own = || {
+            let model = self.shared.model();
+            model
+                .signal
+                .json(address, Instant::now(), SystemTime::now())
+        };
+        let holder = if passed_on {
+            None
+        } else {
+            self.shared.device_elsewhere(address)
+        };
+        let Some(holder) = holder else {
+            return ok(&own());
+        };
+        let path = format!("/api/v1/signal?device={address}");
+        let theirs = self.shared.ask_server(&holder, "GET", &path, &Value::Null);
+        // Read after the wait, so both clocks are of the same moment.
+        let mut all = own();
+        // What came here with a device played over that server is the same
+        // readings, under the server's id instead of the node's.
+        if let Some(nodes) = all["nodes"].as_array_mut() {
+            nodes.retain(|n| {
+                !n["node"]
+                    .as_str()
+                    .is_some_and(crate::computers::is_computer_id)
+            });
+        }
+        // One before 0.9.1 refuses: the window keeps what it sees live.
+        if let Ok(theirs) = theirs {
+            super::signal::add_others(&mut all, &theirs);
+        }
+        ok(&all)
     }
 
     /// The facts another server has of a device; with the keys held if the
@@ -5056,10 +5090,9 @@ mod tests {
         let missing = answer(w.handle(&request("GET", "/api/v1/signal", &[AUTH], "")));
         assert_eq!(missing.status, 400);
         let empty = answer(w.handle(&request("GET", url, &[AUTH], "")));
-        assert_eq!(
-            body(&empty),
-            json!({"device": "AA:BB:CC:DD:EE:01", "window_s": 600, "nodes": []})
-        );
+        let empty = body(&empty);
+        assert_eq!(empty["nodes"], json!([]));
+        assert_eq!(empty["window_s"], 600);
         w.shared
             .model()
             .signal
@@ -5067,6 +5100,11 @@ mod tests {
         let got = body(&answer(w.handle(&request("GET", url, &[AUTH], ""))));
         assert_eq!(got["nodes"][0]["node"], "N1");
         assert_eq!(got["nodes"][0]["points"][0][1], -61);
+        // Another server may ask for it too.
+        let (status, passed_on) = w.forwarded("GET", url, Vec::new());
+        assert_eq!(status, 200);
+        let passed_on: Value = serde_json::from_slice(&passed_on).unwrap();
+        assert_eq!(passed_on["nodes"][0]["points"][0][1], -61);
     }
 
     #[test]

@@ -195,6 +195,8 @@ impl SignalHistory {
         json!({
             "device": address,
             "window_s": WINDOW.as_secs(),
+            // This computer's clock, which the readings' times are by.
+            "now": wall_ms,
             "nodes": nodes,
         })
     }
@@ -203,6 +205,39 @@ impl SignalHistory {
     #[must_use]
     pub fn device_count(&self) -> usize {
         self.devices.len()
+    }
+}
+
+/// Adds to `own` ([`SignalHistory::json`]) the readings another server has
+/// of the same device, `theirs`: its times are moved to this computer's
+/// clock, and a node both know gets one line, oldest reading first.
+pub fn add_others(own: &mut Value, theirs: &Value) {
+    let shift = match (own["now"].as_i64(), theirs["now"].as_i64()) {
+        (Some(own), Some(theirs)) => own.saturating_sub(theirs),
+        _ => 0,
+    };
+    let Some(nodes) = own["nodes"].as_array_mut() else {
+        return;
+    };
+    for node in theirs["nodes"].as_array().into_iter().flatten() {
+        let Some(serial) = node["node"].as_str() else {
+            continue;
+        };
+        let points: Vec<Value> = node["points"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|p| Some((p[0].as_i64()?, p[1].as_i64()?)))
+            .take(MAX_POINTS)
+            .map(|(at, dbm)| json!([at.saturating_add(shift), dbm]))
+            .collect();
+        let known = nodes.iter_mut().find(|n| n["node"] == serial);
+        if let Some(all) = known.and_then(|n| n["points"].as_array_mut()) {
+            all.extend(points);
+            all.sort_by_key(|p| p[0].as_i64());
+        } else if !points.is_empty() && nodes.len() < 2 * MAX_NODES {
+            nodes.push(json!({"node": serial, "points": points}));
+        }
     }
 }
 
@@ -274,6 +309,28 @@ mod tests {
         // Kept at 0, 0.9 and 1.8 s, not ten a second.
         assert_eq!(nodes[0]["points"].as_array().unwrap().len(), 3);
         assert_eq!(nodes[1]["points"][0][1], -75);
+    }
+
+    #[test]
+    fn another_server_s_readings_join_by_this_clock() {
+        let mut own = json!({"now": 10_000, "nodes": [{"node": "N1", "points": [[9_000, -60]]}]});
+        // Its clock is 5 s ahead.
+        let theirs = json!({"now": 15_000, "nodes": [
+            {"node": "N1", "points": [[13_000, -62], ["bad"]]},
+            {"node": "N2", "points": [[14_500, -70]]},
+            {"node": "N3", "points": []},
+        ]});
+        add_others(&mut own, &theirs);
+        assert_eq!(
+            own["nodes"],
+            json!([
+                {"node": "N1", "points": [[8_000, -62], [9_000, -60]]},
+                {"node": "N2", "points": [[9_500, -70]]},
+            ])
+        );
+        let before = own.clone();
+        add_others(&mut own, &Value::Null);
+        assert_eq!(own, before);
     }
 
     const DEV: &str = "AA:BB:CC:DD:EE:01";

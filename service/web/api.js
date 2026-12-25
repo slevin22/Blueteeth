@@ -216,7 +216,7 @@ function applyState(st) {
   for (const d of st.devices || []) {
     if (typeof d.rssi === 'number') {
       const a = (store.history[d.address] ||= []);
-      a.push({ t: now, v: d.rssi, node: nodeOf(d) });
+      a.push({ t: now, v: d.rssi, node: nodeOf(d), live: true });
       if (a.length > 700) a.splice(0, a.length - 700);
     }
   }
@@ -425,14 +425,24 @@ export async function post(path, body, key) {
 // ---------- signal history ----------
 // A device's last ten minutes, by node, for the Signal page. Polled while the page is open rather than
 // pushed with every state update, which would make each one much bigger.
-// The service sends { device, window_s, nodes: [{ node, points: [[unix ms, dBm], …] }] }.
+// The service sends { device, window_s, now, nodes: [{ node, points: [[unix ms, dBm], …] }] }, by its own clock.
+// It may not have every reading (the server that hears the device may not answer, or be too old to): the live ones
+// seen here since its last one stay, so the graph never empties by being read again.
+export function joinSignal(had, r, now) {
+  const shift = typeof r.now === 'number' ? now - r.now : 0;
+  const pts = [], last = {};
+  for (const n of r.nodes || []) for (const [t, v] of n.points || []) {
+    pts.push({ t: t + shift, v, node: n.node });
+    last[n.node] = Math.max(last[n.node] ?? 0, t + shift);
+  }
+  for (const p of had) if (p.live && now - p.t <= 600000 && p.t > (last[p.node] ?? 0) + 1500) pts.push(p);
+  return pts.sort((a, b) => a.t - b.t);
+}
+
 export async function fetchSignal(address) {
   try {
     const r = await backend.get('/signal?device=' + address);
-    const pts = [];
-    for (const n of r.nodes || []) for (const [t, v] of n.points || []) pts.push({ t, v, node: n.node });
-    pts.sort((a, b) => a.t - b.t);
-    store.history[address] = pts;
+    store.history[address] = joinSignal(store.history[address] || [], r, Date.now());
     emit();
     return true;
   } catch (e) {

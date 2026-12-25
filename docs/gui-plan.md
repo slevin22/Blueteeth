@@ -595,7 +595,9 @@ window needs node firmware 0.8").
   most 600 readings per device per node, older than 10 min dropped, devices unheard for an hour
   forgotten, at most 64 devices and 8 nodes per device; 8 bytes per reading.
 - `GET /api/v1/signal?device=AA:BB:CC:DD:EE:FF` (token as other GETs) →
-  `{"device", "window_s": 600, "nodes": [{"node": serial, "points": [[unix ms, dBm], …]}]}`.
+  `{"device", "window_s": 600, "now": unix ms, "nodes": [{"node": serial, "points": [[unix ms, dBm], …]}]}`.
+  For a device on another server's node, that server is asked too and its readings are added, moved
+  to this one's clock by `now`. The window keeps the live readings an answer doesn't have.
   The Signal page polls it every 3 s while it's open (not while the window is hidden); the 1 Hz
   history isn't pushed through the state stream.
 - The state's `devices[].rssi` is the latest reading from the device's current node, if it's under
