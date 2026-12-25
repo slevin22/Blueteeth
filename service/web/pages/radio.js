@@ -203,6 +203,7 @@ export default function radio({ chip }) {
     h('div', { class: 'phead wrap' }, h('h1', { id: 'r-h', class: 'h1' }, 'Radio'), chip(),
       nodes.length > 1 ? choose({ label: 'Adapter', view: true, value: n.serial, onPick: (v) => { store.ui.radioNode = v; emit(); }, options: nodes.map((x) => [x.serial, nodeLabel(x)]) }) : null),
     h('p', { class: 'sm muted nomar' }, n ? 'What ' + nodeLabel(n) + '’s Bluetooth adapter does, once a second.' : 'What a PC’s own Bluetooth adapter does, once a second.'),
+    n ? h('p', { class: 'sm muted nomar' }, 'Only PCs whose own Bluetooth adapter works as a node report here, each once it has this version of Blueteeth. Pico and ESP32 nodes don’t. When more than one reports, you can choose between them above.') : null,
     !n ? notice('No adapter reports this now. A PC whose own Bluetooth adapter works as a node does, once that PC has this version of Blueteeth. Pico nodes don’t.', 'info') : null,
     n && data.error ? errorLine('Couldn’t read it', data.error, '') : null,
     n && !data.error && !live ? h('p', { class: 'sm muted', role: 'status' }, 'Waiting for its next report…') : null);
