@@ -1,6 +1,6 @@
 // usbip-win2 detection and the logic around its bundled installer, shared
-// by blueteeth.iss and tests\usbip-win2-test.iss (which unit-tests it).
-// Pure functions take everything as parameters so the test can drive them.
+// by blueteeth.iss.
+// Pure functions take everything as parameters.
 
 const
   // usbip-win2's own Inno Setup AppId (its userspace\innosetup\setup.iss).

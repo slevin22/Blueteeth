@@ -10,7 +10,7 @@ their time.
 
 Done like the rename before it. `Roam BT` and `RoamBT` became `Blueteeth`, `roambt` became
 `blueteeth`, `ROAMBT_*` became `BLUETEETH_*`: the window, tray, guide, node pages, USB strings,
-crates and programs (`blueteeth-service`, `blueteeth-tray`, `blueteeth-fake-node`), firmware
+crates and programs (`blueteeth-service`, `blueteeth-tray`), firmware
 images (`blueteeth_m4.uf2`, `blueteeth_pt.uf2`, from 0.11.37), build folders
 (`~/.cache/blueteeth`), data folders, installer and packages, the setup network
 (`Blueteeth-setup-XXXX`) and the environment variables. In the wordmark "Blue" has the brand

@@ -28,18 +28,6 @@ path = "src/bin/blueteeth-setup.rs"
 name = "tunnel-check"
 path = "src/bin/tunnel-check.rs"
 
-# Test helper for the multi-computer container test
-# (packaging/containers/multi-computer): a fake node over the network link.
-# Only with `--features fake-node`; never in a release or a package.
-[[bin]]
-name = "blueteeth-fake-node"
-path = "src/bin/fake-node.rs"
-required-features = ["fake-node"]
-
-[features]
-# Builds `blueteeth-fake-node` (above). No code in the library depends on it.
-fake-node = []
-
 [dependencies]
 # Typed error enums in the library (standards §2.2).
 thiserror = "2"
@@ -106,7 +94,8 @@ socket2 = "0.6.7"
 
 [profile.release]
 opt-level = 3
-lto = true
+# "thin" works on all cores; true took most of a release build, on one.
+lto = "thin"
 
 [target."cfg(windows)".dependencies]
 # Windows' media streaming mode for Wi-Fi (docs/wifi-quiet.md): this project's

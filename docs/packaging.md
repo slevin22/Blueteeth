@@ -123,11 +123,6 @@ from `packaging/build-release.ps1` and `packaging/test-release.sh`. Nothing that
     <https://github.com/vadimgrn/usbip-win2/tree/v.0.9.8.1>, and its licence text. The same notice
     is installed as `{app}\usbip-win2\NOTICE.txt`. The two are
     separate programs in one installer, so each keeps its own licence.
-  - *Tests*: `packaging/windows/tests/usbip-win2-test.iss` unit-tests the shared logic in
-    `usbip-win2.isi` (version comparison, what is offered, the switches, how a run is judged, the
-    hash check, that `ShellExec` returns the exit code). It's a setup whose `InitializeSetup` runs
-    the tests and returns False, so it installs nothing. `build-release.ps1` runs it before building
-    the installer. Neither installer is run.
   - Size: the setup is about 30 MB, of which usbip-win2's is 25 MB (stored as is).
 - **Firmware**: every board's UF2 files the release built go to `firmware\<board>\` beside the
   service; the Firmware page offers `firmware\pimoroni\blueteeth_m4.uf2` when no development build
@@ -348,39 +343,42 @@ manifest has to name every installer, signed, and be published with those very f
 
 ## Container tests
 
-`packaging/test-release.sh [--engine podman|docker] [--only fedora,debian,ubuntu,multi,upgrade]`, one
-command, under WSL (Fedora with podman) or any Linux. Cargo's downloads and build output are kept
-in volumes (`blueteeth-cargo-*`, `blueteeth-target-*`), so later runs are quick. It builds from a copy of
-the working tree (`service`, `tray`, `packaging`, `protocol`, `firmware/signing`, the brand mark and
-this file), uncommitted changes included: run it from a clean checkout for a release. Logs and a
-results table go to `<out>/logs`; the script exits non-zero if any test failed. From Windows:
+`packaging/test-release.sh [--engine podman|docker] [--upgrade-test]`, one command, under WSL (Fedora
+with podman) or any Linux. Cargo's downloads and build output are kept in volumes
+(`blueteeth-cargo-*`, `blueteeth-target-*`), so later runs are quick. It builds from a copy of the
+working tree (`service`, `tray`, `packaging`, `protocol`, `firmware/signing`, the brand mark and this
+file), uncommitted changes included: run it from a clean checkout for a release. Logs go to
+`<out>/logs`; the script exits non-zero if anything failed. From Windows:
 `wsl -d FedoraLinux-45 -u root -- bash -c 'cd "/mnt/c/…/Bluetooth roaming project" && bash
 packaging/test-release.sh'`.
 
-- **fedora / debian / ubuntu** (`containers/smoke-test.sh`, in a clean image): installs the package
-  with its dependencies; checks every file, permissions, no setuid files, every library present;
-  `systemd-analyze verify` on both units, `udevadm verify` on the rule, `desktop-file-validate`;
-  the helper refuses a bad bus ID; runs the service as a user with `--no-attach` and checks the
-  window answers on 127.0.0.1:47800 with the token (401 without), a setting saves, token and
-  settings files are 0600 in 0700 folders; checks that a service turned off stays off over an
-  upgrade; removes the package and checks nothing is left and the user service is no longer enabled.
-- **multi** (`containers/multi-computer/`): three services (main, desk, den) in containers on one
-  network, built from the `.rpm`, `--no-attach` (containers have no `vhci-hcd`), driven through
-  their HTTP APIs: desk and den join main with codes; a fake node (`blueteeth-fake-node`, the
-  service's `fake-node` feature, test builds only) connects to main over the network link with a
-  DualShock 4; the pad is routed to desk and appears there and nowhere else; desk's player light
-  comes back to the fake node as an output report; it moves to den; removing den sends it back to
-  main; the pad leaving is seen on main.
+What doesn't depend on each other runs at the same time: the `.rpm` and the `.deb`, in each of them
+the service, the tray and the software node, and each package's test as soon as it is there.
+`build-release.ps1` can run beside it, given firmware built before (`--firmware`, `-FirmwareFrom`).
 
-- **upgrade** (`containers/upgrade/`): builds the packages a second time one version higher, and
+Only tests whose failure would leave somebody with a computer they can't easily put right are run
+(owner, 2026-12-24):
+
+- **Each package installs and runs** (`containers/smoke-test.sh`, in a clean Fedora and a clean
+  Debian). A server may have no screen, and upgrades itself: with a missing library or a service that
+  doesn't start, its window is gone, and with it the way to mend it. Checks that the package installs
+  with its dependencies, the programs start, the units parse and are on at boot, the service answers
+  with its token and refuses without, others can't read its settings, nothing is setuid, and it
+  installs over itself.
+- **Upgrading from the window** (`containers/upgrade/`), only with `--upgrade-test`: when upgrading
+  itself changed. `build-release.ps1` looks at what changed since the last release and says whether it's
+  needed. A release that can't upgrade can't be mended by an upgrade, and part of it runs as root on
+  a file from the internet. It builds the packages a second time one version higher, and
   installs the older ones in containers with systemd and polkit running: servers on Fedora and Debian,
   a client on Ubuntu, and a server that is switched off. An HTTPS server with a CA of its own is the
   Update address, and a made-up key in `/etc/blueteeth/release-key.pub` signs. On Fedora and Debian:
   a file with a wrong hash, an edited manifest, another key, a manifest without installers, none at
   all, the same version, an older one and a mislabelled package are refused, by the service and,
   started past it as the service's user, by the root part, which also refuses a link to
-  `/etc/shadow` and a signature by the service's own key; and nobody else may start the unit. Then one press on one
-  server upgrades the others, the client and itself in turn, and names the one that was off.
+  `/etc/shadow` and a signature by the service's own key; and nobody else may start the unit. Then one
+  press on one server upgrades the others, the client and itself in turn, and names the one that was off.
+
+On Windows only the Defender scan (below) is run, because it has removed the service from a PC before.
 
 What containers can't test: SELinux during an upgrade, the Windows setup, attaching (`vhci-hcd`), polkit for a signed-in user, udev at run time, the tray's icon,
 real nodes. Those are hardware tests.

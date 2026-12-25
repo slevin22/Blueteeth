@@ -36,4 +36,5 @@ winit = "0.30.13"
 
 [profile.release]
 opt-level = 3
-lto = true
+# "thin" works on all cores; true took most of a release build, on one.
+lto = "thin"

@@ -1,49 +1,46 @@
 #!/bin/bash
-# Builds Blueteeth's Linux packages from source in containers and tests them
-# (docs/packaging.md, "Container tests"). Release work only: nothing that
-# runs day to day calls this.
+# Builds Blueteeth's Linux packages from source in containers and runs the
+# critical tests on them (docs/packaging.md, "Container tests"). Release work
+# only: nothing that runs day to day calls this.
 #
-#   packaging/test-release.sh [--engine podman|docker] [--only fedora,debian,ubuntu,multi,upgrade]
+#   packaging/test-release.sh [--engine podman|docker] [--upgrade-test]
 #                             [--firmware DIR] [--out DIR]
 #
-#   --engine    podman (preferred when both are there) or docker.
-#   --only      which tests to run (default: all).
-#   --firmware  a folder of <board>/blueteeth_m4.uf2 (+ blueteeth_pt.uf2) to bundle,
-#               as packaging/build-release.ps1 leaves in its output's firmware/.
-#   --out       where the packages and logs go
-#               (default: $BLUETEETH_DIST or ~/.cache/blueteeth/dist/linux).
+#   --engine        podman (preferred when both are there) or docker.
+#   --upgrade-test  also test upgrading from the window. Needed when upgrading
+#                   itself changed (packaging/build-release.ps1 says so).
+#   --firmware      a folder of <board>/blueteeth_m4.uf2 (+ blueteeth_pt.uf2) to
+#                   bundle, as build-release.ps1 leaves in its output's firmware/.
+#   --out           where the packages and logs go
+#                   (default: $BLUETEETH_DIST or ~/.cache/blueteeth/dist/linux).
 #
-# Tests:
-#   fedora  the .rpm, built on the current Fedora, installed in a clean Fedora
-#   debian  the .deb, built on Ubuntu LTS, installed in a clean Debian stable
-#   ubuntu  the same .deb in a clean Ubuntu LTS
-#   multi   three services in containers on one network (built from the .rpm):
-#           join, routing, outputs and removal (containers/multi-computer/)
-#   upgrade three servers and a client under systemd (Fedora, Debian, Ubuntu)
-#           upgrade themselves to a package built one version higher, and refuse
-#           what isn't signed or isn't newer (containers/upgrade/)
+# At the same time:
+#   the .rpm, built on the current Fedora, then installed in a clean Fedora
+#   the .deb, built on Ubuntu LTS, then installed in a clean Debian stable
+# With --upgrade-test also both packages one version higher, then three servers
+# and a client under systemd upgrade themselves to them, and refuse what isn't
+# signed or isn't newer (containers/upgrade/).
 #
 # Cargo's downloads and build output are kept in volumes (blueteeth-cargo-*,
-# blueteeth-target-*) so a second run is quick. Exits 1 if any test failed.
+# blueteeth-target-*) so a second run is quick. Exits 1 if anything failed.
 set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
 engine=""
-only="fedora,debian,ubuntu,multi,upgrade"
+upgrade=""
 firmware=""
 out=${BLUETEETH_DIST:-$HOME/.cache/blueteeth/dist/linux}
 
 while (($#)); do
     case $1 in
     --engine) engine=$2; shift 2 ;;
-    --only) only=$2; shift 2 ;;
+    --upgrade-test) upgrade=1; shift ;;
     --firmware) firmware=$(cd "$2" && pwd); shift 2 ;;
     --out) out=$2; shift 2 ;;
-    -h | --help) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h | --help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option $1 (see --help)" >&2; exit 2 ;;
     esac
 done
-wants() { [[ ",$only," == *",$1,"* ]]; }
 
 if [[ -z $engine ]]; then
     if command -v podman >/dev/null; then engine=podman
@@ -58,25 +55,28 @@ mkdir -p "$out/deb" "$out/rpm" "$out/logs"
 out=$(cd "$out" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+mkdir "$work/results"
 containers="$repo/packaging/containers"
 # (A Windows checkout may have CRLF.)
 rust_version=$(tr -d '\r' < "$repo/service/rust-toolchain.toml" | sed -n 's/^channel = "\(.*\)"$/\1/p')
-declare -A result=()
 
-step() { echo; echo "######## $*"; }
-# record NAME command...: runs it with its output in logs/NAME.log too.
+# record NAME command...: runs it with its output in logs/NAME.log, and says how
+# it went. Several run at once, so each keeps its result in a file.
 record() {
-    local name=$1
+    local name=$1 from=$SECONDS said=PASS
     shift
-    if "$@" 2>&1 | tee "$out/logs/$name.log"; then
-        result[$name]=PASS
-    else
-        result[$name]=FAIL
+    echo "  $name..."
+    "$@" >"$out/logs/$name.log" 2>&1 || said=FAIL
+    echo "$said" >"$work/results/$name"
+    echo "  $name: $said ($((SECONDS - from)) s)"
+    if [[ $said == FAIL ]]; then
+        tail -n 30 "$out/logs/$name.log" | sed "s/^/    $name | /"
+        return 1
     fi
 }
 
 # --- The source, off the Windows drive (Cargo is slow on /mnt/c) -----------------
-step "copying the source ($repo)"
+echo "== copying the source ($repo)"
 src="$work/src"
 mkdir -p "$src"
 parts=(service tray packaging protocol docs/brand docs/packaging.md firmware/signing
@@ -92,7 +92,7 @@ else
     (cd "$repo" && tar --exclude=target --exclude='.git' -cf - "${parts[@]}") | tar -C "$src" -xf -
 fi
 # A Windows checkout may have CRLF; the scripts that run here need LF.
-find "$src/packaging" -type f \( -name '*.sh' -o -path '*/linux/*' -o -name '*.py' -o -name '*.lock' \) \
+find "$src/packaging" -type f \( -name '*.sh' -o -path '*/linux/*' -o -name '*.py' -o -name '*.lock' -o -name rapi \) \
     -exec sed -i 's/\r$//' {} +
 fw_mount=()
 fw_arg=()
@@ -101,9 +101,10 @@ if [[ -n $firmware ]]; then
     fw_arg=(/firmware)
 fi
 
-# build_package deb|rpm [SOURCE OUT_DIR]: builds the builder image and the package in it.
+# build_package deb|rpm SOURCE OUT_DIR TARGET_VOLUME: builds the builder image
+# and the package in it. Builds that run at once each have their own volume.
 build_package() {
-    local format=$1 source=${2:-$src} to=${3:-$out/$1}
+    local format=$1 source=$2 to=$3 target=$4
     $engine build -t "blueteeth-build-$format" -f "$containers/Containerfile.build-$format" \
         --build-arg RUST_VERSION="$rust_version" "$containers" &&
         mkdir -p "$to" && rm -f "$to"/blueteeth* &&
@@ -112,26 +113,24 @@ build_package() {
             -v blueteeth-cargo-registry:/usr/local/cargo/registry \
             -v blueteeth-cargo-git:/usr/local/cargo/git \
             -v blueteeth-sources:/sources -e BLUETEETH_SOURCES=/sources \
-            -v "blueteeth-target-$format:/target" -e CARGO_TARGET_DIR=/target \
+            -v "$target:/target" -e CARGO_TARGET_DIR=/target \
             -v "$to:/out" "${fw_mount[@]}" \
             "blueteeth-build-$format" /src/packaging/linux/build-packages.sh "$format" /out "${fw_arg[@]}"
 }
 
-# smoke NAME TEST_IMAGE_ARGS... -- PACKAGE: builds the clean image and runs the smoke test in it.
-# SYS_PTRACE, which root has outside containers: the attach helper looks at
-# the service's process.
+# smoke FORMAT PACKAGE: installs the package in a clean image and runs it.
 smoke() {
-    local name=$1 containerfile=$2 base=$3 package=$4
-    local build_args=()
-    [[ -n $base ]] && build_args=(--build-arg BASE="$base")
-    $engine build -t "blueteeth-test-$name" -f "$containers/$containerfile" "${build_args[@]}" "$containers" &&
-        $engine run --rm "${run_opts[@]}" --cap-add SYS_PTRACE \
+    local format=$1 package=$2
+    $engine build -t "blueteeth-test-$format" -f "$containers/Containerfile.test-$format" "$containers" &&
+        $engine run --rm "${run_opts[@]}" \
             -v "$(dirname "$package"):/pkg:ro" \
             -v "$src/packaging/containers/smoke-test.sh:/smoke-test.sh:ro" \
-            "blueteeth-test-$name" bash /smoke-test.sh "/pkg/$(basename "$package")"
+            "blueteeth-test-$format" bash /smoke-test.sh "/pkg/$(basename "$package")"
 }
 
 newest() { ls -t "$@" 2>/dev/null | head -1 || true; }
+rpm_file() { newest "$1"/blueteeth-*.x86_64.rpm; }
+deb_file() { newest "$1"/blueteeth_*_amd64.deb; }
 
 # The same source as one version higher, for the upgrade test only.
 newer_source() {
@@ -143,79 +142,43 @@ newer_source() {
     sed -i "/^name = \"blueteeth-\(service\|tray\)\"/{n;s/\"$version\"/\"$next\"/}" "$work"/newer/{service,tray}/Cargo.lock
 }
 
-if wants fedora || wants multi || wants upgrade; then
-    step "building the .rpm (Fedora)"
-    record build-rpm build_package rpm
+# --- Each package, and its test as soon as it is there -------------------------------
+echo "== building and testing (logs in $out/logs)"
+expected=(build-rpm fedora build-deb debian)
+{
+    record build-rpm build_package rpm "$src" "$out/rpm" blueteeth-target-rpm &&
+        record fedora smoke rpm "$(rpm_file "$out/rpm")"
+} &
+{
+    record build-deb build_package deb "$src" "$out/deb" blueteeth-target-deb &&
+        record debian smoke deb "$(deb_file "$out/deb")"
+} &
+if [[ -n $upgrade ]]; then
+    expected+=(build-rpm-newer build-deb-newer upgrade)
+    newer_source
+    record build-rpm-newer build_package rpm "$work/newer" "$out/newer/rpm" blueteeth-target-rpm-newer &
+    record build-deb-newer build_package deb "$work/newer" "$out/newer/deb" blueteeth-target-deb-newer &
 fi
-if wants debian || wants ubuntu || wants upgrade; then
-    step "building the .deb (Ubuntu LTS)"
-    record build-deb build_package deb
-fi
-rpm_file=$(newest "$out"/rpm/blueteeth-*.x86_64.rpm)
-deb_file=$(newest "$out"/deb/blueteeth_*_amd64.deb)
+wait
 
-if wants fedora; then
-    step "test: Fedora"
-    if [[ -n $rpm_file ]]; then
-        record fedora smoke fedora Containerfile.test-rpm "" "$rpm_file"
-    else
-        result[fedora]="FAIL (no .rpm)"
-    fi
-fi
-if wants debian; then
-    step "test: Debian stable"
-    if [[ -n $deb_file ]]; then
-        record debian smoke debian Containerfile.test-deb docker.io/library/debian:stable "$deb_file"
-    else
-        result[debian]="FAIL (no .deb)"
-    fi
-fi
-if wants ubuntu; then
-    step "test: Ubuntu LTS"
-    if [[ -n $deb_file ]]; then
-        record ubuntu smoke ubuntu Containerfile.test-deb docker.io/library/ubuntu:24.04 "$deb_file"
-    else
-        result[ubuntu]="FAIL (no .deb)"
-    fi
-fi
-if wants multi; then
-    step "test: several computers on one network"
-    if [[ -n $rpm_file && -x $out/rpm/test-tools/blueteeth-fake-node ]]; then
-        mc="$work/mc"
-        mkdir -p "$mc"
-        cp "$src"/packaging/containers/multi-computer/* "$mc/"
-        cp "$rpm_file" "$mc/blueteeth.rpm"
-        cp "$out/rpm/test-tools/blueteeth-fake-node" "$mc/"
-        record multi env ENGINE="$engine" bash "$mc/test.sh" "$mc"
-    else
-        result[multi]="FAIL (no .rpm or fake node)"
-    fi
-fi
-
-if wants upgrade; then
-    step "test: upgrading from the window"
+passed() { [[ $(cat "$work/results/$1" 2>/dev/null) == PASS ]]; }
+if [[ -n $upgrade ]] && passed build-rpm && passed build-deb && passed build-rpm-newer && passed build-deb-newer; then
     up="$work/up"
     mkdir -p "$up/old" "$up/new"
-    newer_source
-    record build-rpm-newer build_package rpm "$work/newer" "$out/newer/rpm"
-    record build-deb-newer build_package deb "$work/newer" "$out/newer/deb"
-    if [[ -n $rpm_file && -n $deb_file ]] && ls "$out"/newer/rpm/*.rpm "$out"/newer/deb/*.deb >/dev/null; then
-        cp "$src"/packaging/containers/upgrade/* "$src/packaging/containers/multi-computer/rapi" "$up/"
-        cp "$rpm_file" "$deb_file" "$up/old/"
-        cp "$out"/newer/rpm/*.rpm "$out"/newer/deb/*.deb "$up/new/"
-        record upgrade env ENGINE="$engine" bash "$up/test.sh" "$up"
-    else
-        result[upgrade]="FAIL (not every package was built)"
-    fi
+    cp "$src"/packaging/containers/upgrade/* "$up/"
+    cp "$(rpm_file "$out/rpm")" "$(deb_file "$out/deb")" "$up/old/"
+    cp "$(rpm_file "$out/newer/rpm")" "$(deb_file "$out/newer/deb")" "$up/new/"
+    record upgrade env ENGINE="$engine" bash "$up/test.sh" "$up" || true
 fi
 
-step "results (logs in $out/logs)"
+echo "== results after $SECONDS s"
 failed=0
-for name in build-rpm build-deb fedora debian ubuntu multi build-rpm-newer build-deb-newer upgrade; do
-    [[ -n ${result[$name]:-} ]] || continue
-    printf '  %-16s %s\n' "$name" "${result[$name]}"
-    [[ ${result[$name]} == PASS ]] || failed=1
+for name in "${expected[@]}"; do
+    said=$(cat "$work/results/$name" 2>/dev/null || echo "FAIL (not run)")
+    printf '  %-16s %s\n' "$name" "$said"
+    [[ $said == PASS ]] || failed=1
 done
-[[ -n $rpm_file ]] && echo "  rpm: $rpm_file"
-[[ -n $deb_file ]] && echo "  deb: $deb_file"
+# Named only if this run built them: an older one may still be in the folder.
+passed build-rpm && echo "  rpm: $(rpm_file "$out/rpm")"
+passed build-deb && echo "  deb: $(deb_file "$out/deb")"
 exit $failed

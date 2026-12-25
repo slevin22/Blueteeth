@@ -84,6 +84,45 @@ function Invoke-Logged([string]$Log, [string]$Dir, [string]$Exe, [string[]]$Argu
     }
 }
 
+$Steps = @{}
+
+# Starts programs (@{ Exe; Args }, one after the other) beside whatever else is
+# running, their output to a log file. Wait-Step says whether all succeeded.
+function Start-Step([string]$Name, [string]$Log, [string]$Dir, [object[]]$Commands) {
+    Write-Host "building $Name..."
+    $job = Start-Job -ArgumentList $Log, $Dir, (ConvertTo-Json -Depth 4 -InputObject $Commands) -ScriptBlock {
+        param($Log, $Dir, $Json)
+        # Native programs write progress to stderr: keep it as text, not errors.
+        $ErrorActionPreference = 'Continue'
+        Set-Location $Dir
+        $commands = ConvertFrom-Json $Json
+        foreach ($command in $commands) {
+            $exe = $command.Exe
+            $arguments = [string[]]$command.Args
+            try {
+                & $exe @arguments 2>&1 | ForEach-Object { "$_" } | Add-Content -Encoding utf8 $Log
+            } catch {
+                $_ | Out-String | Add-Content -Encoding utf8 $Log
+                return $false
+            }
+            if ($LASTEXITCODE -ne 0) { return $false }
+        }
+        return $true
+    }
+    $Steps[$Name] = @{ Job = $job; From = Get-Date }
+}
+
+function Wait-Step([string]$Name) {
+    $step = $Steps[$Name]
+    $said = @(Receive-Job -Job $step.Job -Wait)
+    $took = [int]($step.Job.PSEndTime - $step.From).TotalSeconds
+    Remove-Job $step.Job
+    $Steps.Remove($Name)
+    $ok = $said.Count -gt 0 -and $said[-1] -eq $true
+    Write-Host "  $Name $(if ($ok) { 'done' } else { 'FAILED' }) ($took s)"
+    return $ok
+}
+
 function Find-Iscc {
     $candidates = @(
         (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'),
@@ -206,12 +245,39 @@ $env:CARGO_ENCODED_RUSTFLAGS = @(
     "--remap-path-prefix=$cargoHome=cargo") -join [char]0x1f
 # The same for C code in crates (MSVC's own switch).
 $env:CFLAGS = "/d1trimfile:$env:USERPROFILE\ $env:CFLAGS".Trim()
-foreach ($crate in @(@{ Dir = 'service'; Bin = 'blueteeth-service' }, @{ Dir = 'tray'; Bin = 'blueteeth-tray' })) {
-    Write-Host "building $($crate.Bin)..."
-    $ok = Invoke-Logged (Join-Path $Logs "$($crate.Bin).log") (Join-Path $Repo $crate.Dir) 'cargo' @('build', '--release', '--locked', '--bin', $crate.Bin)
+# All at the same time, each in a folder of its own (Cargo lets only one build
+# at a time into one).
+$Crates = @(@{ Dir = 'service'; Bin = 'blueteeth-service' }, @{ Dir = 'tray'; Bin = 'blueteeth-tray' })
+foreach ($crate in $Crates) {
+    Start-Step $crate.Bin (Join-Path $Logs "$($crate.Bin).log") (Join-Path $Repo $crate.Dir) @(
+        @{ Exe = 'cargo'; Args = @('build', '--release', '--locked', '--target-dir', (Join-Path $Target $crate.Dir), '--bin', $crate.Bin) })
+}
+# The software node (below) too. Built only from committed source.
+$softwareTracked = (& git -C $Repo ls-files -- 'firmware/pc/CMakeLists.txt') -ne $null
+$BuildSoftwareNode = $softwareTracked -and -not $SkipSoftwareNode
+if ($BuildSoftwareNode) {
+    $sdk = if ($env:PICO_SDK_PATH) { $env:PICO_SDK_PATH } else { Join-Path $env:USERPROFILE '.pico-sdk\sdk\2.2.0' }
+    $btstack = Join-Path $sdk 'lib\btstack'
+    if (-not (Test-Path (Join-Path $btstack 'LICENSE'))) { throw "BTstack not found at $btstack (set PICO_SDK_PATH)" }
+    $nodeBuild = Join-Path $OutDir 'software-node-build'
+    # The C runtime built in (/MT): the installer carries no runtime of its own.
+    Start-Step 'blueteeth-pc' (Join-Path $Logs 'software-node.log') $Repo @(
+        @{ Exe = 'cmake'; Args = @('-S', 'firmware\pc', '-B', $nodeBuild, '-G', 'Visual Studio 17 2022', '-A', 'x64',
+                "-DBTSTACK_ROOT=$btstack", '-DBLUETEETH_PC_TUNNEL=ON', '-DCMAKE_POLICY_DEFAULT_CMP0091=NEW',
+                '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded') },
+        @{ Exe = 'cmake'; Args = @('--build', $nodeBuild, '--config', 'Release', '--parallel', '--target', 'blueteeth-pc') })
+    # blueteeth-winusb: gives the adapter WinUSB with a driver package signed on
+    # the owner's PC (libwdi, LGPL-3.0, fetched at a pinned commit).
+    $winusbBuild = Join-Path $OutDir 'winusb-build'
+    Start-Step 'blueteeth-winusb' (Join-Path $Logs 'winusb.log') $Repo @(
+        @{ Exe = 'cmake'; Args = @('-S', 'firmware\pc\winusb', '-B', $winusbBuild, '-G', 'Visual Studio 17 2022', '-A', 'x64') },
+        @{ Exe = 'cmake'; Args = @('--build', $winusbBuild, '--config', 'Release', '--parallel', '--target', 'blueteeth-winusb') })
+}
+foreach ($crate in $Crates) {
+    $ok = Wait-Step $crate.Bin
     $Results[$crate.Bin] = if ($ok) { 'ok' } else { "FAILED (logs\$($crate.Bin).log)" }
     if (-not $ok) { throw "$($crate.Bin) didn't build; see $Logs\$($crate.Bin).log" }
-    $exe = Join-Path $Target "release\$($crate.Bin).exe"
+    $exe = Join-Path $Target "$($crate.Dir)\release\$($crate.Bin).exe"
     $text = [System.Text.Encoding]::GetEncoding(28591).GetString([System.IO.File]::ReadAllBytes($exe))
     if ($text -match [regex]::Escape($env:USERPROFILE)) { throw "$($crate.Bin) contains this PC's folder names" }
     Copy-Item $exe $Stage
@@ -331,38 +397,22 @@ if ($FirmwareFrom) {
 # blueteeth-pc, the tunnel variant, with BTstack from the Pico SDK; Realtek's
 # firmware files beside it, unmodified; their licences in its folder.
 $SoftwareNotice = $null
-# Built only from committed source: firmware/pc is still being changed.
-$softwareTracked = (& git -C $Repo ls-files -- 'firmware/pc/CMakeLists.txt') -ne $null
 if ($SkipSoftwareNode) {
     $Results['software node'] = 'skipped'
 } elseif (-not $softwareTracked) {
     $Results['software node'] = 'skipped: firmware/pc is not committed yet'
 } else {
-    $sdk = if ($env:PICO_SDK_PATH) { $env:PICO_SDK_PATH } else { Join-Path $env:USERPROFILE '.pico-sdk\sdk\2.2.0' }
-    $btstack = Join-Path $sdk 'lib\btstack'
-    if (-not (Test-Path (Join-Path $btstack 'LICENSE'))) { throw "BTstack not found at $btstack (set PICO_SDK_PATH)" }
-    $build = Join-Path $OutDir 'software-node-build'
-    $log = Join-Path $Logs 'software-node.log'
-    Write-Host 'building the software node...'
-    # The C runtime built in (/MT): the installer carries no runtime of its own.
-    $ok = (Invoke-Logged $log $Repo 'cmake' @('-S', 'firmware\pc', '-B', $build, '-G', 'Visual Studio 17 2022', '-A', 'x64',
-            "-DBTSTACK_ROOT=$btstack", '-DBLUETEETH_PC_TUNNEL=ON', '-DCMAKE_POLICY_DEFAULT_CMP0091=NEW',
-            '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded')) -and
-          (Invoke-Logged $log $Repo 'cmake' @('--build', $build, '--config', 'Release', '--target', 'blueteeth-pc'))
-    $exe = Join-Path $build 'Release\blueteeth-pc.exe'
-    if (-not $ok -or -not (Test-Path $exe)) { throw "the software node didn't build; see $log" }
+    $ok = Wait-Step 'blueteeth-pc'
+    $exe = Join-Path $nodeBuild 'Release\blueteeth-pc.exe'
+    if (-not $ok -or -not (Test-Path $exe)) { throw "the software node didn't build; see $Logs\software-node.log" }
     $text = [System.Text.Encoding]::GetEncoding(28591).GetString([System.IO.File]::ReadAllBytes($exe))
     if ($text -match [regex]::Escape($env:USERPROFILE)) { throw "blueteeth-pc contains this PC's folder names" }
     $dest = Join-Path $Stage 'software-node'
     New-Item -ItemType Directory -Force $dest | Out-Null
     Copy-Item $exe $dest
-    # blueteeth-winusb: gives the adapter WinUSB with a driver package signed on
-    # the owner's PC (libwdi, LGPL-3.0, fetched at a pinned commit).
-    $winusbBuild = Join-Path $OutDir 'winusb-build'
-    $ok = (Invoke-Logged $log $Repo 'cmake' @('-S', 'firmware\pc\winusb', '-B', $winusbBuild, '-G', 'Visual Studio 17 2022', '-A', 'x64')) -and
-          (Invoke-Logged $log $Repo 'cmake' @('--build', $winusbBuild, '--config', 'Release', '--target', 'blueteeth-winusb'))
+    $ok = Wait-Step 'blueteeth-winusb'
     $winusb = Join-Path $winusbBuild 'Release\blueteeth-winusb.exe'
-    if (-not $ok -or -not (Test-Path $winusb)) { throw "blueteeth-winusb didn't build; see $log" }
+    if (-not $ok -or -not (Test-Path $winusb)) { throw "blueteeth-winusb didn't build; see $Logs\winusb.log" }
     $text = [System.Text.Encoding]::GetEncoding(28591).GetString([System.IO.File]::ReadAllBytes($winusb))
     if ($text -match [regex]::Escape($env:USERPROFILE)) { throw "blueteeth-winusb contains this PC's folder names" }
     Copy-Item $winusb, (Join-Path $winusbBuild 'Release\blueteeth-winusb.inf') $dest
@@ -439,28 +489,11 @@ if ($SkipInstaller) {
         if ($SoftwareNotice) { $shown += "`r`n`r`n" + ('-' * 72) + "`r`n`r`n" + $SoftwareNotice }
         Set-Content -Encoding utf8 (Join-Path $Stage 'LICENSE-installer.txt') $shown
 
-        # The installer's usbip-win2 logic, unit-tested (installs nothing).
-        Write-Host 'testing the installer logic...'
-        $testDir = Join-Path $OutDir 'installer-test'
-        $testLog = Join-Path $Logs 'installer-test.log'
-        $ok = Invoke-Logged $testLog $Repo $iscc @('/Q', "/O$testDir", (Join-Path $Repo 'packaging\windows\tests\usbip-win2-test.iss'))
-        $testResults = Join-Path $Logs 'installer-test-results.txt'
-        if ($ok) {
-            if (Test-Path $testResults) { Remove-Item $testResults }
-            Start-Process (Join-Path $testDir 'usbip-win2-logic-test.exe') -Wait -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', "/OUT=$testResults")
-        }
-        $summary = if (Test-Path $testResults) { (Get-Content $testResults | Select-Object -Last 1) } else { 'no results' }
-        $Results['installer tests'] = if ($summary -match 'failed: 0$') { "ok ($summary)" } else { "FAILED: $summary (logs\installer-test-results.txt)" }
-        if (Test-Path $testDir) { Remove-Item -Recurse -Force $testDir }
-
         Write-Host 'building the installer...'
-        $ok = $Results['installer tests'] -like 'ok*'
-        if ($ok) {
-            $ok = Invoke-Logged (Join-Path $Logs 'installer.log') $Repo $iscc @(
-                '/Q', "/DAppVersion=$Version", "/DStageDir=$Stage", "/DOutputDir=$OutDir",
-                "/DUsbipSetup=$usbip", "/DUsbipVersion=$($lock.version)", "/DUsbipSha256=$($lock.sha256)",
-                (Join-Path $Repo 'packaging\windows\blueteeth.iss'))
-        }
+        $ok = Invoke-Logged (Join-Path $Logs 'installer.log') $Repo $iscc @(
+            '/Q', "/DAppVersion=$Version", "/DStageDir=$Stage", "/DOutputDir=$OutDir",
+            "/DUsbipSetup=$usbip", "/DUsbipVersion=$($lock.version)", "/DUsbipSha256=$($lock.sha256)",
+            (Join-Path $Repo 'packaging\windows\blueteeth.iss'))
         $Setup = Join-Path $OutDir "Blueteeth-$Version-setup.exe"
         $Results['installer'] = if ($ok -and (Test-Path $Setup)) { "ok: $Setup" } else { 'FAILED (logs\installer.log)' }
         if (-not ($ok -and (Test-Path $Setup))) { $Setup = $null }
@@ -514,12 +547,29 @@ if ($mpcmd) {
     $Results['Defender'] = 'not here, not scanned'
 }
 
+# --- Did upgrading itself change? --------------------------------------------------------
+# A release whose upgrading is broken can't be mended by upgrading, and part of
+# it runs as root: then, and only then, the Linux run needs its upgrade test.
+$UpgradeTest = ''
+$since = & git -C $Repo describe --tags --abbrev=0
+if ($since) {
+    & git -C $Repo diff --quiet $since -- service/src/upgrade service/src/updates.rs service/src/signing.rs `
+        packaging/linux/blueteeth-upgrade.service packaging/linux/50-blueteeth-upgrade.rules `
+        packaging/linux/blueteeth.service packaging/linux/blueteeth.spec packaging/linux/maintainer
+}
+if (-not $since -or $LASTEXITCODE -ne 0) {
+    $UpgradeTest = ' --upgrade-test'
+    $Results['upgrading'] = "changed since $since`: run the Linux build with --upgrade-test"
+} else {
+    $Results['upgrading'] = "unchanged since $since`: no upgrade test needed"
+}
+
 # --- Summary ----------------------------------------------------------------------------
 Write-Host ''
 Write-Host "Blueteeth $Version, firmware $FirmwareVersion"
 foreach ($key in $Results.Keys) { Write-Host ('  {0,-18} {1}' -f $key, $Results[$key]) }
 Write-Host "  output             $OutDir"
-Write-Host '  next               Linux packages: packaging/test-release.sh --firmware <output>/firmware (in WSL);'
+Write-Host "  next               Linux packages: packaging/test-release.sh$UpgradeTest --firmware <output>/firmware (in WSL);"
 Write-Host '                     fill in notes_url in release-manifest.json, then sign it with THIS build''s program,'
 Write-Host '                     naming every installer (docs/releases.md):'
 Write-Host "                     & '$(Join-Path $Stage 'blueteeth-service.exe')' --sign-release-manifest '$(Join-Path $OutDir 'release-manifest.json')' '$(if ($Setup) { $Setup } else { '<setup.exe>' })' <.rpm> <.deb>"

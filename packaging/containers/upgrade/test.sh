@@ -16,7 +16,7 @@
 #
 #   ENGINE=podman|docker test.sh DIR
 #
-# DIR holds this folder's files, rapi (../multi-computer), old/ and new/ with a
+# DIR holds this folder's files, and old/ and new/ with a
 # .rpm and a .deb each (packaging/test-release.sh puts them there). Exits 1 if
 # a check failed.
 set -uo pipefail

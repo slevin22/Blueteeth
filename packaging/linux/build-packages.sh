@@ -6,8 +6,8 @@
 #   build-packages.sh deb|rpm OUT_DIR [FIRMWARE_DIR]
 #
 # Writes OUT_DIR/blueteeth_<version>-1_amd64.deb or
-# OUT_DIR/blueteeth-<version>-1.<dist>.x86_64.rpm, and the test-only fake node
-# (never packaged) to OUT_DIR/test-tools/blueteeth-fake-node.
+# OUT_DIR/blueteeth-<version>-1.<dist>.x86_64.rpm. The service, the tray and the
+# software node are built at the same time.
 set -euo pipefail
 
 format=$1
@@ -29,19 +29,41 @@ if [[ $version != "$tray_version" ]]; then
 fi
 echo "== Blueteeth $version: building ($format)"
 
-(cd "$repo/service" && cargo build --release --locked --target "$target" --bin blueteeth-service --bin blueteeth-setup)
-(cd "$repo/tray" && cargo build --release --locked --target "$target" --bin blueteeth-tray)
-(cd "$repo/service" && cargo build --release --locked --target "$target" --features fake-node --bin blueteeth-fake-node)
-
 bin="$work/bin"
-mkdir -p "$bin" "$out/test-tools"
-release="$CARGO_TARGET_DIR/$target/release"
-cp "$release/blueteeth-service" "$release/blueteeth-setup" "$release/blueteeth-tray" "$bin/"
-cp "$release/blueteeth-fake-node" "$out/test-tools/"
+mkdir -p "$bin"
+# A folder each: Cargo lets only one build at a time into one.
+build_crate() { # CRATE_DIR PROGRAM...
+    local crate=$1 program programs=()
+    shift
+    for program in "$@"; do programs+=(--bin "$program"); done
+    (cd "$repo/$crate" && cargo build --release --locked --target "$target" \
+        --target-dir "$CARGO_TARGET_DIR/$crate" "${programs[@]}") || return 1
+    for program in "$@"; do
+        cp "$CARGO_TARGET_DIR/$crate/$target/release/$program" "$bin/" || return 1
+    done
+}
+declare -A running=()
+start() { # NAME COMMAND...
+    local name=$1
+    shift
+    "$@" >"$work/$name.log" 2>&1 &
+    running[$name]=$!
+}
+start service build_crate service blueteeth-service blueteeth-setup
+start tray build_crate tray blueteeth-tray
+start software-node "$here/software-node.sh" "$repo" "$bin/software-node"
+failed=""
+for name in service tray software-node; do
+    wait "${running[$name]}" || failed+=" $name"
+    echo "== $name"
+    cat "$work/$name.log"
+done
+if [[ -n $failed ]]; then
+    echo "didn't build:$failed" >&2
+    exit 1
+fi
 python3 "$repo/packaging/third-party-licenses.py" --target "$target" \
     --out "$bin/THIRD-PARTY-LICENSES.txt" "$repo/service/Cargo.toml" "$repo/tray/Cargo.toml"
-
-"$here/software-node.sh" "$repo" "$bin/software-node"
 
 stage="$work/stage"
 "$here/stage.sh" "$stage" "$bin" "$repo" "$firmware"

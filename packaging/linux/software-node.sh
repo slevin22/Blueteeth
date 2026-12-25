@@ -32,6 +32,9 @@ sed -n 's/.*idVendor}=="\([0-9a-f]*\)", ATTR{idProduct}=="\([0-9a-f]*\)", GROUP=
 }
 rm "$out/.models" "$out/.rules"
 
+# Builds that run at once share the folder: one fetches, the others wait.
+exec 9>"$sources/.lock"
+flock 9
 btstack="$sources/btstack-$btstack_commit"
 if [[ ! -f $btstack/LICENSE ]]; then
     echo "== software node: fetching BTstack $btstack_commit"
@@ -60,6 +63,7 @@ realtek() {
 realtek fw "$out/rtl8761bu_fw"
 realtek config "$out/rtl8761bu_config"
 realtek licence "$out/.realtek-licence"
+flock -u 9
 
 echo "== software node: building"
 build=$(mktemp -d)
