@@ -44,9 +44,9 @@ use super::lan_cert;
 /// Connections open at once; more are closed at once.
 pub const MAX_CONNECTIONS: usize = 24;
 
-/// Connections open at once from one address: as many as a browser opens to
-/// one host.
-pub const MAX_PER_ADDRESS: usize = 6;
+/// Connections open at once from one address: half of all. A browser opens up
+/// to 6 to one host, and a reverse proxy's all come from one address.
+pub const MAX_PER_ADDRESS: usize = 12;
 
 /// How often the setting is looked at.
 const CHECK: Duration = Duration::from_secs(1);

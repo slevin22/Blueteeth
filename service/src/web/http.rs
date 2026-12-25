@@ -102,8 +102,9 @@ pub const MAX_STREAMS: usize = 8;
 /// [`MAX_STREAMS`], so they never use up this PC's places.
 pub const MAX_LAN_STREAMS: usize = 8;
 
-/// Event streams open at once for one signed-in device.
-pub const MAX_STREAMS_PER_SESSION: usize = 2;
+/// Event streams open at once for one signed-in device: one for each of its
+/// tabs, and half of all.
+pub const MAX_STREAMS_PER_SESSION: usize = 4;
 
 /// Connections open at once on `127.0.0.1`; more are answered 503.
 pub const MAX_LOCAL_CONNECTIONS: usize = MAX_HANDLERS + MAX_STREAMS;
