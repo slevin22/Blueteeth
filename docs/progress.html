@@ -34,7 +34,7 @@ small{color:var(--muted);font-size:13px}
 </style><script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 </head><body><main>
 <h1>Blueteeth 0.9.2</h1>
-<p class="lede">25 Dec. 0.9.2 is out on GitHub: devices wait a moment for a nearby node before settling for a far one, and any server’s log, or all of them together, can be read and saved from any window. Node firmware is still 0.14.8.</p>
+<p class="lede">25 Dec. 0.9.2 is out on GitHub: devices wait a moment for a nearby node before settling for a far one, and any server’s log, or all of them together, can be read and saved from any window. Node firmware is still 0.14.8. Since then, not in a release yet: a Radio page that shows live what a PC’s adapter does, a faster Test page that can borrow a device from another PC, and Phones renamed Remote access.</p>
 <div class="meter" aria-hidden="true"><span style="width:100%"></span></div>
 
 <table class="stack">
@@ -260,11 +260,17 @@ const tasks=[
 ['done','A node whose connection didn’t hold is noticed at once, not after 7 s (0.9.2)'],
 ['done','Logs of every server from any window, one at a time or all together, with your device names (0.9.2)'],
 ['done','0.9.2 released'],
+['done','Test page as quick as before for Xbox and identical controllers; borrow a device from another PC for the test (next release)'],
+['done','Phones is now Remote access, its QR codes in line (next release)'],
+['done','Radio page: how a PC’s adapter spends its time, what it hears, the channels it avoids (next release)'],
+['done','Radio plan step A: Windows gets every event of a USB read (next release)'],
 ['wait','Help a busy Bluetooth adapter hear devices sooner: planned, not started'],
 ['wait','Try 0.9.0 on real PCs: pop-ups over a full-screen game, automations, dragging to a node'],
 ['wait','Try 0.8.0 on real PCs, and a first upgrade from the window on Windows']];
 const tests=[
 ['Nearest node (0.9.2)','Turn on a controller beside the desktop PC: it should connect there, not through the Theater. The Signal page and the log say why'],
+['Radio page (next release)','Diagnose → Radio on a PC whose own adapter is a node: does it fill, and do adverts fall when controllers connect?'],
+['Borrow for a test (next release)','Test page: pick a controller that plays on another PC, press Borrow for this test, then leave the page: it should go back'],
 ['Logs of all servers (0.9.2)','Log page: choose All servers; each one should show its lines. Needs 0.9.2 on every server'],
 ['Node firmware 0.14.8 (after 0.9.1)','Wi-Fi setup of a node still works; plug a Wi-Fi node into USB; fast mouse and keyboard through a USB adapter node'],
 ['Two servers on 0.9.1, and one still on 0.9.0','Each keeps showing the other’s nodes and devices; a device moved while one reconnects arrives'],
