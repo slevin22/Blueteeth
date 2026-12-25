@@ -5,8 +5,9 @@
 //! they report bonded LE devices advertising (`ADV_SEEN`) instead of
 //! connecting them. The service collects every node's readings from the
 //! first report of a burst, until every node that could take the device has
-//! reported it or a short window is over, averages them per node, adds
-//! each node's signal correction, and sends `CONNECT` to one node:
+//! reported it or a short window is over (longer while only weak readings
+//! are in, [`WEAK_WAIT`]), averages them per node, adds each node's signal
+//! correction, and sends `CONNECT` to one node:
 //!
 //! - the node the device used last, unless another beats it by the margin;
 //! - otherwise the strongest; ties go to the last node, then USB over Wi-Fi;
@@ -90,12 +91,29 @@ pub const STILL_ADVERTISING: Duration = Duration::from_millis(1500);
 /// is given up (the node's own limit is 5 s).
 pub const CONNECT_GIVE_UP: Duration = Duration::from_secs(7);
 
+/// While the best reading (after corrections) is below this, dBm, the device
+/// is probably near a node that hasn't reported yet.
+pub const WEAK_READING: i16 = -75;
+
+/// How much longer than the window a node that hasn't reported is waited for
+/// while there are only readings below [`WEAK_READING`]. A node may miss a
+/// few adverts in a row, more so while it serves other devices.
+pub const WEAK_WAIT: Duration = Duration::from_millis(600);
+
+/// After a choice made that late came to nothing, the device's next presses
+/// are decided at the usual window for this long: it may advertise too
+/// briefly to be waited for.
+pub const NO_WEAK_WAIT_FOR: Duration = Duration::from_secs(30);
+
 /// A handoff this recent makes the device's disconnect expected, for the
 /// grace period.
 pub const HANDOFF_RECENT: Duration = Duration::from_secs(5);
 
 /// Most recent events kept per device.
 const MAX_EVENTS: usize = 8;
+
+/// Why a node that could take the device has no reading in a choice.
+const DIDNT_HEAR: &str = "didn't hear it";
 
 /// Events older than this aren't shown.
 const EVENTS_FOR: Duration = Duration::from_secs(30 * 60);
@@ -254,6 +272,9 @@ struct Burst {
     address_type: u8,
     started: Instant,
     readings: BTreeMap<String, Vec<i8>>,
+    /// Only weak readings when its window ended: a better one is waited for
+    /// until then.
+    until: Option<Instant>,
 }
 
 /// A `CONNECT` on its way.
@@ -267,6 +288,10 @@ struct Pending {
     /// The readings it was chosen from.
     heard: Vec<Heard>,
     setting: Setting,
+    /// Chosen after waiting longer for a better reading.
+    waited_longer: bool,
+    /// The nodes that first heard the device after the choice.
+    late: Vec<String>,
 }
 
 /// One device's room state.
@@ -284,8 +309,33 @@ struct DeviceRoom {
     choice: Option<Choice>,
     events: VecDeque<RoomEvent>,
     handoff_at: Option<Instant>,
+    /// Weak readings aren't waited on until then ([`NO_WEAK_WAIT_FOR`]).
+    no_weak_wait: Option<Instant>,
     /// The node it's to connect through next.
     wish: Option<Wish>,
+}
+
+impl DeviceRoom {
+    /// A `CONNECT` came to nothing: if its choice had waited longer, the
+    /// next ones don't.
+    fn wait_was_in_vain(&mut self, pending: &Pending, now: Instant) {
+        if pending.waited_longer {
+            self.no_weak_wait = Some(now + NO_WEAK_WAIT_FOR);
+        }
+    }
+}
+
+/// A node's first reading of a device after another node was chosen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Late {
+    /// The device.
+    pub address: Address,
+    /// The node that heard it late.
+    pub node: String,
+    /// The reading, dBm.
+    pub rssi: i8,
+    /// How long after the choice.
+    pub after: Duration,
 }
 
 /// One node's room state.
@@ -313,6 +363,8 @@ pub struct Rooms {
     gave_up: Vec<(Address, String)>,
     /// Wishes given up since the last look, for the other servers.
     missed: Vec<(Address, String)>,
+    /// Nodes that heard a device too late to be chosen, since the last look.
+    late: Vec<Late>,
     /// Whether another server's node could take a device handed off here,
     /// and when that was looked at.
     elsewhere: bool,
@@ -548,13 +600,28 @@ impl Rooms {
     ) -> bool {
         let device = self.devices.entry(address).or_default();
         device.heard.insert(node.to_owned(), now);
-        if connected || device.pending.is_some() {
+        if connected {
+            return false;
+        }
+        if let Some(pending) = &mut device.pending {
+            let known = pending.heard.iter().any(|h| h.node == node)
+                || pending.late.iter().any(|n| n == node);
+            if !known {
+                pending.late.push(node.to_owned());
+                self.late.push(Late {
+                    address,
+                    node: node.to_owned(),
+                    rssi,
+                    after: now.saturating_duration_since(pending.sent),
+                });
+            }
             return false;
         }
         let burst = device.burst.get_or_insert_with(|| Burst {
             address_type,
             started: now,
             readings: BTreeMap::new(),
+            until: None,
         });
         burst
             .readings
@@ -571,7 +638,10 @@ impl Rooms {
         self.devices
             .values()
             .flat_map(|d| {
-                let burst = d.burst.as_ref().map(|b| b.started + rules.window);
+                let burst = d
+                    .burst
+                    .as_ref()
+                    .map(|b| b.until.unwrap_or(b.started + rules.window));
                 let pending = d.pending.as_ref().map(|p| p.sent + CONNECT_GIVE_UP);
                 burst.into_iter().chain(pending)
             })
@@ -582,7 +652,9 @@ impl Rooms {
     /// burst is ready when its window is over, or sooner once every node
     /// that could take the device has reported it: a device may advertise
     /// for well under a second, so time spent waiting for readings that
-    /// can't come is time the chosen node doesn't have to connect. `views`
+    /// can't come is time the chosen node doesn't have to connect. With only
+    /// weak readings by then, a node that hasn't reported is waited for up to
+    /// [`WEAK_WAIT`] more, or until one hears it well. `views`
     /// has every connected node. Returns the `CONNECT`s to send, and the
     /// decisions to log.
     pub fn tick(
@@ -604,6 +676,7 @@ impl Rooms {
                 .pending
                 .take_if(|p| now.saturating_duration_since(p.sent) >= CONNECT_GIVE_UP)
             {
+                device.wait_was_in_vain(&pending, now);
                 gave_up.push((*address, pending.node));
             }
             // A node wished for takes it as soon as it hears it.
@@ -625,16 +698,40 @@ impl Rooms {
                     missed.push((*address, wish.node.clone()));
                 }
             }
+            let wishing = device.wish.as_ref().is_some_and(|w| w.waiting(now));
+            let may_wait = !wishing && device.no_weak_wait.is_none_or(|until| until <= now);
+            let refused = &device.refused;
             let due = wished.is_some()
-                || device.burst.as_ref().is_some_and(|b| {
-                    now.saturating_duration_since(b.started) >= rules.window
-                        || views.iter().all(|(node, view)| {
-                            b.readings.contains_key(node)
-                                || view.bluetooth_off
-                                || view.full
-                                || !nodes.get(node).is_some_and(|n| n.capable)
-                                || device.refused.get(node).is_some_and(|until| *until > now)
+                || device.burst.as_mut().is_some_and(|b| {
+                    let refuses = |node: &str| refused.get(node).is_some_and(|u| *u > now);
+                    let all_reported = views.iter().all(|(node, view)| {
+                        b.readings.contains_key(node)
+                            || view.bluetooth_off
+                            || view.full
+                            || !nodes.get(node).is_some_and(|n| n.capable)
+                            || refuses(node)
+                    });
+                    if all_reported {
+                        return true;
+                    }
+                    let window_over = now.saturating_duration_since(b.started) >= rules.window;
+                    if !window_over || !may_wait {
+                        return window_over;
+                    }
+                    let best = b
+                        .readings
+                        .iter()
+                        .filter_map(|(node, readings)| {
+                            let view = views.get(node)?;
+                            let usable = !view.bluetooth_off && !view.full && !refuses(node);
+                            usable.then(|| average(readings) + i16::from(view.offset_db))
                         })
+                        .max();
+                    if best.is_none_or(|best| best >= WEAK_READING) {
+                        return true;
+                    }
+                    let until = *b.until.get_or_insert(b.started + rules.window + WEAK_WAIT);
+                    now >= until
                 });
             if !due {
                 continue;
@@ -656,9 +753,7 @@ impl Rooms {
                 .iter()
                 .map(|(node, readings)| {
                     let view = views.get(node);
-                    let sum: i32 = readings.iter().copied().map(i32::from).sum();
-                    let count = i32::try_from(readings.len().max(1)).unwrap_or(i32::MAX);
-                    let average = i16::try_from(sum.div_euclid(count)).unwrap_or(i16::MIN);
+                    let average = average(readings);
                     let skip = match view {
                         None => Some("gone"),
                         Some(v) if v.bluetooth_off => Some("Bluetooth off"),
@@ -689,25 +784,30 @@ impl Rooms {
                     rules.wired.for_kind(kind),
                 ),
             };
+            let unheard: Vec<(String, &'static str)> = views
+                .iter()
+                .filter(|(node, _)| !burst.readings.contains_key(*node))
+                .map(|(node, view)| {
+                    let why = if view.bluetooth_off {
+                        "Bluetooth off"
+                    } else if !nodes.get(node).is_some_and(|n| n.capable) {
+                        "needs firmware 0.11"
+                    } else if view.full {
+                        "full"
+                    } else if device.refused.contains_key(node) {
+                        "refused it"
+                    } else {
+                        DIDNT_HEAR
+                    };
+                    (node.clone(), why)
+                })
+                .collect();
+            let silent = unheard
+                .iter()
+                .filter(|(_, why)| *why == DIDNT_HEAR)
+                .map(|(node, _)| node.clone())
+                .collect();
             if let Some(node) = &decision.node {
-                let unheard = views
-                    .iter()
-                    .filter(|(node, _)| !burst.readings.contains_key(*node))
-                    .map(|(node, view)| {
-                        let why = if view.bluetooth_off {
-                            "Bluetooth off"
-                        } else if !nodes.get(node).is_some_and(|n| n.capable) {
-                            "needs firmware 0.11"
-                        } else if view.full {
-                            "full"
-                        } else if device.refused.contains_key(node) {
-                            "refused it"
-                        } else {
-                            "didn't hear it"
-                        };
-                        (node.clone(), why)
-                    })
-                    .collect();
                 let setting = Setting {
                     unheard,
                     last: device.last_node.clone(),
@@ -720,6 +820,8 @@ impl Rooms {
                     rest: decision.ranked.iter().skip(1).cloned().collect(),
                     heard: heard.clone(),
                     setting: setting.clone(),
+                    waited_longer: burst.until.is_some(),
+                    late: Vec::new(),
                 });
                 device.choice = Some(Choice {
                     node: node.clone(),
@@ -735,6 +837,8 @@ impl Rooms {
                 node: decision.node,
                 why: decision.why,
                 heard,
+                silent,
+                waited: now.saturating_duration_since(burst.started),
             });
         }
         out
@@ -767,6 +871,9 @@ impl Rooms {
         }
         push_event(device, "connect_failed", node, None, status, now);
         let pending = device.pending.take_if(|p| p.node == node)?;
+        if status == FAILED_TIMED_OUT {
+            device.wait_was_in_vain(&pending, now);
+        }
         let next = pending.rest.iter().find(|n| {
             views.get(*n).is_some_and(|v| !v.bluetooth_off && !v.full)
                 && !device.refused.get(*n).is_some_and(|until| *until > now)
@@ -801,6 +908,8 @@ impl Rooms {
             node: Some(next),
             why: Why::Next,
             heard: pending.heard,
+            silent: Vec::new(),
+            waited: Duration::ZERO,
         })
     }
 
@@ -826,6 +935,11 @@ impl Rooms {
     /// The `CONNECT`s given up on since the last call: device and node.
     pub fn take_gave_up(&mut self) -> Vec<(Address, String)> {
         std::mem::take(&mut self.gave_up)
+    }
+
+    /// The nodes that heard a device too late since the last call.
+    pub fn take_late(&mut self) -> Vec<Late> {
+        std::mem::take(&mut self.late)
     }
 
     /// The wishes given up since the last call: device and node. The other
@@ -870,6 +984,7 @@ impl Rooms {
         let device = self.devices.entry(address).or_default();
         device.last_node = Some(node.to_owned());
         device.timeouts.clear();
+        device.no_weak_wait = None;
         device.pending = None;
         device.burst = None;
         // Met on the node of a server too old to say so.
@@ -1095,6 +1210,10 @@ pub struct Decided {
     pub why: Why,
     /// Every node's readings.
     pub heard: Vec<Heard>,
+    /// The nodes that could have taken it but didn't hear it in time.
+    pub silent: Vec<String>,
+    /// How long readings were collected.
+    pub waited: Duration,
 }
 
 impl Decided {
@@ -1112,10 +1231,11 @@ impl Decided {
         })
     }
 
-    /// The decision as a log line: each node's reading, the choice and why.
+    /// The decision as a log line: each node's reading, which didn't hear it
+    /// in the time waited, the choice and why.
     #[must_use]
     pub fn text(&self, device: &str, name: &dyn Fn(&str) -> String) -> String {
-        let readings: Vec<String> = self
+        let mut readings: Vec<String> = self
             .heard
             .iter()
             .map(|h| {
@@ -1133,6 +1253,14 @@ impl Decided {
                 text
             })
             .collect();
+        if !self.silent.is_empty() {
+            let names: Vec<String> = self.silent.iter().map(|n| name(n)).collect();
+            readings.push(format!(
+                "{} {DIDNT_HEAR} within {} ms",
+                names.join(", "),
+                self.waited.as_millis()
+            ));
+        }
         match &self.node {
             Some(node) => format!(
                 "{device}: {} -> {} ({})",
@@ -1151,6 +1279,13 @@ impl Decided {
 // =============================================================================
 // Helpers
 // =============================================================================
+
+/// The average of a node's readings, dBm (rounded down).
+fn average(readings: &[i8]) -> i16 {
+    let sum: i32 = readings.iter().copied().map(i32::from).sum();
+    let count = i32::try_from(readings.len().max(1)).unwrap_or(i32::MAX);
+    i16::try_from(sum.div_euclid(count)).unwrap_or(i16::MIN)
+}
 
 fn push_event(
     device: &mut DeviceRoom,
@@ -1293,11 +1428,12 @@ impl Shared {
         self.wishes_met(now);
         let rules = self.room_rules();
         let views = self.node_views();
-        let (decided, gave_up, missed, next) = {
+        let (decided, gave_up, missed, late, next) = {
             let mut rooms = self.rooms();
             let decided = rooms.tick(now, &rules, &views);
             let (gave_up, missed) = (rooms.take_gave_up(), rooms.take_missed());
-            (decided, gave_up, missed, rooms.next_due(&rules))
+            let late = rooms.take_late();
+            (decided, gave_up, missed, late, rooms.next_due(&rules))
         };
         // Before the CONNECTs, so that no server drops what they connect.
         for (address, node) in missed {
@@ -1311,6 +1447,17 @@ impl Shared {
                 "rooms: {} didn't connect through {name} within {} s, and the node said nothing; given up",
                 self.device_label(&address),
                 CONNECT_GIVE_UP.as_secs()
+            );
+        }
+        for late in late {
+            let name = views
+                .get(&late.node)
+                .map_or_else(|| late.node.clone(), |v| v.name.clone());
+            info!(
+                "rooms: {}: {name} first heard it {} ms after the choice ({} dBm)",
+                self.device_label(&late.address),
+                late.after.as_millis(),
+                late.rssi
             );
         }
         for decision in decided {
@@ -2390,6 +2537,97 @@ mod tests {
             (decided[0].node.as_deref(), &decided[0].why),
             (Some("A"), &Why::Only)
         );
+    }
+
+    /// Two nodes, "FAR" and "NEAR" (which may be left silent).
+    fn far_and_near() -> (Rooms, BTreeMap<String, NodeView>, Instant) {
+        let mut rooms = Rooms::default();
+        rooms.node_hello("FAR", [0, 14, 8]);
+        rooms.node_hello("NEAR", [0, 14, 8]);
+        let v = views(&[("FAR", view(0)), ("NEAR", view(10))]);
+        (rooms, v, Instant::now())
+    }
+
+    const fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    #[test]
+    fn with_only_a_weak_reading_a_silent_node_is_waited_for() {
+        let r = rules();
+        let (mut rooms, v, start) = far_and_near();
+        rooms.advert("FAR", 0, PAD, -88, false, start);
+        assert!(rooms.tick(start + ms(150), &r, &v).is_empty());
+        assert_eq!(rooms.next_due(&r), Some(start + ms(750)), "no busy loop");
+        // Still weak: still waiting. NEAR reports: decided at once.
+        rooms.advert("FAR", 0, PAD, -86, false, start + ms(300));
+        assert!(rooms.tick(start + ms(300), &r, &v).is_empty());
+        rooms.advert("NEAR", 0, PAD, -60, false, start + ms(400));
+        let out = rooms.tick(start + ms(400), &r, &v);
+        assert_eq!(out[0].node.as_deref(), Some("NEAR"));
+
+        // Nobody else hears it: the weak node has it in the end.
+        let (mut rooms, v, start) = far_and_near();
+        rooms.advert("FAR", 0, PAD, -88, false, start);
+        assert!(rooms.tick(start + ms(150), &r, &v).is_empty());
+        assert!(rooms.tick(start + ms(749), &r, &v).is_empty());
+        let out = rooms.tick(start + ms(750), &r, &v);
+        assert_eq!(out[0].node.as_deref(), Some("FAR"));
+        let text = out[0].text("Pad", &|n| n.to_owned());
+        assert_eq!(
+            text,
+            "Pad: FAR -88 dBm; NEAR didn't hear it within 750 ms -> FAR (the only node that could take it)"
+        );
+        // NEAR hears it after all: noted once.
+        for _ in 0..2 {
+            rooms.advert("NEAR", 0, PAD, -58, false, start + ms(980));
+        }
+        let late = rooms.take_late();
+        assert_eq!(late.len(), 1);
+        assert_eq!((late[0].node.as_str(), late[0].after), ("NEAR", ms(230)));
+    }
+
+    #[test]
+    fn a_well_heard_device_or_a_node_that_cant_take_it_is_not_waited_for() {
+        let r = rules();
+        let (mut rooms, v, start) = far_and_near();
+        rooms.advert("FAR", 0, PAD, -75, false, start);
+        assert_eq!(rooms.tick(start + ms(150), &r, &v).len(), 1, "well heard");
+
+        let full = NodeView {
+            full: true,
+            ..view(0)
+        };
+        let off = NodeView {
+            bluetooth_off: true,
+            ..view(0)
+        };
+        for near in [full, off] {
+            let (mut rooms, _, start) = far_and_near();
+            let v = views(&[("FAR", view(0)), ("NEAR", near)]);
+            rooms.advert("FAR", 0, PAD, -88, false, start);
+            assert_eq!(rooms.tick(start, &r, &v).len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_long_wait_in_vain_is_not_repeated_at_the_next_press() {
+        let r = rules();
+        let (mut rooms, v, start) = far_and_near();
+        rooms.advert("FAR", 0, PAD, -88, false, start);
+        rooms.tick(start + ms(150), &r, &v);
+        assert_eq!(rooms.tick(start + ms(750), &r, &v).len(), 1);
+        let failed = start + ms(5750);
+        rooms.connect_failed("FAR", PAD, FAILED_TIMED_OUT, failed, &v);
+        // The next press is decided at the window.
+        let press = failed + ms(1000);
+        rooms.advert("FAR", 0, PAD, -88, false, press);
+        assert_eq!(rooms.tick(press + ms(150), &r, &v).len(), 1);
+        // Once it has connected, weak readings are waited on again.
+        rooms.connected("FAR", PAD, press + ms(400));
+        let later = press + ms(2000);
+        rooms.advert("FAR", 0, PAD, -88, false, later);
+        assert!(rooms.tick(later + ms(150), &r, &v).is_empty());
     }
 
     #[test]

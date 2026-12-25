@@ -38,6 +38,13 @@ connections, never mid-session.
   not refusing it), otherwise after 150 ms (configurable 50–500 ms). A device may advertise
   for under half a second per press, so waiting longer than needed costs connections. Use the average of each node's readings in the window, plus that node's
   "signal correction for this spot" (Nodes page).
+- **Only weak readings when the window ends** (best below −75 dBm after corrections, while a node
+  that could take the device hasn't reported): wait up to 600 ms more, and decide at once when a
+  node hears it at −75 dBm or better or all have reported. A node may miss a few adverts, more so
+  while it serves other devices, and a far node then won as "the only one" (seen 2026-12-25: a
+  controller beside a busy adapter node went to a Pico rooms away). If a choice made that late
+  times out, the device's next presses use the usual window for 30 s, as it may advertise only
+  briefly. Not while a node chosen by hand is waited for.
 - In a cluster one server chooses for every node. It waits for the other servers' nodes too, by the
   status they send, also when those haven't reported for a while.
 - Prefer the node the device used last unless another is better by the margin (default
@@ -47,7 +54,8 @@ connections, never mid-session.
   only from the second in a row since the device last connected: one says little about the
   node, and the next press should go to the best node again. If `CONNECT_FAILED` comes back, try
   the next best node at once if the device is still advertising.
-- Log each decision at info level: device, each node's reading, the choice and why. The Log
+- Log each decision at info level: device, each node's reading, which nodes didn't hear it and in
+  how long, the choice and why; then each node that first hears it after the choice, and how late. The Log
   page and the device's detail show "Connected through Living room (−58 dBm; Bedroom −71)".
 - Settings (Settings page, "Choosing a room"): window length, margin, Classic weak-link
   threshold and refuse time (sent to nodes as §13 keys 4 and 5).
