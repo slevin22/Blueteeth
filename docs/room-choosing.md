@@ -43,8 +43,8 @@ connections, never mid-session.
   node hears it at −75 dBm or better or all have reported. A node may miss a few adverts, more so
   while it serves other devices, and a far node then won as "the only one" (seen 2026-12-25: a
   controller beside a busy adapter node went to a Pico rooms away). If a choice made that late
-  times out, the device's next presses use the usual window for 30 s, as it may advertise only
-  briefly. Not while a node chosen by hand is waited for.
+  times out and no other node heard the device meanwhile, its next presses use the usual window
+  for 30 s, as it may advertise only briefly. Not while a node chosen by hand is waited for.
 - In a cluster one server chooses for every node. It waits for the other servers' nodes too, by the
   status they send, also when those haven't reported for a while.
 - Prefer the node the device used last unless another is better by the margin (default

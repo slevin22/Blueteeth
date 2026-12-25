@@ -316,10 +316,10 @@ struct DeviceRoom {
 }
 
 impl DeviceRoom {
-    /// A `CONNECT` came to nothing: if its choice had waited longer, the
-    /// next ones don't.
+    /// A `CONNECT` came to nothing: if its choice had waited longer and no
+    /// other node heard the device since either, the next ones don't wait.
     fn wait_was_in_vain(&mut self, pending: &Pending, now: Instant) {
-        if pending.waited_longer {
+        if pending.waited_longer && pending.late.is_empty() {
             self.no_weak_wait = Some(now + NO_WEAK_WAIT_FOR);
         }
     }
@@ -2619,6 +2619,16 @@ mod tests {
         assert_eq!(rooms.tick(start + ms(750), &r, &v).len(), 1);
         let failed = start + ms(5750);
         rooms.connect_failed("FAR", PAD, FAILED_TIMED_OUT, failed, &v);
+        // Had NEAR heard it since, the next press would wait for it again.
+        let (mut other, v2, start2) = far_and_near();
+        other.advert("FAR", 0, PAD, -88, false, start2);
+        other.tick(start2 + ms(150), &r, &v2);
+        other.tick(start2 + ms(750), &r, &v2);
+        other.advert("NEAR", 0, PAD, -58, false, start2 + ms(2000));
+        let failed2 = start2 + ms(5750);
+        other.connect_failed("FAR", PAD, FAILED_TIMED_OUT, failed2, &v2);
+        other.advert("FAR", 0, PAD, -88, false, failed2 + ms(2000));
+        assert!(other.tick(failed2 + ms(2150), &r, &v2).is_empty());
         // The next press is decided at the window.
         let press = failed + ms(1000);
         rooms.advert("FAR", 0, PAD, -88, false, press);
