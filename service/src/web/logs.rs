@@ -20,7 +20,7 @@
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -42,6 +42,10 @@ pub const CAPACITY: usize = 500;
 /// Lines from targets starting with this are kept (the library `blueteeth`
 /// and the binary `blueteeth_service`).
 const TARGET_PREFIX: &str = "blueteeth";
+
+/// The most of a daily file one answer has: passed on between servers, it
+/// stays well under the largest message they take (1 MiB), escapes and all.
+pub const DAY_PART: u64 = 256 * 1024;
 
 /// The daily files' names start with one of these: `blueteeth-`, or `roamba-`
 /// from before the rename to Blueteeth (docs/rename.md), still pruned.
@@ -166,6 +170,57 @@ impl LogRing {
     #[must_use]
     pub fn detailed(&self) -> bool {
         self.detailed.load(Ordering::Relaxed)
+    }
+
+    /// The daily files there are: each one's date (`YYYY-MM-DD`, UTC) and
+    /// size in bytes, oldest first.
+    #[must_use]
+    pub fn days(&self) -> Vec<(String, u64)> {
+        let Some(dir) = self.files().dir.clone() else {
+            return Vec::new();
+        };
+        let Ok(entries) = fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        let mut days: Vec<(String, u64)> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let date = name.strip_prefix(FILE_PREFIXES[0])?.strip_suffix(".log")?;
+                // Asked of the file: a folder's listing may be behind.
+                let size = fs::metadata(entry.path()).ok()?.len();
+                valid_date(date).then(|| (date.to_owned(), size))
+            })
+            .collect();
+        days.sort();
+        days
+    }
+
+    /// Up to [`DAY_PART`] of the daily file of `date` from byte `from`, in
+    /// whole lines, and where the next part starts (`None`: that was all).
+    /// `None` if there is no such file.
+    #[must_use]
+    pub fn day_part(&self, date: &str, from: u64) -> Option<(String, Option<u64>)> {
+        if !valid_date(date) {
+            return None; // never a path of the asker's making
+        }
+        let dir = self.files().dir.clone()?;
+        let path = dir.join(format!("{}{date}.log", FILE_PREFIXES[0]));
+        if crate::private_files::is_untrusted(&path) {
+            return None;
+        }
+        let mut file = File::open(path).ok()?;
+        file.seek(SeekFrom::Start(from)).ok()?;
+        let mut bytes = Vec::new();
+        file.take(DAY_PART).read_to_end(&mut bytes).ok()?;
+        let full = u64::try_from(bytes.len()).ok()? == DAY_PART;
+        if full {
+            if let Some(end) = bytes.iter().rposition(|b| *b == b'\n') {
+                bytes.truncate(end + 1);
+            }
+        }
+        let next = full.then(|| from + bytes.len() as u64);
+        Some((String::from_utf8_lossy(&bytes).into_owned(), next))
     }
 
     fn files(&self) -> MutexGuard<'_, Files> {
@@ -392,6 +447,19 @@ fn file_name(day: i64) -> String {
     format!("blueteeth-{year:04}-{month:02}-{date:02}.log")
 }
 
+/// Whether `date` is written as a daily file's is: `2026-12-16`.
+#[must_use]
+pub fn valid_date(date: &str) -> bool {
+    date.len() == 10
+        && date.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 4 | 7) {
+                b == b'-'
+            } else {
+                b.is_ascii_digit()
+            }
+        })
+}
+
 /// Deletes daily files in `dir` older than `keep_days` days before `day`
 /// (today and the days before it, `keep_days` in all, stay). Only files
 /// named as [`file_name`] makes them are touched.
@@ -546,6 +614,33 @@ mod tests {
         ring.write_file_at("info", "nothing", next + Duration::from_secs(86_400));
         assert!(!dir.join(file_name(day + 2)).exists());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_daily_file_is_read_in_parts_of_whole_lines() {
+        let dir = std::env::temp_dir().join(format!("blueteeth-days-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let ring = LogRing::default();
+        assert!(ring.days().is_empty());
+        ring.configure(false, 7, Some(dir.clone()));
+        let now = SystemTime::now();
+        let long = "x".repeat(1000);
+        for i in 0..300 {
+            ring.write_file_at("info", &format!("{i} {long}"), now);
+        }
+        let days = ring.days();
+        assert_eq!(days.len(), 1);
+        let (date, size) = &days[0];
+        let (first, next) = ring.day_part(date, 0).unwrap();
+        assert!(first.ends_with('\n') && first.len() as u64 <= DAY_PART);
+        let (rest, end) = ring.day_part(date, next.unwrap()).unwrap();
+        assert_eq!(end, None);
+        assert_eq!((first.len() + rest.len()) as u64, *size);
+        assert!(rest.contains(" 299 x"));
+        for bad in ["../secrets", "2026-12-1/", "1999-01-01", ""] {
+            assert!(ring.day_part(bad, 0).is_none(), "{bad}");
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -661,6 +661,12 @@ export function createBackend() {
         }
         return { device: q.get('device'), window_s: 600, nodes };
       }
+      if (p === '/log' && q.get('server') && q.get('server') !== state.computers.this.id) {
+        const its = [{ seq: 1, time: ago(12), level: 'info', source: 'Service', text: 'Blueteeth service started.' }, { seq: 2, time: ago(11), level: 'info', source: 'Service', text: 'computers: linked to the other servers' }];
+        return { lines: its.filter((l) => l.seq > Number(q.get('after') || 0)), last: 2 };
+      }
+      if (p === '/logs') return { days: [{ date: new Date().toISOString().slice(0, 10), bytes: 60 }] };
+      if (p.startsWith('/logs/')) return { text: 'a line of the day’s log file (demo)\n', next: null };
       if (p === '/log') { const a = Number(q.get('after') || 0); return { lines: log.filter((l) => l.seq > a) }; }
       const dg = p.match(/^\/devices\/([^/]+)\/diagnose$/);
       if (dg) {
@@ -1127,7 +1133,7 @@ export function createBackend() {
         if (/wrong/i.test(body.passphrase || '')) throw err(400, 'Wrong passphrase, or not a Blueteeth pairings file');
         return { added: 1, replaced: 2, unchanged: 5, identity: 'kept' };
       }
-      if (path === '/diagnostics' && method === 'POST') {
+      if (path.split('?')[0] === '/diagnostics' && method === 'POST') {
         const t = new Date().toISOString();
         return { name: 'Blueteeth diagnostics ' + t.slice(0, 10) + ' ' + t.slice(11, 13) + t.slice(14, 16) + '.txt', text: 'Blueteeth diagnostics (demo)\n' + state.nodes.length + ' nodes, ' + state.devices.length + ' devices\n' };
       }

@@ -19,6 +19,12 @@ function members(cl) {
     .sort((a, b) => (b.this ? 1 : 0) - (a.this ? 1 : 0) || String(a.name).localeCompare(String(b.name)));
 }
 
+// The cluster's servers for a page that shows one of them at a time (the Log page); [] outside a cluster.
+export function clusterServers() {
+  const cl = cluster();
+  return cl ? members(cl) : [];
+}
+
 const nameOf = (m) => (m.this ? 'This PC' : m.name);
 
 // The picked server's id, or 'default' for the whole cluster (also when the picked one has left).

@@ -2,7 +2,8 @@
 // save a diagnostics file, reset settings. The service writes and reads the files; the page only ever
 // sends a passphrase (and, to import, the encrypted file) and shows a path and counts. No key reaches it.
 // Diagnostics come back as text, which the browser downloads.
-import { store, emit, post, refreshSettings, LAN, ONLY_HERE } from './api.js';
+import { store, emit, post, refreshSettings, savedLogs, LAN, ONLY_HERE } from './api.js';
+import { clusterServers } from './scope.js';
 import { h, row, notice, refusal, confirmBox } from './dom.js';
 
 const MIN_PASS = 8;
@@ -166,12 +167,40 @@ export function pairingsRow() {
 }
 
 // ---------- diagnostics ----------
-async function saveDiagnostics() {
+const MAX_LOGS = 4 * 1024 * 1024; // of saved log files, for each server
+
+// One server's diagnostics and its saved log files (m null: this PC, outside a cluster): { name, text } or { error }.
+async function collect(m) {
+  const id = m && !m.this ? m.id : '';
+  const r = await post('/diagnostics' + (id ? '?server=' + encodeURIComponent(id) : ''), {}, 'tools:diag' + id);
+  if (!r) return { error: failure('tools:diag' + id) };
+  let logs;
+  try { logs = await savedLogs(id, MAX_LOGS); } catch (e) { logs = '(couldn’t read them: ' + (e.message || e) + ')\n'; }
+  return { name: r.name, text: r.text + '\n== Saved log files (UTC days) ==\n' + (logs || '(none)\n') };
+}
+
+// Saves one server's file, or with 'all' every server's in one. Servers that can't be asked are named in it.
+async function saveDiagnostics(which) {
+  if (ui.diagBusy) return;
   ui.diagBusy = true; ui.diag = null; emit();
-  const r = await post('/diagnostics', {}, 'tools:diag');
+  const servers = clusterServers();
+  if (which === 'all') {
+    const got = await Promise.all(servers.map(async (m) => ({ m, ...(m.state === 'away' ? { error: 'it is offline' } : await collect(m)) })));
+    const good = got.filter((g) => !g.error), bad = got.filter((g) => g.error);
+    if (good.length) {
+      const name = good[0].name.replace('diagnostics', 'diagnostics, all servers,');
+      const rule = '#'.repeat(72);
+      download(name, got.map((g) => rule + '\n# ' + g.m.name + '\n' + rule + '\n\n' + (g.error ? 'Not included: ' + g.error + '\n' : g.text)).join('\n'));
+      ui.diag = { kind: bad.length ? 'bad' : 'ok', text: 'Downloaded ' + name + (bad.length ? '. Not included: ' + bad.map((g) => g.m.name + ' (' + g.error + ')').join(', ') : '') };
+    } else ui.diag = { kind: 'bad', text: 'Couldn’t save diagnostics: ' + bad.map((g) => g.m.name + ' (' + g.error + ')').join(', ') };
+  } else {
+    const m = servers.find((x) => x.id === which) || null;
+    const r = await collect(m);
+    const name = r.error ? '' : m ? r.name.replace('diagnostics', 'diagnostics ' + m.name.replace(/[^\w .-]+/g, '_')) : r.name;
+    if (!r.error) download(name, r.text);
+    ui.diag = r.error ? { kind: 'bad', text: 'Couldn’t save diagnostics: ' + r.error } : { kind: 'ok', text: 'Downloaded ' + name };
+  }
   ui.diagBusy = false;
-  if (r) download(r.name, r.text);
-  ui.diag = r ? { kind: 'ok', text: 'Downloaded ' + r.name } : { kind: 'bad', text: 'Couldn’t save diagnostics: ' + failure('tools:diag') };
   emit();
 }
 
@@ -186,8 +215,9 @@ function download(name, text) {
 }
 
 // Allowed for every role (service: web/lan.rs role_allows).
-export function diagnosticsButton(label) {
-  return h('button', { type: 'button', class: 'act', 'data-anyrole': '', disabled: ui.diagBusy, onclick: saveDiagnostics }, ui.diagBusy ? 'Saving…' : label);
+// which: a server's id, 'all', or nothing for this PC.
+export function diagnosticsButton(label, which) {
+  return h('button', { type: 'button', class: 'act', 'data-anyrole': '', disabled: ui.diagBusy, onclick: () => saveDiagnostics(which) }, ui.diagBusy ? 'Saving…' : label);
 }
 
 // The "Downloaded …" line (null until a file is saved).
@@ -195,7 +225,7 @@ export function diagnosticsLine() { return message(ui.diag); }
 
 export function diagnosticsRow() {
   return row({ label: 'Diagnostics', control: h('div', { class: 'toolcol' }, h('div', null, diagnosticsButton('Save diagnostics')), diagnosticsLine()),
-    hint: 'Downloads a text file for a bug report: nodes, devices, settings and the log. No keys or passwords.' });
+    hint: 'Downloads a text file for a bug report: nodes, devices, settings, the log and the saved log files. No keys or passwords.' + (clusterServers().length > 1 ? ' The Log page saves any server’s, or all of them.' : '') });
 }
 
 // ---------- reset ----------

@@ -269,6 +269,47 @@ function addLog(line) {
   emit();
 }
 
+// Another server's log, for the Log page: read through this one every few seconds while it's shown.
+// { id, lines, last, error }; a server that restarted numbers its lines from 1 again, so it's read afresh.
+export async function fetchServerLog(id) {
+  const had = store.serverLog?.id === id ? store.serverLog : { id, lines: [], last: 0, error: null };
+  store.serverLog = had;
+  const read = (after) => backend.get('/log?after=' + after + '&server=' + encodeURIComponent(id));
+  let next;
+  try {
+    let r = await read(had.last), lines = had.lines;
+    if (r.last < had.last) { r = await read(0); lines = []; }
+    lines = lines.concat(r.lines || []).slice(-500);
+    next = { id, lines, last: lines.length ? lines[lines.length - 1].seq : 0, error: null, read: true };
+  } catch (e) {
+    if (e.status === 401) store.unauthorized = true;
+    next = { ...had, error: failed(e) };
+  }
+  if (store.serverLog === had) { store.serverLog = next; emit(); } // else another server was picked meanwhile
+}
+
+// One server's saved log files as text, oldest day first, at most `most` bytes: the newest are kept.
+// id '' is this PC. Throws what the service answers.
+export async function savedLogs(id, most) {
+  const q = id ? 'server=' + encodeURIComponent(id) : '';
+  const days = (await backend.get('/logs' + (q && '?' + q))).days || [];
+  let left = most;
+  const out = [];
+  for (const d of days.slice().reverse()) {
+    if (left <= 0) { out.unshift('(older log files left out: ' + d.date + ' and before)\n'); break; }
+    let from = Math.max(0, d.bytes - left);
+    left -= d.bytes - from;
+    let text = '-- ' + d.date + (from ? ' (its end)' : '') + ' --\n';
+    while (from != null) {
+      const part = await backend.get('/logs/' + d.date + '?from=' + from + (q && '&' + q));
+      text += part.text;
+      from = part.next;
+    }
+    out.unshift(text);
+  }
+  return out.join('\n');
+}
+
 // The live stream sends only new lines, and a restarted service numbers them from 1 again: after a lost connection
 // the log is read afresh, so none are missing and none are taken for ones already here.
 async function reloadLog() {

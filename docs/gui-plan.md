@@ -836,7 +836,12 @@ The Network page and node "Connection" setting above are its UI.
     wish, node settings, identity address); each device (address, name, IDs, family, node,
     presentation, report rate, latency); `config.toml` (any setting whose name looks secret is
     replaced by "(removed)"; there are none); the kept log lines (the service keeps 500, the file
-    takes up to 2000); and the whole state as the window sees it. Built only from what the window
+    takes up to 2000); and the whole state as the window sees it. The window adds the daily log
+    files, the newest 4 MiB (`GET /api/v1/logs`, `/logs/<date>?from=<byte>` in 256 KiB parts).
+    **Any server's, from any server's window (after 0.9.1):** the Log page picks whose log it
+    shows, and saves that server's file or every server's in one; `server=<id>` on `/log`,
+    `/logs` and `/diagnostics` asks that server over the cluster link, servers only. An offline
+    server, or one on 0.9.1 or older, is named as not included. Built only from what the window
     is shown, so no Bluetooth or node keys, no Wi-Fi password, no window token. Both buttons
     show "Saved to …".
   - **Reset settings to defaults** (Settings → Advanced, confirm "Reset all settings to

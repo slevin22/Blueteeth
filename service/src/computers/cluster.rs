@@ -253,7 +253,7 @@ pub fn members(items: &[(String, Value)]) -> BTreeMap<String, Member> {
 /// the program.
 fn for_servers_only(path: &str) -> bool {
     let path = path.to_ascii_lowercase();
-    ["adapters", "/lan/", "/upgrade"]
+    ["adapters", "/lan/", "/upgrade", "/log", "/diagnostics"]
         .iter()
         .any(|part| path.contains(part))
 }
@@ -2564,7 +2564,11 @@ impl Computers {
                 } else {
                     log::Level::Info
                 };
-                log::log!(level, "window: {method} {path}, passed on from {from}");
+                // Not the log's own reading: with debug lines kept, each read
+                // of it would add a line to it.
+                if !path.starts_with("/api/v1/log") {
+                    log::log!(level, "window: {method} {path}, passed on from {from}");
+                }
                 let (status, answer) = forward(&method, &path, request_body.into_bytes());
                 {
                     let mut cluster = lock(&hub.cluster);
@@ -3088,6 +3092,9 @@ mod tests {
             "/api/v1/UPGRADE?x=1",
             "/api/v1/lan/code-check",
             "/api/v1/adapters/0123456789ab/use",
+            "/api/v1/log?after=0",
+            "/api/v1/logs/2026-12-25",
+            "/api/v1/diagnostics",
         ] {
             assert!(for_servers_only(path), "{path}");
         }

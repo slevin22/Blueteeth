@@ -207,6 +207,10 @@ pub enum Route {
     PatchSettings,
     /// `GET /api/v1/log?after=<seq>`.
     Log(u64),
+    /// `GET /api/v1/logs`: the daily log files, by date.
+    LogDays,
+    /// `GET /api/v1/logs/<date>?from=<byte>`: part of one.
+    LogDay(String, u64),
     /// `GET /api/v1/events`.
     Events,
     /// `GET /api/v1/signal?device=<address>`: a device's signal over the
@@ -754,6 +758,8 @@ impl Window {
         );
         // How well this server's nodes hear a device.
         let signal = matches!(route(method, path), Route::Signal(Some(_)));
+        // Its log and diagnostics, for the cluster's servers only (the same).
+        let logs = about_logs(method, path);
         // Upgrading this server, for the cluster's servers only (the same).
         let upgrade = matches!(route(method, path), Route::Upgrade);
         if passed_on_about(&route(method, path)).is_none()
@@ -761,6 +767,7 @@ impl Window {
             && !buttons
             && !adapters
             && !signal
+            && !logs
             && !upgrade
         {
             warn!(
@@ -863,6 +870,48 @@ impl Window {
             About::Node(serial) => self.shared.node_elsewhere(serial),
             About::Device(address) => self.shared.device_elsewhere(address),
         }
+    }
+
+    /// The log, log files or diagnostics of another server, asked for with
+    /// `server=<id>`: it's asked, and answers as it does in its own window.
+    /// `None` if `request` is about this one.
+    fn other_servers_log(&self, request: &Incoming) -> Option<Answer> {
+        if !about_logs(&request.method, &request.url) {
+            return None;
+        }
+        let (path, query) = request.url.split_once('?')?;
+        let id = query_param(query, "server")?;
+        let hub = self.shared.computers();
+        if id == hub.own_id() {
+            return None;
+        }
+        if !crate::computers::is_computer_id(id) {
+            return Some(error(404, "there is no such server"));
+        }
+        let rest: Vec<&str> = query
+            .split('&')
+            .filter(|p| !p.starts_with("server="))
+            .collect();
+        let path = format!("{path}?{}", rest.join("&"));
+        Some(
+            match hub.forward_request(id, &request.method, &path, &request.body) {
+                // Up to 0.9.1 a server passes on nothing about its log.
+                Ok((403, said)) if String::from_utf8_lossy(&said).contains("only node actions") => {
+                    let name = hub.name_of(id).unwrap_or_else(|| id.to_owned());
+                    error(
+                        409,
+                        &format!("{name} needs Blueteeth 0.9.2 or later for this"),
+                    )
+                }
+                Ok((status, body)) => Answer {
+                    status,
+                    content_type: Some("application/json"),
+                    headers: Vec::new(),
+                    body,
+                },
+                Err(why) => error(502, &why),
+            },
+        )
     }
 
     /// The service's shared state.
@@ -1386,6 +1435,9 @@ impl Window {
         }
         let passed_on = request.passed_on;
         if !passed_on {
+            if let Some(answer) = self.other_servers_log(request) {
+                return Reply::Answer(answer);
+            }
             if let Some(id) = self.holder_elsewhere(&route) {
                 let answer = self.shared.computers().forward_request(
                     &id,
@@ -1433,11 +1485,24 @@ impl Window {
             Route::PatchDevice(address) => self.patch_device(&address, &request.body),
             Route::GetSettings => ok(&json!(self.shared.config().settings)),
             Route::PatchSettings => self.patch_settings(&request.body, asker),
+            Route::LogDays => {
+                let days = self.shared.logs.days();
+                let days = days
+                    .iter()
+                    .map(|(date, bytes)| json!({ "date": date, "bytes": bytes }));
+                ok(&json!({ "days": days.collect::<Vec<_>>() }))
+            }
+            Route::LogDay(date, from) => match self.shared.logs.day_part(&date, from) {
+                Some((text, next)) => ok(&json!({ "text": text, "next": next })),
+                None => error(404, "there is no log file for that day"),
+            },
             Route::Log(after) => {
+                let last = self.shared.logs.last_seq();
                 let lines = self.shared.logs.after(after);
                 let config = self.shared.config();
                 let lines: Vec<Value> = lines.iter().map(|l| line_json(l, &config)).collect();
-                ok(&json!({ "lines": lines }))
+                // `last` below `after`: the service has started again since.
+                ok(&json!({ "lines": lines, "last": last }))
             }
             Route::Events => return Reply::Events,
             Route::Signal(Some(address)) => self.signal(&address, passed_on),
@@ -2264,6 +2329,11 @@ pub fn route(method: &str, url: &str) -> Route {
                 let after = query_param(query, "after").and_then(|a| a.parse().ok());
                 only("GET", Route::Log(after.unwrap_or(0)))
             }
+            ["logs"] => only("GET", Route::LogDays),
+            ["logs", date] if super::logs::valid_date(date) => {
+                let from = query_param(query, "from").and_then(|a| a.parse().ok());
+                only("GET", Route::LogDay((*date).to_owned(), from.unwrap_or(0)))
+            }
             ["settings"] => match method {
                 "GET" => Route::GetSettings,
                 "PATCH" => Route::PatchSettings,
@@ -2583,6 +2653,15 @@ fn percent_decode(text: &str) -> Option<String> {
 }
 
 /// A node serial as the URL gives it: 1 to 32 ASCII letters and digits.
+/// Whether a request reads a server's log, log files or diagnostics.
+fn about_logs(method: &str, url: &str) -> bool {
+    (method, path_of(url)) == ("POST", "/api/v1/diagnostics")
+        || matches!(
+            route(method, url),
+            Route::Log(_) | Route::LogDays | Route::LogDay(..)
+        )
+}
+
 /// An adapter's key on the adapters page (adapters::key): 12 hex digits.
 fn valid_adapter_key(text: &str) -> bool {
     text.len() == 12
@@ -5228,6 +5307,28 @@ mod tests {
             .iter()
             .all(|l| !l.text.to_ascii_lowercase().contains("a7a7") && !l.text.contains("167,167")));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn logs_and_diagnostics_are_passed_on_and_nothing_else_new() {
+        let w = window();
+        w.shared.logs.push("info", "hello".into());
+        let (status, said) = w.forwarded("GET", "/api/v1/log?after=0", Vec::new());
+        assert_eq!(status, 200);
+        assert!(String::from_utf8_lossy(&said).contains("hello"));
+        assert_eq!(w.forwarded("GET", "/api/v1/logs", Vec::new()).0, 200);
+        let (status, said) = w.forwarded("POST", "/api/v1/diagnostics", Vec::new());
+        assert_eq!(status, 200);
+        assert!(String::from_utf8_lossy(&said).contains("== Log"));
+        assert_eq!(w.forwarded("GET", "/api/v1/settings", Vec::new()).0, 403);
+        // Another server's: asked, not answered from here.
+        let get = |url: &str| answer(w.handle(&request("GET", url, &[AUTH], "")));
+        let other = get("/api/v1/log?after=0&server=RCE221F333038B00");
+        assert_eq!(other.status, 502, "not connected");
+        assert_eq!(get("/api/v1/log?server=../x").status, 404);
+        let own = format!("/api/v1/log?server={}", w.shared.computers().own_id());
+        assert_eq!(get(&own).status, 200);
+        assert_eq!(get("/api/v1/logs/..%2Fsecrets").status, 404);
     }
 
     #[test]
