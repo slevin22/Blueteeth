@@ -6,8 +6,8 @@ your PC stays where it is.**
 [Download](https://github.com/slevin22/Blueteeth/releases) · [Guide](#documentation) ·
 [Supported hardware](#requirements) · [Limitations](#limitations) · [Report a problem](#getting-help)
 
-![The Blueteeth window's Devices page: a list of controllers, a keyboard and a mouse, each with
-its room, signal and player number, and one controller's settings open beside it](docs/images/devices-page.jpg)
+![The Blueteeth window's Devices page: a table of controllers, a keyboard and a mouse with search and
+filters, and one controller's settings open beside it](docs/images/devices-page.jpg)
 
 > [!WARNING]
 > **Beta, and vibecoded.** Nearly all of the code, firmware and documentation was written by an
