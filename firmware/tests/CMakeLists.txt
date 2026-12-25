@@ -41,6 +41,11 @@ target_include_directories(test_tx_power PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT
 target_compile_options(test_tx_power PRIVATE ${TEST_WARNINGS})
 add_test(NAME tx_power COMMAND test_tx_power)
 
+add_executable(test_link_room test_link_room.c ${FIRMWARE_SRC}/tunnel_frame.c)
+target_include_directories(test_link_room PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
+target_compile_options(test_link_room PRIVATE ${TEST_WARNINGS})
+add_test(NAME link_room COMMAND test_link_room)
+
 add_executable(test_radio_rest test_radio_rest.c)
 target_include_directories(test_radio_rest PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
 target_compile_options(test_radio_rest PRIVATE ${TEST_WARNINGS})

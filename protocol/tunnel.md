@@ -45,6 +45,13 @@ after 65535. The two directions count separately. A receiver that sees a gap
 knows frames were lost (for example, the node dropped them because the service
 wasn't reading). It logs the gap and carries on; nothing is resent.
 
+What a node drops first (firmware 0.14.8, `link_room.h`): input reports, which the next
+report replaces. Its send queue takes them only while 1024 bytes stay free for everything
+else (`DEV_CONNECTED`, `DEV_DISCONNECTED`, bond records and answers, whose loss would leave
+the service's picture wrong), and while no more than 7168 bytes wait: a software node's
+larger queue holds no more old input than a USB node's. A frame leaves over USB, not
+Wi-Fi, from the service's first frame over USB.
+
 ### 2.2 Timestamps
 
 The sender's own microsecond clock (the node's `time_us_32()`), when the frame

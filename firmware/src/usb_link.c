@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include "hardware/irq.h"
+#include "link_room.h"
 #include "pico/async_context.h"
 #include "pico/cyw43_arch.h"
 #include "pico/stdio_usb.h"
@@ -217,7 +218,9 @@ bool usb_link_send(const uint8_t *frame, size_t length)
     if (usb_link_ignored) {
         return false;
     }
-    if (!usb_link_active || length > USB_LINK_QUEUE_SIZE - usb_link_queue_used) {
+    // Input leaves room for what must not be lost (link_room.h).
+    if (!usb_link_active || !link_room_takes(USB_LINK_QUEUE_SIZE, usb_link_queue_used, length,
+                                             link_room_is_input(frame, length))) {
         return false;
     }
     size_t end   = (usb_link_queue_start + usb_link_queue_used) % USB_LINK_QUEUE_SIZE;

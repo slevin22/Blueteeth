@@ -15,6 +15,7 @@
 #include <string.h>
 
 #include "btstack_run_loop.h"
+#include "link_room.h"
 #include "tunnel_frame.h"
 #include "tunnel_node.h"
 
@@ -203,7 +204,9 @@ bool usb_link_send(const uint8_t *frame, size_t length)
         return false;
     }
     EnterCriticalSection(&pc_link_lock);
-    bool room = length <= PC_LINK_QUEUE_SIZE - pc_link_queue_used;
+    // Input leaves room for what must not be lost, and no more of it waits than on a USB node (link_room.h).
+    bool room =
+        link_room_takes(PC_LINK_QUEUE_SIZE, pc_link_queue_used, length, link_room_is_input(frame, length));
     if (room) {
         size_t end = (pc_link_queue_start + pc_link_queue_used) % PC_LINK_QUEUE_SIZE;
         for (size_t i = 0; i < length; i++) {

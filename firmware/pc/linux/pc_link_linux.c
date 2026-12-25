@@ -19,6 +19,7 @@
 #include <unistd.h>
 
 #include "btstack_run_loop.h"
+#include "link_room.h"
 #include "tunnel_frame.h"
 #include "tunnel_node.h"
 
@@ -210,7 +211,11 @@ bool usb_link_service_present(void)
 
 bool usb_link_send(const uint8_t *frame, size_t length)
 {
-    if (pc_link_ignored || !pc_link_active || pc_link_closed || length > PC_LINK_QUEUE_SIZE - pc_link_queue_used) {
+    if (pc_link_ignored || !pc_link_active || pc_link_closed) {
+        return false;
+    }
+    // Input leaves room for what must not be lost, and no more of it waits than on a USB node (link_room.h).
+    if (!link_room_takes(PC_LINK_QUEUE_SIZE, pc_link_queue_used, length, link_room_is_input(frame, length))) {
         return false;
     }
     size_t end   = (pc_link_queue_start + pc_link_queue_used) % PC_LINK_QUEUE_SIZE;

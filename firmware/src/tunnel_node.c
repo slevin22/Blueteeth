@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "bonds.h"
+#include "link_room.h"
 #include "btstack.h"
 #include "hid_classic.h"
 #include "hardware/watchdog.h"
@@ -120,8 +121,11 @@ static void tunnel_node_send(uint8_t type, size_t length, uint32_t timestamp)
     };
     size_t size = tunnel_frame_encode(&frame, tunnel_node_frame, sizeof tunnel_node_frame);
 #if BLUETEETH_WIFI
-    bool sent = size > 0 && (net_link_ready() ? net_link_send(tunnel_node_frame, size)
-                                              : usb_link_send(tunnel_node_frame, size));
+    // Not by Wi-Fi once the service speaks over USB: Wi-Fi is closed for that within a second, and the
+    // answers to the first USB frames would leave on the wrong link meanwhile (link_room.h).
+    bool usb  = link_room_over_usb(net_link_ready(), usb_link_service_present());
+    bool sent = size > 0 && (usb ? usb_link_send(tunnel_node_frame, size)
+                                 : net_link_send(tunnel_node_frame, size));
 #else
     bool sent = size > 0 && usb_link_send(tunnel_node_frame, size);
 #endif
