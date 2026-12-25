@@ -32,7 +32,7 @@ pub struct Node {
     pub serial: String,
     /// The name the owner gave it, such as a room.
     pub name: String,
-    /// Whether it is on USB now.
+    /// Whether it is connected now (USB or Wi-Fi).
     pub plugged_in: bool,
 }
 
@@ -109,6 +109,10 @@ pub struct Status {
     pub nodes: Vec<Node>,
     /// Every paired device, in the service's order.
     pub devices: Vec<Device>,
+    /// This PC's role in the cluster, as the full state's `service.role`
+    /// has it (`client`, …; none from a service that doesn't say).
+    #[serde(default)]
+    pub role: Option<String>,
     /// Whether devices play here (none from a service up to 0.8.0).
     #[serde(default)]
     pub playing: Option<Playing>,
@@ -145,13 +149,19 @@ pub enum ServiceState {
 // =============================================================================
 
 impl Status {
+    /// Whether this PC is a client of a cluster, which changes nothing.
+    #[must_use]
+    pub fn is_client(&self) -> bool {
+        self.role.as_deref() == Some("client")
+    }
+
     /// How many devices are connected through a node.
     #[must_use]
     pub fn connected_count(&self) -> usize {
         self.devices.iter().filter(|d| d.node.is_some()).count()
     }
 
-    /// How many nodes are on USB.
+    /// How many nodes are connected (USB or Wi-Fi).
     #[must_use]
     pub fn plugged_in_count(&self) -> usize {
         self.nodes.iter().filter(|n| n.plugged_in).count()
@@ -205,6 +215,7 @@ impl Status {
                 device("MX Master 3", Some("2307530000006681"), None),
                 device("TH80 keyboard", None, None),
             ],
+            role: None,
             quick: Vec::new(),
             watch: None,
             asks: Vec::new(),

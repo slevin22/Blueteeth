@@ -28,10 +28,10 @@ use std::time::{Duration, Instant};
 use blueteeth_tray::client::{Client, Stolen};
 use blueteeth_tray::icon::{self, ICON_SIZE, IconKind};
 use blueteeth_tray::menu_model::{self, Action, Entry};
-use blueteeth_tray::notify::{Notifier, Poll, Rules};
+use blueteeth_tray::notify::{MISSES_BEFORE_STOPPED, Notifier, Poll, Rules};
 use blueteeth_tray::platform::{self, Said};
 use blueteeth_tray::popup::Popup;
-use blueteeth_tray::programs::{self, Area, Looker, Seen, Watch};
+use blueteeth_tray::programs::{self, Area, Looker, Reports, Seen, Watch};
 use blueteeth_tray::renewal::{RENEWED_VAR, Renewal};
 use blueteeth_tray::settings::{self, Level, OpenOnStart, TraySettings, WindowMode};
 use blueteeth_tray::status::{Ask, DEFAULT_PORT, ServiceState, Status};
@@ -55,6 +55,11 @@ const USAGE: &str = "usage: blueteeth-tray [--demo] [--port N] [--open]";
 
 /// How often the service is asked for its status.
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
+
+/// How long `--open` waits for the service to answer, beyond its first try,
+/// and how long it pauses between tries.
+const OPEN_WAIT: Duration = Duration::from_secs(2);
+const OPEN_RETRY: Duration = Duration::from_millis(500);
 
 /// How long a stolen device can be given back from the pop-up, in seconds.
 const GIVE_BACK_FOR: u32 = 12;
@@ -82,6 +87,16 @@ struct Options {
     /// says so.
     open: bool,
 }
+
+/// Polls in a row without an answer: a single one changes nothing, so one
+/// slow reply doesn't flip the icon and the menu or drop the program watcher.
+#[derive(Default)]
+struct Misses(u32);
+
+/// The "Start with Windows" choice from the window that couldn't be applied:
+/// it isn't tried again until the choice changes.
+#[derive(Default)]
+struct Refused(Option<bool>);
 
 /// Everything that wakes the event loop.
 enum UserEvent {
@@ -114,6 +129,8 @@ struct App {
     /// Until then, the window's choice is ignored: a change made from the
     /// tray menu is still on its way to the service.
     tray_change_until: Option<Instant>,
+    /// The window's choice that Windows didn't take.
+    refused: Refused,
     /// The screens, for what fills one.
     screens: Arc<Mutex<Vec<Area>>>,
     /// Whether the window's setting has been brought in line with what
@@ -139,6 +156,29 @@ struct App {
 // Helpers
 // =============================================================================
 
+impl Misses {
+    /// Takes in one poll; whether what it found should be shown and acted on.
+    fn passes(&mut self, answered: bool) -> bool {
+        self.0 = if answered {
+            0
+        } else {
+            self.0.saturating_add(1)
+        };
+        answered || self.0 >= MISSES_BEFORE_STOPPED
+    }
+}
+
+impl Refused {
+    /// Whether `wanted` is the choice that already failed; any other one
+    /// forgets the failure.
+    fn blocks(&mut self, wanted: bool) -> bool {
+        if self.0 != Some(wanted) {
+            self.0 = None;
+        }
+        self.0.is_some()
+    }
+}
+
 fn parse_options() -> Result<Options, String> {
     let mut options = Options {
         demo: false,
@@ -162,14 +202,68 @@ fn parse_options() -> Result<Options, String> {
     Ok(options)
 }
 
-/// Opens the Blueteeth window (`--open`).
+/// Opens the Blueteeth window (`--open`), once the service answers: without
+/// it the page would be a dead one. What goes wrong is said in a
+/// notification, as nobody sees this run's log.
 fn open_window(port: u16) -> Result<(), Box<dyn Error>> {
+    let client = Client::new(port);
+    let up = || matches!(client.fetch(), ServiceState::Running(_));
+    if !up() {
+        let installed = platform::service_installed();
+        if !installed {
+            start_beside();
+        }
+        let until = Instant::now() + OPEN_WAIT;
+        loop {
+            thread::sleep(OPEN_RETRY);
+            if up() {
+                break;
+            }
+            if Instant::now() >= until {
+                say_not_running(installed);
+                return Err("Blueteeth isn't running".into());
+            }
+        }
+    }
     // The address holds the token, so it is never logged.
-    let url = Client::new(port)
-        .page(None)
-        .ok_or("Blueteeth isn't running: start the Blueteeth service first")?;
-    platform::open_app_window(&url)?;
+    let Some(url) = client.page(None) else {
+        say_no_token();
+        return Err("no window token".into());
+    };
+    platform::open_app_window(&url).inspect_err(|_| say_not_opened())?;
     Ok(())
+}
+
+/// Says that the service isn't running, and how to start it: from the menu
+/// where it has the Service item (`service`).
+fn say_not_running(service: bool) {
+    let next = if service {
+        "Right-click the tray icon, then choose Service and Start the service."
+    } else {
+        "Start the Blueteeth service, then try again."
+    };
+    say("Blueteeth isn't running", next);
+}
+
+fn say_not_opened() {
+    say(
+        "The Blueteeth window didn't open",
+        "Check that a web browser is installed, then try again.",
+    );
+}
+
+fn say_no_token() {
+    say(
+        "The Blueteeth window didn't open",
+        "Blueteeth may be restarting. Try again in a moment.",
+    );
+}
+
+fn say_autostart_unchanged() {
+    say(
+        "Start at sign-in wasn't changed",
+        "Try again from the tray icon's menu.",
+    );
 }
 
 /// Notes the tray's first start, so "first run only" means just that.
@@ -296,17 +390,17 @@ fn offer_return(client: &Client, server: &str, moved: &[String]) {
     }
 }
 
-/// Starts the installed service (Windows; docs/packaging.md) when it
-/// doesn't answer twice, `POLL_INTERVAL` apart, as the tray starts: at
-/// sign-in the tray is what Windows starts. Linux has a systemd user
-/// service for that, and a development build has no service beside the
-/// tray, so nothing happens there.
+/// As the tray starts: starts the service program beside it (a copy run
+/// without the installer, on Windows) when it doesn't answer twice,
+/// `POLL_INTERVAL` apart. An installed Windows service is left alone:
+/// Windows starts it at boot, so one that is stopped was stopped by
+/// somebody. Linux has systemd for that, and a development build has no
+/// service beside the tray, so nothing happens there.
 fn start_service_if_down(client: &Client) {
     if !cfg!(target_os = "windows") || matches!(client.fetch(), ServiceState::Running(_)) {
         return;
     }
-    // Windows starts the installed service at boot; if it's stopped,
-    // someone stopped it (the menu's Start brings it back).
+    // The menu's Start brings a stopped one back.
     if platform::service_installed() {
         return;
     }
@@ -314,6 +408,11 @@ fn start_service_if_down(client: &Client) {
     if matches!(client.fetch(), ServiceState::Running(_)) {
         return;
     }
+    start_beside();
+}
+
+/// Starts the service program beside the tray, if there is one.
+fn start_beside() {
     match platform::start_service() {
         Ok(true) => info!("started the Blueteeth service"),
         Ok(false) => debug!("no service beside the tray to start"),
@@ -341,6 +440,7 @@ fn start_polling(
         start_service_if_down(&client);
         let mut notifier = Notifier::new();
         let mut automations = Automations::new(&client, screens);
+        let mut misses = Misses::default();
         // The service's defaults, until its settings are read.
         let mut rules = Rules {
             level: Level::default(),
@@ -353,9 +453,12 @@ fn start_polling(
             }
             let mut state = client.fetch();
             let running = matches!(state, ServiceState::Running(_));
-            automations.follow(&mut state, &client);
-            if proxy.send_event(UserEvent::State(state)).is_err() {
-                return; // the event loop has ended
+            // Until a second miss, what was last shown stays.
+            if misses.passes(running) {
+                automations.follow(&mut state, &client);
+                if proxy.send_event(UserEvent::State(state)).is_err() {
+                    return; // the event loop has ended
+                }
             }
             let mut detail = None;
             if running {
@@ -472,13 +575,15 @@ fn put_question(client: &Client, ask: &Ask, open: &Mutex<BTreeSet<String>>) {
 /// Looks at the programs while an automation goes by them, for as long as the
 /// tray runs. Without any, the service only hears that this tray could.
 fn watch_programs(client: &Client, watch: &Mutex<Option<Watch>>, screens: &Mutex<Vec<Area>>) {
-    #[allow(clippy::default_constructed_unit_structs)] // it keeps things on Windows
     let mut looker = Looker::default();
     let mut warned = false;
+    let mut reports = Reports::default();
     loop {
         thread::sleep(POLL_INTERVAL);
         let Some(watch) = lock(watch).clone() else {
             looker.rest();
+            // Tell it afresh once the service asks again.
+            reports = Reports::default();
             continue;
         };
         let seen = if watch.is_empty() {
@@ -496,8 +601,13 @@ fn watch_programs(client: &Client, watch: &Mutex<Option<Watch>>, screens: &Mutex
                 }
             }
         };
-        if let Err(e) = client.report_programs(&programs::report(&watch, &seen)) {
-            debug!("couldn't report the programs: {e}");
+        let report = programs::report(&watch, &seen);
+        let now = Instant::now();
+        if reports.due(&report, now) {
+            match client.report_programs(&report) {
+                Ok(()) => reports.sent(report, now),
+                Err(e) => debug!("couldn't report the programs: {e}"),
+            }
         }
     }
 }
@@ -734,11 +844,17 @@ impl App {
 
     /// Opens the page (at `route`, if any) where "Window opens in" says.
     fn open_page(&self, route: Option<&str>) {
-        if !matches!(self.state, ServiceState::Running(_)) {
-            return; // nothing to open; the menu already says why
+        match self.state {
+            ServiceState::Running(_) => {}
+            // A double click: the greyed-out menu items can't be chosen.
+            ServiceState::Unreachable => return say_not_running(self.service),
+            ServiceState::Checking => {
+                return say("Blueteeth is still starting", "Try again in a moment.");
+            }
         }
         let Some(url) = self.client.page(route) else {
             warn!("no window token yet; can't open the page");
+            say_no_token();
             return;
         };
         // The address holds the token, so it is never logged.
@@ -748,6 +864,7 @@ impl App {
         };
         if let Err(e) = opened {
             error!("couldn't open the Blueteeth window: {e}");
+            say_not_opened();
         }
     }
 
@@ -782,7 +899,10 @@ impl App {
             }
             return;
         }
-        if self.tray_change_until.is_some_and(|t| Instant::now() < t) || wanted == self.autostart {
+        if self.refused.blocks(wanted)
+            || self.tray_change_until.is_some_and(|t| Instant::now() < t)
+            || wanted == self.autostart
+        {
             return;
         }
         match platform::set_autostart(wanted) {
@@ -790,7 +910,11 @@ impl App {
                 "start with Windows: {} (chosen in the window)",
                 if wanted { "on" } else { "off" }
             ),
-            Err(e) => error!("couldn't change starting with Windows: {e}"),
+            Err(e) => {
+                error!("couldn't change starting with Windows: {e}");
+                self.refused = Refused(Some(wanted));
+                say_autostart_unchanged();
+            }
         }
         self.autostart = platform::autostart_enabled();
         if let Err(e) = self.refresh() {
@@ -873,7 +997,11 @@ impl App {
                     match client.set_plays(&playing.server, playing.disabled) {
                         Ok(moved) => {
                             info!("playing on this PC: {what}");
-                            let _ = proxy.send_event(UserEvent::State(client.fetch()));
+                            // A missed answer waits for the next poll.
+                            let now = client.fetch();
+                            if matches!(now, ServiceState::Running(_)) {
+                                let _ = proxy.send_event(UserEvent::State(now));
+                            }
                             if playing.disabled && !moved.is_empty() {
                                 offer_return(&client, &playing.server, &moved);
                             }
@@ -889,8 +1017,12 @@ impl App {
                 let wanted = !self.autostart;
                 match platform::set_autostart(wanted) {
                     Ok(()) => info!("start with Windows: {}", if wanted { "on" } else { "off" }),
-                    Err(e) => error!("couldn't change starting with Windows: {e}"),
+                    Err(e) => {
+                        error!("couldn't change starting with Windows: {e}");
+                        say_autostart_unchanged();
+                    }
                 }
+                self.refused = Refused::default();
                 // Show what is actually set, whether or not the change worked.
                 self.autostart = platform::autostart_enabled();
                 self.send_autostart_setting();
@@ -899,15 +1031,21 @@ impl App {
                 }
             }
             Action::StartService | Action::StopService | Action::RestartService => {
-                let (op, doing) = match action {
-                    Action::StartService => (platform::ServiceOp::Start, "starting"),
-                    Action::StopService => (platform::ServiceOp::Stop, "stopping"),
-                    _ => (platform::ServiceOp::Restart, "restarting"),
+                let (op, doing, verb) = match action {
+                    Action::StartService => (platform::ServiceOp::Start, "starting", "start"),
+                    Action::StopService => (platform::ServiceOp::Stop, "stopping", "stop"),
+                    _ => (platform::ServiceOp::Restart, "restarting", "restart"),
                 };
                 info!("{doing} the Blueteeth service");
                 thread::spawn(move || match platform::control_service(op) {
                     Ok(()) => info!("{doing} the Blueteeth service: done"),
-                    Err(e) => error!("{doing} the Blueteeth service failed: {e}"),
+                    Err(e) => {
+                        error!("{doing} the Blueteeth service failed: {e}");
+                        say(
+                            &format!("The Blueteeth service didn't {verb}"),
+                            "Try again from the Service menu. If it still fails, restart this PC.",
+                        );
+                    }
                 });
             }
             Action::Quit => {
@@ -1002,9 +1140,11 @@ impl ApplicationHandler<UserEvent> for App {
 fn main() -> Result<(), Box<dyn Error>> {
     env_logger::init();
     let options = parse_options()?;
+    // First, so `--open` doesn't wait for the clean-up below: until the old
+    // data folder has moved, the token is still found in it.
+    let opened = options.open.then(|| open_window(options.port));
     // Folders and the sign-in entry from before the rename to Blueteeth.
     blueteeth_tray::rename::run();
-    let opened = options.open.then(|| open_window(options.port));
     let claim = platform::claim_tray(options.open);
     if claim.is_none() && !options.demo {
         return opened.unwrap_or(Ok(()));
@@ -1059,6 +1199,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         state: ServiceState::Checking,
         autostart: platform::autostart_enabled(),
         tray_change_until: None,
+        refused: Refused::default(),
         synced: false,
         window: WindowMode::default(),
         start_handled,
@@ -1093,6 +1234,25 @@ fn main() -> Result<(), Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_second_miss_in_a_row_is_shown() {
+        let mut misses = Misses::default();
+        assert!(misses.passes(true));
+        assert!(!misses.passes(false));
+        assert!(misses.passes(true), "back: the count starts again");
+        assert!(!misses.passes(false));
+        assert!(misses.passes(false));
+        assert!(misses.passes(false));
+    }
+
+    #[test]
+    fn a_refused_choice_waits_until_it_changes() {
+        let mut refused = Refused(Some(true));
+        assert!(refused.blocks(true) && refused.blocks(true));
+        assert!(!refused.blocks(false));
+        assert!(!refused.blocks(true), "chosen anew");
+    }
 
     #[test]
     fn a_poll_that_fails_forgets_nothing_open_or_told() {

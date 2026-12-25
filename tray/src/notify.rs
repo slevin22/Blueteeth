@@ -268,7 +268,7 @@ fn connection_notices(prev: &Detail, next: &Detail, out: &mut Vec<Notice>) {
             }
             let body = match prev.device(&device.address).and_then(|d| d.node.as_deref()) {
                 Some(serial) => format!("It was connected through {}.", prev.node_name(serial)),
-                None => "It is no longer connected.".to_owned(),
+                None => "It is asleep now.".to_owned(),
             };
             out.push(notice(
                 &device.address,
@@ -315,7 +315,7 @@ fn sign_in_notices(prev: &Detail, next: &Detail, out: &mut Vec<Notice>) {
             &format!("lan:{}", session.id),
             "A device signed in to Blueteeth".to_owned(),
             format!(
-                "{} at {}. If that wasn't you, remove it on the Network page.",
+                "{} at {}. If that wasn't you, remove it under Network \u{2192} Phones.",
                 session.agent, session.ip
             ),
         ));

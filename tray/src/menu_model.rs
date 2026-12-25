@@ -139,6 +139,13 @@ fn plural(count: usize, one: &str, many: &str) -> String {
     }
 }
 
+/// `text` as a menu label that shows it as it is: both Windows and the
+/// Linux tray take a single `&` for "underline the next letter", and `&&`
+/// for the sign itself.
+fn literal(text: &str) -> String {
+    text.replace('&', "&&")
+}
+
 fn device_entries(status: &Status) -> Vec<Entry> {
     if status.devices.is_empty() {
         return vec![Entry::Info("No devices paired yet".to_owned())];
@@ -152,12 +159,12 @@ fn device_entries(status: &Status) -> Vec<Entry> {
                     let node = status.node_name(serial).unwrap_or(serial);
                     format!("connected through {node}")
                 }
-                None => "not connected".to_owned(),
+                None => "asleep".to_owned(),
             };
             if let Some(computer) = &device.plays_on {
                 place = format!("{place}, plays on {computer}");
             }
-            let label = format!("{}: {place}", device.name);
+            let label = literal(&format!("{}: {place}", device.name));
             match &device.plays_on {
                 Some(_) if device.can_steal => Entry::Item {
                     action: Action::Steal(device.address.clone()),
@@ -172,7 +179,7 @@ fn device_entries(status: &Status) -> Vec<Entry> {
 
 fn node_entries(status: &Status) -> Vec<Entry> {
     if status.nodes.is_empty() {
-        return vec![Entry::Info("No nodes plugged in yet".to_owned())];
+        return vec![Entry::Info("No nodes connected yet".to_owned())];
     }
     status
         .nodes
@@ -180,13 +187,13 @@ fn node_entries(status: &Status) -> Vec<Entry> {
         .map(|node| {
             let state = if node.plugged_in {
                 match status.devices_on(&node.serial) {
-                    0 => "plugged in, no devices".to_owned(),
-                    count => format!("plugged in, {}", plural(count, "device", "devices")),
+                    0 => "connected, no devices".to_owned(),
+                    count => format!("connected, {}", plural(count, "device", "devices")),
                 }
             } else {
-                "not plugged in".to_owned()
+                "offline".to_owned()
             };
-            Entry::Info(format!("{}: {state}", node.name))
+            Entry::Info(literal(&format!("{}: {state}", node.name)))
         })
         .collect()
 }
@@ -247,7 +254,7 @@ pub fn summary(state: &ServiceState, demo: bool) -> String {
         ServiceState::Checking => "Blueteeth: checking the service…".to_owned(),
         ServiceState::Unreachable => "Blueteeth: the service isn't running".to_owned(),
         ServiceState::Running(status) if status.plugged_in_count() == 0 => {
-            "Blueteeth: no node plugged in".to_owned()
+            "Blueteeth: no node connected".to_owned()
         }
         ServiceState::Running(status) => match status.connected_count() {
             0 => "Blueteeth: no devices connected".to_owned(),
@@ -275,6 +282,21 @@ fn service_entries(state: &ServiceState) -> Vec<Entry> {
         item(Action::StopService, "Stop the service", up),
         item(Action::RestartService, "Restart the service", up),
     ]
+}
+
+/// "Add device…", greyed out on a client, where the window has no pairing
+/// screen.
+fn add_device_entry(running: Option<&Status>, why_not: &str) -> Entry {
+    let why = match running {
+        None => why_not,
+        Some(status) if status.is_client() => " (do it on a server)",
+        Some(_) => "",
+    };
+    Entry::Item {
+        action: Action::AddDevice,
+        label: format!("Add device…{why}"),
+        enabled: why.is_empty(),
+    }
 }
 
 /// "Disable playing on this PC", ticked while no device plays here; greyed out
@@ -305,7 +327,7 @@ fn quick_entries(status: &Status) -> Vec<Entry> {
         .iter()
         .map(|quick| Entry::Item {
             action: Action::Quick(quick.id.clone()),
-            label: quick.name.clone(),
+            label: literal(&quick.name),
             enabled: true,
         })
         .collect();
@@ -359,7 +381,7 @@ pub fn build(state: &ServiceState, autostart: bool, demo: bool, service: bool) -
         },
         Entry::Separator,
         item(Action::Open, "Open Blueteeth"),
-        item(Action::AddDevice, "Add device…"),
+        add_device_entry(running, why_not),
     ]);
     if service {
         entries.push(Entry::Submenu {
@@ -509,7 +531,7 @@ mod tests {
         status.nodes.clear();
         assert_eq!(
             summary(&ServiceState::Running(status), false),
-            "Blueteeth: no node plugged in"
+            "Blueteeth: no node connected"
         );
         assert_eq!(
             summary(&ServiceState::Unreachable, false),
@@ -525,15 +547,54 @@ mod tests {
             info(submenu(&menu, "Devices")),
             [
                 "MX Master 3: connected through Node A",
-                "TH80 keyboard: not connected",
+                "TH80 keyboard: asleep",
             ]
         );
         assert_eq!(
             info(submenu(&menu, "Nodes")),
-            ["Node A: plugged in, 2 devices", "Node B: not plugged in"]
+            ["Node A: connected, 2 devices", "Node B: offline"]
         );
         assert!(enabled(&menu, Action::Open));
         assert!(enabled(&menu, Action::AddDevice));
+    }
+
+    #[test]
+    fn an_ampersand_in_a_name_is_shown_and_not_underlined() {
+        let mut status = Status::demo();
+        status.devices.truncate(1);
+        status.devices[0].name = "Tom & Jo".to_owned();
+        status.devices[0].plays_on = Some("A&B".to_owned());
+        status.nodes[0].name = "R&D".to_owned();
+        status.quick = vec![Quick {
+            id: "0000000a".to_owned(),
+            name: "Sofa & desk".to_owned(),
+        }];
+        let menu = build(&ServiceState::Running(status), false, false, false);
+        assert!(matches!(&menu[2], Entry::Item { label, .. } if label == "Sofa && desk"));
+        assert!(matches!(
+            &submenu(&menu, "Devices")[0],
+            Entry::Item { label, .. }
+                if label == "Tom && Jo: connected through R&&D, plays on A&&B…"
+        ));
+        assert_eq!(
+            info(submenu(&menu, "Nodes"))[0],
+            "R&&D: connected, 1 device"
+        );
+    }
+
+    #[test]
+    fn a_client_cannot_add_devices() {
+        let status = Status {
+            role: Some("client".to_owned()),
+            ..Status::demo()
+        };
+        let menu = build(&ServiceState::Running(status), false, false, false);
+        assert!(menu.contains(&Entry::Item {
+            action: Action::AddDevice,
+            label: "Add device… (do it on a server)".to_owned(),
+            enabled: false,
+        }));
+        assert!(enabled(&menu, Action::Open));
     }
 
     #[test]
@@ -553,7 +614,7 @@ mod tests {
         assert_eq!(info(submenu(&menu, "Devices")), ["No devices paired yet"]);
         assert_eq!(
             info(submenu(&menu, "Nodes")),
-            ["Den: plugged in, no devices"]
+            ["Den: connected, no devices"]
         );
     }
 

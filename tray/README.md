@@ -35,7 +35,7 @@ says it in words.
 | Devices connected | Cyan ring with a solid centre |
 | Running, nothing connected | Grey ring |
 | Checking (just started) | Faint grey ring |
-| Service not running, or no node plugged in | Red ring with a gap at the top right |
+| Service not running, or no node connected | Red ring with a gap at the top right |
 
 **Left or right click** shows the menu. **Double click** opens the Blueteeth window, the
 same as the menu's "Open Blueteeth":
@@ -44,9 +44,9 @@ same as the menu's "Open Blueteeth":
 Blueteeth: 2 devices connected
 ──────────
 Devices  ▸   Xbox Wireless Controller: connected through Node A, plays on DESK-PC…
-             TH80 keyboard: not connected
-Nodes    ▸   Node A: plugged in, 2 devices
-             Node B: not plugged in
+             TH80 keyboard: asleep
+Nodes    ▸   Node A: connected, 2 devices
+             Node B: offline
 ──────────
 Open Blueteeth
 Add device…
@@ -57,7 +57,10 @@ Quit tray icon
 ```
 
 When the service isn't answering, the same items stay in the same places, greyed out,
-with the reason: "Open Blueteeth (service not running)".
+with the reason: "Open Blueteeth (service not running)". On a client of a cluster, **Add device…**
+is greyed out too (devices are added on a server). One missed answer changes nothing; the second in a
+row does. A double click while the service isn't running, and a start, stop or sign-in change that
+fails, say so in a notification.
 
 **Steal device.** In a cluster, a click on a device that plays on another computer asks, in a pop-up,
 whether to play it on this one. **Yes** sets its "Plays on" to this computer, until somebody changes
@@ -92,9 +95,9 @@ page (M6); until then the tray shows "the service isn't running" unless run with
 ```
 
 `devices[].node` is the serial of the node the device is connected through, or `null`
-when it isn't connected. `plays_on` names the other computer it plays on (`null`: this one), and
+when it is asleep. `role` (optional) is `"client"` on a client of a cluster. `plays_on` names the other computer it plays on (`null`: this one), and
 `can_steal` says whether `POST /api/v1/devices/<address>/play-here` would bring it here. In a
-cluster the lists hold every server's nodes and devices. The menu's **Add device…** opens `/add-device` on the same page.
+cluster the lists hold every server's nodes and devices. The menu's **Add device…** opens the same page at `#/add`.
 
 ## Settings it follows
 

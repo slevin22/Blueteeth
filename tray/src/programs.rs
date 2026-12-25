@@ -17,6 +17,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -41,6 +42,10 @@ const NOT_PROGRAMS: &[&str] = &[
 /// How far a window in full screen may be off the screen's edges. One that
 /// is only maximized reaches past them by more.
 const EDGE: i32 = 2;
+
+/// An unchanged report is sent again this long after the last: the service
+/// forgets one after 12 s, and then takes this PC's tray for gone.
+const KEEP_ALIVE: Duration = Duration::from_secs(6);
 
 // =============================================================================
 // Types
@@ -93,9 +98,31 @@ pub struct Seen {
     pub windows: Vec<Window>,
 }
 
+/// What the service was last told, to send only what is news.
+#[derive(Debug, Default)]
+pub struct Reports {
+    last: Option<(Value, Instant)>,
+}
+
 // =============================================================================
 // Public API
 // =============================================================================
+
+impl Reports {
+    /// Whether `report` is to be sent at `now`: it differs from the last one
+    /// sent, or that was [`KEEP_ALIVE`] ago.
+    #[must_use]
+    pub fn due(&self, report: &Value, now: Instant) -> bool {
+        self.last
+            .as_ref()
+            .is_none_or(|(sent, at)| sent != report || now.duration_since(*at) >= KEEP_ALIVE)
+    }
+
+    /// Notes that the service took `report`, sent at `now`.
+    pub fn sent(&mut self, report: Value, now: Instant) {
+        self.last = Some((report, now));
+    }
+}
 
 impl Watch {
     /// Whether there is nothing to look for.
@@ -356,10 +383,72 @@ pub fn parse_xprop(text: &str) -> (Option<u32>, String, bool) {
     )
 }
 
-/// Looks at the programs. Nothing is kept between looks here.
+/// The window IDs after `key` in `xprop -root` output.
+#[cfg(any(test, not(target_os = "windows")))]
+fn ids_of<'a>(text: &'a str, key: &str) -> impl Iterator<Item = &'a str> {
+    text.lines()
+        .find(|line| line.starts_with(key))
+        .unwrap_or_default()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|id| id.starts_with("0x"))
+}
+
+/// What `xprop` said of each window, kept between looks: asking costs a
+/// process a window.
+#[cfg(any(test, not(target_os = "windows")))]
+#[derive(Debug, Default)]
+struct WindowCache {
+    /// By window ID: what [`parse_xprop`] read.
+    known: BTreeMap<String, (Option<u32>, String, bool)>,
+    /// The window that was active at the last look.
+    active: Option<String>,
+    /// Counts looks, to take the others in turn.
+    turn: usize,
+}
+
+#[cfg(any(test, not(target_os = "windows")))]
+impl WindowCache {
+    /// Brings the cache up to date for the windows `ids`, and answers them
+    /// in that order. `ask` asks about one window. Asked are: a new window,
+    /// the active one and the one active before (where full screen changes),
+    /// those in full screen (to see them leave it), and one more in turn, so
+    /// a change to any other window (its title, say) is seen a little later.
+    fn update(
+        &mut self,
+        ids: &[&str],
+        active: Option<&str>,
+        mut ask: impl FnMut(&str) -> Option<(Option<u32>, String, bool)>,
+    ) -> Vec<(Option<u32>, String, bool)> {
+        self.known.retain(|id, _| ids.contains(&id.as_str()));
+        let before = std::mem::replace(&mut self.active, active.map(str::to_owned));
+        self.turn = self.turn.wrapping_add(1);
+        let next = self.turn.checked_rem(ids.len());
+        let mut seen = Vec::new();
+        for (at, &id) in ids.iter().enumerate() {
+            let fresh = next != Some(at)
+                && active != Some(id)
+                && before.as_deref() != Some(id)
+                && self.known.get(id).is_some_and(|(_, _, full)| !full);
+            if !fresh {
+                // One that couldn't be asked (just closed) is forgotten.
+                match ask(id) {
+                    Some(said) => self.known.insert(id.to_owned(), said),
+                    None => self.known.remove(id),
+                };
+            }
+            seen.extend(self.known.get(id).cloned());
+        }
+        seen
+    }
+}
+
+/// Looks at the programs. Between looks it keeps what it learned of the
+/// windows.
 #[cfg(not(target_os = "windows"))]
 #[derive(Debug, Default)]
-pub struct Looker;
+pub struct Looker {
+    windows: WindowCache,
+}
 
 #[cfg(not(target_os = "windows"))]
 impl Looker {
@@ -380,13 +469,17 @@ impl Looker {
             }
         }
         if windows {
-            seen.windows = windows_now();
+            seen.windows = windows_now(&mut self.windows);
+        } else {
+            self.windows = WindowCache::default();
         }
         Ok(seen)
     }
 
-    /// Nothing to look for now.
-    pub fn rest(&mut self) {}
+    /// Nothing to look for now: what was learned would go stale.
+    pub fn rest(&mut self) {
+        self.windows = WindowCache::default();
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -397,7 +490,7 @@ fn names_at(folder: &std::path::Path) -> Vec<String> {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn windows_now() -> Vec<Window> {
+fn windows_now(cache: &mut WindowCache) -> Vec<Window> {
     let xprop = |args: &[&str]| -> Option<String> {
         let output = std::process::Command::new("xprop")
             .args(args)
@@ -407,19 +500,23 @@ fn windows_now() -> Vec<Window> {
             .ok()?;
         Some(String::from_utf8_lossy(&output.stdout).into_owned())
     };
-    let Some(all) = xprop(&["-root", "_NET_CLIENT_LIST"]) else {
+    let Some(root) = xprop(&["-root", "_NET_CLIENT_LIST", "_NET_ACTIVE_WINDOW"]) else {
         static TOLD: std::sync::Once = std::sync::Once::new();
         TOLD.call_once(|| {
             log::warn!("can't see programs' windows or full screen: xprop isn't installed");
         });
         return Vec::new();
     };
-    all.split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|id| id.starts_with("0x"))
-        .take(60)
-        .filter_map(|id| xprop(&["-id", id, "_NET_WM_PID", "_NET_WM_NAME", "_NET_WM_STATE"]))
-        .filter_map(|text| {
-            let (pid, title, full) = parse_xprop(&text);
+    let ids: Vec<&str> = ids_of(&root, "_NET_CLIENT_LIST").take(60).collect();
+    let active = ids_of(&root, "_NET_ACTIVE_WINDOW").next();
+    let ask = |id: &str| {
+        xprop(&["-id", id, "_NET_WM_PID", "_NET_WM_NAME", "_NET_WM_STATE"])
+            .map(|text| parse_xprop(&text))
+    };
+    cache
+        .update(&ids, active, ask)
+        .into_iter()
+        .filter_map(|(pid, title, full)| {
             let folder = std::path::PathBuf::from("/proc").join(pid?.to_string());
             let name = names_at(&folder).into_iter().next()?;
             Some(Window { name, title, full })
@@ -488,6 +585,46 @@ mod tests {
         assert_eq!(listed.as_array().unwrap().len(), 2);
         assert_eq!(listed[1], json!({"name": "secret.exe", "title": "Diary"}));
         assert!(Watch::default().is_empty());
+    }
+
+    #[test]
+    fn an_unchanged_report_is_only_a_keep_alive() {
+        let (mut reports, start) = (Reports::default(), Instant::now());
+        let at = |s| start + Duration::from_secs(s);
+        let report = json!({"running": []});
+        assert!(reports.due(&report, start));
+        reports.sent(report.clone(), start);
+        assert!(!reports.due(&report, at(2)));
+        assert!(reports.due(&json!({"running": ["a"]}), at(2)));
+        assert!(reports.due(&report, at(6)));
+    }
+
+    #[test]
+    fn windows_already_seen_are_mostly_not_asked_again() {
+        let root = "_NET_CLIENT_LIST(WINDOW): window id # 0x1, 0x2, 0x3, 0x4\n\
+                    _NET_ACTIVE_WINDOW(WINDOW): window id # 0x2\n";
+        let ids: Vec<&str> = ids_of(root, "_NET_CLIENT_LIST").collect();
+        assert_eq!(ids, ["0x1", "0x2", "0x3", "0x4"]);
+        assert_eq!(ids_of(root, "_NET_ACTIVE_WINDOW").next(), Some("0x2"));
+
+        let mut cache = WindowCache::default();
+        let mut look = |ids: &[&str], active, full: &str| {
+            let mut asked = Vec::new();
+            let seen = cache.update(ids, active, |id| {
+                asked.push(id.to_owned());
+                Some((Some(1), id.to_owned(), id == full))
+            });
+            assert_eq!(seen.len(), ids.len());
+            asked
+        };
+        assert_eq!(look(&ids, Some("0x2"), "0x4"), ids, "all new");
+        // The active one, the full one, and 0x3 whose turn it is.
+        assert_eq!(look(&ids, Some("0x2"), "0x4"), ["0x2", "0x3", "0x4"]);
+        // The one active before is asked once more; 0x4 left full screen.
+        assert_eq!(look(&ids, Some("0x1"), ""), ["0x1", "0x2", "0x4"]);
+        // Gone windows are dropped; 0x3 is neither active, full nor in turn.
+        assert_eq!(look(&["0x1", "0x3"], Some("0x1"), ""), ["0x1"]);
+        assert_eq!(cache.known.len(), 2);
     }
 
     #[test]

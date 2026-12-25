@@ -142,6 +142,20 @@ impl Client {
         *self.token.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
+    /// Sends a request to `path` with the token; on a 401 (the service has
+    /// a new one) reads the file again and sends it once more. `send` takes
+    /// the address and the token. `None` when there is no token.
+    fn authorized<T>(
+        &self,
+        path: &str,
+        send: impl Fn(&str, &str) -> Result<T, ureq::Error>,
+    ) -> Option<Result<T, ureq::Error>> {
+        retry_on_401(
+            || self.url(path).map(|(url, token)| send(&url, &token)),
+            || self.forget_token(),
+        )
+    }
+
     /// The web page's address with the window token, and `route` (such as
     /// `/add`, for the page's `#/add`): see [`page_address`]. `None` when
     /// there is no token: the service isn't running.
@@ -314,23 +328,31 @@ impl Client {
     /// Posts `body` to `path`, and answers the reply's body.
     fn post(&self, path: &str, body: Option<&Value>) -> Result<ureq::Body, String> {
         let gone = || "The Blueteeth service isn't answering".to_owned();
-        let (url, token) = self.url(path).ok_or_else(gone)?;
-        let request = self
-            .agent
-            .post(&url)
-            .config()
-            .timeout_global(Some(CHANGE_TIMEOUT))
-            .http_status_as_error(false) // a refusal says why
-            .build()
-            .header(TOKEN_HEADER, &token);
-        let sent = match body {
-            Some(body) => request.send_json(body),
-            None => request.send_empty(),
-        };
-        let mut reply = sent.map_err(|e| {
+        let sent = self.authorized(path, |url, token| {
+            let request = self
+                .agent
+                .post(url)
+                .config()
+                .timeout_global(Some(CHANGE_TIMEOUT))
+                .http_status_as_error(false) // a refusal says why
+                .build()
+                .header(TOKEN_HEADER, token);
+            let reply = match body {
+                Some(body) => request.send_json(body),
+                None => request.send_empty(),
+            }?;
+            match reply.status().as_u16() {
+                401 => Err(ureq::Error::StatusCode(401)),
+                _ => Ok(reply),
+            }
+        });
+        let mut reply = sent.ok_or_else(gone)?.map_err(|e| {
             debug!("request to {path} failed: {e}");
             self.forget_token();
-            gone()
+            match e {
+                ureq::Error::StatusCode(code) => format!("The service answered {code}"),
+                _ => gone(),
+            }
         })?;
         let status = reply.status();
         if status.is_success() {
@@ -350,34 +372,38 @@ impl Client {
     /// next try (it may have restarted on another port).
     #[must_use]
     pub fn fetch(&self) -> ServiceState {
-        for attempt in 0..2 {
-            let Some((status_url, token)) = self.url(STATUS_PATH) else {
-                debug!("no window token file; the service isn't running");
-                return ServiceState::Unreachable;
-            };
-            let reply = self
-                .agent
-                .get(&status_url)
-                .header(TOKEN_HEADER, &token)
+        let reply = self.authorized(STATUS_PATH, |url, token| {
+            self.agent
+                .get(url)
+                .header(TOKEN_HEADER, token)
                 .call()
-                .and_then(|mut response| response.body_mut().read_json::<Status>());
-            match reply {
-                Ok(status) => return ServiceState::Running(status),
-                Err(ureq::Error::StatusCode(401)) => {
-                    debug!("status request to {status_url} got 401; rereading the token");
-                    self.forget_token();
-                    if attempt == 1 {
-                        break;
-                    }
-                }
-                Err(e) => {
-                    debug!("status request to {status_url} failed: {e}");
-                    self.forget_token();
-                    return ServiceState::Unreachable;
-                }
+                .and_then(|mut response| response.body_mut().read_json::<Status>())
+        });
+        match reply {
+            Some(Ok(status)) => return ServiceState::Running(status),
+            Some(Err(e)) => {
+                debug!("status request failed: {e}");
+                self.forget_token();
             }
+            None => debug!("no window token file; the service isn't running"),
         }
         ServiceState::Unreachable
+    }
+}
+
+/// Calls `send`, and once more after `forget` if it was refused with a 401.
+/// `None` from `send`: there is nothing to send with.
+fn retry_on_401<T>(
+    send: impl Fn() -> Option<Result<T, ureq::Error>>,
+    forget: impl FnOnce(),
+) -> Option<Result<T, ureq::Error>> {
+    match send() {
+        Some(Err(ureq::Error::StatusCode(401))) => {
+            debug!("request got 401; reading the token again");
+            forget();
+            send()
+        }
+        other => other,
     }
 }
 
@@ -443,6 +469,29 @@ mod tests {
         // A port given on the command line is kept.
         assert_eq!(Client::new(47_950).fixed, Some(47_950));
         assert_eq!(Client::new(DEFAULT_PORT).fixed, None);
+    }
+
+    #[test]
+    fn a_401_is_tried_once_more_and_nothing_else_is() {
+        let run = |codes: &[u16]| {
+            let (sent, forgot) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+            let reply = retry_on_401(
+                || {
+                    let code = codes.get(sent.replace(sent.get() + 1)).copied();
+                    code.map(|c| match c {
+                        200 => Ok(()),
+                        c => Err(ureq::Error::StatusCode(c)),
+                    })
+                },
+                || forgot.set(forgot.get() + 1),
+            );
+            (reply.map(|r| r.is_ok()), sent.get(), forgot.get())
+        };
+        assert_eq!(run(&[200]), (Some(true), 1, 0));
+        assert_eq!(run(&[401, 200]), (Some(true), 2, 1));
+        assert_eq!(run(&[401, 401, 200]), (Some(false), 2, 1), "only once");
+        assert_eq!(run(&[500, 200]), (Some(false), 1, 0));
+        assert_eq!(run(&[]), (None, 1, 0), "no token");
     }
 
     #[test]
