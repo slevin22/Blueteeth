@@ -424,6 +424,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_header_cannot_mark_a_request_as_passed_on() {
+        let head = b"POST /api/v1/scan HTTP/1.1\r\nHost: pc\r\nX-Blueteeth-Forwarded: 1";
+        let read = parse_head(head).ok().unwrap();
+        assert!(!read.passed_on);
+    }
+
+    #[test]
     fn heads_are_parsed_strictly() {
         let ok = parse_head(b"GET /api/v1/state HTTP/1.1\r\nHost: pc:47801\r\nCookie: a=b")
             .ok()

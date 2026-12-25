@@ -1,5 +1,5 @@
 //! The window's file tools (docs/gui-plan.md §9, "Pairings file, diagnostics
-//! and reset"): their routes, and where the files they write go.
+//! and reset"): their routes, and where the pairings file goes.
 //!
 //! - `POST /api/v1/pairings/export`, `POST /api/v1/pairings/import`
 //!   ([`super::backup`]);
@@ -8,8 +8,9 @@
 //!
 //! [`answer`] is the one hook in [`super::http`]: it runs after the host,
 //! origin and token checks, so these need the window token like every other
-//! API call. Files go in the owner's Documents folder
-//! (`%USERPROFILE%\Documents`, else the home folder; `~` elsewhere) under a
+//! API call. Diagnostics are answered as text for the window to download.
+//! The pairings file (which holds keys, so is never downloaded) is written in
+//! [`EXPORTS`] in the service's data folder (beside `config.toml`) under a
 //! dated name (UTC), never over an existing file: ` (2)`, ` (3)`, … is added.
 
 // =============================================================================
@@ -28,10 +29,14 @@ use super::http::{refusable, Answer, MAX_BODY};
 use super::pairing::Refused;
 use super::time::rfc3339;
 use super::Shared;
+use crate::private_files;
 
 // =============================================================================
 // Constants
 // =============================================================================
+
+/// The folder in the service's data folder for exported files.
+pub const EXPORTS: &str = "exports";
 
 /// Most files tried with the same dated name before giving up.
 const MAX_SAME_NAME: u32 = 999;
@@ -50,7 +55,7 @@ pub fn answer(shared: &Shared, method: &str, path: &str, body: &[u8]) -> Option<
     let result = match path {
         "/api/v1/pairings/export" => post(method, || shared.export_pairings_route(body)),
         "/api/v1/pairings/import" => post(method, || shared.import_pairings_route(body)),
-        "/api/v1/diagnostics" => post(method, || shared.diagnostics_route()),
+        "/api/v1/diagnostics" => post(method, || Ok(shared.diagnostics(SystemTime::now()))),
         "/api/v1/settings/reset" => post(method, || shared.reset_settings()),
         _ => return None,
     };
@@ -67,25 +72,6 @@ pub fn body_limit(url: &str) -> usize {
     } else {
         MAX_BODY
     }
-}
-
-/// The owner's Documents folder: `%USERPROFILE%\Documents` on Windows
-/// (the home folder if there's none), the home folder elsewhere.
-#[must_use]
-pub fn documents_dir() -> Option<PathBuf> {
-    let home = if cfg!(windows) {
-        std::env::var_os("USERPROFILE")
-    } else {
-        std::env::var_os("HOME")
-    };
-    let home = PathBuf::from(home.filter(|h| !h.is_empty())?);
-    if cfg!(windows) {
-        let documents = home.join("Documents");
-        if documents.is_dir() {
-            return Some(documents);
-        }
-    }
-    Some(home)
 }
 
 /// Makes a new file `<stem>.<extension>` in `dir`, or `<stem> (2).<extension>`
@@ -147,15 +133,28 @@ pub fn minute_stamp(time: SystemTime) -> String {
     format!("{} {}{}", &text[..10], &text[11..13], &text[14..16])
 }
 
-/// The folder files are written to, or why there's none.
+/// The folder exported files are written to: [`EXPORTS`] beside the settings
+/// file (`config_path`), made if missing, owner-only as the service's other
+/// private files (0700 on Unix; on Windows it takes the data folder's
+/// permissions).
 ///
 /// # Errors
-/// [`Refused`] (500) when there's no home folder.
-pub fn output_dir() -> Result<PathBuf, Refused> {
-    documents_dir().ok_or_else(|| Refused {
-        status: 500,
-        text: "There's no Documents or home folder to save the file in".into(),
-    })
+/// [`Refused`] (500) when there's no data folder, or it can't be used.
+pub fn exports_dir(config_path: Option<&Path>) -> Result<PathBuf, Refused> {
+    let failed = |text: String| Refused { status: 500, text };
+    let dir = config_path
+        .and_then(Path::parent)
+        .ok_or_else(|| failed("There's no data folder to save the file in".into()))?
+        .join(EXPORTS);
+    if private_files::is_untrusted(&dir) {
+        return Err(failed(format!(
+            "{} isn't safe to use: another user owns it",
+            dir.display()
+        )));
+    }
+    private_files::create_dir(&dir)
+        .map_err(|e| failed(format!("Couldn't make {}: {e}", dir.display())))?;
+    Ok(dir)
 }
 
 // =============================================================================
@@ -203,6 +202,23 @@ mod tests {
     }
 
     #[test]
+    fn exports_go_in_the_data_folder() {
+        let data = std::env::temp_dir().join(format!("blueteeth-exports-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let dir = exports_dir(Some(&data.join("config.toml"))).unwrap();
+        assert_eq!(dir, data.join(EXPORTS));
+        assert!(dir.is_dir());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
+        assert_eq!(exports_dir(None).unwrap_err().status, 500);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
     fn only_the_import_takes_a_big_body() {
         assert_eq!(body_limit("/api/v1/settings"), MAX_BODY);
         assert_eq!(body_limit("/api/v1/pairings/import"), MAX_IMPORT_BODY);
@@ -234,6 +250,7 @@ mod tests {
                 headers,
                 body: body.as_bytes().to_vec(),
                 body_too_large: false,
+                passed_on: false,
             };
             match window.handle(&request) {
                 Reply::Answer(answer) => {

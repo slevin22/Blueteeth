@@ -598,9 +598,8 @@ impl Pad {
 
     /// Flash bytes the service can answer for, if it can for all of them.
     fn spi(&self, address: u32, len: u8) -> Option<Vec<u8>> {
-        (address..address + u32::from(len))
-            .map(|a| self.spi_byte(a))
-            .collect()
+        let end = address.checked_add(u32::from(len))?;
+        (address..end).map(|a| self.spi_byte(a)).collect()
     }
 
     /// One flash byte: a Pro Controller's own, or a Joy-Con pair's merge
@@ -1151,6 +1150,16 @@ mod tests {
                 other => panic!("unexpected {other:?}"),
             })
             .collect()
+    }
+
+    #[test]
+    fn a_flash_read_past_the_end_of_addresses_is_not_answered() {
+        for pair in [false, true] {
+            let mut rig = Rig::new(pair);
+            rig.add(Role::Left, 1, TYPE_PRO, pro_flash);
+            assert!(rig.pad.spi(u32::MAX, 16).is_none());
+            assert!(rig.pad.spi(u32::MAX - 2, 4).is_none());
+        }
     }
 
     fn pro_flash(a: u32) -> u8 {

@@ -2,7 +2,9 @@
 //! diagnostics and reset"): the master copy of the bonds and the shared
 //! Bluetooth identity, written by the service to a file encrypted with the
 //! owner's passphrase. The page never sees a key: it sends the passphrase
-//! (and, to import, the encrypted file) and gets back a path and counts.
+//! (and, to import, the encrypted file) and gets back a path and counts. The
+//! file stays on this PC, in the data folder's `exports`
+//! ([`super::tools::exports_dir`]).
 //!
 //! # File format (`.blueteeth`, version 1)
 //!
@@ -58,7 +60,7 @@ use thiserror::Error;
 
 use super::pairing::Refused;
 use super::pbkdf2::derive;
-use super::tools::{date_stamp, output_dir, write_new};
+use super::tools::{date_stamp, exports_dir, write_new};
 use super::Shared;
 use crate::tunnel::bonds::{self, Imported};
 use crate::tunnel::message::{BondRecord, SharedIdentity, IDENTITY_LEN, MAX_BOND_RECORD};
@@ -286,13 +288,14 @@ pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
 // =============================================================================
 
 impl Shared {
-    /// `POST /api/v1/pairings/export` `{passphrase}`.
+    /// `POST /api/v1/pairings/export` `{passphrase}`: writes the file in the
+    /// data folder's `exports` ([`exports_dir`]).
     pub(super) fn export_pairings_route(&self, body: &[u8]) -> Result<Value, Refused> {
         let request: ExportBody = serde_json::from_slice(body)
             .map_err(|_| refused(400, "send {\"passphrase\": \"…\"}"))?;
         let passphrase = Secret(request.passphrase);
         check_passphrase(&passphrase.0)?;
-        self.export_pairings(&passphrase.0, &output_dir()?)
+        self.export_pairings(&passphrase.0, &exports_dir(self.config_path.as_deref())?)
     }
 
     /// `POST /api/v1/pairings/import` `{passphrase, file_base64}`.
@@ -641,6 +644,29 @@ mod tests {
         assert!(Pairings::decode(&extra).is_none());
         let none = Pairings::default().encode();
         assert!(Pairings::decode(&none).unwrap().identity.is_none());
+    }
+
+    #[test]
+    fn the_window_is_told_where_in_the_data_folder_the_file_is() {
+        let data = temp("window");
+        let shared = Shared::new(
+            Config::default(),
+            Some(data.join("config.toml")),
+            Arc::default(),
+        );
+        assert!(shared
+            .identity()
+            .adopt(shared_identity(), Instant::now())
+            .is_some());
+        let body = json!({ "passphrase": PASSPHRASE });
+        let answer = shared
+            .export_pairings_route(body.to_string().as_bytes())
+            .unwrap();
+        let path = Path::new(answer["path"].as_str().unwrap());
+        assert_eq!(path.parent(), Some(data.join("exports").as_path()));
+        assert!(path.is_file());
+        assert_eq!(answer["identity"], true);
+        let _ = fs::remove_dir_all(&data);
     }
 
     #[test]

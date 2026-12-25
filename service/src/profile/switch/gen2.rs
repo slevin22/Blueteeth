@@ -324,11 +324,8 @@ impl Link {
     /// Bytes of the Switch 1 flash a host reads, made up from this
     /// controller.
     pub fn spi(&self, address: u32, len: u8) -> Option<Vec<u8>> {
-        Some(
-            (address..address + u32::from(len))
-                .map(|a| self.spi_byte(a))
-                .collect(),
-        )
+        let end = address.checked_add(u32::from(len))?;
+        Some((address..end).map(|a| self.spi_byte(a)).collect())
     }
 
     /// Changes whenever flash bytes arrive, and only then, as what
@@ -854,6 +851,15 @@ mod tests {
         // Colours come from the identity block.
         assert_eq!(link.spi(0x6050, 2).unwrap(), vec![0x19, 0x1A]);
         assert_eq!(link.spi(0x6012, 1).unwrap(), vec![TYPE_PRO]);
+    }
+
+    #[test]
+    fn a_flash_read_past_the_end_of_addresses_is_not_answered() {
+        let (tx, _rx) = mpsc::channel();
+        let link = Link::new(1, Model::JoyConL, tx);
+        assert!(link.spi(u32::MAX, 16).is_none());
+        assert!(link.spi(u32::MAX - 2, 4).is_none());
+        assert_eq!(link.spi(u32::MAX - 16, 16).map(|b| b.len()), Some(16));
     }
 
     #[test]

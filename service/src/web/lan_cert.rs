@@ -152,11 +152,10 @@ impl Cert {
         })
     }
 
-    /// Whether it names every one of `names` and isn't near its end.
+    /// Whether it names every one of `names` and isn't [near its end](near_end).
     #[must_use]
     pub fn fits(&self, names: &[String], now: SystemTime) -> bool {
-        names.iter().all(|n| self.names.contains(n))
-            && seconds(now).saturating_add(RENEW_DAYS * DAY) < self.not_after
+        names.iter().all(|n| self.names.contains(n)) && !near_end(self.not_after, now)
     }
 
     /// Its SHA-256 fingerprint as browsers show it: `AB:CD:…`, 32 pairs.
@@ -222,6 +221,13 @@ impl Cert {
         key.fill(0);
         written
     }
+}
+
+/// Whether a certificate ending at `not_after` (seconds since 1970) is due
+/// to be made again: its end is [`RENEW_DAYS`] away or less.
+#[must_use]
+pub fn near_end(not_after: u64, now: SystemTime) -> bool {
+    seconds(now).saturating_add(RENEW_DAYS * DAY) >= not_after
 }
 
 /// The certificate for `names`: the one kept in `dir` if it [fits](Cert::fits),

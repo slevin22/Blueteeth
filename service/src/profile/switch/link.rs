@@ -191,9 +191,8 @@ impl Link {
 
     /// Bytes of flash from the cache, if all of them are there.
     pub fn spi(&self, address: u32, len: u8) -> Option<Vec<u8>> {
-        (address..address + u32::from(len))
-            .map(|a| self.spi.get(&a).copied())
-            .collect()
+        let end = address.checked_add(u32::from(len))?;
+        (address..end).map(|a| self.spi.get(&a).copied()).collect()
     }
 
     /// Changes whenever flash bytes arrive, and only then.
@@ -504,6 +503,14 @@ mod tests {
             }
         }
         now
+    }
+
+    #[test]
+    fn a_flash_read_past_the_end_of_addresses_is_not_answered() {
+        let (tx, _rx) = mpsc::channel();
+        let link = Link::new(3, tx);
+        assert!(link.spi(u32::MAX, 16).is_none());
+        assert!(link.spi(u32::MAX - 2, 4).is_none());
     }
 
     #[test]

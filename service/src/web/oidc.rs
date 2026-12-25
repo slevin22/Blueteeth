@@ -10,7 +10,10 @@
 //! certificates, so the ID token comes straight from the provider (OIDC
 //! Core §3.1.3.7: TLS stands in for the token's signature). Its `iss`,
 //! `aud`, `azp`, `exp`, `iat` and `nonce` are checked, and the account must
-//! be in `access.oidc.allowed` (empty lets nobody in).
+//! be in `access.oidc.allowed` (empty lets nobody in). The account is the
+//! verified `email`, else `preferred_username`, else `sub`; neither of the
+//! last two is taken if it has an `@`, so no one passes as an address the
+//! provider hasn't verified.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -37,6 +40,12 @@ const MAX_ALLOWED: usize = 64;
 const MAX_TEXT: usize = 512;
 /// The most read from the provider.
 const MAX_ANSWER: u64 = 256 * 1024;
+/// Why an account named only by an unverified e-mail address isn't let in
+/// (shown on the sign-in page, without the full stop).
+pub const UNVERIFIED_EMAIL: &str = "the provider doesn't mark your e-mail address as verified, \
+     so it can't be used as your account. In the provider, send \"email_verified\": true for \
+     verified addresses (in Authentik: a property mapping (scope mapping) for the \"email\" scope \
+     that returns \"email_verified\": True)";
 
 /// `access.oidc`: sign-in with an OpenID Connect provider.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -293,8 +302,33 @@ pub fn token_body(client_id: &str, code: &str, pending: &Pending) -> String {
     ])
 }
 
-/// Who signed in, from the token endpoint's answer: the account and its
-/// groups, after the ID token's checks.
+/// Who an ID token names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignedIn {
+    /// The account: the verified e-mail address, else a name without `@`.
+    pub account: String,
+    /// Its groups.
+    pub groups: Vec<String>,
+    /// The token's e-mail address if the provider doesn't mark it verified;
+    /// never the account.
+    pub unverified_email: Option<String>,
+}
+
+impl SignedIn {
+    /// Whether `list` doesn't let this account in but does name its
+    /// unverified e-mail address: the provider's setup is what's wrong.
+    #[must_use]
+    pub fn only_unverified_is_allowed(&self, list: &[String]) -> bool {
+        !allowed(list, &self.account, &self.groups)
+            && self
+                .unverified_email
+                .as_deref()
+                .is_some_and(|email| allowed(list, email, &[]))
+    }
+}
+
+/// Who signed in, from the token endpoint's answer, after the ID token's
+/// checks.
 ///
 /// # Errors
 /// Why the sign-in is refused, as a sentence.
@@ -303,7 +337,7 @@ pub fn account_from(
     client_id: &str,
     pending: &Pending,
     now_s: u64,
-) -> Result<(String, Vec<String>), String> {
+) -> Result<SignedIn, String> {
     let refused = |why: &str| Err(why.to_owned());
     let answer: Value = serde_json::from_str(answer)
         .map_err(|_| "the provider's token answer isn't JSON".to_owned())?;
@@ -347,13 +381,24 @@ pub fn account_from(
         return refused("the ID token is for another sign-in");
     }
     let verified = claims.get("email_verified").and_then(Value::as_bool) == Some(true);
-    let account = text("email")
+    let usable =
+        |a: &&str| !a.is_empty() && a.len() <= MAX_TEXT && !a.chars().any(char::is_control);
+    let email = text("email").filter(usable);
+    // A name with an `@` would pass for an e-mail address.
+    let name = |claim| text(claim).filter(usable).filter(|a| !a.contains('@'));
+    let unverified_email = email.filter(|_| !verified).map(str::to_owned);
+    let Some(account) = email
         .filter(|_| verified)
-        .or_else(|| text("preferred_username"))
-        .or_else(|| text("sub"))
-        .filter(|a| !a.is_empty() && a.len() <= MAX_TEXT && !a.chars().any(char::is_control))
-        .ok_or("the ID token names no account")?
-        .to_owned();
+        .or_else(|| name("preferred_username"))
+        .or_else(|| name("sub"))
+    else {
+        return refused(if unverified_email.is_some() {
+            UNVERIFIED_EMAIL
+        } else {
+            "the ID token names no account"
+        });
+    };
+    let account = account.to_owned();
     let groups = claims
         .get("groups")
         .and_then(Value::as_array)
@@ -364,7 +409,11 @@ pub fn account_from(
                 .collect()
         })
         .unwrap_or_default();
-    Ok((account, groups))
+    Ok(SignedIn {
+        account,
+        groups,
+        unverified_email,
+    })
 }
 
 /// Whether `account` (in `groups`) may sign in: named in `allowed`
@@ -696,7 +745,11 @@ mod tests {
         let ok = account_from(&answer(&claims()), "blueteeth", &p, 1_500).unwrap();
         assert_eq!(
             ok,
-            ("ANA@example.com".to_owned(), vec!["family".to_owned()])
+            SignedIn {
+                account: "ANA@example.com".to_owned(),
+                groups: vec!["family".to_owned()],
+                unverified_email: None,
+            }
         );
         for (field, value, why) in [
             ("iss", json!("https://evil.example.com/"), "another issuer"),
@@ -711,17 +764,46 @@ mod tests {
             let refused = account_from(&answer(&c), "blueteeth", &p, 1_500).unwrap_err();
             assert!(refused.contains(why), "{field}: {refused}");
         }
-        let mut unverified = claims();
-        unverified["email_verified"] = json!(false);
-        unverified["preferred_username"] = json!("ana");
-        assert_eq!(
-            account_from(&answer(&unverified), "blueteeth", &p, 1_500)
-                .unwrap()
-                .0,
-            "ana"
-        );
         assert!(account_from("{}", "blueteeth", &p, 1_500).is_err());
         assert!(account_from(r#"{"id_token":"a.b"}"#, "blueteeth", &p, 1_500).is_err());
+    }
+
+    fn signed(claims: &Value) -> Result<SignedIn, String> {
+        account_from(&answer(claims), "blueteeth", &pending(), 1_500)
+    }
+
+    #[test]
+    fn an_unverified_address_is_never_the_account() {
+        let listed = ["ana@example.com".to_owned()];
+        let mut c = claims();
+        c["email_verified"] = json!(false);
+        c["preferred_username"] = json!("alice");
+        let who = signed(&c).unwrap();
+        assert_eq!(who.account, "alice");
+        assert!(who.only_unverified_is_allowed(&listed), "to be explained");
+        assert!(!who.only_unverified_is_allowed(&["alice".into()]));
+        assert!(!who.only_unverified_is_allowed(&["group:family".into()]));
+        assert!(!who.only_unverified_is_allowed(&["bo@example.com".into()]));
+        // Missing counts as not verified (Authentik's default).
+        c.as_object_mut().unwrap().remove("email_verified");
+        assert_eq!(signed(&c).unwrap().account, "alice");
+        // Nothing else to go by: say what's wrong.
+        c.as_object_mut().unwrap().remove("preferred_username");
+        let why = signed(&c).unwrap_err();
+        assert_eq!(why, UNVERIFIED_EMAIL);
+        assert!(why.contains("verified") && why.contains("\"email_verified\": True"));
+    }
+
+    #[test]
+    fn a_name_with_an_at_sign_is_not_an_account() {
+        let mut c = claims();
+        c.as_object_mut().unwrap().remove("email");
+        c["preferred_username"] = json!("owner@example.com");
+        assert!(signed(&c).unwrap_err().contains("names no account"));
+        c["sub"] = json!("1234");
+        assert_eq!(signed(&c).unwrap().account, "1234");
+        c["sub"] = json!("owner@example.com");
+        assert!(signed(&c).is_err());
     }
 
     #[test]

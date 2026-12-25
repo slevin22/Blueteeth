@@ -12,7 +12,7 @@
 //! the request that carried it is wiped.
 
 use std::io::{Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -25,6 +25,8 @@ use super::settings::SettingsError;
 const PORT: u16 = 636;
 /// Connecting, and each read and write.
 const TIMEOUT: Duration = Duration::from_secs(10);
+/// The most of a directory's addresses tried, each for [`TIMEOUT`].
+const MAX_ADDRESSES: usize = 3;
 /// The largest message read from the server.
 const MAX_MESSAGE: usize = 256 * 1024;
 /// The longest user name.
@@ -211,12 +213,11 @@ pub fn sign_in(
     let config = crate::tls_client::config(&settings.ca_file).map_err(failed)?;
     let name = rustls::pki_types::ServerName::try_from(host.clone())
         .map_err(|_| failed(format!("{host} isn't a host name")))?;
-    let address = (host.as_str(), port)
+    let addresses = (host.as_str(), port)
         .to_socket_addrs()
-        .map_err(|e| failed(format!("can't find {host}: {e}")))?
-        .next()
-        .ok_or_else(|| failed(format!("can't find {host}")))?;
-    let tcp = TcpStream::connect_timeout(&address, TIMEOUT)
+        .map_err(|e| failed(format!("can't find {host}: {e}")))?;
+    let tcp = connect(addresses, TIMEOUT)
+        .ok_or_else(|| failed(format!("can't find {host}")))?
         .map_err(|e| failed(format!("can't reach {host}:{port}: {e}")))?;
     let _ = tcp.set_read_timeout(Some(TIMEOUT));
     let _ = tcp.set_write_timeout(Some(TIMEOUT));
@@ -229,6 +230,22 @@ pub fn sign_in(
         .then(|| group_search(settings, &bind))
         .flatten();
     talk(&mut stream, &bind, password, search.as_ref())
+}
+
+/// A connection to the first of `addresses` that answers, trying at most
+/// [`MAX_ADDRESSES`]; the last error if none does, `None` with no address.
+fn connect(
+    addresses: impl IntoIterator<Item = SocketAddr>,
+    timeout: Duration,
+) -> Option<std::io::Result<TcpStream>> {
+    let mut last = None;
+    for address in addresses.into_iter().take(MAX_ADDRESSES) {
+        match TcpStream::connect_timeout(&address, timeout) {
+            Ok(tcp) => return Some(Ok(tcp)),
+            Err(e) => last = Some(Err(e)),
+        }
+    }
+    last
 }
 
 /// The search that finds the user's groups, if one can be made.
@@ -669,6 +686,22 @@ mod tests {
             talk(&mut junk, "uid=ana", "pw", None),
             Err(LdapError::Failed(_))
         ));
+    }
+
+    #[test]
+    fn each_of_a_directorys_addresses_is_tried() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let open = listener.local_addr().unwrap();
+        // Port 0 can't be connected to.
+        let dead: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let wait = Duration::from_secs(5);
+        assert!(connect([dead, open], wait).unwrap().is_ok());
+        assert!(connect([dead, dead], wait).unwrap().is_err());
+        assert!(
+            connect([dead, dead, dead, open], wait).unwrap().is_err(),
+            "three"
+        );
+        assert!(connect([], wait).is_none());
     }
 
     #[test]

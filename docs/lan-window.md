@@ -14,7 +14,9 @@ connection and every live event stream close). TLS is rustls 0.23 with the **aws
 (TLS 1.2/1.3, post-quantum key exchange preferred); rustls deprecates its `ring` provider. A small
 front terminates TLS and hands the HTTP/1.1 inside to `service/src/web/front.rs`, the strict reader
 the local server on `127.0.0.1` uses too (no HTTP server crate; tiny_http was dropped, as it had no
-time limits), then each request goes to the same handler as the local server's. Limits: 24 connections; only private, link-local,
+time limits), then each request goes to the same handler as the local server's. Limits: 24 connections,
+6 of them from one address; live event streams 2 per signed-in device and 8 for all other devices
+together (apart from the PC's own 8, so they can't keep the PC's window out); only private, link-local,
 CGNAT (100.64/10, for example Tailscale) and loopback addresses are answered, others are closed
 unread; the TLS handshake and request head within 15 s (16 KiB, 64 headers); a body within 30 s and
 only with `Content-Length` (no chunked uploads); idle keep-alive connections close after 30 s.
@@ -23,7 +25,8 @@ only with `Content-Length` (no chunked uploads); idle keep-alive connections clo
 valid 800 days, SANs this PC's name (`name`, `name.local`; the part before the first dot) and its LAN IPv4 addresses. Kept in
 `%ProgramData%\Blueteeth\secrets\lan-window-cert.json` (written with `write_private`). Every 30 s
 the listener looks at the addresses; if one appears that the certificate doesn't name (or the
-certificate is within 30 days of its end), a new one is made, and phones warn again once. The
+certificate is within 30 days of its end, while running too), a new one is made, and phones warn
+again once. The
 Network page shows its SHA-256 fingerprint to compare with the phone's warning page.
 
 **Sign-in** (`service/src/web/lan.rs`). A browser on the network without a session sees "Enter
@@ -55,6 +58,10 @@ in to Blueteeth" when a new session appears, unless its notifications are off.
 export and import, reset, flashing boards (Pico and ESP32), the `advanced` and `mqtt` settings
 (they name the firmware file this PC signs, and where the MQTT password goes), join codes and adding or removing computers, signing
 keys (any API path with "signing" or "key" in it), and adapters.
+
+**Saved files.** Diagnostics are answered as text and saved by the browser as a download (any
+signed-in device may). The pairings file holds keys, so it is never downloaded: the service writes
+it on the PC, in the `exports` folder of its data folder (beside `config.toml`), and says the path.
 
 **What each account may do:** `lan.role` in the state is `admin`, `operator` or `read_only` for a browser on the
 network, and isn't there on the PC itself. The keys held on a keyboard (the Test page) are an admin's only. That holds

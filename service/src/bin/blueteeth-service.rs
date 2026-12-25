@@ -5171,6 +5171,7 @@ mod tests {
                 ],
                 body: Vec::new(),
                 body_too_large: false,
+                passed_on: false,
             };
             match w.handle(&request) {
                 http::Reply::Answer(a) => (a.status, String::from_utf8_lossy(&a.body).into_owned()),
@@ -5486,6 +5487,7 @@ mod tests {
                 ],
                 body: Vec::new(),
                 body_too_large: false,
+                passed_on: false,
             };
             match w.handle(&request) {
                 http::Reply::Answer(a) => (a.status, String::from_utf8_lossy(&a.body).into_owned()),
@@ -5549,6 +5551,7 @@ mod tests {
                 ],
                 body: json!({ "code": code }).to_string().into_bytes(),
                 body_too_large: false,
+                passed_on: false,
             };
             match w.handle_lan(&request, "192.0.2.9".parse().unwrap()) {
                 http::Reply::Answer(a) => (a.status, String::from_utf8_lossy(&a.body).into_owned()),
@@ -6138,6 +6141,7 @@ mod tests {
             ],
             body: Vec::new(),
             body_too_large: false,
+            passed_on: false,
         };
         let read = || match main_window.handle(&live) {
             http::Reply::Answer(a) => {

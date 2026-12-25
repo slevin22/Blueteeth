@@ -1,8 +1,10 @@
 //! The diagnostics file (docs/gui-plan.md §4.9 and §9, "Pairings file,
 //! diagnostics and reset"): one plain UTF-8 text file for a bug report,
-//! written by the service to the owner's Documents folder as
-//! `Blueteeth diagnostics YYYY-MM-DD HHMM.txt` (UTC). Not a zip: that would
-//! need a new crate, and text can be read and checked before it's sent.
+//! `Blueteeth diagnostics YYYY-MM-DD HHMM.txt` (UTC). The service writes
+//! nothing: it answers the name and the text, and the window saves them as a
+//! download (the service runs as LocalSystem or a system user, whose
+//! folders aren't the owner's). Not a zip: that would need a new crate, and
+//! text can be read and checked before it's sent.
 //!
 //! It holds: the service's version, the system and uptime; each node
 //! (serial, firmware, link, Wi-Fi state and network name, round trip,
@@ -22,15 +24,14 @@
 // =============================================================================
 
 use std::fmt::Write as _;
-use std::path::Path;
-use std::time::{Instant, SystemTime};
+use std::time::SystemTime;
 
 use log::{info, warn};
 use serde_json::{json, Value};
 
-use super::pairing::Refused;
+use super::http::service_json;
 use super::time::rfc3339;
-use super::tools::{minute_stamp, output_dir, write_new};
+use super::tools::minute_stamp;
 use super::Shared;
 
 // =============================================================================
@@ -67,51 +68,23 @@ const SECRET_WORDS: &[&str] = &[
 // =============================================================================
 
 impl Shared {
-    /// `POST /api/v1/diagnostics`: writes the file in the Documents folder.
-    pub(super) fn diagnostics_route(&self) -> Result<Value, Refused> {
-        self.save_diagnostics(&output_dir()?)
-    }
-
-    /// Writes the diagnostics file in `dir`, never over another file.
-    /// Answers `{path}`.
-    ///
-    /// # Errors
-    /// [`Refused`] (500) if it can't be written.
-    pub fn save_diagnostics(&self, dir: &Path) -> Result<Value, Refused> {
-        let now = SystemTime::now();
+    /// `POST /api/v1/diagnostics`: `{name, text}`, the file for the window
+    /// to save.
+    #[must_use]
+    pub fn diagnostics(&self, now: SystemTime) -> Value {
+        let name = format!("Blueteeth diagnostics {}.txt", minute_stamp(now));
         let text = self.diagnostics_text(now);
-        let stem = format!("Blueteeth diagnostics {}", minute_stamp(now));
-        let path = write_new(dir, &stem, "txt", text.as_bytes()).map_err(|e| {
-            warn!(
-                "window: can't write the diagnostics file in {}: {e}",
-                dir.display()
-            );
-            Refused {
-                status: 500,
-                text: format!("Couldn't write the file in {}: {e}", dir.display()),
-            }
-        })?;
-        info!("window: diagnostics saved to {}", path.display());
-        Ok(json!({ "path": path.display().to_string() }))
+        info!("window: diagnostics made for download");
+        json!({ "name": name, "text": text })
     }
 
     /// The diagnostics file's text.
     #[must_use]
     pub fn diagnostics_text(&self, now: SystemTime) -> String {
-        let service = json!({
-            "version": VERSION,
-            "usbip": true,
-            "started": rfc3339(self.started),
-        });
-        let files = self.files();
-        let (config, mut state) = {
-            let config = self.config();
-            let instant = Instant::now();
-            let mut state = self.model().state_json(&config, &service, instant);
-            self.decorate_state(&mut state, &config, &files, instant);
-            (config.clone(), state)
-        };
-        state["firmware_available"] = json!(files.offered);
+        // As the window gets it. Asked for with nothing locked (live.rs).
+        let mut state = (*self.state_now()).clone();
+        state["service"] = service_json(self.started);
+        let config = self.config().clone();
         let empty = Vec::new();
         let nodes = state["nodes"].as_array().unwrap_or(&empty);
         let devices = state["devices"].as_array().unwrap_or(&empty);
@@ -366,9 +339,9 @@ mod tests {
     use crate::web::logs::LogRing;
     use crate::web::model::{Link, Presented};
     use crate::web::settings::Config;
-    use std::fs;
     use std::net::Ipv4Addr;
     use std::sync::{mpsc, Arc};
+    use std::time::Instant;
 
     const TOKEN: &str = "0123456789abcdef0123456789abcdef";
     const PASSWORD: &str = "hunter2-wifi-password";
@@ -491,6 +464,7 @@ mod tests {
                 .to_string()
                 .into_bytes(),
             body_too_large: false,
+            passed_on: false,
         };
         let Reply::Answer(answer) = window.handle(&request) else {
             panic!("expected an answer");
@@ -507,15 +481,46 @@ mod tests {
         logs.push("info", "node AB12: Wi-Fi joined HomeNet".into());
         logs.push("warn", "something odd".into());
 
-        let dir = std::env::temp_dir().join(format!("blueteeth-diag-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let saved = shared.save_diagnostics(&dir).unwrap();
-        let path = saved["path"].as_str().unwrap();
-        assert!(path.contains("Blueteeth diagnostics ") && path.ends_with(".txt"));
-        let again = shared.save_diagnostics(&dir).unwrap();
-        assert_ne!(again["path"], saved["path"], "never overwritten");
-        let text = fs::read_to_string(path).unwrap();
+        // Through the window: the name and the text, for a download.
+        let request = Incoming {
+            method: "POST".into(),
+            url: "/api/v1/diagnostics".into(),
+            headers: vec![
+                ("Host".into(), "127.0.0.1:47800".into()),
+                ("X-Blueteeth-Token".into(), TOKEN.into()),
+            ],
+            ..Incoming::default()
+        };
+        let Reply::Answer(answer) = window.handle(&request) else {
+            panic!("expected an answer");
+        };
+        assert_eq!(answer.status, 200);
+        let body: Value = serde_json::from_slice(&answer.body).unwrap();
+        assert_eq!(body.as_object().unwrap().len(), 2, "{body}");
+        let name = body["name"].as_str().unwrap();
+        assert!(name.starts_with("Blueteeth diagnostics ") && name.ends_with(".txt"));
+        let text = body["text"].as_str().unwrap().to_owned();
+
+        // The state is the window's own.
+        let (_, state) = text
+            .split_once("== State (as the window sees it) ==\n")
+            .unwrap();
+        let state: Value = serde_json::from_str(state).unwrap();
+        assert_eq!(state["service"]["usbip"], crate::attach_driver::ready());
+        assert!(state["computers"]["cluster"].is_object(), "{state}");
+        assert!(state["rooms"].is_array(), "{state}");
+        assert!(state.get("lan").is_none(), "no signed-in devices");
+        for field in [
+            "password",
+            "passphrase",
+            "secret",
+            "token",
+            "link_key",
+            "ltk",
+            "irk",
+        ] {
+            assert!(!text.contains(&format!("\"{field}\":")), "{field}");
+        }
 
         for wanted in [
             "Service blueteeth-service",
@@ -538,6 +543,5 @@ mod tests {
         assert!(!text.contains(TOKEN), "the window token");
         assert!(!text.contains(PASSWORD), "the Wi-Fi password");
         assert!(!shows_keys(&text), "key bytes:\n{text}");
-        let _ = fs::remove_dir_all(&dir);
     }
 }

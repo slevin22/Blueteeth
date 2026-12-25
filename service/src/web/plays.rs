@@ -130,6 +130,8 @@ impl Shared {
             None
         };
         status["playing"] = json!({ "server": own, "disabled": !plays, "fixed": fixed });
+        // For the tray: a client has no pairing screen.
+        status["role"] = json!(crate::role::current().word());
         // Those that move the same devices whatever they're pressed on.
         if !client {
             status["quick"] = self

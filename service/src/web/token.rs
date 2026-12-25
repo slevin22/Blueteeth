@@ -8,44 +8,38 @@
 // Imports
 // =============================================================================
 
-use std::collections::hash_map::RandomState;
-use std::hash::{BuildHasher, Hasher};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+
+use log::error;
+
+use crate::hex;
 
 // =============================================================================
 // Constants
 // =============================================================================
 
-/// 64-bit words in a token: 256 bits.
-const WORDS: usize = 4;
+/// Random bytes in a token: 256 bits.
+const BYTES: usize = 32;
 
 // =============================================================================
 // Public API
 // =============================================================================
 
-/// A new random token: 64 lowercase hex digits.
-///
-/// No random-number crate: each word is a hash keyed by a fresh
-/// [`RandomState`] (whose keys come from the operating system's random
-/// source), over the time, the process ID and a counter.
+/// A new random token: 64 lowercase hex digits, from the operating
+/// system's random source. Empty if that fails: an empty token
+/// [`matches`]es nothing, so the API refuses everyone rather than
+/// accept a token that could be guessed.
 #[must_use]
 pub fn generate() -> String {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let mut out = String::with_capacity(WORDS * 16);
-    for _ in 0..WORDS {
-        let mut hasher = RandomState::new().build_hasher();
-        hasher.write_u128(nanos);
-        hasher.write_u32(std::process::id());
-        hasher.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
-        out.push_str(&format!("{:016x}", hasher.finish()));
+    let mut bytes = [0u8; BYTES];
+    if let Err(e) = getrandom::fill(&mut bytes) {
+        error!("window: no random numbers, so no window token: {e}");
+        return String::new();
     }
-    out
+    let token = hex::encode(&bytes);
+    bytes.fill(0);
+    token
 }
 
 /// Where the token file goes: `%LOCALAPPDATA%\Blueteeth\window-token` on

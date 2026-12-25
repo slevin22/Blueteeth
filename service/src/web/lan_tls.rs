@@ -9,10 +9,12 @@
 //! - [`supervise`] watches the setting once a second: binds `0.0.0.0` on
 //!   the window port + 1 (47801) when it turns on, closes it when it turns
 //!   off (open connections and event streams end too). Every 30 s it looks
-//!   at this PC's addresses and makes a new certificate if one is new.
+//!   at this PC's addresses and makes a new certificate if one is new, or
+//!   the one in use is near its end.
 //! - Only private, link-local, CGNAT (100.64/10, such as Tailscale) and
 //!   loopback addresses are answered; any other is closed unread.
-//! - At most [`MAX_CONNECTIONS`]; the TLS handshake and a request's head
+//! - At most [`MAX_CONNECTIONS`], [`MAX_PER_ADDRESS`] from one address (so
+//!   one device can't take them all); the TLS handshake and a request's head
 //!   must arrive within 15 s, and the rest of [`super::front`]'s limits
 //!   hold.
 
@@ -31,7 +33,7 @@ use log::{info, warn};
 use rustls::{ServerConnection, StreamOwned};
 
 use super::front::{self, write_answer, Conn, Limits, Side, Timed, LIMITS, TICK};
-use super::http::{error, stream_events, Slot, Window};
+use super::http::{error, stream_events, Asker, Place, Places, Slot, Window};
 use super::lan::Status;
 use super::lan_cert;
 
@@ -41,6 +43,10 @@ use super::lan_cert;
 
 /// Connections open at once; more are closed at once.
 pub const MAX_CONNECTIONS: usize = 24;
+
+/// Connections open at once from one address: as many as a browser opens to
+/// one host.
+pub const MAX_PER_ADDRESS: usize = 6;
 
 /// How often the setting is looked at.
 const CHECK: Duration = Duration::from_secs(1);
@@ -101,16 +107,26 @@ pub fn supervise(window: Arc<Window>) -> io::Result<()> {
         .spawn(move || {
             let mut stop: Option<Arc<AtomicBool>> = None;
             let mut last_try: Option<Instant> = None;
+            // When the certificate in use ends (seconds since 1970).
+            let mut not_after = 0;
             loop {
                 let want = window.shared().config().settings.network.lan_window;
                 match (&stop, want) {
                     (None, true) if last_try.is_none_or(|t| t.elapsed() >= ADDRESSES) => {
                         last_try = Some(Instant::now());
-                        stop = open(&window);
+                        stop = open(&window).map(|(flag, ends)| {
+                            not_after = ends;
+                            flag
+                        });
                     }
                     (Some(_), true) if last_try.is_none_or(|t| t.elapsed() >= ADDRESSES) => {
                         last_try = Some(Instant::now());
-                        refresh(&window);
+                        refresh(
+                            &window,
+                            &lan_cert::local_names(),
+                            SystemTime::now(),
+                            &mut not_after,
+                        );
                     }
                     (Some(flag), false) => {
                         flag.store(true, Ordering::Release);
@@ -163,9 +179,9 @@ pub fn peer_ok(ip: IpAddr) -> bool {
 // Helpers: the listener
 // =============================================================================
 
-/// Makes or reuses the certificate and binds the port. The stop switch if
-/// listening.
-fn open(window: &Arc<Window>) -> Option<Arc<AtomicBool>> {
+/// Makes or reuses the certificate and binds the port. If listening, the
+/// stop switch and when the certificate ends.
+fn open(window: &Arc<Window>) -> Option<(Arc<AtomicBool>, u64)> {
     let lan = window.lan();
     let names = lan_cert::local_names();
     let fail = |error: String| {
@@ -217,25 +233,30 @@ fn open(window: &Arc<Window>) -> Option<Arc<AtomicBool>> {
         },
         Some(tls),
     );
-    Some(stop)
+    Some((stop, cert.not_after))
 }
 
-/// Makes a new certificate if an address it doesn't name has appeared.
-fn refresh(window: &Window) {
+/// Makes a new certificate if one of `names` isn't in the one in use, or
+/// that one (ending at `not_after`, kept up to date here) is near its end.
+/// The file is read only then.
+fn refresh(window: &Window, names: &[String], now: SystemTime, not_after: &mut u64) {
     let lan = window.lan();
-    let names = lan_cert::local_names();
     let status = lan.status();
-    if names.iter().all(|n| status.names.contains(n)) {
+    let new_name = !names.iter().all(|n| status.names.contains(n));
+    if !new_name && !lan_cert::near_end(*not_after, now) {
         return;
     }
-    match lan_cert::obtain(lan.dir(), &names, SystemTime::now())
+    match lan_cert::obtain(lan.dir(), names, now)
         .and_then(|(cert, _)| Ok((cert.server_config()?, cert)))
     {
         Ok((tls, cert)) => {
-            info!(
-                "window: this PC's addresses changed; new certificate {}",
-                cert.fingerprint()
-            );
+            *not_after = cert.not_after;
+            let why = if new_name {
+                "this PC's addresses changed"
+            } else {
+                "the certificate was near its end"
+            };
+            info!("window: {why}; new certificate {}", cert.fingerprint());
             lan.set_status(
                 Status {
                     running: true,
@@ -246,12 +267,13 @@ fn refresh(window: &Window) {
                 Some(tls),
             );
         }
-        Err(e) => warn!("window: can't make a certificate for the new addresses: {e}"),
+        Err(e) => warn!("window: can't make a new certificate: {e}"),
     }
 }
 
 fn accept_loop(window: &Arc<Window>, listener: &TcpListener, stop: &Arc<AtomicBool>) {
     let open = Arc::new(AtomicUsize::new(0));
+    let peers = Places::default();
     while !stop.load(Ordering::Acquire) {
         let (stream, peer) = match listener.accept() {
             Ok(accepted) => accepted,
@@ -268,7 +290,7 @@ fn accept_loop(window: &Arc<Window>, listener: &TcpListener, stop: &Arc<AtomicBo
         if !peer_ok(peer.ip()) {
             continue; // dropped: closed unread
         }
-        let Some(slot) = Slot::take(&open, MAX_CONNECTIONS) else {
+        let Some(held) = admit(&open, &peers, peer.ip()) else {
             continue;
         };
         let Some(tls) = window.lan().tls() else {
@@ -282,12 +304,23 @@ fn accept_loop(window: &Arc<Window>, listener: &TcpListener, stop: &Arc<AtomicBo
                 if let Err(e) = connection(&window, stream, peer.ip(), &tls, &stop, LIMITS) {
                     log::debug!("window: phones and tablets: {peer}: {e}");
                 }
-                drop(slot);
+                drop(held);
             });
         if let Err(e) = spawned {
             warn!("window: can't start a request thread: {e}");
         }
     }
+}
+
+/// The places one more connection from `ip` takes: one of its address's,
+/// then one of them all.
+fn admit(
+    open: &Arc<AtomicUsize>,
+    peers: &Places<IpAddr>,
+    ip: IpAddr,
+) -> Option<(Place<IpAddr>, Slot)> {
+    let own = peers.take(ip, MAX_PER_ADDRESS)?;
+    Some((own, Slot::take(open, MAX_CONNECTIONS)?))
 }
 
 // =============================================================================
@@ -311,7 +344,11 @@ fn connection(
     match front::requests(window, &mut conn, Side::Lan(peer), stop, limits)? {
         Some(asker) => {
             // An event stream: it has the connection until it ends.
-            let Some(slot) = window.stream_slot() else {
+            let held = match &asker {
+                Asker::Lan(session) => window.lan_stream_slot(session),
+                Asker::Pc => None, // never on this listener
+            };
+            let Some(held) = held else {
                 write_answer(
                     &mut conn.stream,
                     error(503, "too many Blueteeth windows are open"),
@@ -321,7 +358,7 @@ fn connection(
             };
             conn.stream.sock.tcp.set_read_timeout(None)?;
             stream_events(window, Box::new(conn.stream), &asker);
-            drop(slot);
+            drop(held);
             Ok(())
         }
         None => close(conn.stream),
@@ -342,6 +379,76 @@ fn close(mut stream: StreamOwned<ServerConnection, Socket>) -> io::Result<()> {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)] // tests fail loudly by design
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_address_cannot_take_every_connection() {
+        let open = Arc::new(AtomicUsize::new(0));
+        let peers = Places::default();
+        let ip = |n: u8| IpAddr::V4(Ipv4Addr::new(192, 168, 1, n));
+        let mut held: Vec<_> = (0..MAX_PER_ADDRESS)
+            .map(|_| admit(&open, &peers, ip(30)).unwrap())
+            .collect();
+        assert!(admit(&open, &peers, ip(30)).is_none(), "its share is taken");
+        held.push(admit(&open, &peers, ip(31)).unwrap());
+        // The total still holds.
+        for n in 32..=u8::MAX {
+            match admit(&open, &peers, ip(n)) {
+                Some(places) => held.push(places),
+                None => break,
+            }
+        }
+        assert_eq!(held.len(), MAX_CONNECTIONS);
+        // One refused for the total doesn't keep its address's place.
+        held.truncate(MAX_PER_ADDRESS);
+        drop(held);
+        assert_eq!(open.load(Ordering::Acquire), 0);
+        assert!(admit(&open, &peers, ip(30)).is_some());
+    }
+
+    #[test]
+    fn a_certificate_near_its_end_is_replaced_while_listening() {
+        use crate::web::lan::Lan;
+        use crate::web::logs::LogRing;
+        use crate::web::settings::Config;
+        use crate::web::Shared;
+
+        let dir = std::env::temp_dir().join(format!("blueteeth-lan-renew-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let names = vec!["127.0.0.1".to_owned()];
+        let now = SystemTime::now();
+        let (cert, _) = lan_cert::obtain(Some(&dir), &names, now).unwrap();
+        let lan = Arc::new(Lan::new(Some(dir.clone()), 47_801));
+        lan.set_status(
+            Status {
+                running: true,
+                error: None,
+                names: names.clone(),
+                fingerprint: Some(cert.fingerprint()),
+            },
+            Some(cert.server_config().unwrap()),
+        );
+        let shared = Shared::new(Config::default(), None, Arc::new(LogRing::default()));
+        let window = Window::with_lan(Arc::new(shared), "token".into(), 47_800, lan.clone());
+        let day = Duration::from_secs(86_400);
+        let days = |n: u64| day * u32::try_from(n).unwrap();
+        let mut not_after = cert.not_after;
+
+        // A day before the renewal window: kept.
+        let before = now + days(lan_cert::VALID_DAYS - lan_cert::RENEW_DAYS - 2);
+        refresh(&window, &names, before, &mut not_after);
+        assert_eq!(lan.status().fingerprint, Some(cert.fingerprint()));
+        assert_eq!(not_after, cert.not_after);
+
+        // Inside it: replaced, and kept from then on.
+        let inside = now + days(lan_cert::VALID_DAYS - lan_cert::RENEW_DAYS + 1);
+        refresh(&window, &names, inside, &mut not_after);
+        let renewed = lan.status().fingerprint.unwrap();
+        assert_ne!(renewed, cert.fingerprint());
+        assert!(not_after > cert.not_after);
+        refresh(&window, &names, inside, &mut not_after);
+        assert_eq!(lan.status().fingerprint, Some(renewed));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn only_local_peers_are_answered() {

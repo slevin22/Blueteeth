@@ -463,7 +463,8 @@ connected from node firmware 0.11.25; before, Quiet stayed off with its blink.) 
 so Quiet replaces the Dim the plan had. Older nodes skip 2: Quiet is greyed out with "Needs node
 firmware 0.11.18" (also as its tooltip) and the service refuses it with 409.
 
-**Status page** On/Off (built 2026-12-16, node firmware 0.11.15, §13 key `0x0C`, applies now):
+**Status page** On/Off (built 2026-12-16, node firmware 0.11.15, §13 key `0x0C`, applies now; off
+by default from firmware 0.14.8, since anyone on the network can read it):
 the node's own read-only page, hint "A small read-only page at http://<its Wi-Fi address>/
 showing this node's room, Wi-Fi and devices." (the address only when the node is on Wi-Fi and
 reports it), and an "Open http://…/" link while it's on. Older nodes don't list the key: the
@@ -798,10 +799,13 @@ The Network page and node "Connection" setting above are its UI.
     the error in plain words. The by-hand guide stays as a fallback (now: table first, then
     firmware). Demo mode shows a board appearing after 4 s and a simulated flash.
 - **Pairings file, diagnostics and reset (2026-12-16, done).** Service `web/tools.rs` (routes,
-  Documents folder, file names), `web/backup.rs`, `web/diagnostics.rs`, `web/reset.rs`; page
+  file names), `web/backup.rs`, `web/diagnostics.rs`, `web/reset.rs`; page
   `web/tools.js`. Every endpoint has the same host, origin and token checks as the rest of the
-  API. Files go to `%USERPROFILE%\Documents` (else the home folder; `~` on Linux), named with
-  the UTC date, never over another file (` (2)`, ` (3)`, … added).
+  API. Changed 2026-12-25: the service runs as a system account, whose Documents folder isn't
+  the owner's. Diagnostics are now a download in the browser (nothing is written). A pairings
+  file holds the Bluetooth keys, and on some PCs every local user can ask for one, so it stays
+  on the PC: in `exports` in the service's data folder, which only an administrator can open,
+  named with the UTC date, never over another file (` (2)`, ` (3)`, … added).
   - **Export pairings** (Settings → Pairing): the page asks for a passphrase twice (8+
     characters) and shows the file name; `POST /api/v1/pairings/export {passphrase}` →
     `{path, count, identity}` (409 when there's nothing to export). The service writes

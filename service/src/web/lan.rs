@@ -1512,6 +1512,37 @@ mod tests {
     }
 
     #[test]
+    fn operators_arrange_rooms_but_leave_settings_and_accounts() {
+        for (method, path) in [
+            ("POST", "/api/v1/rooms"),
+            ("POST", "/api/v1/rooms/place"),
+            ("POST", "/api/v1/quick-switches"),
+            ("POST", "/api/v1/button-profiles"),
+        ] {
+            assert!(role_allows(Role::Operator, method, path), "{method} {path}");
+            assert!(
+                !role_allows(Role::ReadOnly, method, path),
+                "{method} {path}"
+            );
+        }
+        for (method, path) in [
+            ("PATCH", "/api/v1/nodes/N1/settings"),
+            ("POST", "/api/v1/nodes/N1/wifi"),
+            ("DELETE", "/api/v1/nodes/N1/wifi"),
+            ("POST", "/api/v1/nodes/N1/bluetooth"),
+            ("POST", "/api/v1/nodes/N1/restart"),
+            ("PATCH", "/api/v1/settings"),
+            ("POST", "/api/v1/computers"),
+            ("DELETE", "/api/v1/computers/0123456789abcdef"),
+            ("POST", "/api/v1/accounts"),
+        ] {
+            for role in [Role::Operator, Role::ReadOnly] {
+                assert!(!role_allows(role, method, path), "{role:?} {method} {path}");
+            }
+        }
+    }
+
+    #[test]
     fn each_role_may_do_its_part() {
         for role in [Role::Admin, Role::Operator, Role::ReadOnly] {
             assert!(role_allows(role, "GET", "/api/v1/state"));

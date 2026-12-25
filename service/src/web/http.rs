@@ -15,7 +15,8 @@
 //! reads requests with [`super::front`], the same strict HTTP/1.1 reader the
 //! HTTPS listener uses: a thread per connection, at most
 //! [`MAX_LOCAL_CONNECTIONS`] at once ([`MAX_HANDLERS`] plus
-//! [`MAX_STREAMS`] event streams) and others answered 503; a request's head
+//! [`MAX_STREAMS`] event streams) and others answered 503 (other devices'
+//! event streams have places of their own, [`MAX_LAN_STREAMS`]); a request's head
 //! must arrive within 15 s and its body within 30 s, idle connections close
 //! after 30 s, so a local process trickling requests can't hold the window.
 //!
@@ -33,10 +34,12 @@
 // Imports
 // =============================================================================
 
+use std::collections::HashMap;
+use std::hash::Hash;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -92,8 +95,15 @@ pub const OLD_TOKEN_HEADERS: [&str; 2] = ["X-RoamBT-Token", "X-Roamba-Token"];
 /// Connections for requests open at once on `127.0.0.1`.
 pub const MAX_HANDLERS: usize = 32;
 
-/// Event streams open at once; more are answered 503.
+/// This PC's event streams open at once; more are answered 503.
 pub const MAX_STREAMS: usize = 8;
+
+/// Other devices' event streams open at once, all together: apart from
+/// [`MAX_STREAMS`], so they never use up this PC's places.
+pub const MAX_LAN_STREAMS: usize = 8;
+
+/// Event streams open at once for one signed-in device.
+pub const MAX_STREAMS_PER_SESSION: usize = 2;
 
 /// Connections open at once on `127.0.0.1`; more are answered 503.
 pub const MAX_LOCAL_CONNECTIONS: usize = MAX_HANDLERS + MAX_STREAMS;
@@ -135,6 +145,9 @@ pub struct Incoming {
     pub body: Vec<u8>,
     /// The body was longer than [`MAX_BODY`].
     pub body_too_large: bool,
+    /// Passed on by another server of the cluster, so never passed on
+    /// again. Set only by the server-to-server path, never from a socket.
+    pub passed_on: bool,
 }
 
 /// A complete response.
@@ -347,9 +360,17 @@ fn passed_on_about(route: &Route) -> Option<About<'_>> {
     }
 }
 
-/// Marks a request passed on from another server (clusters), so it's never
-/// passed on again.
-const FORWARDED: &str = "X-Blueteeth-Forwarded";
+/// The state's `service`: what this service is, and whether it can attach
+/// devices.
+pub(super) fn service_json(started: SystemTime) -> Value {
+    json!({
+        "version": VERSION,
+        "usbip": crate::attach_driver::ready(),
+        "system": crate::attach_driver::SYSTEM,
+        "started": rfc3339(started),
+        "role": crate::role::current().word(),
+    })
+}
 
 /// What an account that isn't among those who may sign in is told.
 fn not_let_in(account: &str, allowed: &[String]) -> String {
@@ -466,8 +487,12 @@ pub struct Window {
     shared: Arc<Shared>,
     token: String,
     port: u16,
-    /// Event streams open now.
+    /// This PC's event streams open now.
     streams: Arc<AtomicUsize>,
+    /// Other devices' event streams open now.
+    lan_streams: Arc<AtomicUsize>,
+    /// The same, by session.
+    session_streams: Places<String>,
     /// Other devices on the network: sign-ins and sessions.
     lan: Arc<Lan>,
     /// The once-a-day look for new versions of Blueteeth.
@@ -488,6 +513,17 @@ pub enum Asker {
 /// One of at most so many places, given back when dropped.
 #[derive(Debug)]
 pub struct Slot(Arc<AtomicUsize>);
+
+/// At most so many places for each key (an address, a session).
+#[derive(Debug, Clone)]
+pub struct Places<K: Eq + Hash>(Arc<Mutex<HashMap<K, usize>>>);
+
+/// One of a key's [`Places`], given back when dropped.
+#[derive(Debug)]
+pub struct Place<K: Eq + Hash> {
+    places: Places<K>,
+    key: K,
+}
 
 // =============================================================================
 // Public API
@@ -589,6 +625,42 @@ impl Drop for Slot {
     }
 }
 
+impl<K: Eq + Hash> Default for Places<K> {
+    fn default() -> Self {
+        Self(Arc::new(Mutex::new(HashMap::new())))
+    }
+}
+
+impl<K: Eq + Hash + Clone> Places<K> {
+    /// A place for `key` if it has fewer than `max` taken.
+    #[must_use]
+    pub fn take(&self, key: K, max: usize) -> Option<Place<K>> {
+        let mut taken = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let count = taken.get(&key).copied().unwrap_or(0);
+        if count >= max {
+            return None;
+        }
+        taken.insert(key.clone(), count + 1);
+        drop(taken);
+        Some(Place {
+            places: self.clone(),
+            key,
+        })
+    }
+}
+
+impl<K: Eq + Hash> Drop for Place<K> {
+    fn drop(&mut self) {
+        let mut taken = self.places.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(count) = taken.get_mut(&self.key) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                taken.remove(&self.key);
+            }
+        }
+    }
+}
+
 impl Window {
     /// A handler for the server on `port`, accepting `token`. Sign-ins
     /// from other devices are kept in memory only.
@@ -606,6 +678,8 @@ impl Window {
             token,
             port,
             streams: Arc::new(AtomicUsize::new(0)),
+            lan_streams: Arc::new(AtomicUsize::new(0)),
+            session_streams: Places::default(),
             lan,
             updates: Arc::new(Checker::new(updates::release_keys())),
             oidc: Arc::new(super::oidc::Oidc::default()),
@@ -682,9 +756,10 @@ impl Window {
         let request = Incoming {
             method: method.to_owned(),
             url: path.to_owned(),
-            headers: vec![(FORWARDED.to_owned(), "1".to_owned())],
+            headers: Vec::new(),
             body_too_large: body.len() > MAX_BODY,
             body,
+            passed_on: true,
         };
         match self.dispatch(&request, &Asker::Pc) {
             Reply::Answer(answer) => (answer.status, answer.body),
@@ -1127,7 +1202,7 @@ impl Window {
         };
         let signed = answer
             .and_then(|answer| oidc::account_from(&answer, &settings.client_id, &pending, now_s));
-        let (account, groups) = match signed {
+        let signed = match signed {
             Ok(found) => found,
             Err(why) => {
                 warn!(
@@ -1138,12 +1213,20 @@ impl Window {
                 return sign_in_page(403, &format!("Couldn't sign in: {why}."), None);
             }
         };
+        let unverified = signed.only_unverified_is_allowed(&settings.allowed);
+        let oidc::SignedIn {
+            account, groups, ..
+        } = signed;
         if !oidc::allowed(&settings.allowed, &account, &groups) {
             warn!(
                 "window: {account} signed in with {} but isn't let in (Settings → Sign-in)",
                 settings.name
             );
             self.lan.account_not_let_in("oidc", &account, now);
+            if unverified {
+                let text = format!("Couldn't sign in: {}.", oidc::UNVERIFIED_EMAIL);
+                return sign_in_page(403, &text, None);
+            }
             return sign_in_page(403, &not_let_in(&account, &settings.allowed), None);
         }
         let label = format!("{account} via {}", settings.name.trim());
@@ -1221,11 +1304,22 @@ impl Window {
         None
     }
 
-    /// A place for one more event stream, if fewer than [`MAX_STREAMS`]
-    /// are open.
+    /// A place for one more event stream of this PC's, if fewer than
+    /// [`MAX_STREAMS`] are open.
     #[must_use]
     pub fn stream_slot(&self) -> Option<Slot> {
         Slot::take(&self.streams, MAX_STREAMS)
+    }
+
+    /// A place for one more event stream of the signed-in device `session`,
+    /// if it has fewer than [`MAX_STREAMS_PER_SESSION`] and other devices
+    /// together fewer than [`MAX_LAN_STREAMS`].
+    #[must_use]
+    pub fn lan_stream_slot(&self, session: &str) -> Option<(Place<String>, Slot)> {
+        let own = self
+            .session_streams
+            .take(session.to_owned(), MAX_STREAMS_PER_SESSION)?;
+        Some((own, Slot::take(&self.lan_streams, MAX_LAN_STREAMS)?))
     }
 
     /// Answers one request.
@@ -1272,10 +1366,7 @@ impl Window {
         if let Some(answer) = self.accounts_answer(&request.method, path, asker) {
             return Reply::Answer(answer);
         }
-        let passed_on = request
-            .headers
-            .iter()
-            .any(|(n, _)| n.eq_ignore_ascii_case(FORWARDED));
+        let passed_on = request.passed_on;
         if !passed_on {
             if let Some(id) = self.holder_elsewhere(&route) {
                 let answer = self.shared.computers().forward_request(
@@ -1532,13 +1623,7 @@ impl Window {
     /// only as an admin.
     fn for_asker(&self, common: &Value, asker: &Asker) -> Value {
         let mut state = common.clone();
-        state["service"] = json!({
-            "version": VERSION,
-            "usbip": crate::attach_driver::ready(),
-            "system": crate::attach_driver::SYSTEM,
-            "started": rfc3339(self.shared.started),
-            "role": crate::role::current().word(),
-        });
+        state["service"] = service_json(self.shared.started);
         let (looking, on) = {
             let config = self.shared.config();
             let settings = &config.settings;
@@ -2670,6 +2755,7 @@ mod tests {
             headers: all,
             body: body.as_bytes().to_vec(),
             body_too_large: false,
+            passed_on: false,
         }
     }
 
@@ -3572,6 +3658,25 @@ mod tests {
         assert!(w.stream_slot().is_none());
         drop(streams);
         assert!(w.stream_slot().is_some());
+    }
+
+    #[test]
+    fn other_devices_never_take_this_pcs_streams() {
+        let w = window();
+        // One device has its share only.
+        let first: Vec<_> = (0..MAX_STREAMS_PER_SESSION)
+            .map(|_| w.lan_stream_slot("phone").unwrap())
+            .collect();
+        assert!(w.lan_stream_slot("phone").is_none());
+        // Many devices fill their own pool, not the PC's.
+        let others: Vec<_> = (0..MAX_LAN_STREAMS)
+            .filter_map(|n| w.lan_stream_slot(&format!("d{n}")))
+            .collect();
+        assert_eq!(first.len() + others.len(), MAX_LAN_STREAMS);
+        assert!(w.lan_stream_slot("late").is_none());
+        let pc: Vec<Slot> = (0..MAX_STREAMS).map(|_| w.stream_slot().unwrap()).collect();
+        drop((first, others, pc));
+        assert!(w.lan_stream_slot("phone").is_some());
     }
 
     #[test]

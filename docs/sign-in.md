@@ -39,8 +39,9 @@ to the IdP. `state`, `nonce` and the PKCE verifier are random, kept server-side 
 single use. The code is exchanged at the token endpoint from the service itself over TLS, so the
 ID token comes straight from the IdP; OIDC Core §3.1.3.7 lets TLS stand in for the token's
 signature in that case. Still checked: `iss`, `aud`, `azp`, `exp`, `iat`, `nonce`. The account
-is `email` (if `email_verified`) or `preferred_username`, then `sub`; groups from the `groups`
-claim. **No new crates**: ureq, rustls, sha2, getrandom and serde_json are there.
+is `email` (only if `email_verified` is `true`), else `preferred_username`, else `sub`; a
+`preferred_username` or `sub` with an `@` is never taken (it would pass for an address the provider
+hasn't verified). Groups are from the `groups` claim. **No new crates**: ureq, rustls, sha2, getrandom and serde_json are there.
 
 **LDAP** (simple bind over LDAPS only, never plain 389 or StartTLS downgrade). The password
 from the form is used once to bind as the user (by DN pattern, `uid={user},ou=people,...`, or a
@@ -79,6 +80,25 @@ and the installer would have to carry.
   turns down, an account not let in) count with wrong codes towards the pause; a provider that
   can't be reached doesn't. A session remembers "account via provider", shown under Network → Signed-in devices.
 - Not yet: "Sign in on this PC too" (`access.here`).
+
+**E-mail addresses must be verified** (owner, 2026-12-24). To let people in by e-mail address,
+the provider has to send `"email_verified": true` for verified addresses. If it doesn't, and the
+list names the address (or there is no other name to go by), the sign-in page says so.
+
+**Authentik** sends `email_verified: false` by default. Under Customisation → Property Mappings,
+add a scope mapping with scope name `email` and this expression, then select it in the provider's
+scopes in place of the default `email` mapping (only if your Authentik's addresses really are
+verified):
+
+```python
+return {
+    "email": request.user.email,
+    "email_verified": True,
+}
+```
+
+Entries that relied on a `preferred_username` with an `@` (some providers send the address there)
+no longer match: use the verified e-mail address, a user name without `@`, or a group.
 
 ## As built (2026-12-17): LDAP, option 2 (owner's choice)
 
@@ -135,8 +155,12 @@ Three roles, set when a device signs in and kept in its session (`lan::Session.r
 | Role | May |
 |---|---|
 | Admin | Everything other devices may do (as before roles) |
-| Operator | Look; change devices: `PATCH /devices/<a>`, every `/devices/<a>/…` action, `/forgotten/<a>`, `/pair`, `/pair/input`, `/scan` |
+| Operator | Look; change devices and pair them; add, rename, order and remove rooms and move nodes and PCs between them; use quick switches; change button profiles. Not a node's or PC's own settings, the server's settings, or accounts |
 | Read only | Look (`GET`), sign out, save diagnostics |
+
+In API paths, an Operator may also write `PATCH /devices/<a>`, the `/devices/<a>/…` actions
+(except listening to its buttons), `/forgotten/<a>`, `/pair`, `/pair/input`, `/scan`,
+`/rooms…` (including `/rooms/place`), `/quick-switches…` and `/button-profiles…`.
 
 - `access.roles.admins` and `access.roles.operators` name accounts or `group:<name>`, matched as
   "who may sign in" is: OIDC groups from the `groups` claim, LDAP groups by DN or common name.
