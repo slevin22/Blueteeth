@@ -171,6 +171,31 @@ static void tunnel_node_send_log(uint8_t level, const char *text)
     tunnel_node_send(TUNNEL_TYPE_LOG, length, time_us_32());
 }
 
+#if BLUETEETH_PC
+void tunnel_node_log_info(const char *text)
+{
+    tunnel_node_send_log(TUNNEL_LOG_INFO, text);
+}
+
+bool tunnel_node_link(uint8_t dev, tunnel_node_link_t *link)
+{
+    if (dev >= TUNNEL_NODE_MAX_DEVICES || !tunnel_node_devices[dev].used) {
+        return false;
+    }
+    const tunnel_node_device_t *device  = &tunnel_node_devices[dev];
+    bool                        classic = device->transport == TUNNEL_TRANSPORT_CLASSIC;
+    hci_connection_t           *found   = hci_connection_for_bd_addr_and_type(
+        device->address, classic ? BD_ADDR_TYPE_ACL : (bd_addr_type_t)device->address_type);
+    if (found == NULL) {
+        return false;
+    }
+    link->classic  = classic;
+    link->handle   = found->con_handle;
+    link->interval = classic ? 0 : found->le_connection_interval;
+    return true;
+}
+#endif
+
 static void tunnel_node_send_error(uint8_t code, const tunnel_frame_t *cause)
 {
     tunnel_error_t error = {.code = code, .frame_type = cause->type, .frame_seq = cause->seq};

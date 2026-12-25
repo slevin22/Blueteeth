@@ -31,7 +31,9 @@
 #include "pc_adapter.h"
 #include "pc_address.h"
 #include "pc_connect.h"
+#include "pc_hearing.h"
 #include "pc_os.h"
+#include "pc_radio.h"
 #include "pc_storage.h"
 #include "pc_stdin.h"
 #include "pc_trace.h"
@@ -43,6 +45,7 @@
 #include "storage.h"
 #if BLUETEETH_USB_LINK
 #include "pc_link.h"
+#include "tunnel_node.h"
 #endif
 #ifndef _WIN32
 #include "linux/pc_usb_libusb.h"
@@ -305,6 +308,26 @@ static void pc_on_link_closed(void)
 }
 #endif
 
+// What the adapter hears, for the log (docs/pc-adapter-plan.md §15).
+static void pc_report_hearing(void)
+{
+    if (!radio_enabled() || hci_get_state() != HCI_STATE_WORKING) {
+        pc_hearing_restart();
+        return;
+    }
+    char text[200];
+    int  connected = hid_classic_connected_count() + hid_le_connected_count();
+    if (!pc_hearing_tick(connected, pc_os_ticks_ms(), text, sizeof text)) {
+        return;
+    }
+#if BLUETEETH_USB_LINK
+    if (pc_tunnel) {
+        tunnel_node_log_info(text);
+    }
+#endif
+    printf("[pc] %s\n", text);
+}
+
 static void pc_on_poll(btstack_timer_source_t *timer)
 {
     if (pc_os_stop_asked()) {
@@ -322,6 +345,8 @@ static void pc_on_poll(btstack_timer_source_t *timer)
         pc_leave_run_loop();
         return;
     }
+    pc_report_hearing();
+    pc_radio_poll(pc_poll_count * PC_POLL_MS);
 #if BLUETEETH_USB_LINK
     if (pc_tunnel && !pc_link_started && pc_poll_count * PC_POLL_MS >= PC_LINK_WAIT_MS) {
         pc_start_link(); // the radio is off or slow: the service is still waiting
@@ -368,10 +393,10 @@ static void pc_print_usb_stats(void)
 {
     pc_transport_usb_stats_t s;
     pc_transport_usb_stats(&s);
-    printf("[usb] event pipe packet size %u; %lu reads, %lu joined, %lu cut; %lu events lost behind a first one, %lu of "
+    printf("[usb] event pipe packet size %u; %lu reads, %lu joined, %lu cut; %lu events came behind a first one, %lu of "
            "them command answers; %lu commands sent, %lu answers seen\n",
            (unsigned)s.packet_size, (unsigned long)s.reads, (unsigned long)s.joined, (unsigned long)s.odd,
-           (unsigned long)s.lost_events, (unsigned long)s.lost_answers, (unsigned long)s.commands_sent,
+           (unsigned long)s.later_events, (unsigned long)s.later_answers, (unsigned long)s.commands_sent,
            (unsigned long)s.answers_seen);
 }
 

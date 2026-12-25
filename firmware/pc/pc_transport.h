@@ -27,13 +27,13 @@ void pc_transport_event_clear(void);
 
 // Lost-event check (step A): every read on the event pipe is looked at as it came, before BTstack sees it. A read
 // whose length is not 2 + its own length byte holds more than one event (or part of one); BTstack handles only the
-// first. Only codes, opcodes, statuses and counts are kept, never contents or addresses.
+// first, so it is given them one by one. Only codes, opcodes, statuses and counts are kept, never contents or addresses.
 typedef struct {
     uint32_t reads;          // reads that completed on the event pipe
     uint32_t joined;         // reads holding more than one event
     uint32_t odd;            // reads whose first event is longer than the read (cut short)
-    uint32_t lost_events;    // events after the first in a joined read (BTstack never sees them)
-    uint32_t lost_answers;   // of those, command complete or command status events
+    uint32_t later_events;   // events after the first in a joined read (BTstack alone would lose them)
+    uint32_t later_answers;  // of those, command complete or command status events
     uint32_t commands_sent;  // HCI commands sent
     uint32_t answers_seen;   // command complete and command status events (not the no-opcode one)
     uint16_t packet_size;    // the event pipe's maximum packet size, 0 until known

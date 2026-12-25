@@ -20,6 +20,7 @@
 #include <string.h>
 
 #include "pc_adapter.h"
+#include "pc_hearing.h"
 #include "pc_os.h"
 #include "pc_transport.h"
 
@@ -39,6 +40,7 @@ static void pc_transport_note_command(const uint8_t *command, uint32_t length)
         return;
     }
     pc_transport_commands_sent++;
+    pc_hearing_command(command, length);
     if (pc_transport_usb_log) {
         char stamp[16];
         pc_os_time_of_day(stamp, sizeof stamp);
@@ -228,14 +230,13 @@ static void pc_transport_check_read(const uint8_t *packet, uint16_t size)
         if (answer) {
             pc_transport_stats.answers_seen++;
         }
-#ifdef _WIN32 // on Linux they are all handed on (pc_transport_logging_handler)
         if (pieces > 0) {
-            pc_transport_stats.lost_events++;
+            pc_transport_stats.later_events++;
             if (answer) {
-                pc_transport_stats.lost_answers++;
+                pc_transport_stats.later_answers++;
             }
         }
-#endif
+        pc_hearing_event(piece, length, pieces > 0, pc_os_ticks_ms());
         size_t used = strlen(text);
         if (pc_transport_usb_log && used + 40 < sizeof text) {
             snprintf(text + used, sizeof text - used, "%s", pieces > 0 ? " + " : "");
@@ -290,13 +291,14 @@ static void pc_transport_logging_handler(uint8_t packet_type, uint8_t *packet, u
     if (packet_type == HCI_EVENT_PACKET && size >= 3) {
         pc_transport_note(packet, size);
     }
+    if (packet_type == HCI_ACL_DATA_PACKET) {
+        pc_hearing_packet(false, packet, size);
+    }
     if (!pc_transport_upper_handler) {
         return;
     }
-#ifndef _WIN32
-    // A read can hold more than one event (pc_transport_check_read); BTstack takes only the first, so on Linux it
-    // gets them one by one, from a copy: handling one can close the transport, which frees the original.
-    // TODO: the same on Windows, once it has been tried there.
+    // A read can hold more than one event (pc_transport_check_read); BTstack takes only the first, so it gets them
+    // one by one, from a copy: handling one can close the transport, which on Linux frees the original.
     if (packet_type == HCI_EVENT_PACKET && size >= 2 && 2 + packet[1] < size) {
         static uint8_t copy[HCI_ACL_BUFFER_SIZE];
         uint16_t       length = size < sizeof copy ? size : (uint16_t)sizeof copy;
@@ -308,7 +310,6 @@ static void pc_transport_logging_handler(uint8_t packet_type, uint8_t *packet, u
         }
         return;
     }
-#endif
     pc_transport_upper_handler(packet_type, packet, size);
 }
 
@@ -323,11 +324,23 @@ static void pc_transport_register_handler(void (*handler)(uint8_t packet_type, u
 // =============================================================================
 
 static hci_transport_t pc_transport_logged;
+static int (*pc_transport_lower_send)(uint8_t packet_type, uint8_t *packet, int size);
+
+static int pc_transport_send(uint8_t packet_type, uint8_t *packet, int size)
+{
+    // Before it goes: BTstack may have the buffer back afterwards.
+    if (packet_type == HCI_ACL_DATA_PACKET && size > 0) {
+        pc_hearing_packet(true, packet, (uint32_t)size);
+    }
+    return pc_transport_lower_send(packet_type, packet, size);
+}
 
 const hci_transport_t *pc_transport_instance(void)
 {
     pc_transport_logged                         = *pc_usb_original();
     pc_transport_logged.register_packet_handler = &pc_transport_register_handler;
+    pc_transport_lower_send                     = pc_transport_logged.send_packet;
+    pc_transport_logged.send_packet             = &pc_transport_send;
     return &pc_transport_logged;
 }
 

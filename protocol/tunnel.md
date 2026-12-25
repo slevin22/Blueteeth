@@ -127,6 +127,7 @@ than its layout is an error.
 | `0x22` | `LOG` | node → service | 1 |
 | `0x23` | `ERROR` | either | 1 |
 | `0x25` | `NODE_BOARD` | node → service | 1 (firmware 0.11.16) |
+| `0x26` | `RADIO_STATS` | node → service | 1 (software nodes only, §11) |
 | `0x60` | `GET_REPORT` | service → node | 1 (firmware 0.5) |
 | `0x61` | `REPORT_REPLY` | node → service | 1 (firmware 0.5) |
 | `0x30`–`0x3F` | identity, bonds, pairing | | reserved (M6) |
@@ -564,6 +565,27 @@ when a node's `BLUETOOTH_STATE` disagrees with it.
 `LINK_QUALITY` (0x24), node → service: dev u8, rssi i8 (dBm, as the controller reports it
 for that connection; 127 = not available). Once a second for each connected device, from
 BTstack's `gap_read_rssi`. Feeds the window's Signal page. Older services ignore it.
+
+`RADIO_STATS` (0x26), node → service, once a second from a software node (a PC's own adapter;
+Pico and ESP32 nodes don't send it). Feeds the window's Radio page. Older services ignore it.
+Counts only: no address of a device that isn't connected, and no content.
+
+| Field | Size | Meaning |
+|---|---|---|
+| flags | u8 | bit 0: it listened for adverts, at least for a part of the period |
+| period | u16 | ms since the last one |
+| scan interval, scan window | u16 × 2 | it listens for the window of every interval, 0.625 ms each; 0 not known |
+| adverts, senders | u16 × 2 | adverts heard (scan responses left out), and about how many devices sent them |
+| silence | u16 | the longest time without an advert, ms |
+| events, events behind | u16 × 2 | HCI events, and those after another in the same USB read |
+| count | u8 | connected devices; for each: |
+| dev, map kind | u8 × 2 | the node's index; 0 no map, 1 the 37 LE channels, 2 the 79 Classic ones |
+| interval | u16 | LE: the connection interval, 1.25 ms each; Classic: 0 |
+| packets in, out; bytes in, out | u16 × 4 | ACL traffic from and to the device, headers included; stops at 65535 |
+| map | 10 bytes | a bit per channel in use, channel 0 the lowest bit of the first byte |
+
+A map is read from one device a second in turn (`HCI_LE_Read_Channel_Map`,
+`HCI_Read_AFH_Channel_Map`).
 
 ## 12. Pairing from the window (firmware 0.10)
 

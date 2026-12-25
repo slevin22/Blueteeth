@@ -323,8 +323,8 @@ The same program with a second platform layer, `firmware/pc/linux/`. What differ
   adapter named. It never gave the kernel's driver back; `--give-back` does.
 - **Firmware Linux loaded.** `btusb` has usually loaded linux-firmware's version first. When the node
   takes the adapter from it, it sends Realtek's drop command (`0xFC66`), so BTstack loads ours.
-- **Several events in one read** are handed to BTstack one by one. On Windows only the first is
-  (the lost-event counters of `pc usb` count the rest): still to do there.
+- **Several events in one read** are handed to BTstack one by one: on Windows too since 2026-12-25
+  (§15), not yet tried there. `pc usb` counts them.
 - **The locks** are names in Linux's abstract socket space: free the moment the program ends.
 - **The chip check** (both systems): the first version answer must not be an RTL8761A or RTL8761C.
   Until this date the answer was read at the wrong offsets and never seen.
@@ -332,7 +332,10 @@ The same program with a second platform layer, `firmware/pc/linux/`. What differ
 **Tested** in WSL 2 with an emulated RTL8761B on `vhci-hcd`, with the kernel's own `btusb` and `btrtl`
 bound to it first. **Not tested:** a real adapter, and any controller.
 
-## 15. Hearing better while it serves devices (plan, 2026-12-25; not built)
+## 15. Hearing better while it serves devices (plan, 2026-12-25)
+
+**Status:** the measuring and step A are built (2026-12-25), not yet tried on an adapter. The rest
+waits for what the numbers say.
 
 **What was seen.** A node on Windows with two or three devices connected gave no reading within
 150 ms in 7 of 7 automatic choices for a controller beside it (about -50 dBm when it was heard). The
@@ -351,9 +354,14 @@ Against a deaf radio: a keyboard was heard within the window while three others 
    asked for more, and its answer reported too, over an event pipe that carries small packets. In a
    home with many Bluetooth devices the adapter may drop some.
 
-**Measure first, without anyone pressing anything.** Strangers' adverts arrive all day. Once a minute
-the node logs: adverts and different senders heard per second, devices connected and their intervals,
-reads with several events, events lost. Falling adverts as devices connect mean 1; lost events mean 2;
+**Measure first, without anyone pressing anything.** Strangers' adverts arrive all day. Every 10
+minutes, and whenever the number of connected devices changes (after 30 s at least), the node logs a
+line that begins with "hearing" (`firmware/pc/pc_hearing.c`): devices connected, adverts a second,
+about how many senders, the longest silence, and how many adverts came right behind another event in
+one USB read (those Windows used to lose). The window's Radio page (Diagnose) shows the
+same live, with the traffic and the channels each connection avoids (`firmware/pc/pc_radio.c`). Falling
+adverts as devices connect mean 1; many right behind
+another event mean 2;
 a high steady count that doesn't fall means 3.
 
 **Then, in this order, one at a time:**

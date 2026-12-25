@@ -107,7 +107,9 @@ set(PC_SOURCES
     pc_address.c
     pc_adapter.c
     pc_connect.c
+    pc_hearing.c
     pc_main.c
+    pc_radio.c
     pc_stdin.c
     pc_trace.c
     pc_transport.c
