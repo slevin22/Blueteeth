@@ -33,8 +33,8 @@ small{color:var(--muted);font-size:13px}
 @media(max-width:600px){table{font-size:14px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 14px;padding-inline-start:calc(8em + 14px);text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;color:var(--muted)}.stack td:empty{display:none}}
 </style><script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 </head><body><main>
-<h1>Blueteeth 0.9.1, next</h1>
-<p class="lede">24 Dec. 0.9.0 is out on GitHub. 0.9.1 is written but not built yet: fixes from a review of the whole project (57 suggestions), a new Devices page, and fixes for the signal graph, dragging and how a node is chosen. It also brings node firmware 0.14.8.</p>
+<h1>Blueteeth 0.9.1</h1>
+<p class="lede">25 Dec. 0.9.1 is out on GitHub: fixes from a review of the whole project (57 suggestions), a new Devices page, and fixes for the signal graph, dragging and how a node is chosen. It also brings node firmware 0.14.8.</p>
 <div class="meter" aria-hidden="true"><span style="width:100%"></span></div>
 
 <table class="stack">
@@ -255,7 +255,7 @@ const tasks=[
 ['done','The signal graph keeps its history, dragging no longer flashes, and a server’s own node no longer wins only by hearing a device first (0.9.1)'],
 ['done','Review of the whole project: 40 of 57 suggestions done, 12 in part, 5 left out with a reason (0.9.1)'],
 ['done','Devices page: a table with search, filters and sorting; details open beside it (0.9.1)'],
-['wait','Build 0.9.1 for Windows and Linux'],
+['done','0.9.1 released'],
 ['wait','Try 0.9.0 on real PCs: pop-ups over a full-screen game, automations, dragging to a node'],
 ['wait','Try 0.8.0 on real PCs, and a first upgrade from the window on Windows']];
 const tests=[
