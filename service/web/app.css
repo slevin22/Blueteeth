@@ -775,6 +775,7 @@ button.dev{width:100%}
 
 /* Devices: a table over the full width. A device's details open beside it, and the table keeps its first columns. */
 .devs .row>.listp{flex:1 1 0;max-width:none}
+.devs.picked>.row{flex-wrap:nowrap}
 .devs.picked .row>.listp{flex:0 1 400px;min-width:360px}
 .devs .row>.detail{align-self:flex-start;position:sticky;top:12px;max-height:calc(100vh - 78px);max-height:calc(100dvh - 78px);overflow-y:auto;scrollbar-width:thin}
 .dhead{padding-bottom:10px;justify-content:flex-start}
@@ -807,7 +808,7 @@ button.dev{width:100%}
 .dnone{padding:24px 8px;display:flex;flex-direction:column;align-items:flex-start;gap:10px}
 .dclose{flex:none;align-self:flex-start;width:36px;height:36px;display:grid;place-items:center;border-radius:10px;color:var(--muted)}
 .dclose:hover{background:var(--raised);color:var(--text)}
-@media (max-width:1000px){
+@media (max-width:940px){
   /* No room for both: the details take the page, with a way back. */
   .devs.picked .listp{display:none}
   .devs.picked .back{display:inline-flex;align-items:center;gap:6px;min-height:44px;color:var(--live);font-weight:500}
