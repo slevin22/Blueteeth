@@ -247,15 +247,21 @@ pub fn members(items: &[(String, Value)]) -> BTreeMap<String, Member> {
         .collect()
 }
 
-/// Whether a passed-on request to `path` is taken from the cluster's servers
-/// only, not from a client linked to this PC: changing this PC's adapters can
-/// install a driver, a sign-in code makes an admin, and upgrading replaces
-/// the program.
-fn for_servers_only(path: &str) -> bool {
-    let path = path.to_ascii_lowercase();
-    ["adapters", "/lan/", "/upgrade", "/log", "/diagnostics"]
-        .iter()
-        .any(|part| path.contains(part))
+/// Whether a message of kind `t` is taken from the cluster's servers only,
+/// not from a client. An introduction, and the code for one, link a server
+/// nobody has typed a code for, which would be given every secret; new keys
+/// are a server's to ask for; pop-ups say what only servers do.
+fn for_servers_only(t: &str) -> bool {
+    matches!(t, "introduce" | "code_for" | "rotate" | "popup")
+}
+
+/// The ids of the servers of the cluster: members that are neither removed
+/// nor clients.
+fn servers_of(all: &BTreeMap<String, Member>) -> BTreeSet<String> {
+    all.values()
+        .filter(|m| !m.removed && !m.client)
+        .map(|m| m.id.clone())
+        .collect()
 }
 
 /// A slot no server uses, other than `except`: the first empty one, else the
@@ -387,9 +393,9 @@ pub type NodeOut = Arc<dyn Fn(&str, Message) + Send + Sync>;
 /// This server's nodes and devices for the others: `{"nodes": [...],
 /// "devices": [...]}`, as its window's state has them.
 pub type StatusOut = Arc<dyn Fn(bool) -> Value + Send + Sync>;
-/// Runs a window request passed on from another server: (method, path,
-/// body) → (HTTP status, body).
-pub type Forwarded = Arc<dyn Fn(&str, &str, Vec<u8>) -> (u16, Vec<u8>) + Send + Sync>;
+/// Runs a window request passed on from another server: (from a client,
+/// method, path, body) → (HTTP status, body). Few are taken from a client.
+pub type Forwarded = Arc<dyn Fn(bool, &str, &str, Vec<u8>) -> (u16, Vec<u8>) + Send + Sync>;
 
 /// Where a client's quick switch requests go: the member asking, and the
 /// quick switch's id (`crate::web::quick`).
@@ -422,6 +428,9 @@ const STATUS_AGAIN: Duration = Duration::from_secs(30);
 /// other server is there is the link's to say (a link that hears nothing
 /// for 5 s is taken down), not a timer's on its statuses.
 const KEEPS_STATUS: &str = "keeps_status";
+/// In a status: this server gives clients no secret but those they need
+/// ([`crate::share::client_may_read`]).
+const CLIENTS_APART: &str = "clients_apart";
 /// In the status kept of a server whose link went down: its nodes and
 /// devices are no longer known, only what kind of server it is.
 const GONE: &str = "gone";
@@ -749,7 +758,13 @@ impl Computers {
         cluster.status_told.remove(id);
         if let Some((_, status)) = cluster.remote.get_mut(id) {
             let mut kept = json!({ GONE: true });
-            for fact in ["version", "oldest", "automations", KEEPS_STATUS] {
+            for fact in [
+                "version",
+                "oldest",
+                "automations",
+                KEEPS_STATUS,
+                CLIENTS_APART,
+            ] {
                 if !status[fact].is_null() {
                     kept[fact] = status[fact].clone();
                 }
@@ -883,6 +898,7 @@ impl Computers {
         status["version"] = json!(pause::VERSION);
         status["oldest"] = json!(pause::OLDEST);
         status[KEEPS_STATUS] = json!(true);
+        status[CLIENTS_APART] = json!(true);
         status["paused"] = self.pauses().say();
         status["links"] = {
             let inner = self.inner();
@@ -1018,7 +1034,9 @@ impl Computers {
     ///
     /// A server that goes offline (its link down past the grace period) is
     /// passed over, so the next takes over; when it's back, it takes over
-    /// again and the other stands by.
+    /// again and the other stands by. A client never connects in a cluster
+    /// with a server, also while none is online: it has neither the broker's
+    /// password nor the key that names the devices there.
     #[must_use]
     pub fn mqtt_elsewhere(&self) -> Option<String> {
         let now = Instant::now();
@@ -1049,15 +1067,16 @@ impl Computers {
             return first.map(|m| m.name.clone());
         }
         let online: Vec<&Member> = online.into_iter().filter(|m| !paused.has(&m.id)).collect();
-        // Clients connect only while no server is online.
         let own_client = all.get(&own_id).is_some_and(|m| m.client);
-        let servers_online = online.iter().any(|m| !m.client);
-        if own_client && servers_online {
-            let first = online
-                .iter()
-                .filter(|m| !m.client)
-                .min_by_key(|m| (m.slot.unwrap_or(u8::MAX), m.id.clone()))?;
-            return Some(shown(first));
+        if own_client {
+            let servers = all.values().filter(|m| !m.removed && !m.client);
+            let first = servers.min_by_key(|m| {
+                let there = online.iter().any(|o| o.id == m.id);
+                (!there, m.slot.unwrap_or(u8::MAX), m.id.clone())
+            });
+            if let Some(first) = first {
+                return Some(shown(first));
+            }
         }
         let named: Vec<(&Member, String)> = online
             .iter()
@@ -1206,6 +1225,9 @@ impl Computers {
         };
         let Some(keys) = keys else { return };
         let all = self.members();
+        if crate::role::is_client() {
+            self.keep_to_a_clients_secrets(&keys, &all);
+        }
         self.keep_shared_slot(&keys, &all);
         self.keep_own_name();
         self.follow_node_removals(&keys);
@@ -1329,6 +1351,44 @@ impl Computers {
         );
     }
 
+    /// On a client: lets go of the secrets only servers need
+    /// ([`sharing::Sharing::drop_unreadable`](super::sharing::Sharing::drop_unreadable)).
+    /// The shared slot's is among them, and a node this PC last held may have
+    /// no other key of it yet, so that node's own is kept until it has one.
+    fn keep_to_a_clients_secrets(&self, keys: &KeyStore, all: &BTreeMap<String, Member>) {
+        if servers_of(all).is_empty() {
+            return; // alone: nobody else keeps them
+        }
+        if let Some(shared) = self.shared_slot() {
+            let own_id = self.own_id();
+            for (serial, item) in self.sharing.under(KNOWN_NODES) {
+                if !known_serial(&serial) || Last::of_item(&item).is_none_or(|l| l.server != own_id)
+                {
+                    continue;
+                }
+                for secret in &shared.secrets {
+                    let key = shared_slot::node_key(secret, &serial);
+                    if let Err(e) = keys.keep_old_key(&serial, SHARED_SLOT, &key) {
+                        warn!("node {serial}: can't keep its shared key: {e}; tried again");
+                        return;
+                    }
+                }
+            }
+        }
+        self.sharing.drop_unreadable();
+    }
+
+    /// Whether every other server gives clients no secret they don't need, as
+    /// far as they have said.
+    fn clients_apart(&self, servers: &BTreeSet<String>) -> bool {
+        let own = self.own_id();
+        let cluster = lock(&self.cluster);
+        servers.iter().filter(|id| **id != own).all(|id| {
+            let said = cluster.remote.get(id);
+            said.is_some_and(|(_, status)| status[CLIENTS_APART] == true)
+        })
+    }
+
     /// Hands the shared slot's keys to `keys`, for links and beacons, and
     /// keeps the slot right for `all` the members. One server does the
     /// latter: of this one and those linked to it, the one with the lowest
@@ -1346,13 +1406,14 @@ impl Computers {
         let secrets = slot.as_ref().map(|s| s.secrets.clone());
         keys.set_shared(secrets.unwrap_or_default(), nodes);
 
-        let members: BTreeSet<String> = all
-            .values()
-            .filter(|m| !m.removed)
-            .map(|m| m.id.clone())
-            .collect();
-        let gone = all.keys().filter(|id| !members.contains(*id)).cloned();
-        let gone: BTreeSet<String> = gone.collect();
+        let members = servers_of(all);
+        // A client that has known the secret (0.9.4 gave it to them, and a
+        // PC that joins is a server until it says it isn't) counts as gone:
+        // the next one is the servers' alone. Not while a server of 0.9.4 or
+        // earlier would hand that to the clients too.
+        let apart = self.clients_apart(&members);
+        let gone = all.values().filter(|m| m.removed || (m.client && apart));
+        let gone: BTreeSet<String> = gone.map(|m| m.id.clone()).collect();
         let own_id = self.own_id();
         let paused = self.paused_links();
         if !members.contains(&own_id) || crate::role::is_client() || paused.all {
@@ -1487,7 +1548,7 @@ impl Computers {
         };
         // More than once: the other side may not have heard yet that the
         // pause is over, and then takes nothing. Not to those still paused.
-        self.share_out(&self.sharing.greeting(), None);
+        self.greet_all();
         if same {
             return;
         }
@@ -1681,8 +1742,7 @@ impl Computers {
             }
             // The shared one too, now, and without the one from before: it
             // knows that. (After a plain removal the next tick does it.)
-            let left = self.members().into_values().filter(|m| !m.removed);
-            match SharedSlot::new(None, left.map(|m| m.id).collect()) {
+            match SharedSlot::new(None, servers_of(&self.members())) {
                 Ok(slot) if self.shared_slot().is_some() => self.publish_shared_slot(&slot),
                 Ok(_) => {}
                 Err(e) => warn!("cluster: can't make a new shared key: {e}"),
@@ -2051,7 +2111,9 @@ impl Computers {
             .filter(|(id, _)| connected.contains_key(id) && self.current_member(id).is_some())
             .map(|(id, status)| (id, mend::links_in(&status)))
             .collect();
-        let pairs = mend::unlinked(&own_id, &servers);
+        let is_client = |id: &&String| self.current_member(id).is_some_and(|m| m.client);
+        let clients = servers.keys().filter(is_client).cloned().collect();
+        let pairs = mend::unlinked(&own_id, &servers, &clients);
         let (pair, number) = {
             let mut cluster = lock(&self.cluster);
             if cluster.introducing {
@@ -2177,7 +2239,15 @@ impl Computers {
                     }
                     let server = all
                         .values()
-                        .find(|m| !m.removed && m.id != own_id && m.slot == Some(slot));
+                        .find(|m| !m.removed && m.id != own_id && m.slot == Some(slot))
+                        // The shared one, on a client: any server has its key.
+                        .or_else(|| {
+                            let linked = self.linked();
+                            let is_shared = slot == SHARED_SLOT && crate::role::is_client();
+                            all.values().filter(|_| is_shared).find(|m| {
+                                !m.removed && !m.client && m.id != own_id && linked.contains(&m.id)
+                            })
+                        });
                     if let Some(server) = server {
                         // The slot's server fills only for the node's holder:
                         // send this server's status first, so it knows
@@ -2315,6 +2385,11 @@ impl Computers {
             log::debug!("cluster: {kind} from {from}, not a member; ignored");
             return Vec::new();
         }
+        let server = self.current_member(from).is_some_and(|m| !m.client);
+        if !server && for_servers_only(kind) {
+            log::debug!("cluster: {kind} from {from}, a client; ignored");
+            return Vec::new();
+        }
         // Management goes on; what makes the servers one is paused.
         if matches!(kind, "check" | "fill" | "room" | "quick" | "popup") && self.link_paused(from) {
             return Vec::new();
@@ -2407,10 +2482,8 @@ impl Computers {
                 Vec::new()
             }
             "popup" => {
-                // Only servers move devices.
                 let handler = lock(&self.cluster).popup.clone();
-                let server = self.current_member(from).is_some_and(|m| !m.client);
-                if let Some(handler) = handler.filter(|_| server) {
+                if let Some(handler) = handler {
                     handler(&body["popup"]);
                 }
                 Vec::new()
@@ -2475,6 +2548,14 @@ impl Computers {
             warn!("cluster: {from} asked for key slot {slot} of node {node}, which it doesn't hold; refused");
             return None;
         }
+        // A client's word isn't enough for a node that is linked elsewhere.
+        if self.current_member(from).is_none_or(|m| m.client) && self.held_besides(from, node) {
+            warn!("cluster: {from}, a client, asked for key slot {slot} of node {node}, which another server holds; refused");
+            return None;
+        }
+        if slot == SHARED_SLOT {
+            return self.answer_shared_check(from, node, info);
+        }
         let keys = self.inner().keys.clone()?;
         let public = self.signing_public()?;
         let ours = matches!(&self.slot_uses()[usize::from(slot).min(SLOT_COUNT - 1)],
@@ -2494,6 +2575,45 @@ impl Computers {
         })))
     }
 
+    /// Whether this server, or another than `from`, holds `node` now.
+    fn held_besides(&self, from: &str, node: &str) -> bool {
+        let has = |status: &Value| {
+            status["nodes"].as_array().is_some_and(|n| {
+                n.iter()
+                    .any(|n| n["serial"] == node && n["plugged_in"] == true)
+            })
+        };
+        let status_out = lock(&self.cluster).status_out.clone();
+        status_out.is_some_and(|status| has(&status(true)))
+            || self
+                .fresh_status()
+                .iter()
+                .any(|(id, status)| id != from && has(status))
+    }
+
+    /// The shared slot's keys for `node`, for a client that holds it: made
+    /// for that node alone, unlike the secret.
+    fn answer_shared_check(&self, from: &str, node: &str, info: &SlotInfo) -> Option<Vec<Message>> {
+        self.current_member(from).filter(|m| m.client)?;
+        let shared = self.shared_slot()?;
+        let signing = shared.signing;
+        if self.slot_uses()[usize::from(SHARED_SLOT)] != (SlotUse::InUse { signing }) {
+            return None;
+        }
+        let key = shared_slot::node_key(shared.secrets.first()?, node);
+        let has = info.state == NODE_IN_USE
+            && info.signing_fingerprint == fingerprint(&signing)
+            && info.link_fingerprint == fingerprint(key.as_bytes());
+        if has || !known_serial(node) {
+            return None;
+        }
+        info!("node {node}: sending the shared key slot to its holder");
+        Some(request(&json!({
+            "t": "fill", "node": node, "slot": SHARED_SLOT,
+            "link_key": hex(key.as_bytes()), "signing": hex(&signing),
+        })))
+    }
+
     fn take_fill(&self, from: &str, body: &Value) {
         let text = |field: &str| body.get(field).and_then(Value::as_str).unwrap_or_default();
         let Some(slot) = body
@@ -2504,7 +2624,8 @@ impl Computers {
         else {
             return;
         };
-        // Only the slot's own server may fill it, with the slot's key.
+        // Only the slot's own server may fill it, with the slot's key; the
+        // shared one, any server.
         let from_member = self.current_member(from);
         let signing = unhex(text("signing")).and_then(|b| <[u8; 65]>::try_from(b.as_slice()).ok());
         let link = unhex(text("link_key")).and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok());
@@ -2512,7 +2633,17 @@ impl Computers {
             return;
         };
         let matches_table = self.slot_uses()[usize::from(slot)] == SlotUse::InUse { signing };
-        if from_member.is_none_or(|m| m.slot != Some(slot)) || !matches_table {
+        // A client says itself which slot is its own.
+        let anothers = || {
+            let all = self.members();
+            all.values()
+                .any(|m| m.id != from && !m.removed && m.slot == Some(slot))
+        };
+        let may = from_member.is_some_and(|m| {
+            (m.slot == Some(slot) && !(m.client && anothers()))
+                || (slot == SHARED_SLOT && !m.client)
+        });
+        if !may || !matches_table {
             warn!("cluster: {from} sent keys for key slot {slot}, which isn't its own; ignored");
             return;
         }
@@ -2542,15 +2673,7 @@ impl Computers {
         };
         let number = body.get("n").and_then(Value::as_u64).unwrap_or(0);
         let (method, path, request_body) = (text("method"), text("path"), text("body"));
-        if for_servers_only(&path) && self.current_member(from).is_none_or(|m| m.client) {
-            warn!("window: refused {method} {path} from {from}: not a server of the cluster");
-            self.send_to(
-                from,
-                request(&json!({"t": "http_answer", "n": number, "status": 403,
-                    "body": "{\"error\":\"only a server of the cluster may do this\"}"})),
-            );
-            return;
-        }
+        let client = self.current_member(from).is_none_or(|m| m.client);
         {
             let mut cluster = lock(&self.cluster);
             if cluster.running >= MAX_FORWARDED {
@@ -2579,7 +2702,7 @@ impl Computers {
                 if !path.starts_with("/api/v1/log") {
                     log::log!(level, "window: {method} {path}, passed on from {from}");
                 }
-                let (status, answer) = forward(&method, &path, request_body.into_bytes());
+                let (status, answer) = forward(client, &method, &path, request_body.into_bytes());
                 {
                     let mut cluster = lock(&hub.cluster);
                     cluster.running = cluster.running.saturating_sub(1);
@@ -3096,19 +3219,84 @@ mod tests {
     }
 
     #[test]
-    fn a_client_cant_ask_for_an_upgrade_a_code_or_an_adapter() {
-        for path in [
-            "/api/v1/upgrade",
-            "/api/v1/UPGRADE?x=1",
-            "/api/v1/lan/code-check",
-            "/api/v1/adapters/0123456789ab/use",
-            "/api/v1/log?after=0",
-            "/api/v1/logs/2026-12-25",
-            "/api/v1/diagnostics",
-        ] {
-            assert!(for_servers_only(path), "{path}");
-        }
-        assert!(!for_servers_only("/api/v1/nodes/N1/identify"));
+    fn a_client_links_nobody_and_asks_for_no_new_keys() {
+        let (hub, keys, dir) = hub_with_keys("client-asks");
+        hub.inner().keys = Some(Arc::new(keys));
+        let mut client = hub.members().remove(NEW).unwrap();
+        client.client = true;
+        hub.publish(&format!("{MEMBERS}{NEW}"), Some(client.to_value()));
+        let ask = |from: &str, body: &Value| {
+            let parts = request(body);
+            parts
+                .iter()
+                .flat_map(|part| hub.cluster_in(from, true, part))
+                .count()
+        };
+        // A code lets the member it's for link here, as whoever it says.
+        let code = json!({"t": "code_for", "for": FOR});
+        assert_eq!(ask(NEW, &code), 0);
+        assert!(lock(&hub.desk).open_for(Instant::now()).is_none());
+        assert_eq!(ask(OTHER, &code), 1, "a server is given one");
+        assert_eq!(ask(NEW, &json!({"t": "rotate"})), 0);
+        assert!(lock(&hub.cluster).rotated_for.is_none());
+        assert_eq!(
+            ask(NEW, &json!({"t": "introduce", "id": "RC00000000000099"})),
+            0
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_shared_secret_is_the_servers_and_a_client_gets_a_nodes_key_only_from_them() {
+        const NODE: &str = "2307530000006681";
+        let (hub, keys, dir) = hub_with_keys("shared-clients");
+        hub.keep_shared_slot(&keys, &hub.members());
+        let first = hub.shared_slot().unwrap();
+        assert!(first.known_to.contains(NEW));
+        let mut client = hub.members().remove(NEW).unwrap();
+        client.client = true;
+        hub.publish(&format!("{MEMBERS}{NEW}"), Some(client.to_value()));
+        // A server of 0.9.4 would give clients the next one too: not yet.
+        say_status(&hub, OTHER, &json!({CLIENTS_APART: true}));
+        say_status(&hub, FOR, &json!({}));
+        hub.inner().id = "RC00000000000000".into(); // the first, which does it
+        hub.admit("RC00000000000000", "ME");
+        hub.keep_shared_slot(&keys, &hub.members());
+        assert!(hub.shared_slot().unwrap().secrets == first.secrets);
+        say_status(&hub, FOR, &json!({CLIENTS_APART: true}));
+        say_status(&hub, "RC000000000000AA", &json!({CLIENTS_APART: true}));
+        hub.keep_shared_slot(&keys, &hub.members());
+        let second = hub.shared_slot().unwrap();
+        assert!(second.secrets[0] != first.secrets[0] && !second.known_to.contains(NEW));
+        assert!(
+            second.secrets[1] == first.secrets[0],
+            "for nodes that are off"
+        );
+        hub.keep_shared_slot(&keys, &hub.members());
+        assert!(hub.shared_slot().unwrap() == second, "once");
+
+        // The client holds a node: its key in that slot, not the secret.
+        let check = |from: &str| {
+            let body = json!({"t": "check", "node": NODE, "slot": SHARED_SLOT, "state": 0});
+            let parts = request(&body);
+            parts
+                .iter()
+                .flat_map(|part| hub.cluster_in(from, true, part))
+                .collect::<Vec<_>>()
+        };
+        assert!(check(NEW).is_empty(), "it holds none");
+        let holds = json!({"nodes": [{"serial": NODE, "plugged_in": true}]});
+        say_status(&hub, NEW, &holds);
+        let [Message::Cluster { body, .. }] = &check(NEW)[..] else {
+            panic!("no answer");
+        };
+        let fill: Value = serde_json::from_slice(&body.0).unwrap();
+        let key = shared_slot::node_key(&second.secrets[0], NODE);
+        assert_eq!(fill["link_key"], hex(key.as_bytes()));
+        // Not for one another server holds, whatever the client says.
+        say_status(&hub, OTHER, &holds);
+        assert!(check(NEW).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

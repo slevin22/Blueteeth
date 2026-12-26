@@ -723,20 +723,47 @@ impl Window {
         // Clusters: requests other servers pass on for the nodes this one
         // holds run here, as if asked in this window.
         let me = window.clone();
+        window.shared.computers().set_forwarded(Arc::new(
+            move |from_client, method, path, body| {
+                if from_client {
+                    me.forwarded_by_client(method, path, body)
+                } else {
+                    me.forwarded(method, path, body)
+                }
+            },
+        ));
         window
-            .shared
-            .computers()
-            .set_forwarded(Arc::new(move |method, path, body| {
-                me.forwarded(method, path, body)
-            }));
-        window
+    }
+
+    /// Runs a request a client passed on: only what its own window does with
+    /// devices and questions of other servers ([`client_may_ask`]). It
+    /// manages nothing here, and isn't told what is typed.
+    fn forwarded_by_client(&self, method: &str, path: &str, body: Vec<u8>) -> (u16, Vec<u8>) {
+        match route(method, path) {
+            Route::IdentifyDevice(_)
+            | Route::AnswerAutomation(_)
+            | Route::Signal(Some(_))
+            | Route::DiagnoseDevice(_) => self.forwarded(method, path, body),
+            // What 0.9.4 asks: the same without the keys held.
+            Route::DiagnoseKeys(address) => {
+                let path = format!("/api/v1/devices/{address}/diagnose");
+                self.forwarded(method, &path, body)
+            }
+            _ => {
+                warn!("window: refused {method} {path} passed on from a client");
+                (
+                    403,
+                    br#"{"error":"only a server of the cluster may do this"}"#.to_vec(),
+                )
+            }
+        }
     }
 
     /// Runs a request another server passed on (clusters): already checked
     /// there; never passed on again.
     fn forwarded(&self, method: &str, path: &str, body: Vec<u8>) -> (u16, Vec<u8>) {
         // A sign-in code typed at that server: only servers may ask
-        // (`computers::cluster`, run_forwarded), and no window can.
+        // ([`Self::forwarded_by_client`]), and no window can.
         if (method, path) == ("POST", CODE_CHECK) {
             return self.code_check(&body);
         }
@@ -762,7 +789,7 @@ impl Window {
                 | Route::ListPrograms(_)
         );
         // This PC's own adapters, for the cluster's servers only
-        // (`computers::cluster`, run_forwarded).
+        // ([`Self::forwarded_by_client`]).
         let adapters = matches!(
             route(method, path),
             Route::Adapters
@@ -2055,7 +2082,7 @@ impl Window {
     /// The facts another server has of a device; with the keys held if the
     /// asker may see them and that server reads them (since 0.9.0).
     fn ask_diagnose(&self, server: &str, address: &str, keys: bool) -> Result<Value, Refused> {
-        let keys = keys && self.shared.knows_wishes(server);
+        let keys = keys && !crate::role::is_client() && self.shared.knows_wishes(server);
         let path = format!(
             "/api/v1/devices/{address}/diagnose{}",
             if keys { "/keys" } else { "" }
@@ -4191,6 +4218,46 @@ mod tests {
         assert_eq!(status, 403);
         let (status, _) = w.forwarded("POST", "/api/v1/accounts", b"{}".to_vec());
         assert_eq!(status, 403);
+    }
+
+    #[test]
+    fn a_client_passes_on_only_what_its_window_does() {
+        let w = window();
+        let pad = "/api/v1/devices/28:CD:C1:00:00:A1";
+        for (method, path) in [
+            ("POST", "/api/v1/upgrade"),
+            ("POST", "/api/v1/UPGRADE?x=1"),
+            ("POST", CODE_CHECK),
+            ("GET", "/api/v1/adapters"),
+            ("POST", "/api/v1/adapters/0123456789ab/use"),
+            ("GET", "/api/v1/log?after=0"),
+            ("GET", "/api/v1/logs/2026-12-25"),
+            ("POST", "/api/v1/diagnostics"),
+            ("POST", "/api/v1/scan"),
+            ("POST", "/api/v1/pair"),
+            ("POST", "/api/v1/pair/input"),
+            ("POST", "/api/v1/nodes/N1/update"),
+            ("POST", "/api/v1/nodes/N1/wifi"),
+            ("POST", "/api/v1/nodes/N1/bluetooth"),
+            ("POST", "/api/v1/nodes/N1/identify"),
+            ("POST", &format!("{pad}/forget")),
+            ("POST", &format!("{pad}/buttons")),
+            ("GET", "/api/v1/settings"),
+        ] {
+            let (status, said) = w.forwarded_by_client(method, path, b"{}".to_vec());
+            assert_eq!(status, 403, "{method} {path}");
+            assert!(String::from_utf8_lossy(&said).contains("only a server"));
+        }
+        for (method, path) in [
+            ("POST", format!("{pad}/identify")),
+            ("POST", "/api/v1/automations/asks/0000000a".into()),
+            ("GET", format!("/api/v1/signal?device={}", &pad[16..])),
+            ("GET", format!("{pad}/diagnose")),
+            ("GET", format!("{pad}/diagnose/keys")),
+        ] {
+            let (status, _) = w.forwarded_by_client(method, &path, br#"{"yes":true}"#.to_vec());
+            assert_ne!(status, 403, "{method} {path}");
+        }
     }
 
     #[test]

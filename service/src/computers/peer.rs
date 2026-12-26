@@ -274,7 +274,7 @@ fn write(
         // Not between the parts of a message that is still going out.
         if shares.is_empty() && next_digest.is_some_and(|at| now >= at) {
             if !hub.link_paused(id) {
-                for part in hub.sharing().greeting() {
+                for part in hub.sharing().greeting(id) {
                     send(writer, &part)?;
                 }
             }

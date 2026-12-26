@@ -14,7 +14,7 @@
 // Imports
 // =============================================================================
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -83,8 +83,14 @@ pub fn links_in(status: &Value) -> Links {
 /// The pairs among `servers` (those connected to this one, `own_id`, and
 /// the links each says it has) that have no link and that this server is to
 /// introduce: of the servers both are connected to, the first by id does.
+/// `clients` are those of them that are clients, whose introductions are
+/// refused.
 #[must_use]
-pub fn unlinked(own_id: &str, servers: &BTreeMap<String, Links>) -> Vec<Pair> {
+pub fn unlinked(
+    own_id: &str,
+    servers: &BTreeMap<String, Links>,
+    clients: &BTreeSet<String>,
+) -> Vec<Pair> {
     let lacks = |id: &str, other: &str| {
         servers[id]
             .as_ref()
@@ -107,7 +113,11 @@ pub fn unlinked(own_id: &str, servers: &BTreeMap<String, Links>) -> Vec<Pair> {
             }
             // Only one that says its links does this at all.
             let another = servers.iter().any(|(id, links)| {
-                links.is_some() && id.as_str() < own_id && up(one, id) && up(other, id)
+                links.is_some()
+                    && !clients.contains(id)
+                    && id.as_str() < own_id
+                    && up(one, id)
+                    && up(other, id)
             });
             if !lacking.is_empty() && !another {
                 pairs.push(Pair {
@@ -151,6 +161,10 @@ impl Mending {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn unlinked(own_id: &str, servers: &BTreeMap<String, Links>) -> Vec<Pair> {
+        super::unlinked(own_id, servers, &BTreeSet::new())
+    }
 
     fn servers(all: &[(&str, Option<&[&str]>)]) -> BTreeMap<String, Links> {
         all.iter()
@@ -218,7 +232,9 @@ mod tests {
         );
         assert_eq!(unlinked("A", &for_a).len(), 1);
         assert_eq!(unlinked("D", &for_d), []);
-        // One that is too old to do it doesn't hold D back.
+        // Nor does a client, or one that is too old to do it.
+        let clients = BTreeSet::from(["A".to_owned()]);
+        assert_eq!(super::unlinked("D", &for_d, &clients).len(), 1);
         for_d.insert("A".into(), None);
         assert_eq!(unlinked("D", &for_d).len(), 1);
     }

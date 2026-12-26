@@ -722,8 +722,20 @@ impl Computers {
             if Some(id.as_str()) == except || paused.has(id) {
                 continue;
             }
-            for part in parts {
+            // Not every item is for a client.
+            for part in self.sharing.parts_for(id, parts).iter() {
                 let _ = peer.tx.send(Out::Share(part.clone()));
+            }
+        }
+    }
+
+    /// Sends every linked computer the share digest, each its own.
+    pub(crate) fn greet_all(&self) {
+        let paused = self.paused_links();
+        let inner = self.inner();
+        for (id, peer) in inner.joined.iter().filter(|(id, _)| !paused.has(id)) {
+            for part in self.sharing.greeting(id) {
+                let _ = peer.tx.send(Out::Share(part));
             }
         }
     }

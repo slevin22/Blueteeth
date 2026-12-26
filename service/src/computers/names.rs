@@ -254,8 +254,16 @@ pub(super) mod tests {
                 deliver(to, from, back);
             }
         }
-        deliver((ME, &a.sharing), (OTHER, &b.sharing), a.sharing.greeting());
-        deliver((OTHER, &b.sharing), (ME, &a.sharing), b.sharing.greeting());
+        deliver(
+            (ME, &a.sharing),
+            (OTHER, &b.sharing),
+            a.sharing.greeting(OTHER),
+        );
+        deliver(
+            (OTHER, &b.sharing),
+            (ME, &a.sharing),
+            b.sharing.greeting(ME),
+        );
     }
 
     /// `ME`, in a cluster with `OTHER`, joined to it as `DESK-PC` at an address.

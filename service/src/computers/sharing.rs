@@ -27,6 +27,7 @@
 //! last looked at, never one that differs from the table: that may be a value
 //! this computer couldn't apply or a file it couldn't read.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -324,6 +325,9 @@ impl Seen {
 
 struct State {
     own_id: String,
+    /// This PC is a client (`crate::role`): in a cluster with a server it
+    /// holds only what a client may read, and shares no MQTT secret.
+    client: bool,
     table: Table,
     clock: Clock,
     /// One per link and direction (`true`: the connection this computer
@@ -614,6 +618,28 @@ impl State {
             .or_insert_with(|| Session::new(false))
     }
 
+    /// Whether computer `id` is a client: its member item says so. One
+    /// without an item is a server that hasn't caught up yet: only a code
+    /// somebody typed, or a server's introduction, gives a computer a link.
+    fn is_client(&self, id: &str) -> bool {
+        self.table
+            .get(&format!("{}{id}", share::MEMBER_PREFIX))
+            .and_then(|m| m.get("role"))
+            .and_then(Value::as_str)
+            == Some("client")
+    }
+
+    /// Whether another member, not removed, is a server.
+    fn has_another_server(&self) -> bool {
+        self.table
+            .live_under(share::MEMBER_PREFIX)
+            .any(|(id, member)| {
+                *id != self.own_id
+                    && member.get("removed").and_then(Value::as_bool) != Some(true)
+                    && !self.is_client(id)
+            })
+    }
+
     /// Writes the table to its files; tried again at the next tick if it
     /// can't be.
     fn save(&mut self) {
@@ -704,6 +730,7 @@ impl Sharing {
         *lock(&self.io) = Some(Arc::from(io));
         *lock(&self.state) = Some(State {
             own_id: own_id.to_owned(),
+            client: crate::role::is_client(),
             table: loaded.table,
             clock: Clock::new(own_id),
             sessions: HashMap::new(),
@@ -764,13 +791,60 @@ impl Sharing {
         }
     }
 
-    /// The digest to greet a link with, as parts.
+    /// The digest to greet computer `id`'s link with, as parts.
     #[must_use]
-    pub fn greeting(&self) -> Vec<Message> {
+    pub fn greeting(&self, id: &str) -> Vec<Message> {
         lock(&self.state)
             .as_ref()
-            .map(|state| as_parts(&Session::greeting(&state.table)))
+            .map(|state| {
+                let client = state.client || state.is_client(id);
+                as_parts(&Session::greeting(&state.table, client))
+            })
             .unwrap_or_default()
+    }
+
+    /// `parts`, share messages of this computer's, as computer `id` may have
+    /// them: a client isn't given every secret ([`share::client_may_read`]).
+    #[must_use]
+    pub fn parts_for<'a>(&self, id: &str, parts: &'a [Message]) -> Cow<'a, [Message]> {
+        let client = lock(&self.state)
+            .as_ref()
+            .is_some_and(|state| state.is_client(id));
+        if client {
+            Cow::Owned(share::for_client(parts))
+        } else {
+            Cow::Borrowed(parts)
+        }
+    }
+
+    /// On a client in a cluster with a server: lets go of the secrets a
+    /// client isn't given, held from when this PC was a server or from 0.9.4
+    /// or earlier. Only the copies here: nobody is told.
+    pub fn drop_unreadable(&self) {
+        let Some(io) = self.io() else {
+            return;
+        };
+        let _turn = lock(&self.turn);
+        let dropped = lock(&self.state).as_mut().is_some_and(|state| {
+            let drops = state.client && state.adopting.is_none() && state.has_another_server();
+            let dropped = drops && state.table.drop_unreadable();
+            if dropped {
+                state.save();
+            }
+            dropped
+        });
+        if dropped {
+            info!("sharing: this PC is a client; let go of the secrets only servers need");
+            io.mqtt(Some(None), None);
+        }
+    }
+
+    /// Makes this a client's, as the role file does (tests).
+    #[cfg(test)]
+    fn act_as_client(&self) {
+        if let Some(state) = lock(&self.state).as_mut() {
+            state.client = true;
+        }
     }
 
     /// Stamps what changed in the settings here since the last tick, saves
@@ -878,7 +952,10 @@ impl Sharing {
             None => Received::default(),
         };
         self.apply(&*io, effects);
-        received
+        Received {
+            replies: self.parts_for(id, &received.replies).into_owned(),
+            ..received
+        }
     }
 
     /// Does what the table's changes call for, and notes what now stands here
@@ -949,16 +1026,13 @@ impl Sharing {
         };
         // A client (its member item says so) writes only what running its
         // nodes needs (`crate::share::client_may_write`).
-        let is_client = state
-            .table
-            .get(&format!("{}{id}", crate::share::MEMBER_PREFIX))
-            .and_then(|m| m.get("role"))
-            .and_then(Value::as_str)
-            == Some("client");
+        let is_client = state.is_client(id);
+        let own_client = state.client;
         let got_changes = matches!(message, Share::Changes(_));
         let digest = matches!(message, Share::Digest(_));
         let mut session = std::mem::take(state.session(id, dialled));
         session.set_client(is_client.then(|| id.to_owned()));
+        session.set_own_client(own_client);
         let mut reply = session.answer(message, &mut state.table, &mut state.clock);
         *state.session(id, dialled) = session;
         if reply.same_table {
@@ -1205,14 +1279,20 @@ impl Sharing {
         if here.mqtt.password_unread {
             now.mqtt.password = seen.mqtt.password.clone();
         }
-        let State { table, clock, .. } = state;
+        let State {
+            table,
+            clock,
+            client,
+            ..
+        } = state;
         let mut changes = table.set_fields(&seen.settings, &now.settings, clock, now_ms);
         changes.extend(table.set_fields(&seen.bonds, &now.bonds, clock, now_ms));
         let mqtt = [
             (MQTT_PASSWORD, &seen.mqtt.password, &now.mqtt.password),
             (MQTT_ID_KEY, &seen.mqtt.id_key, &now.mqtt.id_key),
         ];
-        for (key, seen, now) in mqtt {
+        // A client's own are nobody's: the cluster's are its servers' to set.
+        for (key, seen, now) in mqtt.into_iter().filter(|_| !*client) {
             changes.extend(match now {
                 _ if seen == now => None,
                 Some(value) => table.set(key, Value::String(value.to_string()), clock, now_ms),
@@ -1595,8 +1675,8 @@ mod tests {
     }
 
     fn link(a: (&str, &Sharing), b: (&str, &Sharing)) {
-        deliver(a, b, a.1.greeting());
-        deliver(b, a, b.1.greeting());
+        deliver(a, b, a.1.greeting(b.0));
+        deliver(b, a, b.1.greeting(a.0));
     }
 
     fn device(name: &str, computer: &str) -> DeviceSettings {
@@ -2067,6 +2147,73 @@ mod tests {
             .filter(|c| c.key.contains("mqtt/"))
             .filter(|c| !c.key.starts_with(SETTINGS))
             .all(|c| c.key.starts_with(crate::share::SECRET_PREFIX)));
+    }
+
+    #[test]
+    fn a_client_holds_only_what_it_needs_and_changes_none_of_the_rest() {
+        const A: &str = "RC0000000000000A";
+        const B: &str = "RC0000000000000B";
+        let (a_mqtt, b_mqtt) = (MqttBooks::default(), MqttBooks::default());
+        let start = |id: &str, mqtt: &MqttBooks| {
+            let sharing = Sharing::default();
+            let io = Box::new(WithMqtt(Store::default(), mqtt.clone()));
+            sharing.start(id, None, io, None);
+            sharing
+        };
+        *lock(&a_mqtt.0) = (Some("the cluster's".into()), Some("aa".into()));
+        let a = start(A, &a_mqtt);
+        let _ = a.set("members/RC0000000000000A", Some(json!({"name": "DESK"})));
+        let _ = a.set("secret/accounts/ann", Some(json!({"hash": "x"})));
+        let _ = a.set(IDENTITY, Some(json!("1d")));
+        a.tick(share::now_ms());
+        // B is a server, so it has it all; then it's made a client.
+        let b = start(B, &b_mqtt);
+        let me = json!({"name": "LAPTOP"});
+        let _ = b.set("members/RC0000000000000B", Some(me));
+        link((A, &a), (B, &b));
+        assert!(b.get("secret/accounts/ann").is_some());
+        assert_eq!(lock(&b_mqtt.0).0.as_deref(), Some("the cluster's"));
+        b.act_as_client();
+        let me = json!({"name": "LAPTOP", "role": "client"});
+        let said = b.set("members/RC0000000000000B", Some(me));
+        deliver((B, &b), (A, &a), said);
+        b.drop_unreadable();
+        assert_eq!(lock(&b_mqtt.0).0, None, "its password file goes too");
+        // An id key of its own, made since, is nobody else's.
+        lock(&b_mqtt.0).1 = Some("bb".into());
+        for _ in 0..3 {
+            let parts = b.tick(share::now_ms());
+            deliver((B, &b), (A, &a), parts);
+            link((A, &a), (B, &b));
+        }
+        for key in ["secret/accounts/ann", MQTT_PASSWORD, MQTT_ID_KEY] {
+            assert!(b.get(key).is_none(), "{key}");
+            assert!(a.get(key).is_some(), "{key} stays on the server");
+        }
+        assert_eq!(a.get(MQTT_ID_KEY), Some(json!("aa")));
+        assert_eq!(b.get(IDENTITY), Some(json!("1d")), "its nodes use it");
+        // Changed on the server: sent to servers whole, to a client without.
+        let parts = a.set("secret/accounts/bob", Some(json!({"hash": "y"})));
+        assert!(!parts.is_empty());
+        assert!(a.parts_for(B, &parts).is_empty());
+        assert_eq!(a.parts_for("RC0000000000000C", &parts).len(), parts.len());
+        // The two are in step.
+        let greeting = a.greeting(B);
+        assert!(b.receive(A, false, &greeting[0]).replies.is_empty());
+    }
+
+    #[test]
+    fn a_client_without_a_server_keeps_its_own() {
+        let mqtt = MqttBooks::default();
+        let sharing = Sharing::default();
+        let io = Box::new(WithMqtt(Store::default(), mqtt.clone()));
+        sharing.start("RC0000000000000B", None, io, None);
+        sharing.act_as_client();
+        lock(&mqtt.0).0 = Some("its own".into());
+        let _ = sharing.set("secret/accounts/ann", Some(json!({"hash": "x"})));
+        sharing.drop_unreadable();
+        assert!(sharing.get("secret/accounts/ann").is_some());
+        assert_eq!(lock(&mqtt.0).0.as_deref(), Some("its own"));
     }
 
     #[test]
@@ -2733,9 +2880,9 @@ mod tests {
         }
 
         fn link(&mut self, new: &Sharing) {
-            let greeting = as_parts(&Session::greeting(&self.table));
+            let greeting = as_parts(&Session::greeting(&self.table, false));
             self.exchange(new, greeting);
-            let answers = self.receive(&new.greeting());
+            let answers = self.receive(&new.greeting(B));
             self.exchange(new, answers);
         }
     }
@@ -2868,7 +3015,7 @@ mod tests {
         let a = server(A, &a_kept, None, None);
         a.tick(1_000);
         let b = server(B, &b_kept, None, Some(Adopting::Join));
-        let ask = a.receive(B, true, &b.greeting()[0]).replies;
+        let ask = a.receive(B, true, &b.greeting(A)[0]).replies;
         assert!(ask.len() > 5, "{} parts", ask.len());
         let before = lock(&b_kept.0).reads;
         let fetch: Vec<Message> = ask
