@@ -1,6 +1,6 @@
 [package]
 name = "blueteeth-platform"
-version = "0.9.5"
+version = "0.9.6"
 edition = "2021"
 rust-version = "1.85"
 description = "The few operating system calls of the Blueteeth service that need unsafe code (docs/CODING_STANDARDS.md 2.3)"
