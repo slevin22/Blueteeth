@@ -54,6 +54,8 @@ pub const MEMBER_PREFIX: &str = "members/";
 pub const NODE_PREFIX: &str = "nodes/";
 /// Key prefix of the shared pairings (`secret/bonds/<address>`).
 pub const BOND_PREFIX: &str = "secret/bonds/";
+/// The shared Bluetooth identity's items (`computers::sharing`).
+pub const IDENTITY_KEYS: [&str; 2] = ["secret/shared_identity", "secret/identity"];
 /// Key prefix of secret items (pairings, the shared Bluetooth identity):
 /// saved to [`SECRETS_FILE`], never logged.
 pub const SECRET_PREFIX: &str = "secret/";
@@ -357,8 +359,19 @@ impl Table {
     /// equal digests, nothing to catch up.
     #[must_use]
     pub fn digest(&self) -> [u8; 32] {
+        self.digest_of(|_| true)
+    }
+
+    /// [`Table::digest`] of what a client may read ([`client_may_read`]):
+    /// what a server and a client compare.
+    #[must_use]
+    pub fn client_digest(&self) -> [u8; 32] {
+        self.digest_of(client_may_read)
+    }
+
+    fn digest_of(&self, part: impl Fn(&str) -> bool) -> [u8; 32] {
         let mut hash = Sha256::new();
-        for (key, item) in &self.items {
+        for (key, item) in self.items.iter().filter(|(key, _)| part(key)) {
             for part in [key.as_bytes(), item.stamp.server.as_bytes()] {
                 hash.update((part.len() as u64).to_le_bytes());
                 hash.update(part);
@@ -376,6 +389,14 @@ impl Table {
             .iter()
             .map(|(k, item)| (k.clone(), item.stamp.clone()))
             .collect()
+    }
+
+    /// Drops what a client may not read ([`client_may_read`]), without a
+    /// marker: only this copy goes. Whether there was any.
+    pub fn drop_unreadable(&mut self) -> bool {
+        let before = self.items.len();
+        self.items.retain(|key, _| client_may_read(key));
+        before != self.items.len()
     }
 
     /// The keys of another server's index whose stamp is higher than this
@@ -698,10 +719,13 @@ pub struct Reply {
     pub taken: Vec<Change>,
     /// Changes refused by a rule (a disabled slot, a removed member).
     pub refused: usize,
+    /// Changes left out: a client has no use for them ([`client_may_read`]).
+    pub left_out: usize,
     /// This message brought everything asked for with the last
     /// `SHARE_FETCH`: the table has caught up with the sender's.
     pub caught_up: bool,
-    /// It was the digest of a table equal to this one.
+    /// It was the digest, or the index, of a table equal to this one; on a
+    /// client's link, in what a client may read.
     pub same_table: bool,
 }
 
@@ -711,6 +735,8 @@ pub struct Session {
     /// The peer is a client: its id. A client's changes are taken only
     /// where [`client_may_write`] allows (`docs/clustering.md`, Clients).
     client: Option<String>,
+    /// This computer is a client itself.
+    own_client: bool,
     joining: Option<(u8, Vec<u8>)>,
     /// The keys last asked for with `SHARE_FETCH` and not yet answered.
     asked: Option<BTreeSet<String>>,
@@ -793,6 +819,7 @@ impl Session {
     pub fn new(peer_is_client: bool) -> Self {
         Self {
             client: peer_is_client.then(String::new),
+            own_client: false,
             joining: None,
             asked: None,
         }
@@ -803,10 +830,27 @@ impl Session {
         self.client = client;
     }
 
-    /// The first message on a new link, and every 60 s: this table's digest.
+    /// Whether this computer is a client itself: it then takes, asks for and
+    /// compares only what a client may read, whatever a server sends (one
+    /// of 0.9.4 or earlier sends it everything).
+    pub fn set_own_client(&mut self, client: bool) {
+        self.own_client = client;
+    }
+
+    /// The first message on a new link, and every 60 s: this table's digest,
+    /// between a server and a client (`client`) of what a client may read.
     #[must_use]
-    pub fn greeting(table: &Table) -> Share {
-        Share::Digest(table.digest())
+    pub fn greeting(table: &Table, client: bool) -> Share {
+        Share::Digest(if client {
+            table.client_digest()
+        } else {
+            table.digest()
+        })
+    }
+
+    /// Whether `key` is shared on this link at all.
+    fn shares(&self, key: &str) -> bool {
+        !(self.own_client || self.client.is_some()) || client_may_read(key)
     }
 
     /// Takes one received part. `Ok(None)` while parts are still coming;
@@ -843,14 +887,32 @@ impl Session {
     /// Answers a whole message against `table`.
     pub fn answer(&mut self, message: Share, table: &mut Table, clock: &mut Clock) -> Reply {
         let mut reply = Reply::default();
+        let whole = !(self.own_client || self.client.is_some());
         match message {
             Share::Digest(theirs) => {
-                reply.same_table = theirs == table.digest();
+                let own = if whole {
+                    table.digest()
+                } else {
+                    table.client_digest()
+                };
+                reply.same_table = theirs == own;
                 if !reply.same_table {
-                    reply.send.push(Share::Index(table.index()));
+                    let mut index = table.index();
+                    index.retain(|(key, _)| self.shares(key));
+                    reply.send.push(Share::Index(index));
                 }
             }
-            Share::Index(theirs) => {
+            Share::Index(mut theirs) => {
+                if !whole {
+                    // One of 0.9.4 or earlier compares the secrets too, so its digest
+                    // never fits: whether the rest does is seen here. Once per
+                    // digest, as nothing is asked for then.
+                    theirs.retain(|(key, _)| self.shares(key));
+                    let mut own = table.index();
+                    own.retain(|(key, _)| self.shares(key));
+                    theirs.sort();
+                    reply.same_table = theirs == own;
+                }
                 let mut wanted = table.wanted(&theirs);
                 reply.caught_up = wanted.is_empty() && !theirs.is_empty();
                 if let Some(client) = &self.client {
@@ -862,7 +924,10 @@ impl Session {
                     reply.send.push(Share::Fetch(wanted));
                 }
             }
-            Share::Fetch(keys) => reply.send.push(Share::Changes(table.changes_for(&keys))),
+            Share::Fetch(mut keys) => {
+                keys.retain(|key| self.shares(key));
+                reply.send.push(Share::Changes(table.changes_for(&keys)));
+            }
             Share::Changes(changes) => {
                 // Told apart from a live change by what it holds: every key
                 // asked for that isn't here already.
@@ -876,6 +941,10 @@ impl Session {
                     }
                 }
                 for change in changes {
+                    if self.own_client && !client_may_read(&change.key) {
+                        reply.left_out += 1;
+                        continue;
+                    }
                     if let Some(client) = &self.client {
                         if !client_may_write(client, &change, table) {
                             reply.refused += 1;
@@ -894,6 +963,45 @@ impl Session {
     }
 }
 
+/// Whether a client is given `key`: everything but the secrets it doesn't
+/// need. Of those it gets the pairings and the shared Bluetooth identity,
+/// which its nodes work with; never the sign-in accounts, the MQTT password
+/// and id key, the nodes' shared slot, or a secret this version doesn't know.
+#[must_use]
+pub fn client_may_read(key: &str) -> bool {
+    !key.starts_with(SECRET_PREFIX) || key.starts_with(BOND_PREFIX) || IDENTITY_KEYS.contains(&key)
+}
+
+/// `parts` (whole share messages) as a client may have them: changes and
+/// index entries it may not read are left out, and a message with nothing
+/// left. A digest is one of the whole table, so it's left out too
+/// ([`Session::greeting`] makes a client's).
+#[must_use]
+pub fn for_client(parts: &[Message]) -> Vec<Message> {
+    let mut session = Session::new(true);
+    let mut out = Vec::new();
+    for part in parts {
+        let left = match session.join(part) {
+            Ok(Some(Share::Changes(mut changes))) => {
+                changes.retain(|c| client_may_read(&c.key));
+                (!changes.is_empty()).then_some(Share::Changes(changes))
+            }
+            Ok(Some(Share::Index(mut index))) => {
+                index.retain(|(key, _)| client_may_read(key));
+                Some(Share::Index(index))
+            }
+            Ok(Some(fetch @ Share::Fetch(_))) => Some(fetch),
+            Ok(Some(Share::Digest(_)) | None) | Err(_) => None,
+        };
+        out.extend(
+            left.and_then(|share| share.to_parts().ok())
+                .into_iter()
+                .flatten(),
+        );
+    }
+    out
+}
+
 /// Whether a client may write `key` at all (see [`client_may_write`]).
 fn client_may_write_key(client: &str, key: &str) -> bool {
     key.strip_prefix(MEMBER_PREFIX) == Some(client)
@@ -905,9 +1013,11 @@ fn client_may_write_key(client: &str, key: &str) -> bool {
 /// Whether a change from client `client` is taken. A client manages
 /// nothing (owner, 2026-12-17), so it writes only what running its own
 /// nodes needs:
-/// - its own member item, still a client (a removed one may come back as
-///   a server only with a new join);
-/// - a key slot that is free, disabled, or the one its member item holds;
+/// - its own member item, still a client: never as a server, also not by
+///   removing itself first. One that joins again as a server is made one by
+///   the server that showed the code ([`crate::computers`], `admit`);
+/// - a key slot that is free, disabled, or the one its member item holds
+///   and no other member's does;
 /// - a node the cluster doesn't know yet, and `last` (where and when it was
 ///   last connected, `computers::last_seen`) of a node it holds, with its
 ///   own id as `server`, the rest of the item as it is;
@@ -921,22 +1031,20 @@ pub fn client_may_write(client: &str, change: &Change, table: &Table) -> bool {
     let value = change.item.value.as_ref();
     let held = table.get(key);
     if key.starts_with(MEMBER_PREFIX) {
-        let still_client =
-            value.is_some_and(|v| v.get("role").and_then(Value::as_str) == Some("client"));
-        let rejoined = held.is_some_and(|h| {
-            h.get("removed").and_then(Value::as_bool) == Some(true)
-                && value.is_some_and(|v| v.get("join") != h.get("join"))
-        });
-        return still_client || rejoined;
+        return value.is_some_and(|v| v.get("role").and_then(Value::as_str) == Some("client"));
     }
     if let Some(n) = key.strip_prefix(SLOT_PREFIX) {
         let free = held.is_none_or(|h| h.get("state").and_then(Value::as_str) == Some("disabled"));
+        let slot = n.parse::<u64>().ok();
+        let has = |m: &Value| slot.is_some() && m.get("slot").and_then(Value::as_u64) == slot;
+        let removed = |m: &Value| m.get("removed").and_then(Value::as_bool) == Some(true);
         let its_own = table
             .get(&format!("{MEMBER_PREFIX}{client}"))
-            .and_then(|m| m.get("slot"))
-            .and_then(Value::as_u64)
-            .is_some_and(|slot| n.parse::<u64>().ok() == Some(slot));
-        return free || its_own;
+            .is_some_and(has);
+        let anothers = table
+            .live_under(MEMBER_PREFIX)
+            .any(|(id, m)| id != client && has(m) && !removed(m));
+        return free || (its_own && !anothers);
     }
     if key.starts_with(NODE_PREFIX) {
         return client_may_write_node(client, held, value);
@@ -1491,8 +1599,8 @@ mod tests {
     /// as two linked servers would: greetings first, answers sent back,
     /// every message split into parts and joined again.
     fn sync(a: &mut (Table, Clock, Session), b: &mut (Table, Clock, Session)) -> usize {
-        let mut to_b: Vec<Share> = vec![Session::greeting(&a.0)];
-        let mut to_a: Vec<Share> = vec![Session::greeting(&b.0)];
+        let mut to_b: Vec<Share> = vec![Session::greeting(&a.0, !a.2.shares("secret/x"))];
+        let mut to_a: Vec<Share> = vec![Session::greeting(&b.0, !b.2.shares("secret/x"))];
         let mut rounds = 0;
         while !(to_a.is_empty() && to_b.is_empty()) {
             rounds += 1;
@@ -1588,6 +1696,106 @@ mod tests {
             Some(&json!("its own")),
             "newer stays"
         );
+    }
+
+    /// Secrets a client has no use for, and what its nodes work with.
+    const KEPT_BACK: [&str; 5] = [
+        "secret/accounts/ann",
+        "secret/mqtt/password",
+        "secret/mqtt/id_key",
+        "secret/shared_slot",
+        "secret/not_known_yet",
+    ];
+    const GIVEN: [&str; 4] = [
+        "settings/general/theme",
+        "secret/bonds/28:CD:C1:00:00:A1/record",
+        "secret/shared_identity",
+        "secret/identity",
+    ];
+
+    fn server_with_secrets(client: bool) -> (Table, Clock, Session) {
+        let mut server = (Table::new(), Clock::new("S"), Session::new(client));
+        for key in KEPT_BACK.iter().chain(&GIVEN) {
+            server.0.set(key, json!(key), &mut server.1, 5);
+        }
+        server
+    }
+
+    #[test]
+    fn a_client_is_never_given_the_secrets_it_doesnt_need() {
+        // One that asks for them, as 0.9.4 does.
+        let mut server = server_with_secrets(true);
+        let mut client = (Table::new(), Clock::new("C"), Session::new(false));
+        sync(&mut server, &mut client);
+        let has: Vec<String> = client.0.index().into_iter().map(|(key, _)| key).collect();
+        for key in GIVEN {
+            assert!(has.iter().any(|k| k == key), "{key}");
+        }
+        assert_eq!(has.len(), GIVEN.len(), "{has:?}");
+        // By name, however it knows it.
+        let keys = KEPT_BACK.map(String::from).to_vec();
+        let reply = server
+            .2
+            .answer(Share::Fetch(keys), &mut server.0, &mut server.1);
+        assert_eq!(reply.send, [Share::Changes(vec![])]);
+        // In step: the greeting is the whole exchange, on both sides.
+        assert_eq!(sync(&mut server, &mut client), 1);
+        // Live changes, and an index on its way.
+        let all: Vec<String> = KEPT_BACK
+            .iter()
+            .chain(&GIVEN)
+            .map(|k| (*k).into())
+            .collect();
+        let changes = server.0.changes_for(&all);
+        let mut parts = Share::Changes(changes).to_parts().unwrap();
+        parts.extend(Share::Index(server.0.index()).to_parts().unwrap());
+        parts.extend(Session::greeting(&server.0, false).to_parts().unwrap());
+        let mut session = Session::new(false);
+        let given: Vec<Share> = for_client(&parts)
+            .iter()
+            .filter_map(|part| session.join(part).unwrap())
+            .collect();
+        let [Share::Changes(changes), Share::Index(index)] = given.as_slice() else {
+            panic!("{given:?}");
+        };
+        assert_eq!((changes.len(), index.len()), (GIVEN.len(), GIVEN.len()));
+        assert!(changes.iter().all(|c| client_may_read(&c.key)));
+        assert!(index.iter().all(|(key, _)| client_may_read(key)));
+    }
+
+    #[test]
+    fn a_client_and_a_server_of_different_versions_settle() {
+        // A 0.9.4 client that holds the secrets already: one index each way
+        // per digest, nothing asked for, and seen to be in step.
+        let mut server = server_with_secrets(true);
+        let mut old_client = server_with_secrets(false);
+        assert!(sync(&mut server, &mut old_client) <= 3);
+        let index = Share::Index(old_client.0.index());
+        let reply = server.2.answer(index, &mut server.0, &mut server.1);
+        assert!(reply.same_table && reply.send.is_empty());
+
+        // A client of this version and a 0.9.4 server, which sends it all.
+        let mut old_server = server_with_secrets(false);
+        let mut client = (Table::new(), Clock::new("C"), Session::new(false));
+        client.2.set_own_client(true);
+        sync(&mut old_server, &mut client);
+        assert_eq!(client.0.len(), GIVEN.len());
+        assert!(sync(&mut old_server, &mut client) <= 3);
+        let index = Share::Index(old_server.0.index());
+        let reply = client.2.answer(index, &mut client.0, &mut client.1);
+        assert!(reply.same_table && reply.caught_up && reply.send.is_empty());
+        let secret = old_server.0.changes_for(&["secret/shared_slot".into()]);
+        let reply = client
+            .2
+            .answer(Share::Changes(secret), &mut client.0, &mut client.1);
+        assert_eq!((reply.left_out, reply.taken.len()), (1, 0));
+
+        // A server that became a client: its copies go, without a marker.
+        let mut was_server = server_with_secrets(false).0;
+        assert!(was_server.drop_unreadable());
+        assert!(!was_server.drop_unreadable());
+        assert_eq!(was_server.len(), GIVEN.len());
+        assert_eq!(was_server.client_digest(), old_server.0.client_digest());
     }
 
     #[test]
@@ -1690,20 +1898,28 @@ mod tests {
         ] {
             assert!(!may(&c(key, Some(json!(1))), &table), "{key}");
         }
-        // A removed client may come back as a server only with a new join.
+        // Not a slot another member has, though it says it's its own.
+        table.set("members/RC02", json!({"slot": 0}), &mut clock, 6);
+        let mine = json!({"name": "LAPTOP", "role": "client", "join": "j1", "slot": 0});
+        table.set("members/RC01", mine, &mut clock, 6);
+        assert!(!may(
+            &c("slots/0", Some(json!({"state": "in_use"}))),
+            &table
+        ));
+        // A client never makes itself a server, whatever it wrote before: one
+        // that is let in again is made one by the server that did.
         table.set(
             "members/RC01",
             json!({"name": "LAPTOP", "role": "client", "join": "j1", "removed": true}),
             &mut clock,
             4,
         );
-        assert!(may(
-            &c(
-                "members/RC01",
-                Some(json!({"name": "LAPTOP", "join": "j2"}))
-            ),
-            &table
-        ));
+        for item in [
+            json!({"name": "LAPTOP", "join": "j2"}),
+            json!({"name": "LAPTOP", "join": "j2", "role": "server"}),
+        ] {
+            assert!(!may(&c("members/RC01", Some(item)), &table));
+        }
         assert!(!may(
             &c(
                 "members/RC01",

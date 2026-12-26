@@ -382,10 +382,12 @@ impl Shared {
         let pairings = pairings.ok_or_else(|| refused(400, WRONG))?;
 
         let (mut added, mut replaced, mut unchanged) = (0usize, 0usize, 0usize);
+        let mut addresses = Vec::new();
         {
             let mut book = self.bonds();
             let mut all = bonds::Outcome::default();
             for (record, name) in pairings.bonds {
+                addresses.push(record.address());
                 let (outcome, what) = book.import(record, &name);
                 match what {
                     Imported::Added => added += 1,
@@ -396,6 +398,9 @@ impl Shared {
                 all.sends.extend(outcome.sends);
             }
             self.apply_bonds(&book, all);
+        }
+        for address in addresses {
+            self.approve_new(address);
         }
         let identity = match pairings.identity {
             None => "none",

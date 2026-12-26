@@ -984,6 +984,9 @@ range is skipped like an unknown key):
     until its connection completes, so two devices connecting at once can't swap places; a
     Classic link that completes without one (and isn't a bonded device, or one being paired from
     the window) is disconnected, and refused any pairing it asks for meanwhile.
+  - Apart from this, the service holds a keyboard, mouse or other passed-through device that a node
+    announces and nobody approved (docs/clustering.md, "Devices a node announces"). No message is
+    needed for that; a refused one gets `DEV_DROP`.
   - Never allowed without an answer: the node doesn't announce an unknown Classic device that
     the owner didn't allow, even if it got that far.
   - `UNKNOWN_ANSWER` with a payload under 7 bytes or another answer is answered `ERROR` 2. Older
@@ -1364,15 +1367,19 @@ and bytes, the server id's length (u64 LE) and bytes, `ms` (u64 LE) and `counter
 - **A change made on a server** is sent at once to every linked server and client as
   `SHARE_CHANGES`. A server that takes a change it didn't have (a higher stamp) sends it on once
   to its other links; an equal or lower stamp is dropped.
-- **Clients** receive changes but never send them: a server refuses `SHARE_CHANGES` from a
-  client and never sends one `SHARE_FETCH`.
+- **Clients** are sent no secret items but the pairings (`secret/bonds/`) and the shared Bluetooth
+  identity (`secret/shared_identity`, `secret/identity`): others are left out of `SHARE_CHANGES`,
+  `SHARE_INDEX` and the answer to `SHARE_FETCH`, and the `SHARE_DIGEST` between a server and a client
+  covers only what a client may read. From a client a server takes only its own member item, a key slot
+  it may claim, nodes and pairings (docs/clustering.md, Clients).
 - **Rules a stamp can't override:** an item `slots/<n>` whose value has `"state": "disabled"`
   is only replaced by one with a different `signing_fingerprint`; an item `members/<id>` whose value
   has `"removed": true` only by one with a different `join`.
 - **Keys:** the settings file's fields under `settings/` (one item per field, path parts
   joined by `/`, a `/` in a part written `~1` and a `~` as `~0`), settings that can differ per
   server under `per_server/default/<field>` (the cluster default) and `per_server/<server id>/<field>`
-  (that server's own value), `slots/<n>`, `members/<id>`,
+  (that server's own value), `slots/<n>`, `members/<id>`, `approved/<address>` (`{"can": bits}`: 1 types,
+  2 points; `{}` until the device is first seen) and `approved/since`,
   and secret items (pairings, the shared Bluetooth address and its keys) under `secret/`, which
   are stored apart and never logged. The identity is `secret/shared_identity`, set by the first
   server that has one and never replaced by a server's own; `secret/identity` is where versions up

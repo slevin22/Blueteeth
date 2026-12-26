@@ -315,16 +315,36 @@ impl KeyStore {
             old.retain(|(s, k)| (*s, k) != (slot, &key));
             old.insert(0, (slot, key));
             old.truncate(MAX_OLD_KEYS);
-            let mut bytes = zeroize::Zeroizing::new(Vec::with_capacity(old.len() * OLD_KEY_LEN));
-            for (slot, key) in &old {
-                bytes.push(*slot);
-                bytes.extend_from_slice(key.as_bytes());
-            }
-            write_private(&self.path(&serial, "old")?, &bytes)?;
+            self.write_old_keys(&serial, &old)?;
             if renew {
                 remove_if_there(&self.path(&serial, "key")?)?;
             }
         }
+        Ok(())
+    }
+
+    /// Keeps `key`, which the node may have in `slot`, behind its other
+    /// earlier ones until it has the current one ([`KeyStore::settle`]).
+    ///
+    /// # Errors
+    /// [`KeyError::BadSerial`] or an I/O error.
+    pub fn keep_old_key(&self, serial: &str, slot: u8, key: &NodeKey) -> Result<(), KeyError> {
+        let mut old = self.old_keys(serial);
+        if old.len() >= MAX_OLD_KEYS || old.iter().any(|(s, k)| (*s, k) == (slot, key)) {
+            return Ok(());
+        }
+        old.push((slot, key.clone()));
+        create_dir(&self.dir)?;
+        self.write_old_keys(serial, &old)
+    }
+
+    fn write_old_keys(&self, serial: &str, old: &[(u8, NodeKey)]) -> Result<(), KeyError> {
+        let mut bytes = zeroize::Zeroizing::new(Vec::with_capacity(old.len() * OLD_KEY_LEN));
+        for (slot, key) in old {
+            bytes.push(*slot);
+            bytes.extend_from_slice(key.as_bytes());
+        }
+        write_private(&self.path(serial, "old")?, &bytes)?;
         Ok(())
     }
 

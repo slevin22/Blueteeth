@@ -1763,6 +1763,32 @@ fn run_fenced(
     result
 }
 
+/// Devices of a node that wait until somebody allows them in the window
+/// (`blueteeth::web::approvals`): connected, but no device of any PC. By
+/// index, with when they began to wait.
+type Waiting = HashMap<u8, (DevConnected, Instant)>;
+
+/// Whether `dev`, connected to `node`, may be a device of a PC now;
+/// `held_for`, how long it has waited for that. `cable`: the node is on this
+/// PC's USB, or is this PC's own adapter.
+fn may_play(
+    options: &Options,
+    (node, cable): (&str, bool),
+    dev: &DevConnected,
+    held_for: Option<Duration>,
+) -> bool {
+    let choices = options.shared.choices_for(&options.choices, dev);
+    let as_is = profile::passes_through(dev, &choices);
+    let trusted = if options.shared.is_computer_link(node) {
+        // The server that holds the node asks. A client can't be relied on.
+        !options.shared.computers().is_client(node)
+    } else {
+        // Such a node could be a keyboard of this PC by itself.
+        cable && as_is && target_for(options, node, dev, &choices) == Target::Here
+    };
+    options.shared.may_play(node, dev, as_is, trusted, held_for)
+}
+
 /// [`run_node`] once the tunnel is open.
 fn run_session(
     node: &str,
@@ -1820,6 +1846,11 @@ fn run_session(
     let mut identifying: HashMap<u8, Instant> = HashMap::new();
     let mut quick = Quick::default();
     let mut testers = Testers::default();
+    // A serial port's chip can't be a keyboard, whatever the node behind it is.
+    let cable = !wifi && !computer && !options.shared.on_serial_port(node);
+    let mut waiting = Waiting::new();
+    // Allowed now: handled as if they had just connected.
+    let mut allowed: Vec<DevConnected> = Vec::new();
     let result = loop {
         if failed.load(Ordering::Relaxed) {
             break Err("can't write to the node".into());
@@ -1892,6 +1923,27 @@ fn run_session(
         let computers_epoch = options.shared.computers().epoch();
         if epoch != presentation_epoch || computers_epoch != routes_epoch {
             routes_epoch = computers_epoch;
+            // Shown as they are from now on, or on another PC: may they be?
+            let playing = presenting.announced.values().map(|(dev, _)| dev);
+            let playing = playing.chain(routing.devices.values().map(|away| &away.announced));
+            let stopped: Vec<DevConnected> = playing
+                .filter(|dev| !may_play(options, (node, cable), dev, None))
+                .cloned()
+                .collect();
+            for announced in stopped {
+                let dev = announced.dev;
+                if routing.take(options, dev, 0x16).is_none() {
+                    presenting.release(server, options, node, dev);
+                    presenting.announced.remove(&dev);
+                    requests.forget(dev);
+                    latency.remove(&dev);
+                    shown_players.lights.remove(&dev);
+                    idle.forget(dev);
+                    identifying.remove(&dev);
+                }
+                options.shared.model().device_disconnected(node, dev);
+                waiting.insert(dev, (announced, now));
+            }
             for (dev, target) in routing.moves(&presenting, options, node) {
                 // Out of where it plays now…
                 let announced = if let Some(away) = routing.take(options, dev, 0x16) {
@@ -2000,6 +2052,15 @@ fn run_session(
             let _ = outputs.send(Message::Ping { cookie });
             next_ping = now + PING_INTERVAL;
             disconnect_idle(node, &presenting, &mut idle, &outputs, &options.shared, now);
+            for (dev, since) in waiting.values() {
+                let held_for = Some(now.duration_since(*since));
+                if may_play(options, (node, cable), dev, held_for) {
+                    allowed.push(dev.clone());
+                }
+            }
+            for dev in &allowed {
+                waiting.remove(&dev.dev);
+            }
         }
         if options.stats && now >= next_stats {
             for (dev, stats) in &mut latency {
@@ -2060,15 +2121,20 @@ fn run_session(
         } else {
             wait
         };
-        let frame = match reader.next(wait) {
-            Ok(Some(frame)) => frame,
-            Ok(None) => continue,
-            Err(e) => break Err(e.into()),
+        let (timestamp, message) = if let Some(dev) = allowed.pop() {
+            (0, Ok(Message::DevConnected(dev)))
+        } else {
+            let frame = match reader.next(wait) {
+                Ok(Some(frame)) => frame,
+                Ok(None) => continue,
+                Err(e) => break Err(e.into()),
+            };
+            last_frame = Instant::now();
+            later.frame(last_frame);
+            let message = Message::decode(frame.kind, &frame.payload);
+            (frame.timestamp, message)
         };
         let received = host_us();
-        last_frame = Instant::now();
-        later.frame(last_frame);
-        let message = Message::decode(frame.kind, &frame.payload);
         // Only input waits for the model; anything else finds it up to date.
         settle(
             options,
@@ -2201,6 +2267,8 @@ fn run_session(
                 // each had reported DEV_DISCONNECTED (a node may not, and a
                 // device left "connected" is never chosen a room again).
                 if !enabled {
+                    waiting.clear();
+                    allowed.clear();
                     let mut held: Vec<u8> = presenting
                         .devices
                         .keys()
@@ -2257,6 +2325,7 @@ fn run_session(
                 presenting.release(server, options, node, dev.dev); // announced again
                 presenting.announced.remove(&dev.dev);
                 routing.take(options, dev.dev, 0x08);
+                waiting.remove(&dev.dev);
                 if !computer
                     && profile::switch::gen2::is_gen2(&dev)
                     && !options.shared.switch2_known(&dev.address)
@@ -2271,6 +2340,11 @@ fn run_session(
                     let _ = outputs.send(Message::DevDrop {
                         address: dev.address,
                     });
+                    continue;
+                }
+                if !may_play(options, (node, cable), &dev, None) {
+                    debug!("node {node} dev {}: not known; held", dev.dev);
+                    waiting.insert(dev.dev, (dev, Instant::now()));
                     continue;
                 }
                 lock_joycons(&options.joycons).connected(dev.address);
@@ -2344,6 +2418,11 @@ fn run_session(
                 }
             }
             Ok(Message::DevDisconnected { dev, reason }) => {
+                allowed.retain(|d| d.dev != dev);
+                if waiting.remove(&dev).is_some() {
+                    info!("node {node} dev {dev}: disconnected while held (reason 0x{reason:02x})");
+                    continue;
+                }
                 let name = options.shared.name_at(node, dev);
                 info!("node {node} dev {dev}: {name}disconnected (reason 0x{reason:02x})");
                 routing.note_right(options, dev, None);
@@ -2363,7 +2442,7 @@ fn run_session(
                 routing.forward(options, dev, Message::InputReport { dev, report });
                 // Its delay from the node to here, though it plays elsewhere.
                 let tunnel = lock_sync(&sync)
-                    .to_host(frame.timestamp)
+                    .to_host(timestamp)
                     .map(|at| i64::try_from(received).unwrap_or(i64::MAX) - at);
                 later.report(dev, Instant::now(), tunnel, None, None);
             }
@@ -2402,7 +2481,7 @@ fn run_session(
                         quick.held(options, dev, &held, last_frame);
                     }
                     let delivered = host_us();
-                    let arrived = lock_sync(&sync).to_host(frame.timestamp);
+                    let arrived = lock_sync(&sync).to_host(timestamp);
                     let tunnel = arrived.map(|at| i64::try_from(received).unwrap_or(i64::MAX) - at);
                     if let (Some(arrived), Some(tunnel)) = (arrived, tunnel) {
                         let stats = latency.entry(dev).or_default();
@@ -2468,7 +2547,7 @@ fn run_session(
             }
             Ok(Message::Pong { cookie, .. }) => {
                 let mut sync = lock_sync(&sync);
-                sync.pong_received(cookie, frame.timestamp, received);
+                sync.pong_received(cookie, timestamp, received);
                 // The session runs: a node whose entry was removed meanwhile
                 // (or shows offline) is shown online again, with its link.
                 let link = if computer {
@@ -2550,7 +2629,7 @@ fn run_session(
             Ok(Message::Ping { cookie }) => {
                 let _ = outputs.send(Message::Pong {
                     cookie,
-                    ping_time: frame.timestamp,
+                    ping_time: timestamp,
                 });
             }
             Ok(other) => debug!("node {node}: ignoring {other:?}"),
@@ -3189,10 +3268,6 @@ fn run_wifi_node(incoming: Incoming, server: &Server, options: &Options, active:
         );
         return;
     }
-    if computer {
-        // Clusters: link back to it, or follow it to a new address.
-        options.shared.computers().note_incoming(&serial, peer.ip());
-    }
     if !computer && !options.shared.config().settings.network.wifi_nodes {
         net::warn_refused(
             peer.ip(),
@@ -3239,6 +3314,12 @@ fn run_wifi_node(incoming: Incoming, server: &Server, options: &Options, active:
             return;
         }
     };
+    if computer {
+        // Clusters: link back to it, or follow it to a new address. Only now
+        // that it has proven its key: anyone can send a hello with its id,
+        // and would have this one call them, and keep their address.
+        options.shared.computers().note_incoming(&serial, peer.ip());
+    }
     let Some(stop) = claim(active, &serial, link) else {
         warn!("node {serial}: already connected; refusing its Wi-Fi connection from {peer}");
         return;
@@ -3714,6 +3795,7 @@ fn serve(logs: Arc<LogRing>) -> Result<(), Box<dyn Error>> {
         options.keys.as_ref().map(|keys| keys.dir().to_path_buf()),
         signing::default_dir(),
     );
+    shared.approve_known();
     ensure_signing_key(&shared);
     host_us(); // starts the clock
     start_window(&shared);
@@ -4565,10 +4647,18 @@ mod tests {
     }
 
     impl Computer {
+        fn dir(name: &str) -> PathBuf {
+            std::env::temp_dir().join(format!("blueteeth-two-{name}-{}", std::process::id()))
+        }
+
         fn new(name: &str, wifi_nodes: bool) -> Self {
-            let dir =
-                std::env::temp_dir().join(format!("blueteeth-two-{name}-{}", std::process::id()));
+            let dir = Self::dir(name);
             let _ = std::fs::remove_dir_all(&dir);
+            Self::on(dir, wifi_nodes)
+        }
+
+        /// On what `dir` already holds.
+        fn on(dir: PathBuf, wifi_nodes: bool) -> Self {
             let keys = Arc::new(KeyStore::new(dir));
             let mut options = options();
             options.keys = Some(keys.clone());
@@ -4671,12 +4761,16 @@ mod tests {
 
     impl FakeNode {
         fn connect(address: SocketAddr, key: &NodeKey) -> Self {
+            Self::connect_as(address, NODE_SERIAL, key)
+        }
+
+        fn connect_as(address: SocketAddr, serial: &str, key: &NodeKey) -> Self {
             // As a real node does: try again if the server turned it away
             // (at most two handshakes per address, and every test is on
             // 127.0.0.1).
             let mut tries = 0;
             let (mut reader, mut writer, stream) = loop {
-                match net::connect_as_node(address, NODE_SERIAL, key) {
+                match net::connect_as_node(address, serial, key) {
                     Ok(link) => break link,
                     Err(e) => {
                         tries += 1;
@@ -6412,6 +6506,116 @@ mod tests {
                 .is_some_and(|(_, firmware)| firmware.is_some())
         });
         drop((impostor, node));
+        main.close();
+    }
+
+    #[test]
+    fn an_unproven_hello_with_a_servers_id_changes_nothing_about_that_server() {
+        const DESK: &str = "RC00112233445566";
+        // A PC that joined this one before clusters: its key is held, but
+        // not its address, which its first call gives.
+        let dir = Computer::dir("unproven-server");
+        let _ = std::fs::remove_dir_all(&dir);
+        let key = NodeKey::generate().unwrap();
+        KeyStore::new(dir.clone()).set_key(DESK, &key).unwrap();
+        std::fs::write(
+            dir.join("computers.json"),
+            json!({"id": "RC0011223344556F", "joined": [],
+                   "used_by": [{"id": DESK, "name": "DESK"}]})
+            .to_string(),
+        )
+        .unwrap();
+        let main = Computer::on(dir, false);
+        assert!(main.shared().computers().is_used_by(DESK));
+        let called = || {
+            let json = main
+                .shared()
+                .computers()
+                .json(&|_| false, 0, Instant::now());
+            !json["joined"].as_array().unwrap().is_empty()
+        };
+        let to = main.listener.local_addr();
+        let impostor = net::connect_as_node(to, DESK, &NodeKey::generate().unwrap()).unwrap();
+        thread::sleep(Duration::from_millis(500));
+        assert!(!called(), "it would call whoever sent the hello");
+        drop(impostor);
+        // The PC itself is still linked back to.
+        let desk = FakeNode::connect_as(to, DESK, &key);
+        wait_until("the way back to the real one", called);
+        drop(desk);
+        main.close();
+    }
+
+    #[test]
+    fn a_keyboard_a_node_announces_waits_unless_it_was_paired_from_a_window() {
+        let main = Computer::new("announced", true);
+        main.shared().approve_known();
+        let key = main.keys.key_or_new(NODE_SERIAL).unwrap();
+        let node = FakeNode::connect(main.listener.local_addr(), &key);
+        wait_until("the node", || {
+            let model = main.shared().model();
+            let link = model.node_link(NODE_SERIAL);
+            link.is_some_and(|(_, firmware)| firmware.is_some())
+        });
+        let keyboard = |dev: u8| DevConnected {
+            id_source: IdSource::Unknown,
+            descriptor: vec![0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0xC0],
+            ..pad(dev, 0x09CC, "Keyboard")
+        };
+        let plays = |dev: &DevConnected| {
+            let device = main.device(&dev.address);
+            device.is_some_and(|d| d.connected && d.busid.is_some())
+        };
+        let asks = || main.shared().pairing_json()["asks"].clone();
+
+        // Its node says it paired it and that it's connected: held.
+        let own = keyboard(1);
+        node.give(Message::PairResult {
+            address: own.address,
+            status: 0,
+        });
+        node.give(Message::DevConnected(own.clone()));
+        wait_until("the question", || asks()[0]["held"] == true);
+        assert!(!plays(&own));
+        main.shared().start_pair(own.address, None).unwrap();
+        wait_until("the allowed keyboard", || plays(&own));
+
+        // A controller needs no yes, unless it's to be passed through as it is.
+        let controller = pad(2, 0x09CC, "Pad");
+        node.give(Message::DevConnected(controller.clone()));
+        wait_until("the controller", || plays(&controller));
+
+        // Paired from the window: plays at once.
+        let paired = keyboard(3);
+        main.shared().start_scan(None, None).unwrap();
+        node.give(Message::ScanResult(
+            blueteeth::tunnel::message::ScanResult {
+                transport: Transport::Classic,
+                address_type: 0,
+                address: paired.address,
+                rssi: -50,
+                class_of_device: 0,
+                appearance: 0,
+                flags: 2,
+                name: "Keyboard".into(),
+            },
+        ));
+        wait_until("the keyboard found", || {
+            main.shared().start_pair(paired.address, None).is_ok()
+        });
+        node.give(Message::PairResult {
+            address: paired.address,
+            status: 0,
+        });
+        node.give(Message::DevConnected(paired.clone()));
+        wait_until("the paired keyboard", || plays(&paired));
+        assert_eq!(asks(), json!([]));
+        // Gone while it's held: no question left.
+        node.give(Message::DevConnected(keyboard(4)));
+        wait_until("the next question", || asks()[0]["held"] == true);
+        node.give(Message::DevDisconnected { dev: 4, reason: 8 });
+        wait_until("no question", || asks() == json!([]));
+        drop(node);
         main.close();
     }
 

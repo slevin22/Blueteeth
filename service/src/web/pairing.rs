@@ -43,7 +43,7 @@ use crate::tunnel::bonds::{
     Address, BondBook, BondFileError, PUSHED_FULL, PUSHED_OK, PUSHED_PAIRING,
 };
 use crate::tunnel::message::{
-    kind, light, setting, Message, NodeSetting, ScanResult, Transport, UnknownDevice,
+    kind, light, setting, DevConnected, Message, NodeSetting, ScanResult, Transport, UnknownDevice,
 };
 
 // =============================================================================
@@ -94,6 +94,10 @@ const MAX_ASK_S: u8 = 60;
 
 /// Most unknown devices shown at once.
 const MAX_ASKS: usize = 8;
+
+/// How long a held device is shown after its node's thread last said that it
+/// is (it does five times a second).
+const HELD_SHOWN: Duration = Duration::from_secs(3);
 
 // =============================================================================
 // Types
@@ -167,6 +171,18 @@ struct Ask {
     nodes: BTreeMap<String, Instant>,
     /// When it was first asked.
     since: Instant,
+    /// It's connected already, and held until the owner allows it
+    /// ([`super::approvals`]); `None` for one that wants to pair.
+    held: Option<Held>,
+}
+
+/// What a held device ([`super::approvals`]) wants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Held {
+    /// What a yes lets it do ([`crate::hid_kind::abilities`]).
+    pub can: u8,
+    /// It's approved, but for less.
+    pub known: bool,
 }
 
 /// Messages to send, each with its node.
@@ -995,14 +1011,15 @@ impl Radio {
         self.expire_asks(now);
         let seconds = device.seconds.clamp(1, MAX_ASK_S);
         let until = now + Duration::from_secs(u64::from(seconds));
-        if let Some(ask) = self.asks.iter_mut().find(|a| a.address == device.address) {
+        let mut asks = self.asks.iter_mut().filter(|a| a.held.is_none());
+        if let Some(ask) = asks.find(|a| a.address == device.address) {
             ask.nodes.insert(serial.to_owned(), until);
             if !device.name.is_empty() {
                 ask.name.clone_from(&device.name);
             }
             return true;
         }
-        if self.asks.len() >= MAX_ASKS {
+        if self.asks.iter().filter(|a| a.held.is_none()).count() >= MAX_ASKS {
             return false;
         }
         self.next_ask = self.next_ask.wrapping_add(1);
@@ -1015,8 +1032,73 @@ impl Radio {
             kind: device_kind(device.class_of_device, device.appearance, &device.name),
             nodes: BTreeMap::from([(serial.to_owned(), until)]),
             since: now,
+            held: None,
         });
         true
+    }
+
+    /// Shows `dev`, connected to `serial` and held, for [`HELD_SHOWN`] more.
+    /// Returns whether it wasn't shown yet. Past [`MAX_ASKS`] of them it waits
+    /// for its turn.
+    pub fn hold(
+        &mut self,
+        serial: &str,
+        dev: &DevConnected,
+        kind: &'static str,
+        held: Held,
+        now: Instant,
+    ) -> bool {
+        self.expire_asks(now);
+        let until = now + HELD_SHOWN;
+        let mut asks = self.asks.iter_mut().filter(|a| a.held.is_some());
+        if let Some(ask) = asks.find(|a| a.address == dev.address) {
+            ask.nodes.insert(serial.to_owned(), until);
+            ask.held = Some(held);
+            ask.kind = kind;
+            return false;
+        }
+        if self.asks.iter().filter(|a| a.held.is_some()).count() >= MAX_ASKS {
+            return false;
+        }
+        self.next_ask = self.next_ask.wrapping_add(1);
+        self.asks.push(Ask {
+            id: self.next_ask,
+            address: dev.address,
+            transport: dev.transport,
+            address_type: dev.address_type,
+            name: dev.name.clone(),
+            kind,
+            nodes: BTreeMap::from([(serial.to_owned(), until)]),
+            since: now,
+            held: Some(held),
+        });
+        true
+    }
+
+    /// Takes the question about a held device, by `id` or `address`: its
+    /// address, what it can do, and the nodes it's connected to.
+    pub fn take_held(
+        &mut self,
+        id: Option<u32>,
+        address: Option<&Address>,
+        now: Instant,
+    ) -> Option<(Address, Held, Vec<String>)> {
+        self.expire_asks(now);
+        let index = self.asks.iter().position(|a| {
+            a.held.is_some()
+                && (id.is_some_and(|i| a.id == i) || address.is_some_and(|x| a.address == *x))
+        })?;
+        let ask = self.asks.remove(index);
+        Some((ask.address, ask.held?, ask.nodes.into_keys().collect()))
+    }
+
+    /// Whether the pairing asked for here, on node `serial`, made the bond for
+    /// `address` ([`Self::bonded`]).
+    #[must_use]
+    pub fn pairing_made(&self, serial: &str, address: &Address) -> bool {
+        self.pair
+            .as_ref()
+            .is_some_and(|j| j.node == serial && j.bond == Some(*address))
     }
 
     /// Allow for an unknown device asked about (the window's `POST /pair`):
@@ -1034,7 +1116,8 @@ impl Radio {
         now: Instant,
     ) -> Result<Option<(String, Sends)>, Refused> {
         self.expire_asks(now);
-        let Some(index) = self.asks.iter().position(|a| a.address == address) else {
+        let wanted = |a: &Ask| a.held.is_none() && a.address == address;
+        let Some(index) = self.asks.iter().position(wanted) else {
             return Ok(None);
         };
         if self.pairing(now) {
@@ -1153,7 +1236,7 @@ impl Radio {
                     .iter()
                     .map(|(_, until)| until.saturating_duration_since(now).as_secs())
                     .max()?;
-                Some(json!({
+                let mut ask = json!({
                     "id": a.id,
                     "address": address_text(&a.address),
                     "name": a.name,
@@ -1163,10 +1246,20 @@ impl Radio {
                     "nodes": live.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
                     "seconds_left": left,
                     "age_s": age_s(a.since, now),
-                }))
+                });
+                if let Some(held) = a.held {
+                    // It waits as long as it's connected; a window from
+                    // before this shows the seconds.
+                    ask["seconds_left"] = json!(MAX_ASK_S);
+                    ask["held"] = json!(true);
+                    ask["known"] = json!(held.known);
+                }
+                Some(ask)
             })
             .collect();
-        Value::Array(asks)
+        // Those with a time limit first.
+        let (held, timed): (Vec<_>, Vec<_>) = asks.into_iter().partition(|a| a["held"] == true);
+        Value::Array(timed.into_iter().chain(held).collect())
     }
 
     /// A node sent its settings.
@@ -1299,6 +1392,9 @@ impl Radio {
         });
         let mut asks = self.asks_json(now);
         for ask in asks.as_array_mut().into_iter().flatten() {
+            if ask["held"] == true {
+                continue;
+            }
             // Paired, but asking to pair anew: it lost its side of the pairing.
             let known = ask["address"]
                 .as_str()
@@ -1508,6 +1604,9 @@ impl Shared {
                     address_text(&address),
                     pair_result_text(status)
                 );
+                if status == PAIRED && self.radio().job_for(serial, &address).is_some() {
+                    self.approve(address, None);
+                }
                 // Out of the `if let`, or the radio would stay locked in it.
                 let name = self.radio().pair_result(serial, &address, status);
                 if let Some(name) = name {
@@ -1567,6 +1666,10 @@ impl Shared {
                 }
                 self.apply_bonds(&book, outcome);
                 drop(book); // the settings lock is taken alone
+                let made = !listed && self.radio().pairing_made(serial, &address);
+                if made {
+                    self.approve(address, None);
+                }
                 if added {
                     self.restore_after_pairing(&address);
                 }
@@ -1677,6 +1780,7 @@ impl Shared {
             );
             self.give_bond_back(&node, address);
         }
+        self.approve_known();
         let mut book = self.bonds();
         let outcome = book.push_put_off(now);
         self.apply_bonds(&book, outcome);
@@ -1887,6 +1991,14 @@ impl Shared {
     /// # Errors
     /// [`Refused`] with the window's words.
     pub fn start_pair(&self, address: Address, node: Option<&str>) -> Result<Value, Refused> {
+        // Out of the `if let`, or the radio would stay locked in it.
+        let held = self.radio().take_held(None, Some(&address), Instant::now());
+        if let Some((_, held, nodes)) = held {
+            info!("window: the owner allowed {}", address_text(&address));
+            self.approve(address, Some(held.can));
+            self.state_changed();
+            return Ok(json!({ "pairing": false, "node": nodes.first(), "allowed": true }));
+        }
         let allowed = self.radio().allow_unknown(address, node, Instant::now())?;
         if let Some((node, sends)) = allowed {
             let mut reached = false;
@@ -1938,6 +2050,12 @@ impl Shared {
         if answer == "refuse" {
             // An unknown device (§17); `passkey` carries the ask's id.
             let id = passkey.ok_or_else(|| refused(400, "refuse needs the device's id"))?;
+            let held = self.radio().take_held(Some(id), None, Instant::now());
+            if let Some((address, _, nodes)) = held {
+                self.refuse_held(address, nodes);
+                self.state_changed();
+                return Ok(json!({ "refused": true }));
+            }
             let sends = self.radio().refuse_unknown(id, Instant::now())?;
             for (to, message) in sends {
                 if let Message::UnknownAnswer { address, .. } = &message {
@@ -1995,6 +2113,7 @@ impl Shared {
             self.radio().forgotten(&address);
             (now, later)
         };
+        self.disapprove(&address);
         {
             let own_name = {
                 let model = self.model();

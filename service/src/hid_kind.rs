@@ -65,6 +65,11 @@ mod usage {
     pub const KEYPAD          : u32 = 0x07;
 }
 
+/// [`abilities`]: it can type.
+pub const TYPES: u8 = 0x01;
+/// [`abilities`]: it can move the pointer and click.
+pub const POINTS: u8 = 0x02;
+
 /// Push levels kept, as the node keeps them; deeper Pushes are ignored.
 const STACK_DEPTH: usize = 4;
 
@@ -207,6 +212,99 @@ pub fn may_move(kind: Kind, kinds: u8, choice: Choice) -> bool {
     }
 }
 
+/// What a device with this report descriptor could do on a PC that takes it
+/// as it is: [`TYPES`], [`POINTS`] or both. Unlike [`classify`] it judges
+/// what the device may be made to do, not what it is: any part of the
+/// descriptor counts, and what isn't plainly harmless, or can be read in
+/// more than one way, counts as both.
+#[must_use]
+pub fn abilities(descriptor: &[u8]) -> u8 {
+    /// Pages whose collections neither type nor point: simulation, game,
+    /// generic device, consumer, force feedback, sensors, battery (two).
+    const HARMLESS_PAGES: [u32; 8] = [0x02, 0x05, 0x06, 0x0C, 0x0F, 0x20, 0x84, 0x85];
+    /// Generic Desktop: joystick, gamepad, multi-axis, system control.
+    const HARMLESS_DESKTOP: [u32; 4] = [0x04, 0x05, 0x08, 0x80];
+    const BOTH: u8 = TYPES | POINTS;
+    const KEY_CODES: u32 = 0x07;
+    const DIGITIZER: u32 = 0x0D;
+    let of = |page: u32, usage: u32| match (page, usage) {
+        (usage::GENERIC_DESKTOP, usage::KEYBOARD | usage::KEYPAD) => TYPES,
+        (usage::GENERIC_DESKTOP, usage::MOUSE | usage::POINTER) => POINTS,
+        (usage::GENERIC_DESKTOP, u) if HARMLESS_DESKTOP.contains(&u) => 0,
+        (DIGITIZER, _) => POINTS,
+        (p, _) if HARMLESS_PAGES.contains(&p) || (0xFF00..=0xFFFF).contains(&p) => 0,
+        _ => BOTH,
+    };
+    let mut can = 0;
+    let mut stack = Vec::new();
+    let mut page = 0u32;
+    // Each usage since the last main item, with its page if it has its own.
+    let mut usages: Vec<(Option<u32>, u32)> = Vec::new();
+    let mut depth = 0u32;
+    let mut rest = descriptor;
+    while let Some((&prefix, after)) = rest.split_first() {
+        let size = match prefix & 0x03 {
+            3 => 4,
+            n => usize::from(n),
+        };
+        let Some((data, next)) = after
+            .split_at_checked(size)
+            .filter(|_| prefix != item::LONG)
+        else {
+            return BOTH;
+        };
+        rest = next;
+        let value = data
+            .iter()
+            .rev()
+            .fold(0u32, |v, &b| (v << 8) | u32::from(b));
+        match ((prefix >> 2) & 0x03, prefix >> 4) {
+            (item::GLOBAL, item::USAGE_PAGE) => {
+                page = value;
+                if page == KEY_CODES {
+                    can |= TYPES;
+                }
+            }
+            (item::GLOBAL, item::PUSH) => stack.push(page),
+            (item::GLOBAL, item::POP) => match stack.pop() {
+                Some(saved) => page = saved,
+                None => return BOTH,
+            },
+            // Usage, Usage Minimum and Maximum.
+            (item::LOCAL, 0..=2) => {
+                let own = (size == 4).then_some(value >> 16);
+                if own == Some(KEY_CODES) {
+                    can |= TYPES;
+                }
+                usages.push((own, value & 0xFFFF));
+                // The page when it's given, or when it's used: readers differ.
+                usages.push((own.or(Some(page)), value & 0xFFFF));
+            }
+            (item::MAIN, item::COLLECTION) => {
+                // An application's, or whatever is outermost.
+                if depth == 0 || value == 1 {
+                    if usages.is_empty() {
+                        return BOTH;
+                    }
+                    for (own, usage) in &usages {
+                        can |= of(own.unwrap_or(page), *usage);
+                    }
+                }
+                depth = depth.saturating_add(1);
+                usages.clear();
+            }
+            (item::MAIN, tag) => {
+                if tag == item::END_COLLECTION {
+                    depth = depth.saturating_sub(1);
+                }
+                usages.clear();
+            }
+            _ => {}
+        }
+    }
+    can
+}
+
 // =============================================================================
 // Helpers
 // =============================================================================
@@ -298,6 +396,35 @@ fn top_level_usages(descriptor: &[u8]) -> Vec<(u32, u32)> {
 #[allow(clippy::unwrap_used, clippy::expect_used)] // tests fail loudly by design
 mod tests {
     use super::*;
+
+    #[test]
+    fn abilities_miss_no_keyboard_or_mouse() {
+        let can = |text: &str| abilities(&hex(&text.replace(' ', "")));
+        assert_eq!(can("0501 0906 A101 C0"), TYPES);
+        assert_eq!(can("0501 0902 A101 0901 A100 C0 C0"), POINTS);
+        // A gamepad, with a consumer and a vendor collection.
+        let pad = "0501 0905 A101 0930 8102 C0";
+        assert_eq!(can(pad), 0);
+        assert_eq!(
+            can(&format!("{pad} 050C 0901 A101 C0 0600FF 0901 A101 C0")),
+            0
+        );
+        for (hidden, wanted) in [
+            ("0501 0906 A101 C0", TYPES),                // after the gamepad
+            ("0B06000100 A101 C0", TYPES),               // its page in the usage
+            ("0905 0906 A101 C0", TYPES),                // the second usage
+            ("050C 0906 0501 A101 C0", TYPES),           // the page after the usage
+            ("0905 A101 0906 A101 C0 C0", TYPES),        // inside another
+            ("0905 A101 0507 1904 2965 8100 C0", TYPES), // key codes in a gamepad
+            ("050D 0904 A101 C0", POINTS),               // a touch screen
+            ("FE0100 00", TYPES | POINTS),               // a long item
+            ("B4", TYPES | POINTS),                      // a Pop of nothing
+            ("0501 09", TYPES | POINTS),                 // cut short
+            ("A101 C0", TYPES | POINTS),                 // no usage
+        ] {
+            assert_eq!(can(&format!("{pad} {hidden}")) & wanted, wanted, "{hidden}");
+        }
+    }
 
     const VECTORS: &str = include_str!("../../protocol/hid-kind-vectors.txt");
 

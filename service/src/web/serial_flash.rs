@@ -195,6 +195,12 @@ impl Shared {
         }
     }
 
+    /// Whether node `serial` is on a serial port of this PC.
+    #[must_use]
+    pub fn on_serial_port(&self, serial: &str) -> bool {
+        self.serial_ports().nodes.values().any(|n| n == serial)
+    }
+
     /// `serial_boards`: each port that could hold an ESP32 board, with the
     /// node on it; `serial_flash`: the current or last flash; and
     /// `esp32_boards`: the boards it can be flashed as, with whether this

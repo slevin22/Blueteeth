@@ -297,6 +297,8 @@ impl Shared {
         }?;
         // The radio quiet and the list still: every other search stops.
         if target.is_some() {
+            // That one may be a client, or too old to say so itself.
+            self.approve(address, None);
             self.stop_scan();
         }
         self.stop_remote_scans(target.as_deref());
