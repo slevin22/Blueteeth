@@ -242,7 +242,7 @@ fn run_busctl(args: &[&str]) -> Option<String> {
     use std::process::{Command, Stdio};
     use std::time::Instant;
 
-    let mut child = Command::new("busctl")
+    let mut child = Command::new(crate::attach_driver::linux_tool("busctl"))
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

@@ -24,6 +24,7 @@ use std::process::{Command, Stdio};
 
 use super::system::{self, Outcome, LINUX_FOLDER, PACKAGE_FILE, RESULT};
 use super::{now, MANIFEST_FILE};
+use crate::attach_driver::linux_tool;
 use crate::updates::{self, Installer, Manifest, DEB, RPM, VERSION};
 
 // =============================================================================
@@ -36,6 +37,9 @@ const CACHE: &str = "/var/cache/blueteeth-upgrade";
 const USER: &str = "blueteeth";
 /// The largest manifest read.
 const MAX_MANIFEST: u64 = 64 * 1024;
+/// Lets dnf (4 and 5) install a package file without a signature. Packages
+/// from repositories are checked as the system has it set.
+const UNSIGNED_FILE: &str = "--setopt=localpkg_gpgcheck=0";
 /// The longest reason passed on to the window, characters.
 const MAX_REASON: usize = 400;
 
@@ -259,17 +263,20 @@ fn install(kind: &str, file: &Path) -> Result<(), String> {
     }
     // Its hash is under the release's signature, so rpm's own signature
     // (there is none) isn't needed. By itself if nothing else is needed, so
-    // that no repository has to be reached; else with dnf.
+    // that no repository has to be reached; else with dnf, which checks the
+    // signatures of what it fetches, and only not that of the file it is given.
     if said("rpm", &["-U", "--test", "--nosignature", &path]).is_ok() {
         return said("rpm", &["-U", "--nosignature", &path]).map(|_| ());
     }
-    said("dnf", &["-y", "--no-gpgchecks", "install", &path]).map(|_| ())
+    said("dnf", &["-y", UNSIGNED_FILE, "install", &path]).map(|_| ())
 }
 
 /// What `program` prints, run without questions.
 fn said(program: &str, args: &[&str]) -> Result<String, String> {
-    let output = Command::new(program)
+    let output = Command::new(linux_tool(program))
         .args(args)
+        // What it starts in turn (dpkg, the packages' own scripts).
+        .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
         .env("LC_ALL", "C.UTF-8")
         .env("DEBIAN_FRONTEND", "noninteractive")
         .env("NEEDRESTART_SUSPEND", "1")

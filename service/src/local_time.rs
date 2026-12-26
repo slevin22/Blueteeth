@@ -78,7 +78,7 @@ fn bias(said: &str) -> Option<i64> {
 
 #[cfg(not(windows))]
 fn ahead() -> Option<i64> {
-    zone(&run(std::path::Path::new("date"), &["+%z"])?)
+    zone(&run(&crate::attach_driver::linux_tool("date"), &["+%z"])?)
 }
 
 /// `+0530` in minutes.

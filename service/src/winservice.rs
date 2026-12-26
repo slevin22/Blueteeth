@@ -224,7 +224,7 @@ mod imp {
         service
             .set_failure_actions_on_non_crash_failures(true)
             .map_err(|e| format!("can't set the service's restarts: {e}"))?;
-        let sdset = Command::new("sc.exe")
+        let sdset = Command::new(crate::wake::system32("sc.exe"))
             .args(["sdset", NAME, SERVICE_SDDL])
             .output()
             .map_err(|e| format!("can't run sc.exe: {e}"))?;

@@ -10,6 +10,7 @@
 #
 #   blueteeth-wifi-quiet <interface>
 set -uo pipefail
+PATH=/usr/sbin:/usr/bin:/sbin:/bin # root's own folders only
 
 WPA=fi.w1.wpa_supplicant1
 CHECK_S=10

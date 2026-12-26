@@ -15,10 +15,13 @@ use std::time::{Duration, Instant};
 // =============================================================================
 
 /// usbip-win2's command-line tool, where its installer puts it. Override
-/// with the `BLUETEETH_USBIP` environment variable.
+/// with the `BLUETEETH_USBIP` environment variable, a full path. The Windows
+/// service gets its variables from the system's own, which only administrators
+/// can set; run as a program, it has the rights of whoever set it.
 const WINDOWS_TOOL: &str = r"C:\Program Files\USBip\usbip.exe";
 
-/// Where Linux distributions put `usbip` (Fedora and Ubuntu, Debian).
+/// Where Linux distributions put `usbip` (Fedora and Ubuntu, Debian) and their
+/// other programs: root's own folders, in the order they are looked through.
 const LINUX_TOOL_DIRS: [&str; 4] = ["/usr/bin", "/usr/sbin", "/bin", "/sbin"];
 
 /// The virtual USB controller's folder, there while `vhci-hcd` is loaded.
@@ -73,7 +76,22 @@ fn check() -> bool {
 /// usbip-win2's tool: `BLUETEETH_USBIP`, else where its installer puts it.
 #[must_use]
 pub fn windows_tool() -> PathBuf {
-    std::env::var_os("BLUETEETH_USBIP").map_or_else(|| PathBuf::from(WINDOWS_TOOL), PathBuf::from)
+    std::env::var_os("BLUETEETH_USBIP")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| PathBuf::from(WINDOWS_TOOL))
+}
+
+/// The Linux program `name` by its full path, whatever `PATH` says: in the
+/// first of the system's folders that has it, else as if in `/usr/bin`, for
+/// the error that it isn't there.
+#[must_use]
+pub fn linux_tool(name: &str) -> PathBuf {
+    LINUX_TOOL_DIRS
+        .iter()
+        .map(|dir| Path::new(dir).join(name))
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| Path::new(LINUX_TOOL_DIRS[0]).join(name))
 }
 
 /// Whether devices can be attached on this PC, checked at most every

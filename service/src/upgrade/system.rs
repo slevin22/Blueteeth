@@ -326,7 +326,7 @@ mod linux {
     #[must_use]
     pub fn package_kind() -> Option<&'static str> {
         let says = |program: &str, args: &[&str]| {
-            Command::new(program)
+            Command::new(crate::attach_driver::linux_tool(program))
                 .args(args)
                 .output()
                 .ok()

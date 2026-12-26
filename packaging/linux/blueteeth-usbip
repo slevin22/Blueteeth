@@ -11,6 +11,7 @@
 #   blueteeth-usbip attach <port>-<busid>
 #   blueteeth-usbip detach <port>-<busid>
 set -euo pipefail
+PATH=/usr/sbin:/usr/bin:/sbin:/bin # root's own folders only
 
 usage() { echo "usage: blueteeth-usbip attach|detach <port>-<busid>" >&2; exit 2; }
 [[ $# -eq 2 ]] || usage

@@ -104,7 +104,7 @@ pub fn systemctl_args<'a>(verb: &'a str, unit: &'a str) -> [&'a str; 3] {
 // =============================================================================
 
 pub(crate) fn systemctl(verb: &str, unit: &str) -> Result<(), String> {
-    let output = Command::new("systemctl")
+    let output = Command::new(crate::attach_driver::linux_tool("systemctl"))
         .args(systemctl_args(verb, unit))
         .output()
         .map_err(|e| format!("can't run systemctl: {e}"))?;
