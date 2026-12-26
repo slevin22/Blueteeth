@@ -51,6 +51,8 @@ pub mod kind {
     pub const NODE_BOARD: u8 = 0x25;
     pub const RADIO_STATS: u8 = 0x26;
     pub const RADIO_WATCH: u8 = 0x27;
+    pub const SETUP_NETWORK_GET: u8 = 0x28;
+    pub const SETUP_NETWORK: u8 = 0x29;
     pub const GET_REPORT: u8 = 0x60;
     pub const REPORT_REPLY: u8 = 0x61;
     pub const NET_SETUP: u8 = 0x70;
@@ -741,6 +743,15 @@ pub enum Message {
     WifiStatus(WifiStatus),
     /// Service → node, over USB only: scan for Wi-Fi networks (firmware 0.8.3).
     WifiScan,
+    /// `SETUP_NETWORK_GET`: asks for the node's phone set-up network (§8).
+    SetupNetworkGet,
+    /// `SETUP_NETWORK`: that network's name and password.
+    SetupNetwork {
+        /// Its name.
+        ssid: String,
+        /// Its password; empty if the node couldn't store one.
+        password: WifiPassword,
+    },
     /// Node → service: the scan ended.
     WifiScanResult {
         /// 0 done, 1 couldn't scan.
@@ -1314,6 +1325,16 @@ impl WifiPassword {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+
+    /// Its text, to show an administrator or keep in a private file: `None`
+    /// unless it's 8 to 63 printable ASCII characters, as WPA2 wants. Never
+    /// log it.
+    #[must_use]
+    pub fn text(&self) -> Option<&str> {
+        let fits = (8..=MAX_WIFI_PASSWORD).contains(&self.0.len())
+            && self.0.iter().all(|b| (0x20..=0x7E).contains(b));
+        std::str::from_utf8(&self.0).ok().filter(|_| fits)
+    }
 }
 
 impl fmt::Debug for WifiPassword {
@@ -1523,6 +1544,8 @@ impl Message {
             Self::WifiSetupDone { .. } => kind::WIFI_SETUP_DONE,
             Self::WifiStatus(_) => kind::WIFI_STATUS,
             Self::WifiScan => kind::WIFI_SCAN,
+            Self::SetupNetworkGet => kind::SETUP_NETWORK_GET,
+            Self::SetupNetwork { .. } => kind::SETUP_NETWORK,
             Self::WifiScanResult { .. } => kind::WIFI_SCAN_RESULT,
             Self::UpdateBegin { .. } => kind::UPDATE_BEGIN,
             Self::UpdateReady { .. } => kind::UPDATE_READY,
@@ -1722,6 +1745,14 @@ impl Message {
                 })
             }
             kind::WIFI_SCAN => Self::WifiScan,
+            kind::SETUP_NETWORK_GET => Self::SetupNetworkGet,
+            kind::SETUP_NETWORK => {
+                let ssid_length = usize::from(c.u8()?);
+                let ssid = String::from_utf8_lossy(c.take(ssid_length)?).into_owned();
+                let password_length = usize::from(c.u8()?);
+                let password = WifiPassword::new(c.take(password_length)?.to_vec());
+                Self::SetupNetwork { ssid, password }
+            }
             kind::WIFI_SCAN_RESULT => {
                 let status = c.u8()?;
                 let count = usize::from(c.u8()?);
@@ -2226,7 +2257,16 @@ impl Message {
                 out.extend_from_slice(status.ssid.as_bytes());
                 out.push(status.channel);
             }
-            Self::WifiScan => {}
+            Self::WifiScan | Self::SetupNetworkGet => {}
+            Self::SetupNetwork { ssid, password } => {
+                if ssid.len() > MAX_SSID || password.0.len() > MAX_WIFI_PASSWORD {
+                    return Err(invalid(kind, "name or password too long"));
+                }
+                out.push(u8::try_from(ssid.len()).unwrap_or(0));
+                out.extend_from_slice(ssid.as_bytes());
+                out.push(u8::try_from(password.0.len()).unwrap_or(0));
+                out.extend_from_slice(&password.0);
+            }
             Self::WifiScanResult { status, networks } => {
                 if networks.len() > MAX_SCAN_NETWORKS {
                     return Err(invalid(kind, "over 24 networks"));
@@ -2572,6 +2612,16 @@ mod tests {
         assert!(Message::decode(kind::NET_SETUP, &payload[..80]).is_err());
         let shown = format!("{with_slot:?}");
         assert!(!shown.contains("17") && !shown.contains("119"), "{shown}");
+
+        // The phone set-up network's password isn't shown by Debug, and one
+        // no WPA2 network could have isn't taken.
+        let network = [&[2][..], b"BT", &[14], b"abcd-efgh-jkmn"].concat();
+        let told = Message::decode(kind::SETUP_NETWORK, &network).unwrap();
+        assert_eq!(told.encode().unwrap(), network);
+        assert!(!format!("{told:?}").contains("efgh"));
+        assert!(Message::decode(kind::SETUP_NETWORK, &network[..9]).is_err());
+        assert_eq!(WifiPassword::new(b"abcd\nefgh".to_vec()).text(), None);
+        assert_eq!(WifiPassword::new(Vec::new()).text(), None);
 
         let status = Message::WifiStatus(WifiStatus {
             configured: true,

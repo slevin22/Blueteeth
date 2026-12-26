@@ -426,17 +426,13 @@ void web_render_status(web_out_t *out, const web_status_t *s)
     web_put(out, "<tr><th>Running for</th><td>");
     web_put_uptime(out, s->uptime_s);
     web_put(out, "</td></tr><tr><th>Wi-Fi</th><td>");
-    if (s->wifi_ssid == NULL || s->wifi_ssid[0] == '\0') {
+    if (!s->wifi_stored) {
         web_put(out, "No network stored");
+    } else if (s->wifi_up) {
+        web_put(out, "Connected, ");
+        web_put_signal(out, s->wifi_rssi);
     } else {
-        web_put(out, "&#8220;");
-        web_put_text(out, s->wifi_ssid);
-        web_put(out, "&#8221;, ");
-        if (s->wifi_up) {
-            web_put_signal(out, s->wifi_rssi);
-        } else {
-            web_put(out, "not connected");
-        }
+        web_put(out, "Not connected");
     }
     web_put(out, "</td></tr><tr><th>Blueteeth computer</th><td>");
     web_put_text(out, s->link);
@@ -451,19 +447,14 @@ void web_render_status(web_out_t *out, const web_status_t *s)
         web_put(out, "<table><tr><th>Device</th><th>Bluetooth</th><th>Signal</th></tr>");
         for (int i = 0; i < s->device_count; i++) {
             const web_device_t *d = &s->devices[i];
-            web_put(out, "<tr><td>");
-            if (d->name == NULL || d->name[0] == '\0') {
-                web_put(out, "(no name)");
-            } else {
-                web_put_text(out, d->name);
-            }
-            web_put(out, "</td><td>");
+            web_putf(out, "<tr><td>%d</td><td>", i + 1);
             web_put(out, d->le ? "Bluetooth LE" : "Classic Bluetooth");
             web_put(out, "</td><td>");
             web_put_signal(out, d->rssi);
             web_put(out, "</td></tr>");
         }
-        web_put(out, "</table>");
+        web_put(out, "</table><p class=\"m\">Their names are in the Blueteeth window: anyone on "
+                     "this network can open this page.</p>");
     }
     web_put(out, WEB_END);
 }
@@ -508,9 +499,7 @@ void web_render_setup(web_out_t *out, const web_setup_t *s)
                  "name=\"p\" maxlength=\"63\" autocomplete=\"off\"></label>"
                  "<button type=\"submit\">Join</button></form>");
     web_putf(out,
-             "<p class=\"m\">This setup network is open: anyone nearby can join it while it's "
-             "on. It closes when you press Join, or in %lu min. Setting up Wi-Fi from the "
-             "Blueteeth window over USB is safer.</p>"
+             "<p class=\"m\">This setup network closes when you press Join, or in %lu min.</p>"
              "<p class=\"m\">Afterwards, plug the node into the Blueteeth computer by USB once to "
              "link it.</p>",
              (unsigned long)s->minutes_left);

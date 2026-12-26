@@ -22,7 +22,9 @@
 #include "pico/time.h"
 #include "pico/unique_id.h"
 #include "radio.h"
+#include "report_log.h"
 #include "setup_net.h"
+#include "setup_password.h"
 #include "tunnel_node.h"
 #include "usb_link.h"
 #include "web_text.h"
@@ -36,8 +38,7 @@ enum {
     PAGE_PORT          = 80,
     PAGE_CONNECTIONS   = 2,
     PAGE_REQUEST_MAX   = 2048, // headers and the setup form; more is refused
-    // The status page with 8 devices whose 64-byte names are all escapes is
-    // about 4.8 KB; the setup page drops networks until it fits.
+    // The setup page drops networks until it fits; the status page is smaller.
     PAGE_OUT_MAX       = 6144,
     PAGE_POLL_TICKS    = 2,    // lwIP's poll: every 2 × 500 ms
     PAGE_IDLE_MS       = 5000, // a request must be complete by then
@@ -208,7 +209,6 @@ static void page_render_status(web_out_t *out, const wifi_state_t *wifi)
     web_device_t                     shown[PAGE_DEVICES];
     int count = tunnel_node_device_list(devices, PAGE_DEVICES);
     for (int i = 0; i < count; i++) {
-        shown[i].name = devices[i].name;
         shown[i].le   = devices[i].transport != TUNNEL_TRANSPORT_CLASSIC;
         shown[i].rssi = devices[i].rssi;
     }
@@ -220,7 +220,7 @@ static void page_render_status(web_out_t *out, const wifi_state_t *wifi)
         .version      = {BLUETEETH_VERSION_MAJOR, BLUETEETH_VERSION_MINOR, BLUETEETH_VERSION_PATCH},
         .uptime_s     = page_now_ms() / 1000,
         .wifi_up      = wifi->link_status == CYW43_LINK_UP,
-        .wifi_ssid    = wifi->ssid,
+        .wifi_stored  = wifi->configured,
         .wifi_rssi    = wifi->rssi,
         .link         = page_link_text(),
         .bluetooth_on = radio_running(),
@@ -315,7 +315,8 @@ static void page_on_join(web_out_t *out, const struct tcp_pcb *pcb, const char *
     }
     strcpy(setup_ssid, ssid);
     setup_state = SETUP_JOINING;
-    printf("[setup] network chosen: \"%s\"; closing the setup network and joining\n", setup_ssid);
+    report_log_private("[setup] the network is \"%s\"", setup_ssid);
+    printf("[setup] network chosen; closing the setup network and joining\n");
     web_render_joining(out, setup_ssid);
     btstack_run_loop_remove_timer(&setup_timer);
     btstack_run_loop_set_timer_handler(&setup_timer, setup_finish);
@@ -578,12 +579,13 @@ static void setup_on_check(btstack_timer_source_t *timer)
 
 static void setup_open(void)
 {
-    char serial4[5];
-    page_serial4(serial4);
-    char ssid[32];
-    snprintf(ssid, sizeof ssid, "Blueteeth-setup-%s", serial4);
-    if (!wifi_ap_start(ssid) || !setup_net_start(page_ap_netif())) {
-        printf("[setup] can't start the setup network's DHCP and DNS\n");
+    char ssid[NODE_PAGE_SETUP_NAME];
+    char password[SETUP_PASSWORD_LENGTH + 1];
+    node_page_setup_name(ssid);
+    if (!setup_password_get(password) || !wifi_ap_start(ssid, password) ||
+        !setup_net_start(page_ap_netif())) {
+        memset(password, 0, sizeof password);
+        printf("[setup] can't start the setup network\n");
         wifi_ap_stop();
         setup_state = SETUP_OFF;
         wifi_pause(false);
@@ -600,14 +602,23 @@ static void setup_open(void)
     btstack_run_loop_set_timer_handler(&setup_timer, setup_on_check);
     btstack_run_loop_set_timer(&setup_timer, SETUP_CHECK_MS);
     btstack_run_loop_add_timer(&setup_timer);
-    printf("[setup] open network \"%s\" for %d minutes: join it with a phone and open "
-           "http://192.168.4.1/\n",
+    printf("[setup] network \"%s\" is on for %d minutes: join it with a phone and open "
+           "http://192.168.4.1/ (its password is on the node's page in the Blueteeth window)\n",
            ssid, SETUP_MINUTES);
+    report_log_private("[setup] its password: %s", password);
+    memset(password, 0, sizeof password);
 }
 
 // =============================================================================
 // Public API
 // =============================================================================
+
+void node_page_setup_name(char out[NODE_PAGE_SETUP_NAME])
+{
+    char serial4[5];
+    page_serial4(serial4);
+    snprintf(out, NODE_PAGE_SETUP_NAME, "Blueteeth-setup-%s", serial4);
+}
 
 void node_page_init(void)
 {
@@ -685,4 +696,11 @@ void node_page_print_status(void)
                setup_net_leased() ? "a phone has joined" : "no phone yet");
     }
     printf("\n");
+    char ssid[NODE_PAGE_SETUP_NAME];
+    char password[SETUP_PASSWORD_LENGTH + 1];
+    node_page_setup_name(ssid);
+    if (setup_password_get(password)) {
+        report_log_private("[page] the setup network: \"%s\", password %s", ssid, password);
+    }
+    memset(password, 0, sizeof password);
 }

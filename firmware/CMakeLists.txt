@@ -200,6 +200,7 @@ set(M4_SOURCES
     src/web_text.c
     src/node_page.c
     src/setup_net.c
+    src/setup_password.c
 )
 
 add_executable(blueteeth_m4 ${M4_SOURCES})

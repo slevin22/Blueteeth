@@ -49,6 +49,8 @@ enum {
     TUNNEL_TYPE_NODE_BOARD   = 0x25, // node → service: features u8, board name (§4.1)
     TUNNEL_TYPE_RADIO_STATS  = 0x26, // node → service: what its radio hears and carries (§11)
     TUNNEL_TYPE_RADIO_WATCH  = 0x27, // service → node: send RADIO_STATS for this many seconds, u8 (0 stop)
+    TUNNEL_TYPE_SETUP_NETWORK_GET = 0x28, // service → node: no payload (§8)
+    TUNNEL_TYPE_SETUP_NETWORK     = 0x29, // node → service: name and PASSWORD (never log)
     TUNNEL_TYPE_GET_REPORT       = 0x60,
     TUNNEL_TYPE_REPORT_REPLY     = 0x61,
 

@@ -716,6 +716,17 @@ export async function scanNodeWifi(serial) {
   }
 }
 
+// The network the node opens to be set up from a phone: asked for when an administrator wants to see it, never in the state.
+export async function showSetupNetwork(serial) {
+  try {
+    store.ui.setupNetwork = { serial, ...(await backend.send('POST', '/nodes/' + encodeURIComponent(serial) + '/wifi/phone')) };
+  } catch (e) {
+    if (e.status === 401) store.unauthorized = true;
+    store.ui.setupNetwork = { serial, error: e.message };
+  }
+  emit();
+}
+
 export async function forgetNodeWifi(serial) {
   wifiUi(serial, { state: 'sending' });
   try {

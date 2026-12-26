@@ -1524,6 +1524,7 @@ mod tests {
             ("PATCH", "/api/v1/nodes/N1/settings"),
             ("POST", "/api/v1/nodes/N1/wifi"),
             ("DELETE", "/api/v1/nodes/N1/wifi"),
+            ("POST", "/api/v1/nodes/N1/wifi/phone"),
             ("POST", "/api/v1/nodes/N1/bluetooth"),
             ("POST", "/api/v1/nodes/N1/restart"),
             ("PATCH", "/api/v1/settings"),

@@ -149,7 +149,8 @@ add_test(NAME report_log COMMAND test_report_log)
 
 # The status page's connections, with lwIP, BTstack and the Pico SDK as
 # stand-ins (stubs/).
-add_executable(test_node_page test_node_page.c ${FIRMWARE_SRC}/node_page.c ${FIRMWARE_SRC}/web_text.c)
+add_executable(test_node_page test_node_page.c ${FIRMWARE_SRC}/node_page.c
+    ${FIRMWARE_SRC}/setup_password.c ${FIRMWARE_SRC}/web_text.c)
 target_include_directories(test_node_page PRIVATE ${CMAKE_CURRENT_LIST_DIR}/stubs ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
 target_compile_options(test_node_page PRIVATE ${TEST_WARNINGS})
 target_compile_definitions(test_node_page PRIVATE _CRT_SECURE_NO_WARNINGS

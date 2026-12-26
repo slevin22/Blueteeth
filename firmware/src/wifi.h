@@ -63,11 +63,11 @@ void wifi_pause(bool paused);
 // network stored, or it hasn't been joined for 3 minutes), else why not.
 const char *wifi_setup_refused(void);
 
-// The setup network (node_page.c): an open access point named `ssid`, and
+// The setup network (node_page.c): a WPA2 access point named `ssid`, and
 // its lwIP interface. Stopping it makes the station interface lwIP's default
 // again. Returns false if it can't start.
 struct netif;
-bool wifi_ap_start(const char *ssid);
+bool wifi_ap_start(const char *ssid, const char *password);
 void wifi_ap_stop(void);
 struct netif *wifi_ap_netif(void);
 

@@ -5,7 +5,7 @@
  * the run loop; ESP-IDF's event task only records what happened. ESP-IDF
  * picks WPA2 or WPA3 by itself, so the Pico's mode cycling isn't needed.
  *
- * The setup network (node_page.c) is the ESP32's access point, open, with
+ * The setup network (node_page.c) is the ESP32's access point, WPA2, with
  * ESP-IDF's own DHCP server stopped: setup_net.c answers DHCP and DNS.
  */
 
@@ -466,21 +466,25 @@ void wifi_get_state(wifi_state_t *state)
     }
 }
 
-bool wifi_ap_start(const char *ssid)
+bool wifi_ap_start(const char *ssid, const char *password)
 {
     wifi_config_t config;
     memset(&config, 0, sizeof config);
     size_t length = strnlen(ssid, sizeof config.ap.ssid);
     memcpy(config.ap.ssid, ssid, length);
     config.ap.ssid_len       = (uint8_t)length;
-    config.ap.authmode       = WIFI_AUTH_OPEN;
+    memcpy(config.ap.password, password, strnlen(password, sizeof config.ap.password - 1));
+    config.ap.authmode       = WIFI_AUTH_WPA2_PSK;
+    config.ap.pmf_cfg.capable = true;
     config.ap.max_connection = 2;
     config.ap.channel        = 6;
     if (esp_wifi_set_mode(WIFI_MODE_APSTA) != ESP_OK ||
         esp_wifi_set_config(WIFI_IF_AP, &config) != ESP_OK) {
+        memset(&config, 0, sizeof config);
         esp_wifi_set_mode(WIFI_MODE_STA);
         return false;
     }
+    memset(&config, 0, sizeof config);
     wifi_ap_on = true;
     wifi_radio(true);
     return true;

@@ -113,6 +113,10 @@ pub const WIFI_SETUP_FIRMWARE: [u8; 3] = [0, 8, 2];
 /// The first firmware that takes `WIFI_SCAN`.
 pub const WIFI_SCAN_FIRMWARE: [u8; 3] = [0, 8, 3];
 
+/// The last firmware without `SETUP_NETWORK_GET`: later ones are asked for
+/// their phone set-up network when they connect.
+pub const LAST_OPEN_SETUP_FIRMWARE: [u8; 3] = [0, 15, 0];
+
 /// Why a message for a node's Wi-Fi wasn't sent.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum NodeWifiError {

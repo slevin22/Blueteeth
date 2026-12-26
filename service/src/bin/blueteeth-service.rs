@@ -123,7 +123,7 @@ use blueteeth::web::model::{Link, Presented, UpdateEvent, UpdatePhase};
 use blueteeth::web::reconnect::can_drop;
 use blueteeth::web::serial_flash::Probe;
 use blueteeth::web::settings::{self, Config};
-use blueteeth::web::{http, token, Shared};
+use blueteeth::web::{http, token, Shared, LAST_OPEN_SETUP_FIRMWARE};
 use blueteeth::wifi_scan::{ScanSource, SystemScans};
 use log::{debug, error, info, trace, warn};
 
@@ -2142,6 +2142,9 @@ fn run_session(
                 can_net_setup =
                     !wifi && !reader.is_program() && hello.firmware >= NET_SETUP_FIRMWARE;
                 next_net_setup = Instant::now();
+                if !computer && !reader.is_program() && hello.firmware > LAST_OPEN_SETUP_FIRMWARE {
+                    let _ = outputs.send(Message::SetupNetworkGet);
+                }
                 if !computer {
                     options.shared.radio_hello(node, hello.firmware);
                 }
@@ -2234,6 +2237,13 @@ fn run_session(
                     status.link_status, status.net
                 );
                 options.shared.model().node_wifi(node, status);
+            }
+            Ok(Message::SetupNetwork { ssid, password }) if !computer => {
+                if let Some(keys) = &options.keys {
+                    if let Err(e) = keys.keep_setup_network(node, &ssid, &password) {
+                        warn!("node {node}: can't keep its phone set-up password: {e}");
+                    }
+                }
             }
             Ok(Message::WifiScanResult { status, networks }) => {
                 let found = options.shared.model().node_scan_result(

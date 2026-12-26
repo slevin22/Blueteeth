@@ -508,9 +508,9 @@ void wifi_get_state(wifi_state_t *state)
     }
 }
 
-bool wifi_ap_start(const char *ssid)
+bool wifi_ap_start(const char *ssid, const char *password)
 {
-    cyw43_arch_enable_ap_mode(ssid, NULL, CYW43_AUTH_OPEN);
+    cyw43_arch_enable_ap_mode(ssid, password, CYW43_AUTH_WPA2_AES_PSK);
     return true;
 }
 
