@@ -3285,9 +3285,11 @@ fn run_wifi_node(incoming: Incoming, server: &Server, options: &Options, active:
         );
         return;
     }
-    if !computer && options.shared.computers().paused() && options.shared.node_goes_home(&serial) {
-        // Until it hears another server's beacon, it calls the last address.
-        debug!("node {serial}: this server is paused; another takes it");
+    if !computer && options.shared.node_goes_home(&serial) {
+        // It calls the last address until it hears another server's beacon,
+        // and listens for one only after 10 s without a link: taken back for
+        // a moment each time, it would never leave.
+        debug!("node {serial}: another server takes it; not taken back");
         return;
     }
     let link = if computer { Link::Computer } else { Link::Wifi };
@@ -5195,6 +5197,47 @@ mod tests {
         main.close();
         desk.close();
         lost.close();
+    }
+
+    #[test]
+    fn a_node_let_go_to_its_home_server_isnt_taken_back_meanwhile() {
+        let main = Computer::new("hmmain", true);
+        let desk = Computer::new("hmdesk", true);
+        let hub = |c: &Computer| c.shared().computers().clone();
+        let (code, _) = hub(&main).open_code().unwrap();
+        hub(&desk).join(main.listener.local_addr(), &code).unwrap();
+        let desk_id = hub(&desk).this().0;
+        let key = main.keys.key_or_new(NODE_SERIAL).unwrap();
+        let at = main.listener.local_addr();
+        let on_main = || {
+            let model = main.shared().model();
+            model
+                .nodes
+                .iter()
+                .any(|n| n.serial == NODE_SERIAL && n.plugged_in)
+        };
+        let node = FakeNode::connect(at, &key);
+        wait_until("main has the node", on_main);
+        wait_until("the desk is linked", || {
+            hub(&main).leaves_for_home(NODE_SERIAL, Some(desk_id.as_str()))
+        });
+        let home = |id: Option<&str>| {
+            main.shared()
+                .edit_settings_anyway(|c| c.set_node_home(NODE_SERIAL, id));
+        };
+        home(Some(&desk_id));
+        wait_until("main lets it go", || !on_main());
+        // It calls the last address every 3 s, and listens for another
+        // server's beacon only after 10 s without a link.
+        for _ in 0..3 {
+            assert!(net::connect_as_node(at, NODE_SERIAL, &key).is_err());
+        }
+        home(None);
+        let back = FakeNode::connect(at, &key);
+        wait_until("with no home, main takes it", on_main);
+        drop((node, back));
+        main.close();
+        desk.close();
     }
 
     #[test]

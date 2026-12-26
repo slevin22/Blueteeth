@@ -6,7 +6,7 @@
 //! "Where a node lives"): its home becomes this server for a while, the other
 //! lets it go, it is updated here, and then its home is the lender until it's
 //! back there. At the end its home is what the owner had set. The lender needs
-//! nothing new for this. Only nodes on Wi-Fi can move.
+//! [`LETS_GO`] or later. Only nodes on Wi-Fi can move.
 //!
 //! What the home was is in the settings ([`BorrowedNode`]) until then, so a
 //! service that stops half way puts it back.
@@ -36,6 +36,10 @@ use crate::ota::OTA_FIRMWARE;
 /// How long a node has to come over, and to get back. The server that lets it
 /// go keeps it after 30 s without success, and it hears that a little later.
 const MOVE_FOR: Duration = Duration::from_secs(60);
+
+/// The first version that lets a node go. Those before took it back each time
+/// it called, every 3 s, so it never listened for another server.
+const LETS_GO: [u8; 3] = [0, 9, 5];
 
 /// How long its update may take, sending over a poor Wi-Fi link included.
 const UPDATE_FOR: Duration = Duration::from_secs(15 * 60);
@@ -124,6 +128,12 @@ fn refused(status: u16, text: impl Into<String>) -> Refused {
     }
 }
 
+/// Whether the server that sent `status` is too old to let a node go.
+fn keeps_nodes(status: &Value) -> bool {
+    let version = status["version"].as_str().and_then(firmware::parse_version);
+    version.is_some_and(|v| v < LETS_GO)
+}
+
 fn is_newer(image: &FirmwareImage, node: &Value) -> bool {
     node["firmware"]
         .as_str()
@@ -160,6 +170,13 @@ impl Shared {
     /// Why `node`, held by server `lender`, can't be borrowed.
     fn why_not_borrowed(&self, node: &Value, lender: &str) -> Option<String> {
         let updating = node["update"]["state"].as_str();
+        let too_old = || {
+            let remote = self.computers().remote_status();
+            let id = node["held_by"]["id"].as_str();
+            remote.iter().any(|(at, name, status)| {
+                id.map_or(name == lender, |id| at == id) && keeps_nodes(status)
+            })
+        };
         let borrowed = || {
             let remote = self.computers().remote_status();
             remote.iter().any(|(_, _, status)| {
@@ -169,6 +186,10 @@ impl Shared {
         };
         if node["link"] != "wifi" {
             Some(format!("It's on USB at {lender}, so it can't come over"))
+        } else if too_old() {
+            Some(format!(
+                "Before 0.9.5, {lender} can't let a node go, so it can't come over"
+            ))
         } else if updating.is_some_and(|s| ["sending", "verifying", "restarting"].contains(&s)) {
             Some(format!("{lender} is updating it now"))
         } else if borrowed() {
@@ -491,6 +512,18 @@ mod tests {
         assert_eq!(next(Step::Returning, facts(true, false, None, 5)), Do::Wait);
         let back = next(Step::Returning, facts(false, true, None, 20));
         assert_eq!(back, Do::End { stayed: false });
+    }
+
+    #[test]
+    fn a_lender_from_before_0_9_5_keeps_its_nodes() {
+        for (version, keeps) in [("0.9.4", true), ("0.9.5", false), ("0.10.0", false)] {
+            assert_eq!(
+                keeps_nodes(&json!({"version": version})),
+                keeps,
+                "{version}"
+            );
+        }
+        assert!(!keeps_nodes(&json!({})), "not known yet");
     }
 
     #[test]
