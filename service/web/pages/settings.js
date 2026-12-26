@@ -108,7 +108,7 @@ function localRows(o, p) {
     h('h3', { class: 'h3' }, 'Blueteeth accounts'),
     row({ label: 'Sign in with a Blueteeth account', control: group({ label: 'Sign in with a Blueteeth account', value: !!o.on, onPick: (v) => p({ on: v }), options: ON_OFF }),
       hint: 'Adds a user name and password form under the code, for the accounts below. Only a salted hash of each password is kept, the same on every server of the cluster. Wrong passwords count like wrong codes.' }),
-    row({ label: 'Accounts', hint: list.length ? 'Removing an account doesn’t sign out devices already signed in with it: remove those under Network → Remote access.' : 'None yet.',
+    row({ label: 'Accounts', hint: list.length ? 'Removing an account, or giving it a new password, signs out the devices signed in with it.' : 'None yet.',
       control: h('div', { class: 'stack6' },
         list.length ? h('ul', { class: 'plain stack6' }, list.map(item)) : null,
         h('form', { class: 'wrap gap12 endalign', onsubmit: add, 'aria-label': 'Add an account or change its password' },
@@ -194,7 +194,7 @@ function roleRows(o, p) {
     h('h3', { class: 'h3' }, 'Roles'),
     notice(none
       ? 'Everyone who signs in with an account is an admin. Name admins or operators below, and everyone else who may sign in can only look.'
-      : 'Everyone else who may sign in can only look. Devices signed in with the code shown on a PC are admins. Each role applies from the next sign-in.', 'info'),
+      : 'Everyone else who may sign in can only look. Devices signed in with the code shown on a PC are admins. A change here or under “Who may sign in” counts at once, also for devices signed in now.', 'info'),
     list('admins', 'r-adm', 'Admins', 'Full control. Accounts (e-mail or user name) and groups as group:name, separated by commas, as in “Who may sign in”; groups work with OpenID Connect and LDAP.'),
     list('operators', 'r-op', 'Operators', 'Devices (settings, pairing, forgetting, moving), button profiles, quick switches (only an admin sets their buttons) and rooms, with the nodes and PCs in them. Not a node’s or PC’s own settings, the server’s settings, or accounts.'),
   ];

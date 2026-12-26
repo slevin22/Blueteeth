@@ -1247,7 +1247,7 @@ export async function removeAccount(user) {
   store.ui.accountsErr = null;
   try {
     await backend.send('DELETE', '/accounts/' + encodeURIComponent(user));
-    store.ui.accountsDone = 'Removed ' + user + '. Devices already signed in with it stay signed in until removed under Network → Remote access.';
+    store.ui.accountsDone = 'Removed ' + user + '. Devices signed in with it are signed out.';
   } catch (e) {
     store.ui.accountsErr = failed(e);
   }

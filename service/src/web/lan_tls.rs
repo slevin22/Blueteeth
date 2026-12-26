@@ -14,9 +14,9 @@
 //! - Only private, link-local, CGNAT (100.64/10, such as Tailscale) and
 //!   loopback addresses are answered; any other is closed unread.
 //! - At most [`MAX_CONNECTIONS`], [`MAX_PER_ADDRESS`] from one address (so
-//!   one device can't take them all); the TLS handshake and a request's head
-//!   must arrive within 15 s, and the rest of [`super::front`]'s limits
-//!   hold.
+//!   one device can't take them all) and [`MAX_STRANGERS`] from addresses
+//!   no signed-in device has; the TLS handshake and a request's head must
+//!   arrive within 15 s, and the rest of [`super::front`]'s limits hold.
 
 // =============================================================================
 // Imports
@@ -43,6 +43,10 @@ use super::lan_cert;
 
 /// Connections open at once; more are closed at once.
 pub const MAX_CONNECTIONS: usize = 24;
+
+/// Of those, at most this many from addresses no signed-in device has, so
+/// strangers can't keep the others out.
+pub const MAX_STRANGERS: usize = 16;
 
 /// Connections open at once from one address: half of all. A browser opens up
 /// to 6 to one host, and a reverse proxy's all come from one address.
@@ -272,8 +276,7 @@ fn refresh(window: &Window, names: &[String], now: SystemTime, not_after: &mut u
 }
 
 fn accept_loop(window: &Arc<Window>, listener: &TcpListener, stop: &Arc<AtomicBool>) {
-    let open = Arc::new(AtomicUsize::new(0));
-    let peers = Places::default();
+    let open = Open::default();
     while !stop.load(Ordering::Acquire) {
         let (stream, peer) = match listener.accept() {
             Ok(accepted) => accepted,
@@ -290,7 +293,8 @@ fn accept_loop(window: &Arc<Window>, listener: &TcpListener, stop: &Arc<AtomicBo
         if !peer_ok(peer.ip()) {
             continue; // dropped: closed unread
         }
-        let Some(held) = admit(&open, &peers, peer.ip()) else {
+        let known = window.lan().known(peer.ip(), SystemTime::now());
+        let Some(held) = open.admit(peer.ip(), known) else {
             continue;
         };
         let Some(tls) = window.lan().tls() else {
@@ -312,15 +316,27 @@ fn accept_loop(window: &Arc<Window>, listener: &TcpListener, stop: &Arc<AtomicBo
     }
 }
 
-/// The places one more connection from `ip` takes: one of its address's,
-/// then one of them all.
-fn admit(
-    open: &Arc<AtomicUsize>,
-    peers: &Places<IpAddr>,
-    ip: IpAddr,
-) -> Option<(Place<IpAddr>, Slot)> {
-    let own = peers.take(ip, MAX_PER_ADDRESS)?;
-    Some((own, Slot::take(open, MAX_CONNECTIONS)?))
+/// The connections open now.
+#[derive(Default)]
+struct Open {
+    all: Arc<AtomicUsize>,
+    strangers: Arc<AtomicUsize>,
+    peers: Places<IpAddr>,
+}
+
+impl Open {
+    /// The places one more connection from `ip` takes: one of its address's,
+    /// one of the strangers' unless a signed-in device is `known` to be
+    /// there, then one of them all.
+    fn admit(&self, ip: IpAddr, known: bool) -> Option<(Place<IpAddr>, Option<Slot>, Slot)> {
+        let own = self.peers.take(ip, MAX_PER_ADDRESS)?;
+        let stranger = if known {
+            None
+        } else {
+            Some(Slot::take(&self.strangers, MAX_STRANGERS)?)
+        };
+        Some((own, stranger, Slot::take(&self.all, MAX_CONNECTIONS)?))
+    }
 }
 
 // =============================================================================
@@ -383,27 +399,23 @@ mod tests {
 
     #[test]
     fn one_address_cannot_take_every_connection() {
-        let open = Arc::new(AtomicUsize::new(0));
-        let peers = Places::default();
+        let open = Open::default();
         let ip = |n: u8| IpAddr::V4(Ipv4Addr::new(192, 168, 1, n));
         let mut held: Vec<_> = (0..MAX_PER_ADDRESS)
-            .map(|_| admit(&open, &peers, ip(30)).unwrap())
+            .map(|_| open.admit(ip(30), false).unwrap())
             .collect();
-        assert!(admit(&open, &peers, ip(30)).is_none(), "its share is taken");
-        held.push(admit(&open, &peers, ip(31)).unwrap());
+        assert!(open.admit(ip(30), false).is_none(), "its share is taken");
+        // Strangers together leave room for those who are signed in.
+        held.extend((31..=u8::MAX).map_while(|n| open.admit(ip(n), false)));
+        assert_eq!(held.len(), MAX_STRANGERS);
         // The total still holds.
-        for n in 32..=u8::MAX {
-            match admit(&open, &peers, ip(n)) {
-                Some(places) => held.push(places),
-                None => break,
-            }
-        }
+        held.extend((31..=u8::MAX).map_while(|n| open.admit(ip(n), true)));
         assert_eq!(held.len(), MAX_CONNECTIONS);
-        // One refused for the total doesn't keep its address's place.
-        held.truncate(MAX_PER_ADDRESS);
+        // One refused for a total doesn't keep its other places.
         drop(held);
-        assert_eq!(open.load(Ordering::Acquire), 0);
-        assert!(admit(&open, &peers, ip(30)).is_some());
+        assert_eq!(open.all.load(Ordering::Acquire), 0);
+        assert_eq!(open.strangers.load(Ordering::Acquire), 0);
+        assert!(open.admit(ip(30), false).is_some());
     }
 
     #[test]

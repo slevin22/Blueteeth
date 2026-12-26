@@ -44,6 +44,8 @@ use sha2::{Digest, Sha256};
 
 use super::http::{route, Route};
 use super::pairing::{refused, Refused};
+use super::settings::Access;
+use super::standing::{Account, Accounts};
 use super::time::rfc3339;
 use crate::hex;
 use crate::private_files;
@@ -126,9 +128,14 @@ pub struct Session {
     /// "ana@example.com via Authentik"; `None` for the code.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
-    /// What it may do (sessions from before roles: admin, as they were).
+    /// What it may do (sessions from before roles: admin, as they were);
+    /// an account's as of the last [`Lan::review`].
     #[serde(default)]
     pub role: Role,
+    /// Who the account is, to ask again whether it may sign in (none for
+    /// the code, nor in a session from 0.9.4 or older until it's reviewed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    who: Option<Account>,
 }
 
 /// What a signed-in device may do (`docs/sign-in.md` "Roles").
@@ -333,6 +340,8 @@ struct Inner {
     /// `None` until read from the file.
     sessions: Option<Vec<Session>>,
     seen_saved: Option<Instant>,
+    /// The settings and accounts every session was last held against.
+    reviewed: Option<(Access, Accounts)>,
     status: Status,
     tls: Option<Arc<ServerConfig>>,
     /// The account last turned away because "Who may sign in" lacks it, and
@@ -497,6 +506,7 @@ impl Lan {
         wall: SystemTime,
     ) -> Result<String, SignInError> {
         let mut inner = self.inner();
+        self.sessions_mut(&mut inner, seconds(wall));
         count_try(&mut inner, ip, now)?;
         match check_code(&mut inner, typed, now) {
             CodeCheck::Right => {}
@@ -554,11 +564,12 @@ impl Lan {
         &self,
         ip: IpAddr,
         agent: Option<&str>,
-        account: Option<String>,
+        account: Option<(String, Account)>,
         role: Role,
         now: Instant,
         wall: SystemTime,
     ) -> Option<String> {
+        let (account, who) = account.unzip();
         let secret = random_hex(32)?;
         let id = random_hex(8)?;
         let wall_s = seconds(wall);
@@ -571,6 +582,7 @@ impl Lan {
             seen: wall_s,
             account,
             role,
+            who,
         };
         info!(
             "window: {} at {} signed in from the network{} ({})",
@@ -583,6 +595,8 @@ impl Lan {
             role.label()
         );
         let mut inner = self.inner();
+        // What it was let in by may have changed meanwhile.
+        inner.reviewed = None;
         let sessions = self.sessions_mut(&mut inner, wall_s);
         sessions.push(session);
         if sessions.len() > MAX_SESSIONS {
@@ -600,7 +614,9 @@ impl Lan {
     /// # Errors
     /// Too many tries from `ip`, or signing in is paused.
     pub fn account_try(&self, ip: IpAddr, now: Instant) -> Result<(), SignInError> {
-        count_try(&mut self.inner(), ip, now)
+        let mut inner = self.inner();
+        self.sessions_mut(&mut inner, seconds(SystemTime::now()));
+        count_try(&mut inner, ip, now)
     }
 
     /// A failed account sign-in (a wrong LDAP password, an account not
@@ -619,6 +635,59 @@ impl Lan {
     }
 
     // ---------- sessions ----------
+
+    /// Holds every session against `access` and the local `accounts`, if
+    /// they aren't as they last were: an account that may no longer sign in,
+    /// was removed or has another password is signed out, and any other gets
+    /// the role it has now. Sessions from a code stay.
+    pub fn review(&self, access: &Access, accounts: &Accounts, now: Instant, wall: SystemTime) {
+        let mut inner = self.inner();
+        let reviewed = inner.reviewed.as_ref();
+        if reviewed.is_some_and(|(a, b)| a == access && b == accounts) {
+            return;
+        }
+        let mut changed = false;
+        self.sessions_mut(&mut inner, seconds(wall))
+            .retain_mut(|s| {
+                let Some(label) = &s.account else {
+                    return true;
+                };
+                if s.who.is_none() {
+                    let Some(accounts) = accounts else {
+                        return true; // not yet
+                    };
+                    s.who = Account::from_label(label, s.created, access, accounts);
+                    changed = true;
+                }
+                let who = s.who.as_mut();
+                let role = who.and_then(|who| who.role_now(s.role, access, accounts));
+                let Some(role) = role else {
+                    info!(
+                        "window: {} at {} was signed out: {label} may no longer sign in, or its \
+                     password changed",
+                        s.agent, s.ip
+                    );
+                    changed = true;
+                    return false;
+                };
+                if role != s.role {
+                    info!("window: {label} is now {}", role.label());
+                    s.role = role;
+                    changed = true;
+                }
+                true
+            });
+        inner.reviewed = Some((access.clone(), accounts.clone()));
+        if changed {
+            self.save(&mut inner, now);
+        }
+    }
+
+    /// Whether a signed-in device was last seen at `ip`.
+    #[must_use]
+    pub fn known(&self, ip: IpAddr, wall: SystemTime) -> bool {
+        known(self.sessions_mut(&mut self.inner(), seconds(wall)), ip)
+    }
 
     /// The session a request's `Cookie` header(s) hold, if it is current:
     /// its id. Its address and "last seen" are brought up to date.
@@ -966,7 +1035,15 @@ pub fn agent_summary(agent: &str) -> String {
 // Helpers
 // =============================================================================
 
+/// Whether one of `sessions` was last seen at `ip`.
+fn known(sessions: &[Session], ip: IpAddr) -> bool {
+    let ip = ip.to_string();
+    sessions.iter().any(|s| s.ip == ip)
+}
+
 /// Counts a sign-in try from `ip` (every one counts, right or wrong).
+/// Strangers' tries don't pause it for an address a signed-in device has:
+/// only its own count there.
 ///
 /// # Errors
 /// Too many from `ip`, or signing in is paused.
@@ -976,7 +1053,8 @@ fn count_try(inner: &mut Inner, ip: IpAddr, now: Instant) -> Result<(), SignInEr
             .tries
             .retain(|_, t| now.saturating_duration_since(t.since) < IP_WINDOW);
     }
-    if inner.tries.len() >= MAX_TRACKED && !inner.tries.contains_key(&ip) {
+    let known = known(inner.sessions.as_deref().unwrap_or_default(), ip);
+    if inner.tries.len() >= MAX_TRACKED && !inner.tries.contains_key(&ip) && !known {
         return Err(SignInError::Throttled(IP_WINDOW.as_secs()));
     }
     let tries = inner.tries.entry(ip).or_insert(Tries {
@@ -994,7 +1072,7 @@ fn count_try(inner: &mut Inner, ip: IpAddr, now: Instant) -> Result<(), SignInEr
         return Err(SignInError::Throttled(left.as_secs().max(1)));
     }
     tries.count += 1;
-    if let Some(left) = paused_s(inner, now) {
+    if let Some(left) = paused_s(inner, now).filter(|_| !known) {
         return Err(SignInError::Paused(left));
     }
     Ok(())
@@ -1282,6 +1360,27 @@ mod tests {
             lan.sign_in_with_anothers(from, None, now, wall).unwrap();
         }
         assert_eq!(lan.paused_s(now), None);
+    }
+
+    #[test]
+    fn strangers_dont_lock_a_known_address_out() {
+        let lan = running();
+        let (now, wall) = (Instant::now(), SystemTime::now());
+        let phone = ip("192.168.1.30");
+        lan.add_session(phone, None, None, Role::Admin, now, wall)
+            .unwrap();
+        for _ in 0..ALL_WRONG {
+            lan.account_refused(now);
+        }
+        assert!(lan.paused_s(now).is_some());
+        let stranger = lan.account_try(ip("192.168.1.66"), now);
+        assert!(matches!(stranger, Err(SignInError::Paused(_))));
+        // Its own tries still count.
+        for _ in 0..IP_TRIES {
+            assert_eq!(lan.account_try(phone, now), Ok(()));
+        }
+        let more = lan.account_try(phone, now);
+        assert!(matches!(more, Err(SignInError::Throttled(_))));
     }
 
     #[test]
@@ -1598,6 +1697,14 @@ mod tests {
 
     #[test]
     fn each_role_may_do_its_part() {
+        // A node's own things, such as the password for setting it up from a
+        // phone, are an admin's.
+        for role in [Role::Operator, Role::ReadOnly, Role::Limited] {
+            for path in ["wifi/phone", "wifi", "settings", "forget"] {
+                let path = format!("/api/v1/nodes/2307530000006681/{path}");
+                assert!(!role_allows(role, "POST", &path), "{role:?} {path}");
+            }
+        }
         for role in [Role::Admin, Role::Operator, Role::ReadOnly] {
             assert!(role_allows(role, "GET", "/api/v1/state"));
             assert!(role_allows(role, "POST", "/api/v1/lan/sign-out"));

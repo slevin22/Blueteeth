@@ -94,6 +94,7 @@ pub mod rooms;
 pub mod serial_flash;
 pub mod settings;
 pub mod signal;
+pub mod standing;
 pub mod testing;
 pub mod through;
 pub mod time;

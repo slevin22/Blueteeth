@@ -63,6 +63,7 @@ use super::logs::line_json;
 use super::oidc;
 use super::pairing::{NodeChange, Refused};
 use super::quick;
+use super::standing::Account;
 use super::testing;
 use super::time::rfc3339;
 use super::token;
@@ -1008,6 +1009,7 @@ impl Window {
             .filter(|(n, _)| n.eq_ignore_ascii_case("Cookie"))
             .map(|(_, v)| v.as_str())
             .collect();
+        self.review_sessions();
         let Some(id) = self
             .lan
             .session(&cookies, peer, Instant::now(), SystemTime::now())
@@ -1029,6 +1031,16 @@ impl Window {
             return Err(error(403, lan::role_refusal(role)));
         }
         Ok(Some(id))
+    }
+
+    /// Signs out the devices whose account may no longer sign in, and gives
+    /// the others the role it has now ([`Lan::review`]).
+    fn review_sessions(&self) {
+        let access = self.shared.config().settings.access.clone();
+        let computers = self.shared.computers();
+        let accounts = computers.accounts_ready().then(|| computers.accounts());
+        let (now, wall) = (Instant::now(), SystemTime::now());
+        self.lan.review(&access, &accounts, now, wall);
     }
 
     /// The account sign-ins the sign-in page offers: `[{label, start}]`.
@@ -1093,20 +1105,19 @@ impl Window {
                 .into_iter()
                 .find(|(name, _)| *name == key)
         });
-        let (label, role) = if access.local.on && local.is_some() {
-            if !accounts::check(local.as_ref().map(|(_, item)| item), &password) {
+        let (account, role) = if let Some((name, item)) = local.filter(|_| access.local.on) {
+            if !accounts::check(Some(&item), &password) {
                 return wrong();
             }
-            let name = local.map(|(name, _)| name).unwrap_or_default();
             let role = access
                 .roles
                 .role_for(&|list| oidc::allowed(list, &name, &[]));
-            (format!("{name} (Blueteeth account)"), role)
+            (Account::local(&name, &item), role)
         } else if access.ldap.on {
-            let settings = access.ldap;
+            let settings = &access.ldap;
             let name = settings.name.trim().to_owned();
             let groups =
-                match ldap::sign_in(&settings, &user, &password, access.roles.names_groups()) {
+                match ldap::sign_in(settings, &user, &password, access.roles.names_groups()) {
                     Ok(groups) => groups,
                     Err(ldap::LdapError::Wrong) => return wrong(),
                     Err(ldap::LdapError::Failed(why)) => {
@@ -1123,7 +1134,7 @@ impl Window {
             let role = access
                 .roles
                 .role_for(&|list| ldap::allowed(list, &user, &bind, &groups));
-            (format!("{user} via {name}"), role)
+            (Account::ldap(&user, groups, &access), role)
         } else {
             // No such account: as long as a real check, so it doesn't show.
             let _ = accounts::check(None, &password);
@@ -1133,7 +1144,7 @@ impl Window {
         let agent = header(&request.headers, "User-Agent");
         match self
             .lan
-            .add_session(peer, agent, Some(label), role, now, SystemTime::now())
+            .add_session(peer, agent, Some(account), role, now, SystemTime::now())
         {
             Some(secret) => {
                 let mut answer = ok(&json!({ "signed_in": true }));
@@ -1283,7 +1294,8 @@ impl Window {
 
     /// `GET /api/v1/lan/oidc/back`: the provider sent the browser back.
     fn oidc_back(&self, request: &Incoming, peer: IpAddr) -> Answer {
-        let settings = self.shared.config().settings.access.oidc.clone();
+        let access = self.shared.config().settings.access.clone();
+        let settings = &access.oidc;
         if !settings.on || request.method != "GET" {
             return error(404, "not found");
         }
@@ -1343,18 +1355,14 @@ impl Window {
             }
             return sign_in_page(403, &not_let_in(&account, &settings.allowed), None);
         }
-        let label = format!("{account} via {}", settings.name.trim());
-        let role = self
-            .shared
-            .config()
-            .settings
-            .access
+        let role = access
             .roles
             .role_for(&|list| oidc::allowed(list, &account, &groups));
+        let account = Account::oidc(&account, groups, &access);
         let agent = header(&request.headers, "User-Agent");
         match self
             .lan
-            .add_session(peer, agent, Some(label), role, now, SystemTime::now())
+            .add_session(peer, agent, Some(account), role, now, SystemTime::now())
         {
             Some(secret) => sign_in_page(200, "Signed in. Opening Blueteeth…", Some(&secret)),
             None => sign_in_page(500, "Couldn't make a session.", None),
@@ -1799,6 +1807,7 @@ impl Window {
     /// asks. Only here does it get the sign-ins, which another device sees
     /// only as an admin.
     fn for_asker(&self, common: &Value, asker: &Asker) -> Value {
+        self.review_sessions();
         let mut state = common.clone();
         state["service"] = service_json(self.shared.started);
         let (looking, on) = {
@@ -2942,6 +2951,7 @@ pub(super) fn stream_events(
     let mut sent = String::new();
     loop {
         if let Asker::Lan(id) = asker {
+            window.review_sessions();
             if !window.lan.alive(id, SystemTime::now()) || !window.lan.status().running {
                 return;
             }
@@ -3492,12 +3502,25 @@ mod tests {
 
     /// Signs a phone in with an account of `role`; its `Cookie` header.
     fn signed_in_as(w: &Window, role: lan::Role) -> String {
+        let access = {
+            let access = &mut w.shared.config().settings.access;
+            access.oidc.on = true;
+            access.oidc.allowed = vec!["ana".into()];
+            access.roles.admins = vec!["ben".into()];
+            access.roles.operators.clear();
+            match role {
+                lan::Role::Admin => access.roles.admins.push("ana".into()),
+                lan::Role::Operator => access.roles.operators.push("ana".into()),
+                _ => {}
+            }
+            access.clone()
+        };
         let secret = w
             .lan
             .add_session(
                 PHONE.parse().unwrap(),
                 None,
-                Some("ana".into()),
+                Some(Account::oidc("ana", Vec::new(), &access)),
                 role,
                 Instant::now(),
                 SystemTime::now(),
@@ -3709,6 +3732,58 @@ mod tests {
         // Others still can, and nothing was paused.
         assert_eq!(start("192.168.1.31").status, 502);
         assert!(w.lan.paused_s(Instant::now()).is_none());
+    }
+
+    #[test]
+    fn a_new_password_or_list_signs_out_whom_it_should_at_once() {
+        let shared = Arc::new(Shared::new(
+            Config::default(),
+            None,
+            Arc::new(LogRing::default()),
+        ));
+        shared.start_computers(None);
+        shared.start_sharing(None, None);
+        shared.config().settings.access.local.on = true;
+        let w = Window::new(shared, TOKEN.into(), PORT);
+        w.lan.set_status(
+            lan::Status {
+                running: true,
+                names: vec!["192.168.1.20".into()],
+                ..lan::Status::default()
+            },
+            None,
+        );
+        let set = |user: &str, password: &str| {
+            let body = json!({ "user": user, "password": password }).to_string();
+            let set = request("POST", accounts::API, &[AUTH], &body);
+            assert_eq!(answer(w.handle(&set)).status, 200);
+        };
+        let sign_in = |user: &str| {
+            let body = json!({ "user": user, "password": "longenough" }).to_string();
+            let ask = lan_request("POST", accounts::SIGN_IN, &[LAN_ORIGIN], &body);
+            let reply = answer(w.handle_lan(&ask, PHONE.parse().unwrap()));
+            assert_eq!(reply.status, 200);
+            let cookie = reply.headers.iter().find(|(n, _)| *n == "Set-Cookie");
+            cookie.unwrap().1.split(';').next().unwrap().to_owned()
+        };
+        let asks = |cookie: &str, url: &str| {
+            let ask = lan_request("GET", url, &[("Cookie", cookie)], "");
+            answer(w.handle_lan(&ask, PHONE.parse().unwrap())).status
+        };
+        let state = "/api/v1/state";
+        set("ana", "longenough");
+        set("ben", "longenough");
+        let (ana, ben, code) = (sign_in("ana"), sign_in("ben"), signed_in(&w));
+        assert_eq!(asks(&ana, "/api/v1/log?after=0"), 200);
+        w.shared.config().settings.access.roles.admins = vec!["ben".into()];
+        assert_eq!(asks(&ana, "/api/v1/log?after=0"), 403, "only looks now");
+        assert_eq!(asks(&ben, "/api/v1/log?after=0"), 200);
+        set("ana", "another one");
+        assert_eq!(asks(&ana, state), 401);
+        assert_eq!(asks(&ben, state), 200);
+        w.shared.computers().set_account("ben", None);
+        assert_eq!(asks(&ben, state), 401);
+        assert_eq!(asks(&code, state), 200, "no account's");
     }
 
     #[test]
