@@ -26,6 +26,7 @@ use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use super::caller::Caller;
 use super::http::{error, Answer, Asker, Incoming, Reply, Window, SECURITY_HEADERS};
 use super::tools;
 
@@ -69,10 +70,11 @@ pub struct Limits {
 }
 
 /// Which listener a connection came in on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Side {
-    /// `127.0.0.1`: the window token is the credential.
-    Pc,
+#[derive(Clone, Copy)]
+pub enum Side<'a> {
+    /// `127.0.0.1`: the window token is the credential, and whose program
+    /// it is says what it may do.
+    Pc(&'a Caller),
     /// Another device on the network, from this address: the session
     /// cookie is.
     Lan(IpAddr),
@@ -131,7 +133,7 @@ impl<S> Conn<S> {
 pub fn requests<S: Read + Write + Timed>(
     window: &Window,
     conn: &mut Conn<S>,
-    side: Side,
+    side: Side<'_>,
     stop: &AtomicBool,
     limits: Limits,
 ) -> io::Result<Option<Asker>> {
@@ -148,11 +150,15 @@ pub fn requests<S: Read + Write + Timed>(
         let keep = keep_alive(&incoming);
         // Screened before the body: host, origin, credential, what's allowed.
         let screened = match side {
-            Side::Pc => window.screen(&incoming).map_or(Ok(None), Err),
-            Side::Lan(peer) => window.screen_lan(&incoming, peer),
+            Side::Pc(caller) => window
+                .screen(&incoming, &|| caller.administrator())
+                .map(Some),
+            Side::Lan(peer) => window
+                .screen_lan(&incoming, peer)
+                .map(|session| session.map(Asker::Lan)),
         };
-        let session = match screened {
-            Ok(session) => session,
+        let asker = match screened {
+            Ok(asker) => asker,
             Err(answer) => {
                 write_answer(&mut conn.stream, answer, false)?;
                 return Ok(None);
@@ -167,19 +173,14 @@ pub fn requests<S: Read + Write + Timed>(
             }
         }
         let reply = match side {
-            Side::Pc => window.handle(&incoming),
+            Side::Pc(caller) => window.handle_from(&incoming, &|| caller.administrator()),
             Side::Lan(peer) => window.handle_lan(&incoming, peer),
         };
         incoming.body.fill(0); // it may have held a Wi-Fi password
         std::hint::black_box(&mut incoming.body);
         match reply {
             Reply::Answer(answer) => write_answer(&mut conn.stream, answer, keep)?,
-            Reply::Events => {
-                return Ok(match side {
-                    Side::Pc => Some(Asker::Pc),
-                    Side::Lan(_) => session.map(Asker::Lan),
-                })
-            }
+            Reply::Events => return Ok(asker),
         }
         if !keep || stop.load(Ordering::Acquire) {
             break;

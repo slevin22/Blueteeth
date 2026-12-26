@@ -1,8 +1,18 @@
-//! The window token (gui-plan §1): a random secret made at each start and
-//! written to `%LOCALAPPDATA%\Blueteeth\window-token`, where the tray reads it.
-//! The tray opens the page with it after the `#`, and the page then holds
-//! it in its session storage and sends it in a header; API calls without it
-//! are refused. It is never logged.
+//! The window tokens (gui-plan §1): random secrets made at each start.
+//!
+//! - The window token is written to `%LOCALAPPDATA%\Blueteeth\window-token`
+//!   (the service: where everyone signed in can read it), and the tray reads
+//!   it there. The tray opens the page with it after the `#`, and the page
+//!   then holds it in its session storage and sends it in a header; API calls
+//!   without it are refused. It opens a limited window, and full control for
+//!   the programs of an administrator of this PC ([`super::caller`]): alone
+//!   it is worth nothing more, so it may be on a command line.
+//! - The administrators' token is for full control where the operating system
+//!   can't say whose program asks, or it's root: written to
+//!   [`admin_path`], where only administrators read it (`blueteeth-setup`
+//!   does), and never given out by the service.
+//!
+//! Neither is ever logged.
 
 // =============================================================================
 // Imports
@@ -65,6 +75,54 @@ pub fn default_path() -> Option<PathBuf> {
         let home = std::env::var_os("HOME").filter(|v| !v.is_empty())?;
         Some(PathBuf::from(home).join(".local/share/blueteeth/window-token"))
     }
+}
+
+/// Where the administrators' token goes: the service's own data folder
+/// (Windows: SYSTEM and Administrators; the Linux system service: its user
+/// and root). `None` if that folder isn't protected. Beside the window
+/// token, private to the user, when the service runs as a person's program.
+#[must_use]
+pub fn admin_path() -> Option<PathBuf> {
+    if cfg!(windows) && crate::winservice::as_service() {
+        return crate::private_files::folder_protected()
+            .then(crate::private_files::data_folder)
+            .flatten()
+            .map(|dir| dir.join(ADMIN_FILE));
+    }
+    if is_shared() {
+        let home = std::env::var_os("HOME").filter(|v| !v.is_empty())?;
+        return Some(PathBuf::from(home).join(ADMIN_FILE));
+    }
+    default_path().map(|path| path.with_file_name(ADMIN_FILE))
+}
+
+/// [`admin_path`]'s name.
+pub const ADMIN_FILE: &str = "admin-token";
+
+/// Whether the service runs as the Linux system service, for everyone.
+#[must_use]
+pub fn is_shared() -> bool {
+    shared_dir().is_some()
+}
+
+/// Writes the administrators' `token` to [`admin_path`]. One from an earlier
+/// start doesn't stay if this fails.
+///
+/// # Errors
+/// Any I/O error.
+pub fn write_admin(token: &str) -> io::Result<()> {
+    let Some(path) = admin_path() else {
+        return Err(io::Error::other("no private folder for it"));
+    };
+    let written = match path.parent() {
+        Some(dir) if !dir.is_dir() => crate::private_files::create_dir(dir),
+        _ => Ok(()),
+    }
+    .and_then(|()| crate::private_files::write_private(&path, format!("{token}\n").as_bytes()));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&path);
+    }
+    written
 }
 
 /// The file beside the token (`path`) that holds the window's port, for

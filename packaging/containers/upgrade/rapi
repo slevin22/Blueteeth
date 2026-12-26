@@ -1,12 +1,15 @@
 #!/bin/bash
-# rapi METHOD PATH [JSON]: asks this container's Blueteeth service, with its
-# window token. Prints the answer's body, then its HTTP status on a line of
-# its own.
+# rapi METHOD PATH [JSON]: asks this container's Blueteeth service, with the
+# administrators' window token (up to 0.9.4 there was one for everyone). Prints
+# the answer's body, then its HTTP status on a line of its own.
 set -euo pipefail
 method=$1
 path=$2
 body=${3:-}
-token=$(cat "${BLUETEETH_WINDOW_DIR:-$HOME/.local/share/blueteeth}/window-token")
+shared=${BLUETEETH_WINDOW_DIR:-$HOME/.local/share/blueteeth}
+private=${BLUETEETH_WINDOW_DIR:+/var/lib/blueteeth}
+private=${private:-$shared}
+token=$(cat "$private/admin-token" 2>/dev/null || cat "$shared/window-token")
 args=(-sS -m 10 -X "$method" -H "X-Blueteeth-Token: $token" -w '\n%{http_code}\n')
 if [[ -n $body ]]; then
     args+=(-H 'Content-Type: application/json' -d "$body")

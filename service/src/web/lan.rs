@@ -143,6 +143,10 @@ pub enum Role {
     Operator,
     /// Look only.
     ReadOnly,
+    /// Another account of this PC than its administrators', in the window on
+    /// this PC: look at devices and nodes, and move, reconnect and identify
+    /// devices ([`super::limited`]). No one signs in with it.
+    Limited,
 }
 
 impl Role {
@@ -153,22 +157,74 @@ impl Role {
             Self::Admin => "Admin",
             Self::Operator => "Operator",
             Self::ReadOnly => "Read only",
+            Self::Limited => "Limited",
         }
     }
 }
 
-/// Whether `role` may send `method` to `path` (one [`lan_allowed`] lets
-/// through).
+/// Whether `role` may send `method` to `path`, without its query (over the
+/// network, one [`lan_allowed`] lets through). What isn't named here is an
+/// admin's.
 #[must_use]
 pub fn role_allows(role: Role, method: &str, path: &str) -> bool {
-    if matches!(method, "GET" | "HEAD")
-        || matches!(path, "/api/v1/lan/sign-out" | "/api/v1/diagnostics")
-    {
+    if role == Role::Admin {
         return true;
+    }
+    let reads = matches!(method, "GET" | "HEAD");
+    if reads && !path.starts_with("/api/") {
+        return true; // the page's files
+    }
+    let device = |action: &str| {
+        path.strip_prefix("/api/v1/devices/")
+            .and_then(|rest| rest.strip_suffix(action))
+            .is_some_and(|address| super::http::parse_address(address).is_some())
+    };
+    if reads {
+        // Not the log, its files and diagnostics.
+        return match path {
+            "/api/v1/status" | "/api/v1/state" | "/api/v1/events" | "/api/v1/settings"
+            | "/api/v1/signal" => true,
+            // Has a node watch its radio.
+            "/api/v1/radio" => role == Role::Operator,
+            // For the tray's pop-up of a quick switch.
+            "/api/v1/popup" => role == Role::Limited,
+            // Without what is typed, unless for an admin.
+            _ => device("/diagnose") && role != Role::Limited,
+        };
+    }
+    if path == "/api/v1/lan/sign-out" {
+        return role != Role::Limited;
     }
     match role {
         Role::Admin => true,
         Role::ReadOnly => false,
+        Role::Limited => match method {
+            "POST" => {
+                [
+                    "/reconnect",
+                    "/reconnect-bluetooth",
+                    "/identify",
+                    "/node",
+                    "/play-here",
+                    "/give-back",
+                ]
+                .iter()
+                .any(|action| device(action))
+                    || path
+                        .strip_prefix("/api/v1/quick-switches/")
+                        .and_then(|rest| rest.strip_suffix("/run"))
+                        .is_some_and(super::quick::valid_id)
+                    // The tray's: what runs on this screen, and the answer
+                    // to a question shown there.
+                    || path == "/api/v1/programs"
+                    || path
+                        .strip_prefix("/api/v1/automations/asks/")
+                        .is_some_and(super::quick::valid_id)
+            }
+            // Where it plays, and no more (`super::limited::allows`).
+            "PATCH" => device(""),
+            _ => false,
+        },
         Role::Operator => {
             let lower = path.to_ascii_lowercase();
             // Listening for a quick switch's buttons, over and over, could
@@ -199,6 +255,9 @@ pub fn role_refusal(role: Role) -> &'static str {
     match role {
         Role::Operator => {
             "Your account changes devices and pairing only. An admin can change the rest."
+        }
+        Role::Limited => {
+            "Your account on this PC sees and moves devices only. Ask an administrator of this PC."
         }
         _ => "Your account can look but not change anything. An admin can change that.",
     }

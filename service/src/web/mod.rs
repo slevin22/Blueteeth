@@ -9,6 +9,8 @@
 //! - [`http`]: the web server on `127.0.0.1:47800`.
 //! - [`front`]: the strict HTTP/1.1 reader both of its listeners use.
 //! - [`token`]: the window token the tray hands to the page.
+//! - [`caller`]: whether a program on this PC is an administrator's.
+//! - [`limited`]: what those who aren't administrators don't get to see.
 //! - [`assets`]: the page's files, built in.
 //! - [`boards`]: boards in boot mode, and flashing Blueteeth onto them.
 //! - [`signal`]: each device's signal over the last ten minutes.
@@ -58,6 +60,7 @@ pub mod backup;
 pub mod batteries;
 pub mod boards;
 mod buttons;
+pub mod caller;
 pub mod cluster_pairing;
 pub mod computers;
 pub mod devtools;
@@ -71,6 +74,7 @@ pub mod lan;
 pub mod lan_cert;
 pub mod lan_tls;
 pub mod ldap;
+pub mod limited;
 pub mod live;
 pub mod logs;
 pub mod model;

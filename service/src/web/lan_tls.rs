@@ -346,7 +346,7 @@ fn connection(
             // An event stream: it has the connection until it ends.
             let held = match &asker {
                 Asker::Lan(session) => window.lan_stream_slot(session),
-                Asker::Pc => None, // never on this listener
+                Asker::Pc | Asker::PcLimited => None, // never on this listener
             };
             let Some(held) = held else {
                 write_answer(
@@ -357,7 +357,7 @@ fn connection(
                 return close(conn.stream);
             };
             conn.stream.sock.tcp.set_read_timeout(None)?;
-            stream_events(window, Box::new(conn.stream), &asker);
+            stream_events(window, Box::new(conn.stream), &asker, &|| true);
             drop(held);
             Ok(())
         }
@@ -378,6 +378,7 @@ fn close(mut stream: StreamOwned<ServerConnection, Socket>) -> io::Result<()> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)] // tests fail loudly by design
 mod tests {
+    use super::super::http::Tokens;
     use super::*;
 
     #[test]
@@ -428,7 +429,8 @@ mod tests {
             Some(cert.server_config().unwrap()),
         );
         let shared = Shared::new(Config::default(), None, Arc::new(LogRing::default()));
-        let window = Window::with_lan(Arc::new(shared), "token".into(), 47_800, lan.clone());
+        let tokens = Tokens::with("token".into());
+        let window = Window::with_lan(Arc::new(shared), tokens, 47_800, lan.clone());
         let day = Duration::from_secs(86_400);
         let days = |n: u64| day * u32::try_from(n).unwrap();
         let mut not_after = cert.not_after;
@@ -553,7 +555,7 @@ mod tests {
         let shared = Shared::new(Config::default(), None, Arc::new(LogRing::default()));
         let window = Arc::new(Window::with_lan(
             Arc::new(shared),
-            "0123456789abcdef0123456789abcdef".into(),
+            Tokens::with("0123456789abcdef0123456789abcdef".into()),
             47_800,
             lan.clone(),
         ));
