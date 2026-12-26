@@ -2008,7 +2008,7 @@ impl Shared {
         address: &Address,
         now: Instant,
     ) -> Option<HostPairing> {
-        if !self.radio().wants_host(serial, address) {
+        if !self.radio().wants_host(address) {
             return None;
         }
         let Some(host) = self.identity().active_address(serial) else {
@@ -2026,6 +2026,12 @@ impl Shared {
             return None;
         }
         Some(HostPairing::new(host, key, challenge, now))
+    }
+
+    /// The controller went before that pairing ended: it goes on when it's
+    /// back.
+    pub fn switch2_host_left(&self, address: &Address) {
+        self.radio().host_left(address, true);
     }
 
     /// How that pairing ended.

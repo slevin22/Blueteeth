@@ -160,7 +160,8 @@ function pairPanel(st, job) {
     if (job.no_bond) {
       copies = job.remembers === true ? 'It works with all your nodes. Press any button on it to reconnect.'
         : job.remembers === false ? 'It works now, but didn’t save your nodes: only its sync button reconnects it. Pair it again to retry.'
-          : 'Saving your nodes in the controller… Keep it on for a few seconds.';
+          : job.left_early ? 'It switched off before it saved your nodes. Hold its sync button again near ' + via + ': the rest happens by itself.'
+            : 'Saving your nodes in the controller…';
     } else if (job.copying) copies = 'Copying it to the other nodes…';
     else if (job.copied_to > 0) copies = 'Copied to ' + job.copied_to + ' other ' + (job.copied_to === 1 ? 'node' : 'nodes') + ', so it works with all of them.';
     else if (job.nodes_total > 1) copies = 'The other nodes get it when they next connect.';
@@ -197,7 +198,8 @@ function pairPanel(st, job) {
     })),
     promptBox(job),
     ui.pairError ? notice(refusal(ui.pairError)) : null,
-    job.elapsed_s > 25 && !job.prompt ? h('p', { class: 'sm muted', role: 'status' }, 'Taking a while… The node gives up after 30 seconds.') : null,
+    job.again ? h('p', { role: 'status' }, job.name + ' switched off or stopped answering. Hold its sync button again: pairing goes on by itself.') : null,
+    job.elapsed_s > 25 && !job.prompt && !job.again ? h('p', { class: 'sm muted', role: 'status' }, 'Taking a while… The node gives up after 30 seconds.') : null,
     job.prompt ? null : h('div', { class: 'wrap gap8 topgap' }, h('button', { type: 'button', class: 'act', onclick: () => { pairInput('reject'); } }, 'Cancel')));
 }
 

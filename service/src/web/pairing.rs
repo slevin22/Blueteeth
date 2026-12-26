@@ -26,7 +26,7 @@
 // Imports
 // =============================================================================
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::MutexGuard;
 use std::time::{Duration, Instant};
@@ -71,6 +71,12 @@ const RESULTS_KEPT: Duration = Duration::from_secs(60);
 /// last prompt or answer, is over: the node's own limit counts from the same
 /// moments (30 s, 60 s while a prompt waits).
 const PAIR_TIMEOUT: Duration = Duration::from_secs(75);
+
+/// Switch 2 controllers often switch themselves off before they're paired.
+/// For this long their pairing starts over by itself, so holding the sync
+/// button again is enough. What the node still takes fits [`PAIR_TIMEOUT`].
+const PAIR_AGAIN_FOR: Duration = Duration::from_secs(40);
+const PAIR_AGAIN_AFTER: Duration = Duration::from_secs(1);
 
 /// `PAIR_RESULT` status: paired.
 const PAIRED: u8 = 0;
@@ -160,6 +166,13 @@ struct PairJob {
     /// Whether a Switch 2 controller stored the node's address
     /// ([`crate::profile::switch::gen2_host`]); `None` until that ended.
     host_stored: Option<bool>,
+    /// It went before that ended, and isn't back.
+    host_left: bool,
+    /// The `PAIR` that starts it over, for a Switch 2 controller.
+    repeat: Option<Message>,
+    /// How often it started over, and when it next does.
+    repeats: u32,
+    repeat_at: Option<Instant>,
 }
 
 /// An unknown device that nodes ask the owner about (§17), merged per
@@ -218,6 +231,8 @@ pub struct Radio {
     nodes: BTreeMap<String, NodeRadio>,
     asks: Vec<Ask>,
     next_ask: u32,
+    /// Switch 2 controllers paired here that haven't stored their node yet.
+    host_wanted: BTreeSet<Address>,
 }
 
 /// A change to a node's settings, from the window.
@@ -773,12 +788,51 @@ impl Radio {
             limit_from: now,
             step: 0,
             host_stored: None,
+            host_left: false,
+            repeat: None,
+            repeats: 0,
+            repeat_at: None,
             prompt: None,
             result: None,
             bond: None,
             can: None,
         });
+        if let Some(job) = self.pair.as_mut().filter(|j| never_bonds(&j.name)) {
+            job.repeat = Some(message.clone());
+        }
         Ok((node, message))
+    }
+
+    /// Whether the pairing that just failed with `status` starts over instead.
+    pub fn pair_again(
+        &mut self,
+        serial: &str,
+        address: &Address,
+        status: u8,
+        now: Instant,
+    ) -> bool {
+        let Some(job) = self.job_for(serial, address) else {
+            return false;
+        };
+        // Not found, timed out or refused (it went); busy, if still at the last.
+        let worth = matches!(status, 1..=3) || (status == PAIR_BUSY && job.repeats > 0);
+        if !worth
+            || job.repeat.is_none()
+            || now.saturating_duration_since(job.started) >= PAIR_AGAIN_FOR
+        {
+            return false;
+        }
+        job.repeats += 1;
+        job.repeat_at = Some(now + PAIR_AGAIN_AFTER);
+        job.step = 1;
+        true
+    }
+
+    /// The `PAIR` to send again now, and its node.
+    pub fn pair_repeat(&mut self, now: Instant) -> Option<(String, Message)> {
+        let job = self.pair.as_mut().filter(|j| j.result.is_none())?;
+        job.repeat_at.take_if(|at| *at <= now)?;
+        Some((job.node.clone(), job.repeat.clone()?))
     }
 
     fn job_for(&mut self, serial: &str, address: &Address) -> Option<&mut PairJob> {
@@ -845,20 +899,32 @@ impl Radio {
             .is_some_and(|job| job.address == *address && (job.result.is_none() || job.step == 4))
     }
 
-    /// Whether the Switch 2 controller at `address`, just connected through
-    /// `serial`, was paired from the window and hasn't stored its node yet.
-    #[must_use]
-    pub fn wants_host(&self, serial: &str, address: &Address) -> bool {
-        self.pairing_or_paired(address)
-            && self
-                .pair
-                .as_ref()
-                .is_some_and(|job| job.node == serial && job.host_stored.is_none())
+    /// Whether the Switch 2 controller at `address`, just connected, was
+    /// paired from the window and hasn't stored its node yet. If it goes
+    /// before it has, it still does when it's back, whatever was paired
+    /// since.
+    pub fn wants_host(&mut self, address: &Address) -> bool {
+        if self.pairing_or_paired(address)
+            && self.pair.as_ref().is_some_and(|j| j.host_stored.is_none())
+        {
+            self.host_wanted.insert(*address);
+        }
+        self.host_left(address, false);
+        self.host_wanted.contains(address)
+    }
+
+    /// The controller went before it had stored its node's address, or is
+    /// back.
+    pub fn host_left(&mut self, address: &Address, left: bool) {
+        if let Some(job) = self.pair.as_mut().filter(|j| j.address == *address) {
+            job.host_left = left;
+        }
     }
 
     /// The controller stored its node's address, or didn't: not tried again
     /// until it's paired again.
     pub fn host_ended(&mut self, address: &Address, stored: bool) {
+        self.host_wanted.remove(address);
         if let Some(job) = self.pair.as_mut().filter(|j| j.address == *address) {
             job.host_stored = Some(stored);
         }
@@ -900,6 +966,9 @@ impl Radio {
         };
         job.prompt = None;
         job.limit_from = now;
+        if kind == 2 && job.repeat_at.take().is_some() {
+            job.result = Some(pair_result_text(6)); // the node isn't pairing now
+        }
         Ok((
             job.node.clone(),
             Message::PairInput {
@@ -1206,6 +1275,10 @@ impl Radio {
             limit_from: now,
             step: 0,
             host_stored: None,
+            host_left: false,
+            repeat: None,
+            repeats: 0,
+            repeat_at: None,
             prompt: None,
             result: None,
             bond: None,
@@ -1415,6 +1488,8 @@ impl Radio {
                 // Switch 2 controllers don't bond: they work on every node already.
                 "no_bond": never_bonds(&job.name),
                 "remembers": job.host_stored,
+                "left_early": job.host_left,
+                "again": job.repeats > 0,
                 "name": job.name,
                 "kind": job.kind,
                 "node": job.node,
@@ -1640,6 +1715,17 @@ impl Shared {
                 self.radio()
                     .pair_prompt(serial, &address, kind, passkey, now);
             }
+            Message::PairResult { address, status }
+                if self
+                    .radio()
+                    .pair_again(serial, &address, status, Instant::now()) =>
+            {
+                info!(
+                    "node {serial}: pairing {}: {}; trying again",
+                    address_text(&address),
+                    pair_result_text(status)
+                );
+            }
             Message::PairResult { address, status } => {
                 info!(
                     "node {serial}: pairing {}: {}",
@@ -1818,6 +1904,10 @@ impl Shared {
     pub fn pairing_tick(&self, now: Instant) {
         if self.radio().expire_scan(now) {
             self.state_changed();
+        }
+        let repeat = self.radio().pair_repeat(now);
+        if let Some((node, message)) = repeat {
+            self.send_to_node(&node, message);
         }
         let expired = self.radio().expire_pair(now);
         if let Some((node, address)) = expired {
@@ -2652,6 +2742,41 @@ mod tests {
         radio.scan_done("A", 1);
         radio.scan_done("B", 0);
         assert!(!radio.scanning(now));
+    }
+
+    #[test]
+    fn a_switch2_pairing_starts_over_when_the_controller_switches_off() {
+        let start = Instant::now();
+        let all = |_: &str| true;
+        let pairing = |name: &str| {
+            let mut radio = Radio::default();
+            radio.scan_started(&["A".to_owned()], 20, start);
+            radio.scan_result("A", &heard(-50, 2, name), start);
+            let sent = radio.start_pair(PAD, None, &|_| 0, &all, start).unwrap();
+            (radio, sent)
+        };
+        let (mut radio, sent) = pairing("Joy-Con 2 (R)");
+        assert!(!radio.pair_again("A", &PAD, PAIR_BUSY, start));
+        assert!(radio.pair_again("A", &PAD, 1, start));
+        assert!(radio.pairing(start), "not failed");
+        assert_eq!(radio.pair_repeat(start), None, "a moment later");
+        let next = start + PAIR_AGAIN_AFTER;
+        assert_eq!(radio.pair_repeat(next), Some(sent));
+        assert_eq!(radio.pair_repeat(next), None, "once");
+        // Cancelled between two tries: over, though the node has nothing to end.
+        assert!(radio.pair_again("A", &PAD, 3, next));
+        radio.pair_input("reject", None, next).unwrap();
+        assert!(!radio.pairing(next));
+        assert_eq!(radio.pair_repeat(next + PAIR_AGAIN_AFTER), None);
+
+        let (mut radio, _) = pairing("Joy-Con 2 (R)");
+        assert!(!radio.pair_again("A", &PAD, 1, start + PAIR_AGAIN_FOR));
+        assert!(!radio.pair_again("A", &PAD, 6, start), "cancelled");
+        let (mut radio, _) = pairing("Joy-Con (R)");
+        assert!(
+            !radio.pair_again("A", &PAD, 1, start),
+            "others fail as before"
+        );
     }
 
     #[test]

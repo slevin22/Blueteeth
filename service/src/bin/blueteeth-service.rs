@@ -1940,8 +1940,9 @@ fn run_session(
     // Idle timers, and devices rumbling for Identify until when.
     let mut idle = Idle::default();
     let mut identifying: HashMap<u8, Instant> = HashMap::new();
-    // Switch 2 controllers just paired, storing this node's address.
-    let mut remembering: HashMap<u8, ([u8; 6], HostPairing)> = HashMap::new();
+    // Switch 2 controllers just paired, storing this node's address; held
+    // until they have.
+    let mut remembering: HashMap<u8, (DevConnected, HostPairing)> = HashMap::new();
     let mut quick = Quick::default();
     let mut testers = Testers::default();
     // A serial port's chip can't be a keyboard, whatever the node behind it is.
@@ -2211,9 +2212,8 @@ fn run_session(
         if let Some(until) = identifying.values().min() {
             wait = wait.min((*until).max(now));
         }
-        // Switch 2 controllers just paired store their node, wherever they
-        // play.
-        remembering.retain(|dev, (address, pairing)| match pairing.pump(now) {
+        // Switch 2 controllers just paired store their node.
+        remembering.retain(|dev, (held, pairing)| match pairing.pump(now) {
             Ok(report) => {
                 if let Some(report) = report {
                     let _ = outputs.send(Message::OutputReport {
@@ -2226,7 +2226,11 @@ fn run_session(
                 true
             }
             Err(outcome) => {
-                options.shared.switch2_host_ended(node, address, outcome);
+                options
+                    .shared
+                    .switch2_host_ended(node, &held.address, outcome);
+                allowed.push(held.clone());
+                wait = now;
                 false
             }
         });
@@ -2272,12 +2276,17 @@ fn run_session(
             apply_update(node, &mut update, actions, &outputs, &options.shared);
         }
         if let Ok(Message::InputReport { dev, report }) = &message {
-            let ended = remembering.get_mut(dev).and_then(|(address, pairing)| {
-                Some((*address, pairing.input(report, Instant::now())?))
-            });
-            if let Some((address, outcome)) = ended {
-                remembering.remove(dev);
-                options.shared.switch2_host_ended(node, &address, outcome);
+            let ended = remembering
+                .get_mut(dev)
+                .and_then(|(_, pairing)| pairing.input(report, Instant::now()));
+            if let Some(outcome) = ended {
+                if let Some((held, _)) = remembering.remove(dev) {
+                    options
+                        .shared
+                        .switch2_host_ended(node, &held.address, outcome);
+                    allowed.push(held);
+                }
+                continue;
             }
         }
         // Pairing, bonds and node settings (protocol/tunnel.md §12-13); not
@@ -2485,7 +2494,9 @@ fn run_session(
                     if let Some(pairing) =
                         options.shared.switch2_host_pairing(node, &dev.address, now)
                     {
-                        remembering.insert(dev.dev, (dev.address, pairing));
+                        // Presented once that ended, one way or the other.
+                        remembering.insert(dev.dev, (dev, pairing));
+                        continue;
                     }
                 }
                 if !computer && options.shared.wished_elsewhere(node, &dev.address) {
@@ -2554,8 +2565,17 @@ fn run_session(
                 }
             }
             Ok(Message::DevDisconnected { dev, reason }) => {
-                remembering.remove(&dev);
                 allowed.retain(|d| d.dev != dev);
+                if let Some((held, pairing)) = remembering.remove(&dev) {
+                    warn!(
+                        "node {node} dev {dev}: {} went (reason 0x{reason:02x}) before it \
+                         remembered the nodes (at 15/{:02x}); it does when it's back",
+                        address(&held.address),
+                        pairing.at()
+                    );
+                    options.shared.switch2_host_left(&held.address);
+                    continue;
+                }
                 if waiting.remove(&dev).is_some() {
                     info!("node {node} dev {dev}: disconnected while held (reason 0x{reason:02x})");
                     continue;
@@ -6882,6 +6902,13 @@ mod tests {
             address: joycon.address,
             status: 0,
         });
+        // It goes half way: carried on when it's back.
+        wait_until("the first step", || node.output_for(1));
+        node.give(Message::DevDisconnected { dev: 1, reason: 8 });
+        wait_until("the window to say so", || {
+            main.shared().pairing_json()["pair"]["left_early"] == true
+        });
+        node.give(Message::DevConnected(joycon.clone()));
         // The controller answers every command; the pairing ones are kept.
         let steps = std::cell::RefCell::new(Vec::new());
         let answer = || {
@@ -6908,7 +6935,14 @@ mod tests {
             answer();
             main.shared().pairing_json()["pair"]["remembers"] == true
         });
-        let done = std::mem::take(&mut *steps.borrow_mut());
+        let presented = || {
+            answer();
+            let device = main.device(&joycon.address);
+            device.is_some_and(|d| d.connected && d.busid.is_some())
+        };
+        wait_until("the Joy-Con presented", presented);
+        let mut done = std::mem::take(&mut *steps.borrow_mut());
+        done.dedup(); // a step asked again before its answer came
         let subs: Vec<u8> = done.iter().map(|(sub, _)| *sub).collect();
         assert_eq!(subs, [0x01, 0x04, 0x02, 0x03]);
         assert_eq!(done[0].1[2..8], [0x55, 0x44, 0x33, 0x22, 0x11, 0x02]);

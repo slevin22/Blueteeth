@@ -4,9 +4,9 @@
 //! button is pressed, as it would call its console. Without it only the sync
 //! button brings a controller back.
 //!
-//! Run once by the server whose node paired it, beside whatever presents the
-//! controller ([`super::gen2`] ignores these answers). It replaces the
-//! console the controller was paired with.
+//! Run once by the server whose node paired it, before the controller is
+//! presented anywhere: nothing else is asked of it meanwhile. It replaces
+//! the console the controller was paired with.
 //!
 //! The key both sides end up with isn't kept, nor the controller's proof of
 //! it checked: the link isn't encrypted, so nothing uses it.
@@ -27,12 +27,12 @@ use super::gen2::{BLUETOOTH, HEADER_LEN, IN_RESPONSE, OUT_COMMAND, REQUEST, RESP
 const CMD_PAIRING: u8 = 0x15;
 /// The first byte of an answer's data when it worked.
 const OK: u8 = 0x01;
-/// The controller's init goes first (about a second).
-const START_AFTER: Duration = Duration::from_millis(1500);
 /// Least time from an answer to the next step.
 const STEP_GAP: Duration = Duration::from_millis(80);
 const REPLY_WAIT: Duration = Duration::from_millis(500);
-const TRIES: u8 = 4;
+/// Longer in all than a lost link takes to end (2 s), so that one isn't taken
+/// for a controller that never answers.
+const TRIES: u8 = 6;
 
 // =============================================================================
 // Types
@@ -89,8 +89,14 @@ impl HostPairing {
             challenge,
             step: Step::Address,
             tries: 0,
-            due: now + START_AFTER,
+            due: now,
         }
+    }
+
+    /// The step it's at (its subcommand), for the log.
+    #[must_use]
+    pub fn at(&self) -> u8 {
+        self.step.sub()
     }
 
     /// When [`Self::pump`] next has something to do.
@@ -239,7 +245,6 @@ mod tests {
             bytes(challenge).try_into().unwrap(),
             start,
         );
-        assert_eq!(pairing.pump(start), Ok(None), "the init goes first");
         let mut ended = None;
         for (request, answer) in exchange {
             assert_eq!(ended, None);
@@ -261,7 +266,7 @@ mod tests {
     fn a_refusal_or_silence_ends_it() {
         let start = Instant::now();
         let new = || HostPairing::new([2; 6], [1; 16], [2; 16], start);
-        let mut now = start + START_AFTER;
+        let mut now = start;
 
         let mut refused = new();
         assert!(refused.pump(now).unwrap().is_some());
