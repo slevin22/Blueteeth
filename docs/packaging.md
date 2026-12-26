@@ -80,7 +80,7 @@ from `packaging/build-release.ps1` and `packaging/test-release.sh`. Nothing that
   beside it. Everyone signed in (the Users group) can read that folder; only SYSTEM and
   Administrators can change it. At each start the service moves aside what anybody else put there,
   the folder itself included, and resets the permissions, so no one else keeps rights to it. Any signed-in user may open the window
-  (owner decision). Run as a program, the token is still in `%LOCALAPPDATA%\Blueteeth`; the tray
+  (owner decision), but only an administrator's has full control (below). Run as a program, the token is still in `%LOCALAPPDATA%\Blueteeth`; the tray
   reads whichever file was written last.
 - **The signing keys** are in `%ProgramData%\Blueteeth\signing`, inside the private data folder. They
   moved there from `%LOCALAPPDATA%\Blueteeth\signing` in 0.3.0 (2026-12-17). Neither the installer nor
@@ -258,7 +258,7 @@ Data on Linux: the service's settings, keys, pairings and logs are in `/var/lib/
 `.local/share/blueteeth/` as in a home folder). The window's token and port are in
 `/run/blueteeth-window/` (`RuntimeDirectory`, 0755, files 0644), which the tray of whoever is
 signed in reads, as `%ProgramData%\Blueteeth Window` on Windows ("any signed-in user", owner
-2026-12-17); the unit names it in `BLUETEETH_WINDOW_DIR`. The unit also has `ProtectSystem=strict`,
+2026-12-17; full control only for administrators, "Who controls the window"); the unit names it in `BLUETEETH_WINDOW_DIR`. The unit also has `ProtectSystem=strict`,
 `ProtectHome=yes`, `PrivateTmp=yes` and `NoNewPrivileges=yes`. Removing the package leaves
 `/var/lib/blueteeth` and the user; delete them to clear everything.
 
@@ -275,6 +275,50 @@ before the service's first start.
 `/media` and `/run/media/<user>`; a drive the desktop mounts for the signed-in person
 (`/run/media/<person>/RP2350`) isn't the `blueteeth` user's to write, so first flashes and
 drive-based updates may need the window's own steps (or a udisks rule) on Linux.
+
+### Who controls the window
+
+Full control is for the PC's local administrators (owner, 2026-12-25). Any other account sees the
+devices, nodes and signal, moves and reconnects devices, and runs quick switches. It doesn't get
+settings of the service, firmware, accounts, adapters, the cluster, pairing, exports, automations,
+the log, diagnostics, or live controls and typed keys. The service enforces it on every route
+(`lan::role_allows`, which refuses what it doesn't name) and picks what the state holds from a list
+(`web/limited.rs`); the page only follows.
+
+The service asks the system whose program is at the other end of each connection
+(`web/caller.rs`):
+
+- *Windows* (`platform/src/peer.rs`): the connection's process, and whether its token has the
+  Administrators group (`S-1-5-32-544`, so whatever Windows calls it). An administrator's programs
+  that aren't elevated count: there the group is in the token for refusals only. Windows has put
+  nested and domain or Entra groups in the token already, so there is no list of members to keep. A
+  change of membership counts from the next sign-in to Windows, as everywhere in Windows.
+- *Linux*: the connection's user (`/proc/net/tcp`), and whether `id` puts them in `sudo`, `wheel` or
+  `admin`: those polkit takes for administrators on Debian, Ubuntu and Fedora.
+- Run as a program instead of a service, the one who runs it has full control.
+- An answer is kept 60 s for a connection. If the system can't say, the window is limited.
+- SYSTEM and root don't count over a connection: a proxy or port forward that runs as them would
+  speak for anybody. They have the other way in.
+
+*The other way in* is a second token, made at each start, that gives full control to whoever sends it.
+It is in `%ProgramData%\Blueteeth\admin-token` (SYSTEM and Administrators, so only an elevated
+program of an administrator's), or `/var/lib/blueteeth/admin-token` (0600), and is never handed out.
+`sudo blueteeth-setup window` shows an address with it. On Windows, in a PowerShell run as
+administrator: `'http://127.0.0.1:47800/#t=' + (Get-Content $env:ProgramData\Blueteeth\admin-token)`.
+
+So the token on a browser's command line, which other accounts on the PC may see, is worth no more
+than theirs. The tray, shortcuts and bookmarks work as before, also a 0.9.4 tray with a newer service.
+
+What remains:
+
+- **USB/IP on `127.0.0.1:3240` has no sign-in**: the protocol has none, and `usbip attach` couldn't
+  use one. Any program on the PC can list the virtual devices and take one that isn't attached; it
+  then gets that device's input, keys typed on a keyboard too, until it lets go. Blueteeth attaches a
+  device as soon as it connects, and refuses a second client while it's attached, so this needs a
+  device whose attaching failed or that was just replugged. It is never reachable from the network.
+- On Windows anyone signed in may stop and start the service (`sc sdset`, above). While it's stopped
+  another program could listen on its ports and show a window of its own.
+- A program that runs in an administrator's account has that account's control, here as elsewhere.
 
 ### Attaching without root
 

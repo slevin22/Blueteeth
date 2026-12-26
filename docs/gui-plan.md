@@ -25,6 +25,9 @@ Why a web page (plan §4.2 already chose it):
 Security, since a local web page is reachable by every local program and by web pages through
 DNS rebinding:
 - Listens on `127.0.0.1` only. Checks the `Host` and `Origin` headers on every request.
+- **Full control is for the PC's administrators** (owner, 2026-12-25); everybody else on it gets a
+  limited window. How the service tells them apart: [packaging.md](packaging.md), "Who controls the
+  window". The two tokens below say that a page came from this window, not who is asking.
 - The tray opens the window with the token after the `#` (`/#t=<token>`, never sent to the
   server); the page moves it to `sessionStorage`, takes it out of the address, and sends it in
   `X-Blueteeth-Token` on every call (no cookie: cookies ignore ports, so every server on
@@ -33,10 +36,12 @@ DNS rebinding:
   to a `POST /api/v1/reopen` from the window's own `Origin` (which a browser always sends on a
   `POST`; `Host` checked as always; never over the network), and the page reloads with it. No
   tray step (owner, 2026-12-17): the token file is readable by every user of the PC, so the tray
-  added no protection. A web page elsewhere can't ask.
+  added no protection. A web page elsewhere can't ask. This token alone gives nobody full control.
 - **The token optional (owner, 2026-12-17, built 2026-12-17).** Settings → Advanced → "Only open
-  from the tray icon" (`advanced.tray_only`, per server, on by default). Off: the API needs no
-  token from this PC and `http://127.0.0.1:<port>` opens in any browser. Kept either way: the
+  from the tray icon" (`advanced.tray_only`, per server, on by default). Off: `http://127.0.0.1:<port>` opens in any browser. A request without a token is a
+  limited one, whoever sends it; the page fetches the token itself (`POST /api/v1/reopen`, once, and
+  again after the service restarted), so an administrator's window has full control all the same.
+  Kept either way: the
   `Host` and `Origin` checks, and `Sec-Fetch-Site` (which browsers send on every request): only
   `same-origin` and `none` pass, so another site's request is refused even when it couldn't read
   the answer (an image or a link firing a GET).
@@ -1001,8 +1006,8 @@ The Network page and node "Connection" setting above are its UI.
   answers). They run `sc.exe start/stop Blueteeth` and wait up to 30 s.
 - **The service starts at boot, as the system (owner, 2026-12-16, built 2026-12-17 on Windows).**
   Built: a Windows service named "Blueteeth" (LocalSystem, automatic start, restarted on failure),
-  with the window token in `%ProgramData%\Blueteeth Window\` readable by any signed-in user, the
-  signing key in `%ProgramData%\Blueteeth\signing`, and a per-machine installer (docs/packaging.md).
+  with the window token in `%ProgramData%\Blueteeth Window\` readable by any signed-in user (full control only for administrators,
+  docs/packaging.md), the signing key in `%ProgramData%\Blueteeth\signing`, and a per-machine installer (docs/packaging.md).
   The system unit on Linux is still to do. The text below is the original brief: the host service
   only ran once someone signed in, so nodes and devices waited for a sign-in. It
   should run as a system service that starts at boot: a Windows service (LocalSystem) instead of

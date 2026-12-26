@@ -217,6 +217,8 @@ themselves: see [docs/rename.md](docs/rename.md).
 - Nodes install only firmware signed by your PC's key, and never an older version.
 - Blueteeth's data folder is readable only by you. Link keys, Wi-Fi passwords and the window token
   are never logged.
+- On the PC, the window gives full control to its administrators only. Other accounts see and move
+  devices.
 - The window answers only on the PC unless phone access is on. Phone access needs a sign-in, and
   roles limit what each account may change.
 

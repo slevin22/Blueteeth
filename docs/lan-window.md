@@ -15,7 +15,8 @@ connection and every live event stream close). TLS is rustls 0.23 with the **aws
 front terminates TLS and hands the HTTP/1.1 inside to `service/src/web/front.rs`, the strict reader
 the local server on `127.0.0.1` uses too (no HTTP server crate; tiny_http was dropped, as it had no
 time limits), then each request goes to the same handler as the local server's. Limits: 24 connections,
-6 of them from one address; live event streams 2 per signed-in device and 8 for all other devices
+12 of them from one address, and 16 from addresses no signed-in device was last seen at, so strangers
+can't keep the others out; live event streams 2 per signed-in device and 8 for all other devices
 together (apart from the PC's own 8, so they can't keep the PC's window out); only private, link-local,
 CGNAT (100.64/10, for example Tailscale) and loopback addresses are answered, others are closed
 unread; the TLS handshake and request head within 15 s (16 KiB, 64 headers); a body within 30 s and
@@ -34,7 +35,9 @@ the code shown on the PC". On the PC, or in a browser already signed in as an ad
 Network → "Sign in another device" shows a 6-digit code
 (`POST /api/v1/lan/code`; only that answer holds it): valid 2 minutes, single use,
 void after 5 wrong tries. Each address may try 10 codes per 10 minutes (right or wrong), then
-gets 429. From 0.6.3 a code works at every server of the cluster: a server that doesn't show the
+gets 429. 30 failed tries from all addresses within 10 minutes pause signing in for 10 minutes,
+except for an address a signed-in device was last seen at: strangers can't lock it out, and only its
+own tries count there. From 0.6.3 a code works at every server of the cluster: a server that doesn't show the
 typed code asks the others at once (`/api/v1/lan/code-check`, over the servers' own links, never
 from a client), and the one that shows it uses it up, or counts the wrong try. The session is at
 the server the code was typed at. A right code (`POST /api/v1/lan/sign-in`) sets `__Host-blueteeth` = a random 256-bit id
@@ -59,12 +62,15 @@ export and import, reset, flashing boards (Pico and ESP32), the `advanced` and `
 (they name the firmware file this PC signs, and where the MQTT password goes), join codes and adding or removing computers, signing
 keys (any API path with "signing" or "key" in it), and adapters.
 
-**Saved files.** Diagnostics are answered as text and saved by the browser as a download (any
-signed-in device may). The pairings file holds keys, so it is never downloaded: the service writes
+**Saved files.** Diagnostics are answered as text and saved by the browser as a download (an
+admin's; until 0.9.4 any signed-in device's). The pairings file holds keys, so it is never downloaded: the service writes
 it on the PC, in the `exports` folder of its data folder (beside `config.toml`), and says the path.
 
 **What each account may do:** `lan.role` in the state is `admin`, `operator` or `read_only` for a browser on the
-network, and isn't there on the PC itself. The keys held on a keyboard (the Test page) are an admin's only. That holds
+network. On the PC itself it is `limited` for an account that isn't an administrator's
+([packaging.md](packaging.md)), and isn't there for an administrator. Only an admin gets the log, its
+files, diagnostics, the `access`, `mqtt`, `network` and `advanced` settings, and the addresses of
+servers and nodes with the nodes' network names; Radio is an operator's too. The keys held on a keyboard (the Test page) are an admin's only. That holds
 across servers: one asks another for them at `…/diagnose/keys`, for an admin only, and gets `…/diagnose` without them.
 
 API paths the module doesn't know are refused on the network too, so a route added later stays
