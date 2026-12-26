@@ -74,9 +74,9 @@ local until it is listed (`lan::lan_allowed`).
 
 1. On the PC: Network → Settings → "Open this window from other devices" → On. The page then
    shows the addresses (`https://<pc-name>:47801`, `https://<ip>:47801`) and the fingerprint.
-2. Windows Firewall: the service needs an inbound rule for TCP 47801 on the Private profile
-   (Windows asks the first time the service listens if it runs as a normal program; a service
-   running as SYSTEM gets no prompt). As administrator:
+2. Windows Firewall: the installer's rule covers this port ([packaging.md](packaging.md)). Without
+   the installer, the service needs an inbound rule for TCP 47801 on the Private profile (Windows
+   asks the first time the service listens as a normal program). As administrator:
    `netsh advfirewall firewall add rule name="Blueteeth window (HTTPS)" dir=in action=allow protocol=TCP localport=47801 profile=private`
 3. On the phone, open the address. The browser warns the connection isn't private; open the
    certificate's details, check the SHA-256 fingerprint matches the PC's, then go on.

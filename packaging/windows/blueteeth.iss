@@ -37,6 +37,9 @@
 #define OldRunValue "Roam BT tray"
 ; The Windows Firewall rule that lets nodes and servers reach the service.
 #define FirewallRule "Blueteeth service"
+; Who it lets in: the PC's own networks and private addresses, as another
+; subnet or a VPN such as Tailscale (100.64/10) has. Not the internet.
+#define FirewallFrom "localsubnet,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,100.64.0.0/10"
 #define OlderRunValue "Roamba tray"
 ; Where Inno Setup notes this app (its AppId, below) when it is installed.
 #define UninstallKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\{AF94493A-D346-40D6-9023-A29058B62E2B}_is1"
@@ -87,6 +90,8 @@ CloseApplications=yes
 
 [Tasks]
 Name: "autostart"; Description: "Show the Blueteeth tray icon when I sign in (the service itself always starts with Windows)"; GroupDescription: "Start-up:"; Check: not SelfUpgrade
+; Remembered for the next setups, also ones run by the service.
+Name: "publicnetworks"; Description: "Also let nodes, other servers and Remote access in on networks Windows marks as Public. Many home networks are marked so. Clear this on a laptop you use on public Wi-Fi."; GroupDescription: "Windows Firewall:"
 #ifdef UsbipSetup
 Name: "usbip"; Description: "Install usbip-win2 {#UsbipVersion}, which shows Blueteeth's devices in Windows. Windows asks for administrator approval, USB devices restart briefly, and Windows needs a restart afterwards."; GroupDescription: "usbip-win2:"; Check: UsbipOffer(0)
 Name: "usbipupdate"; Description: "Update usbip-win2 to {#UsbipVersion} (an older version is installed). Windows asks for administrator approval, USB devices restart briefly, and Windows needs a restart afterwards."; GroupDescription: "usbip-win2:"; Flags: unchecked; Check: UsbipOffer(1)
@@ -138,10 +143,12 @@ Root: HKCU; Subkey: "{#RunKey}"; ValueType: string; ValueName: "{#RunValue}"; Va
 [Run]
 ; Lets nodes and the other servers reach the service: a service running as
 ; SYSTEM gets no "allow access" prompt, so without this rule Windows Firewall
-; drops them. Every connection is still checked by key (docs/tunnel.md). The
-; old rule is removed first, so upgrades don't stack copies.
+; drops them. Every connection is still checked by key (docs/tunnel.md). For
+; the program, not its ports: those can be changed in the window, and it opens
+; them only while they are used (docs/packaging.md). The old rule is removed
+; first, so upgrades don't stack copies.
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""{#FirewallRule}"""; Flags: runhidden waituntilterminated
-Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""{#FirewallRule}"" dir=in action=allow program=""{app}\blueteeth-service.exe"" enable=yes profile=any"; StatusMsg: "Letting nodes reach the Blueteeth service..."; Flags: runhidden waituntilterminated
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""{#FirewallRule}"" dir=in action=allow program=""{app}\blueteeth-service.exe"" enable=yes profile={code:FirewallProfiles} remoteip={#FirewallFrom}"; StatusMsg: "Letting nodes reach the Blueteeth service..."; Flags: runhidden waituntilterminated
 ; Registers (or updates) the Windows service and starts it, unless it was
 ; stopped when this setup began (docs/packaging.md).
 Filename: "{app}\blueteeth-service.exe"; Parameters: "--install-service{code:LeaveStopped}"; StatusMsg: "Starting the Blueteeth service..."; Flags: runhidden waituntilterminated
@@ -205,6 +212,12 @@ begin
   begin
     if RolePage.Values[1] then Result := 'client' else Result := 'server';
   end;
+end;
+
+{ The network profiles the firewall rule is for. }
+function FirewallProfiles(Param: String): String;
+begin
+  if WizardIsTaskSelected('publicnetworks') then Result := 'any' else Result := 'private,domain';
 end;
 
 { Has the new service program make the data folder ready before the service

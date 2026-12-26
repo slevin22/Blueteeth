@@ -52,10 +52,21 @@ from `packaging/build-release.ps1` and `packaging/test-release.sh`. Nothing that
   service.
 
   It also adds a Windows Firewall rule, "Blueteeth service", that lets connections in to
-  `blueteeth-service.exe` on every network profile, as the old per-user copy's "allow access"
-  answer did: a service running as SYSTEM gets no such prompt, and without the rule nodes and other
-  servers can't reach it (found 2026-12-17). Every connection is still checked by key. Uninstall
-  removes the rule.
+  `blueteeth-service.exe`: a service running as SYSTEM gets no "allow access" prompt, and without
+  the rule nodes and other servers can't reach it (found 2026-12-17). Uninstall removes the rule.
+  - *From where*: the PC's own networks and private addresses (those Remote access answers, with
+    100.64/10 for Tailscale), so nodes on another subnet and VPNs work. Not from the internet.
+  - *Public networks*: a task, on by default, "Also let nodes, other servers and Remote access in on
+    networks Windows marks as Public". Windows marks many home networks so, and leaving them out
+    would cut off nodes without a word. Clear it on a laptop used on public Wi-Fi; the choice is
+    remembered for later setups, also those run from the window. With `/TASKS=` name
+    `publicnetworks` to keep it.
+  - With the task on, strangers on the same public Wi-Fi can reach the ports. What stops them is what
+    stops anybody: a node's or server's key, or signing in.
+  - *The program, not its ports*: they can be changed in the window, and a rule that fell behind would
+    cut nodes off. The service listens on the network only on those ports, and only while Wi-Fi nodes,
+    a cluster or Remote access are on.
+  - The Linux packages open nothing in a firewall ([headless.md](headless.md) says what to open).
 
   After installing it runs `blueteeth-service.exe --install-service`, which creates or updates the
   service: automatic start (an upgrade keeps the start type the service has, such as Manual or
