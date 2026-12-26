@@ -30,19 +30,24 @@ from `packaging/build-release.ps1` and `packaging/test-release.sh`. Nothing that
 - **For the whole PC, with administrator approval once** (`PrivilegesRequired=admin`, into
   `{autopf}\Blueteeth`, so Program Files). The service is a Windows service named "Blueteeth"
   (`service/src/winservice.rs`), started at boot as LocalSystem, so nodes and devices work before
-  anyone signs in. Before installing, the installer:
-  - stops the service (`net stop Blueteeth`) and the tray;
-  - removes the per-user install from before (it silently runs
-    `%LOCALAPPDATA%\Programs\Blueteeth\unins000.exe`, which keeps the data);
-  - moves the firmware signing key to `%ProgramData%\Blueteeth\signing` (from the installing
-    user's `%LOCALAPPDATA%\Blueteeth\signing`);
-  - hands the data folder `%ProgramData%\Blueteeth` to SYSTEM (`icacls /setowner *S-1-5-18 /T`),
-    because the service's planted-file check only trusts files owned by its own account, SYSTEM or
-    Administrators.
+  anyone signs in. Before installing, the installer stops the service (`net stop Blueteeth`) and
+  the tray. **It runs and takes nothing from a user's own folders**, which any program of theirs can
+  change. An install for one user (0.2.0 and before, never public) is left alone; the installer says
+  to remove it by hand.
+- **The data folder is never handed over.** Anybody may make a folder in `%ProgramData%`, so one
+  that is there before Blueteeth is could hold anything. As soon as the new service program is in
+  place, the installer runs `blueteeth-service.exe --prepare-install <role>`: a
+  `%ProgramData%\Blueteeth` that isn't owned by SYSTEM or Administrators is moved aside whole
+  (`Blueteeth.untrusted-<random>`) and a new one made, and the installer says so at the end. Every
+  install since 0.3.0 has the right owner, so upgrades keep their data. The service checks the same
+  at each start, for this folder and `Blueteeth Window` (`service/src/private_files.rs`): it closes
+  the folder first, moves aside links and what others own, and never follows a link. It doesn't use
+  `icacls /T`, which does. To use data that was moved aside, an administrator checks it, then copies
+  (not moves) its files into the new folder while the service is stopped.
 - **Server or client** (`docs/clustering.md`, Clients): a wizard page after the folder, defaulting
   to what this PC was (`%ProgramData%\Blueteeth\role`); silent installs take `/ROLE=server` or
-  `/ROLE=client`. The installer runs `blueteeth-service.exe --set-role <role>` before starting the
-  service. On Linux there is no question: run
+  `/ROLE=client`. `--prepare-install` (above) saves it before the service starts. By hand it is
+  `blueteeth-service.exe --set-role <role>`, as an administrator. On Linux there is no question: run
   `sudo -u blueteeth HOME=/var/lib/blueteeth blueteeth-service --set-role client` and restart the
   service.
 
@@ -62,14 +67,14 @@ from `packaging/build-release.ps1` and `packaging/test-release.sh`. Nothing that
   (development runs).
 - **The window token** lives in `%ProgramData%\Blueteeth Window\window-token`, with `window-port`
   beside it. Everyone signed in (the Users group) can read that folder; only SYSTEM and
-  Administrators can change it. At each start the service takes the folder over (owner SYSTEM,
-  permissions reset) so no one else keeps rights to it. Any signed-in user may open the window
+  Administrators can change it. At each start the service moves aside what anybody else put there,
+  the folder itself included, and resets the permissions, so no one else keeps rights to it. Any signed-in user may open the window
   (owner decision). Run as a program, the token is still in `%LOCALAPPDATA%\Blueteeth`; the tray
   reads whichever file was written last.
 - **The signing keys** are in `%ProgramData%\Blueteeth\signing`, inside the private data folder. They
-  moved there from `%LOCALAPPDATA%\Blueteeth\signing` on 2026-12-17. The installer moves it, and the
-  service also moves it at start: as a program, from the user's own folder; as the service, from
-  the one user folder under `C:\Users` that has a key (none if more than one, with a warning).
+  moved there from `%LOCALAPPDATA%\Blueteeth\signing` in 0.3.0 (2026-12-17). Neither the installer nor
+  the service takes a key from a user's folder any more: a program of that user's could have put its
+  own there, and this PC would sign firmware with it.
 - **The service crate**: `windows-service` (Mullvad, MIT OR Apache-2.0; owner approved). The
   project's own code still has no `unsafe`: the service entry function ignores its raw-pointer
   arguments instead of using the crate's macro.
@@ -311,8 +316,10 @@ takes root. **As with attaching: a fixed unit that runs as root, and a narrow po
   - the version must be newer than the installed package's and its own; size and SHA-256 must be the
     signed ones; and the package must say it is `blueteeth`, that version, for this kind of PC;
   - then it installs: `rpm -U` when nothing else is needed, else `dnf install`; or `apt-get install`
-    (keeping changed configuration files). These check no signature of their own: the packages have
-    none, and the release's covers their bytes.
+    (keeping changed configuration files). These check no signature on Blueteeth's package: it has
+    none, and the release's covers its bytes. What dnf or apt fetches besides is checked as the
+    system has it set (`--setopt=localpkg_gpgcheck=0` leaves out only the local file).
+  - programs are run by full path, from the system's own folders.
 - The package's own scripts restart the service (`try-restart`), as by hand. How it went is in
   `/run/blueteeth-upgrade/result.json`, which only root writes, and in
   `journalctl -u blueteeth-upgrade`.

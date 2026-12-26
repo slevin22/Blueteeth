@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Once};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -230,11 +230,56 @@ fn found_adapters() -> Result<Vec<Found>, String> {
         .collect())
 }
 
+/// The adapters in the file at `path`. The Windows service runs as SYSTEM, so
+/// it runs only the node program it was installed with, whatever program the
+/// file names: one of a Blueteeth that was installed elsewhere before, or one
+/// of somebody else's. Run as a program, or on Linux, where the service has no
+/// more rights than the file's owner, the file's program is used.
+///
+/// # Errors
+/// As [`child::load`].
+pub fn load(path: &Path) -> Result<Vec<Adapter>, child::ChildError> {
+    let mut adapters = child::load(path)?;
+    if cfg!(windows) && crate::winservice::as_service() {
+        // Without the program's folder nothing is run.
+        let software = software_dir().ok_or_else(|| child::ChildError::Start {
+            program: NODE_PROGRAM.into(),
+            source: std::io::ErrorKind::NotFound.into(),
+        })?;
+        for adapter in &mut adapters {
+            use_installed(adapter, &software);
+        }
+    }
+    Ok(adapters)
+}
+
+/// Has `adapter` run the node program in `software`, with the adapter's
+/// firmware files there if it used those beside its program.
+fn use_installed(adapter: &mut Adapter, software: &Path) {
+    static SAID: Once = Once::new();
+    let program = software.join(NODE_PROGRAM);
+    if adapter.program == program {
+        return;
+    }
+    SAID.call_once(|| {
+        warn!(
+            "adapters: the adapters file names the program {}; the service only runs the one it \
+             was installed with, {}",
+            adapter.program.display(),
+            program.display()
+        );
+    });
+    if adapter.program.parent() == Some(adapter.firmware.as_path()) {
+        software.clone_into(&mut adapter.firmware);
+    }
+    adapter.program = program;
+}
+
 fn configured() -> Vec<Adapter> {
     let Some(path) = adapters_path() else {
         return Vec::new();
     };
-    child::load(&path).unwrap_or_else(|e| {
+    load(&path).unwrap_or_else(|e| {
         warn!("adapters: {e}");
         Vec::new()
     })
@@ -556,5 +601,29 @@ mod tests {
         assert_eq!(a.len(), 12);
         assert!(a.bytes().all(|c| c.is_ascii_hexdigit()));
         assert_ne!(a, key("another"));
+    }
+
+    #[test]
+    fn the_service_runs_only_the_installed_node_program() {
+        let software = Path::new("installed").join(SOFTWARE_NODE_DIR);
+        let adapter = |folder: &str, firmware: &str| Adapter {
+            program: Path::new(folder).join("any.exe"),
+            device: "usb-1".into(),
+            data: "data".into(),
+            firmware: firmware.into(),
+            log: None,
+            stopped: false,
+        };
+        // From an earlier install folder: the files beside it move along.
+        let mut old = adapter("before", "before");
+        use_installed(&mut old, &software);
+        assert_eq!(old.program, software.join(NODE_PROGRAM));
+        assert_eq!(old.firmware, software);
+        assert_eq!(old.data, Path::new("data"), "its pairings stay its own");
+        // Firmware files kept elsewhere stay the ones used.
+        let mut own = adapter("before", "files");
+        use_installed(&mut own, &software);
+        assert_eq!(own.program, software.join(NODE_PROGRAM));
+        assert_eq!(own.firmware, Path::new("files"));
     }
 }

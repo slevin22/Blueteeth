@@ -58,7 +58,9 @@ while the node runs. **Stop using** and **Give back to Linux** both hand it back
 ## By hand
 
 The window writes `adapters.toml`, beside the service's `config.toml`. To run your own build of the
-node (`firmware/pc/README.md`), add the adapter there. The service notices within a few seconds; a
+node (`firmware/pc/README.md`), add the adapter there. **Not with the Windows service:** it runs as
+SYSTEM, so it only ever runs the node program it was installed with, whatever `program` says (the log
+says so once). There, run `blueteeth-service.exe` as a program, with the service stopped. The service notices within a few seconds; a
 misspelt key stops every change until it's fixed.
 
 ```toml

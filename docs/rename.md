@@ -123,6 +123,10 @@ The service does it at its first start, before anything reads or writes the fold
 `%LOCALAPPDATA%\Roamba` → `%LOCALAPPDATA%\RoamBT` on Windows; `~/.config/roamba`,
 `~/.local/share/roamba` and `/etc/roamba` to their `roambt` names on Linux):
 
+Not the Windows service (after 0.9.4), nor the setup: only `blueteeth-service.exe` run as a program.
+Data under the old names was never the service's own, and anybody can make a folder of such a name in
+`%ProgramData%`.
+
 1. Only the old folder exists: it is **renamed** to the new name.
 2. If the rename fails (another volume, or a file held open by a program): it is **copied** to
    `<new>.partial-<pid>` beside the new place, **every file compared byte for byte**, and the copy
@@ -131,7 +135,7 @@ The service does it at its first start, before anything reads or writes the fold
    never deleted.** Links in it are not followed or copied (the start-up check sets any aside
    anyway).
 3. After a move, the private folders are made private again (`private_files::restrict_folder`:
-   on Windows `icacls`, this user, SYSTEM and Administrators only; on Linux 0700): the data folder
+   on Windows this user, SYSTEM and Administrators only; on Linux 0700): the data folder
    on Windows, the `signing` folder, and `secrets` on Linux. A copy would otherwise take the new
    parent's permissions. The usual start-up check of the data folder then runs as always.
 4. **Both** folders exist: the new one is used and a warning logged. Nothing is merged.

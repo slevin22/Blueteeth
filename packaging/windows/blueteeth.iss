@@ -33,8 +33,7 @@
 ; The tray's own Run value (tray/src/platform.rs), so its menu and this agree.
 #define RunValue "Blueteeth tray"
 ; The project was called Roam BT, and Roamba before that (docs/rename.md): an
-; upgrade over such an install stops its programs and removes its Run value, shortcuts and programs. Its data folders are moved by the
-; service itself on first start, never by setup.
+; upgrade over such an install stops its programs and removes its Run value, shortcuts and programs.
 #define OldRunValue "Roam BT tray"
 ; The Windows Firewall rule that lets nodes and servers reach the service.
 #define FirewallRule "Blueteeth service"
@@ -58,7 +57,8 @@ VersionInfoProductName=Blueteeth
 VersionInfoProductVersion={#AppVersion}
 ; For the whole PC: Program Files, and the Blueteeth Windows service (registered
 ; by blueteeth-service.exe --install-service). Until 2026-12-17 it installed per
-; user in %LOCALAPPDATA%\Programs\Blueteeth; that copy is removed on upgrade.
+; user in %LOCALAPPDATA%\Programs\Blueteeth (0.2.0 and before). Setup runs and
+; takes nothing from there: any program of the user's can change it.
 PrivilegesRequired=admin
 DefaultDirName={autopf}\Blueteeth
 ; The tray's start-up value is the signed-in user's own (HKCU), as its menu's.
@@ -93,7 +93,7 @@ Name: "usbipupdate"; Description: "Update usbip-win2 to {#UsbipVersion} (an olde
 #endif
 
 [Files]
-Source: "{#StageDir}\blueteeth-service.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#StageDir}\blueteeth-service.exe"; DestDir: "{app}"; Flags: ignoreversion; AfterInstall: PrepareData
 Source: "{#StageDir}\blueteeth-tray.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\LICENSE-EXCEPTION.txt"; DestDir: "{app}"; Flags: ignoreversion
@@ -142,8 +142,6 @@ Root: HKCU; Subkey: "{#RunKey}"; ValueType: string; ValueName: "{#RunValue}"; Va
 ; old rule is removed first, so upgrades don't stack copies.
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""{#FirewallRule}"""; Flags: runhidden waituntilterminated
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""{#FirewallRule}"" dir=in action=allow program=""{app}\blueteeth-service.exe"" enable=yes profile=any"; StatusMsg: "Letting nodes reach the Blueteeth service..."; Flags: runhidden waituntilterminated
-; Server or client (docs/clustering.md, Clients), read by the service as it starts.
-Filename: "{app}\blueteeth-service.exe"; Parameters: "--set-role {code:RoleWord}"; Flags: runhidden waituntilterminated
 ; Registers (or updates) the Windows service and starts it, unless it was
 ; stopped when this setup began (docs/packaging.md).
 Filename: "{app}\blueteeth-service.exe"; Parameters: "--install-service{code:LeaveStopped}"; StatusMsg: "Starting the Blueteeth service..."; Flags: runhidden waituntilterminated
@@ -177,6 +175,8 @@ var
   ServiceWasStopped: Boolean;  { the service is installed, but not running }
   ServiceTakenDown: Boolean;   { this setup stopped the service }
   TrayAside: String;           { where it moved the running tray, if it did }
+  DataAside: Boolean;          { a data folder that wasn't administrators' was moved aside }
+  DataFailed: Boolean;         { the data folder couldn't be made ready }
 
 { Run by the Blueteeth service itself, as SYSTEM and with nobody to ask
   ("Check now and upgrade" in the window; service/src/upgrade/system.rs):
@@ -196,9 +196,9 @@ begin
     (Pos('client', Lowercase(String(Text))) = 1);
 end;
 
-{ What --set-role gets: the page's choice, or /ROLE=server|client when
-  silent (else the role this PC had). }
-function RoleWord(Param: String): String;
+{ The page's choice, or /ROLE=server|client when silent (else the role this
+  PC had). }
+function RoleWord: String;
 begin
   Result := Lowercase(ExpandConstant('{param:ROLE|}'));
   if (Result <> 'server') and (Result <> 'client') then
@@ -207,13 +207,36 @@ begin
   end;
 end;
 
+{ Has the new service program make the data folder ready before the service
+  first runs, and note the role (docs/clustering.md, Clients). Anybody may make
+  a folder in ProgramData, so one that isn't SYSTEM's or the administrators' is
+  moved aside, never handed over: exit code 3 says so. }
+procedure PrepareData;
+var
+  Service: String;
+  Code: Integer;
+begin
+  Service := ExpandConstant('{app}\blueteeth-service.exe');
+  if not Exec(Service, '--prepare-install ' + RoleWord, '', SW_HIDE, ewWaitUntilTerminated, Code) then
+    Code := -1;
+  DataAside := Code = 3;
+  { Nobody chose the role that was read from that folder. }
+  if DataAside and WizardSilent and (ExpandConstant('{param:ROLE|}') = '') then
+  begin
+    if not Exec(Service, '--prepare-install server', '', SW_HIDE, ewWaitUntilTerminated, Code) then
+      Code := -1;
+  end;
+  DataFailed := (Code <> 0) and (Code <> 3);
+  Log(Format('Data folder made ready: code %d, moved one aside: %d', [Code, Ord(DataAside)]));
+end;
+
 { Whether the service is installed and stopped. SERVICE_STOPPED is state 1
   in sc.exe's answer; if that can't be read, it counts as running. }
 function ServiceIsStopped: Boolean;
 var
   Code: Integer;
 begin
-  Result := Exec(ExpandConstant('{cmd}'), '/C sc.exe query Blueteeth | findstr /R /C:"STATE *: 1 "', '',
+  Result := Exec(ExpandConstant('{cmd}'), '/C ' + ExpandConstant('{sys}\sc.exe') + ' query Blueteeth | ' + ExpandConstant('{sys}\findstr.exe') + ' /R /C:"STATE *: 1 "', '',
     SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
 end;
 
@@ -308,6 +331,8 @@ begin
   TrayTaskSet := False;
   ServiceWasStopped := False;
   ServiceTakenDown := False;
+  DataAside := False;
+  DataFailed := False;
   Result := True;
 end;
 
@@ -331,10 +356,30 @@ begin
     '');
 end;
 
+{ What was left alone or went wrong with data from before, at the end. }
+procedure TellAboutData;
+var
+  Data: String;
+begin
+  Data := ExpandConstant('{commonappdata}\Blueteeth');
+  if DataAside then
+    MsgBox('There was a folder ' + Data + ' that wasn''t made by an administrator, so its settings and ' +
+      'pairings weren''t used. It is beside the new one, with ".untrusted-" in its name.', mbInformation, MB_OK);
+  if DataFailed then
+    MsgBox('The folder ' + Data + ' couldn''t be made safe from other users of this PC, or this PC''s role ' +
+      'couldn''t be saved in it. A program may be using the folder: restart the PC and run this setup again.',
+      mbError, MB_OK);
+  if RegKeyExists(HKEY_CURRENT_USER, '{#UninstallKey}') then
+    MsgBox('An older Blueteeth, installed for your account only, is still here. Remove it in Settings > ' +
+      'Apps > Installed apps.', mbInformation, MB_OK);
+end;
+
 procedure CurPageChanged(CurPageID: Integer);
 var
   Why: String;
 begin
+  if (CurPageID = wpFinished) and not WizardSilent then
+    TellAboutData;
   if CurPageID = wpSelectTasks then
     SetTrayTask;
   if CurPageID = UsbipMissingPage.ID then
@@ -359,60 +404,12 @@ begin
   Result := (PageID = UsbipMissingPage.ID) and UsbipPresent;
 end;
 
-{ The per-user install from before 2026-12-17, in this user's
-  %LOCALAPPDATA%\Programs\Blueteeth: removed quietly (its uninstaller keeps
-  the data), so only this copy is left. }
-procedure RemovePerUserInstall;
-var
-  Uninstaller: String;
-  Code: Integer;
-begin
-  Uninstaller := ExpandConstant('{localappdata}\Programs\Blueteeth\unins000.exe');
-  if (CompareText(ExpandConstant('{app}'), ExpandConstant('{localappdata}\Programs\Blueteeth')) <> 0)
-    and FileExists(Uninstaller) then
-  begin
-    Log('Removing the per-user install in ' + ExtractFileDir(Uninstaller));
-    Exec(Uninstaller, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', '', SW_HIDE, ewWaitUntilTerminated, Code);
-    Log('Its uninstaller ended with ' + IntToStr(Code));
-  end;
-end;
-
-{ The data folder and the signing key belong to the service's account now
-  (SYSTEM). The signing key moves from this user's folder into the data
-  folder, and everything in the data folder (made by this user's service
-  until now, and readable only by this user, SYSTEM and Administrators) is
-  handed to SYSTEM, which the service's planted-file check expects. }
-procedure HandOverData;
-var
-  Data, OldSigning, NewSigning: String;
-  Code: Integer;
-begin
-  Data := ExpandConstant('{commonappdata}\Blueteeth');
-  OldSigning := ExpandConstant('{localappdata}\Blueteeth\signing');
-  NewSigning := Data + '\signing';
-  if DirExists(OldSigning) and not DirExists(NewSigning) and DirExists(Data) then
-  begin
-    if RenameFile(OldSigning, NewSigning) then
-      Log('Moved the firmware signing key into ' + NewSigning)
-    else
-      Log('Couldn''t move the firmware signing key; the service moves it at start');
-  end;
-  if DirExists(Data) then
-  begin
-    Exec(ExpandConstant('{sys}\icacls.exe'), '"' + Data + '" /setowner *S-1-5-18 /T /C /Q', '',
-      SW_HIDE, ewWaitUntilTerminated, Code);
-    Log('Data folder handed to SYSTEM (icacls ' + IntToStr(Code) + ')');
-  end;
-end;
-
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   SetTrayTask;  { a silent setup shows no pages }
   ServiceWasStopped := ServiceIsStopped;
   ServiceTakenDown := not ServiceWasStopped;
   StopBlueteeth;
-  RemovePerUserInstall;
-  HandOverData;
   Result := '';
 end;
 

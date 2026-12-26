@@ -292,7 +292,7 @@ fn hide_window(_command: &mut Command) {}
 /// [`ChildError::Read`] or [`ChildError::Parse`] if the file is there but
 /// can't be used.
 pub fn load(path: &Path) -> Result<Vec<Adapter>, ChildError> {
-    let text = match std::fs::read_to_string(path) {
+    let text = match crate::private_files::read_to_string(path) {
         Ok(text) => text,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
         Err(source) => {

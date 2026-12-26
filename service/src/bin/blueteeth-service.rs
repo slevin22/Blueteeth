@@ -2765,7 +2765,7 @@ fn watch_adapters(path: &Path, server: &Server, options: &Options, active: &Acti
     let mut runners: HashMap<child::Adapter, AdapterRunner> = HashMap::new();
     let mut last_error = String::new();
     while !blueteeth::winservice::stopping() {
-        match child::load(path) {
+        match blueteeth::web::adapters::load(path) {
             Ok(adapters) => {
                 last_error.clear();
                 for adapter in adapters.iter().filter(|a| a.stopped) {
@@ -3627,6 +3627,22 @@ fn main() -> Result<(), Box<dyn Error>> {
             info!("the Blueteeth service is removed");
             return Ok(());
         }
+        // Run by the setup, as administrator or SYSTEM, before the service
+        // first starts. Moves nothing from folders of before the rename, as
+        // below: they are, or could be, made by somebody without the rights
+        // it has here. Exit code 3: a data folder that wasn't
+        // administrators' was moved aside (packaging/windows/blueteeth.iss).
+        Some("--prepare-install") => {
+            let role = match std::env::args().nth(2).as_deref() {
+                Some("server") => blueteeth::role::Role::Server,
+                Some("client") => blueteeth::role::Role::Client,
+                _ => return Err("usage: blueteeth-service --prepare-install server|client".into()),
+            };
+            let moved = blueteeth::private_files::prepare_for_service()
+                .map_err(|e| format!("can't make the data folder ready: {e}"))?;
+            blueteeth::role::set(role)?;
+            std::process::exit(if moved { 3 } else { 0 });
+        }
         // Run as root by blueteeth-upgrade.service: before anything else is
         // read (docs/packaging.md).
         #[cfg(target_os = "linux")]
@@ -3651,7 +3667,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         };
     }
     if all.first().map(String::as_str) == Some("--set-role") {
-        // The installer's Server/Client choice (docs/clustering.md, Clients).
+        // As the setup's Server/Client choice (docs/clustering.md, Clients).
         let role = match all.get(1).map(String::as_str) {
             Some("server") if all.len() == 2 => blueteeth::role::Role::Server,
             Some("client") if all.len() == 2 => blueteeth::role::Role::Client,

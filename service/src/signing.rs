@@ -222,9 +222,8 @@ pub fn verify(
 
 /// The keys' folder: `%ProgramData%\Blueteeth\signing` on Windows (in the
 /// private data folder, so the service finds it whichever account it runs
-/// as; it was `%LOCALAPPDATA%\Blueteeth\signing` until 2026-12-17, and
-/// [`crate::migrate`] moves it), `~/.local/share/blueteeth/signing`
-/// elsewhere.
+/// as; it was `%LOCALAPPDATA%\Blueteeth\signing` before 0.3.0),
+/// `~/.local/share/blueteeth/signing` elsewhere.
 #[must_use]
 pub fn default_dir() -> Option<PathBuf> {
     if cfg!(windows) {

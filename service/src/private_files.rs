@@ -3,22 +3,29 @@
 //! neither read them nor plant files for the service to pick up.
 //!
 //! - [`protect_data_folder`], once at start-up (Windows): makes the folder
-//!   readable and writable only by this user, SYSTEM and Administrators
-//!   (`icacls`, by SID), resets everything inside to inherit that, then
-//!   checks who owns each item. Anything owned by someone else, and any
-//!   link (junction or symbolic link), was planted: it is moved aside
-//!   (`<name>.untrusted-<random>`) and never read. If that can't be done it
-//!   is remembered as untrusted, and reads and writes there are refused.
-//!   The outcome is [`folder_protected`], which the window shows.
+//!   readable and writable only by this user, SYSTEM and Administrators,
+//!   checks who owns each item inside, and has each inherit that. Anything
+//!   owned by someone else, and any link (junction or symbolic link), was
+//!   planted: it is moved aside (`<name>.untrusted-<random>`) and never
+//!   read, nor are its permissions changed or a link followed. The folder
+//!   itself too: anybody may make one in `%ProgramData%` before Blueteeth is
+//!   installed, so one that isn't ours is moved aside whole and a new one
+//!   made. What can't be moved is remembered as untrusted, and reads and
+//!   writes there are refused. The outcome is [`folder_protected`], which
+//!   the window shows.
+//! - [`prepare_for_service`]: the same, run by the setup before the service
+//!   first starts.
 //! - [`write_private`]: writes through a new temporary file with a random
 //!   name (`create_new`, so a planted file is never reused), synced, then
 //!   renamed over the target; owner-only on Unix (0600).
 //! - [`read`] and [`read_to_string`]: as `std::fs`, but refuse a file
 //!   remembered as untrusted.
 //!
-//! No `unsafe` and no Windows crates: the system's own `icacls.exe`,
-//! `whoami.exe` and `powershell.exe` do the Windows-only parts, started with
-//! no console window and their arguments as separate items (no shell).
+//! No `unsafe` and no Windows crates: the system's own `whoami.exe` and
+//! `powershell.exe` do the Windows-only parts, started with no console window
+//! and what they work on in the environment, never in the script. Not
+//! `icacls /T`: it follows junctions, and would change the permissions of
+//! whatever folder a planted one leads to.
 
 // =============================================================================
 // Imports
@@ -51,22 +58,94 @@ pub const USERS_SID: &str = "S-1-5-32-545";
 #[cfg_attr(not(windows), allow(dead_code))]
 const UNTRUSTED_MARK: &str = ".untrusted-";
 
-/// The owner check: prints `<owner SID>\t<full path>` for the folder in
-/// `BLUETEETH_CHECK_DIR` and everything inside, not descending into links.
+/// Secures the folder in `BLUETEETH_CHECK_DIR` and everything inside, by SID:
+/// full control for `BLUETEETH_CHECK_FULL`, reading for `BLUETEETH_CHECK_READ`,
+/// nobody else. Only what is owned by one of `BLUETEETH_CHECK_OWNERS` and isn't
+/// a link is changed or looked into; the rest is printed as
+/// `<finding>\t<path>` ([`Finding`]), and `done` at the end.
+///
+/// - A missing folder is made with its permissions from the start. Made first
+///   and closed after, it could be filled, or turned into a junction, in
+///   between.
+/// - The folder is closed before what is in it is looked at, so nothing can
+///   be planted behind the check.
+/// - A file with a second name (a hard link) keeps its permissions: they are
+///   the other name's too.
+///
+/// Windows PowerShell with .NET alone: its modules may not load when started
+/// from another PowerShell. No double quotes: it is passed as an argument.
 #[cfg(windows)]
-const OWNER_SCRIPT: &str = r"$ErrorActionPreference = 'Stop'
+const SECURE_SCRIPT: &str = r"$ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $sid = [Security.Principal.SecurityIdentifier]
-function Show-BlueteethItem($item) {
-  $owner = (Get-Acl -LiteralPath $item.FullName).GetOwner($sid).Value
-  [Console]::Out.WriteLine($owner + [char]9 + $item.FullName)
-  $link = $item.Attributes -band [IO.FileAttributes]::ReparsePoint
-  if ($item.PSIsContainer -and -not $link) {
-    Get-ChildItem -LiteralPath $item.FullName -Force | ForEach-Object { Show-BlueteethItem $_ }
+$owners = $env:BLUETEETH_CHECK_OWNERS -split ','
+function Show-Finding($what, $path) { [Console]::Out.WriteLine($what + [char]9 + $path) }
+function Get-Fault($item) {
+  if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -and
+      (($item -is [IO.DirectoryInfo]) -or $item.LinkType)) { return 'link' }
+  try { $owner = $item.GetAccessControl('Owner').GetOwner($sid).Value } catch { return 'unreadable' }
+  if ($owners -notcontains $owner) { return 'owner' }
+}
+function Reset-Item($item) {
+  if ($item.LinkType) { return }
+  $now = $item.GetAccessControl('Access')
+  if (-not $now.AreAccessRulesProtected -and $now.GetAccessRules($true, $false, $sid).Count -eq 0) { return }
+  if ($item -is [IO.DirectoryInfo]) { $new = New-Object Security.AccessControl.DirectorySecurity }
+  else { $new = New-Object Security.AccessControl.FileSecurity }
+  $new.SetAccessRuleProtection($false, $false)
+  $item.SetAccessControl($new)
+}
+function Protect-Inside($folder) {
+  foreach ($item in $folder.GetFileSystemInfos()) {
+    if ($item.Name.Contains('.untrusted-')) { continue }
+    try {
+      $fault = Get-Fault $item
+      if (-not $fault) {
+        Reset-Item $item
+        if ($item -is [IO.DirectoryInfo]) { Protect-Inside $item }
+      }
+    } catch { $fault = 'failed' }
+    if ($fault) {
+      $item.Refresh()
+      if ($item.Exists) { Show-Finding $fault $item.FullName }
+    }
   }
 }
-Show-BlueteethItem (Get-Item -LiteralPath $env:BLUETEETH_CHECK_DIR -Force)
+$path = $env:BLUETEETH_CHECK_DIR
+$access = New-Object Security.AccessControl.DirectorySecurity
+$access.SetAccessRuleProtection($true, $false)
+function Add-Access($sids, $rights) {
+  foreach ($one in ($sids -split ',' | Where-Object { $_ })) {
+    $access.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule(
+      (New-Object Security.Principal.SecurityIdentifier $one), $rights,
+      'ContainerInherit, ObjectInherit', 'None', 'Allow')))
+  }
+}
+Add-Access $env:BLUETEETH_CHECK_FULL 'FullControl'
+Add-Access $env:BLUETEETH_CHECK_READ 'ReadAndExecute'
+$root = New-Object IO.DirectoryInfo $path
+if (-not $root.Exists -and -not [IO.File]::Exists($path)) {
+  $made = New-Object Security.AccessControl.DirectorySecurity
+  $made.SetSecurityDescriptorSddlForm($access.GetSecurityDescriptorSddlForm('Access'), 'Access')
+  $me = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+  $admins = New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-544'
+  if ($me.IsInRole($admins)) { $made.SetOwner($admins) }
+  [void][IO.Directory]::CreateDirectory($path, $made)
+  $root.Refresh()
+}
+if ($root.Exists) { $fault = Get-Fault $root } else { $fault = 'file' }
+if ($fault) { Show-Finding $fault $path }
+else {
+  $root.SetAccessControl($access)
+  Protect-Inside $root
+}
+Show-Finding 'done' $path
 ";
+
+/// How often a folder of somebody else's is moved aside before giving up on
+/// whoever keeps making it again.
+#[cfg(windows)]
+const ROOT_TRIES: usize = 5;
 
 // =============================================================================
 // State
@@ -164,9 +243,9 @@ pub fn create_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     linked
 }
 
-/// Makes `dir` usable by this user (and SYSTEM and Administrators) only:
-/// on Windows with `icacls`, by SID, as the data folder; on Unix the
-/// folder is made owner-only (0700).
+/// Makes `dir` (created if needed) usable by this user (and SYSTEM and
+/// Administrators) only: on Windows as the data folder, moving aside what
+/// others put there; on Unix the folder is made owner-only (0700).
 ///
 /// # Errors
 /// Why it couldn't be done.
@@ -174,13 +253,7 @@ pub fn restrict_folder(dir: &Path) -> Result<(), String> {
     #[cfg(windows)]
     {
         let sid = windows::user_sid().ok_or("can't tell this user's SID (whoami)")?;
-        // As the service (SYSTEM), what it moves in from a user's folder
-        // (the signing key) becomes SYSTEM's too, or the owner check would
-        // set it aside as planted.
-        if crate::winservice::as_service() {
-            windows::icacls(icacls_owner_args(dir))?;
-        }
-        windows::apply(dir, &sid)
+        windows::secure(dir, &[&sid, SYSTEM_SID, ADMINISTRATORS_SID], &[]).map(|_| ())
     }
     #[cfg(unix)]
     {
@@ -240,85 +313,42 @@ pub fn keep_aside(path: &Path) -> io::Result<Option<PathBuf>> {
     }
 }
 
-/// The `icacls` arguments that reset `root` and everything in it to
-/// inherited permissions only (dropping any added to single files).
-#[must_use]
-pub fn icacls_reset_args(root: &Path) -> Vec<OsString> {
-    vec![
-        root.as_os_str().to_owned(),
-        "/reset".into(),
-        "/T".into(),
-        "/C".into(),
-        "/Q".into(),
-    ]
-}
-
-/// The `icacls` arguments that make `root` stop inheriting and give full
-/// control, inherited by everything inside, to `user_sid`, SYSTEM and
-/// Administrators only.
-#[must_use]
-pub fn icacls_protect_args(root: &Path, user_sid: &str) -> Vec<OsString> {
-    let grant = |sid: &str| OsString::from(format!("*{sid}:(OI)(CI)F"));
-    vec![
-        root.as_os_str().to_owned(),
-        "/inheritance:r".into(),
-        "/grant:r".into(),
-        grant(user_sid),
-        grant(SYSTEM_SID),
-        grant(ADMINISTRATORS_SID),
-        "/Q".into(),
-    ]
-}
-
-/// The `icacls` arguments that give `root` and everything in it to
-/// SYSTEM, so no one else keeps the rights an owner has.
-#[must_use]
-pub fn icacls_owner_args(root: &Path) -> Vec<OsString> {
-    vec![
-        root.as_os_str().to_owned(),
-        "/setowner".into(),
-        format!("*{SYSTEM_SID}").into(),
-        "/T".into(),
-        "/C".into(),
-        "/Q".into(),
-    ]
-}
-
-/// The `icacls` arguments that make `root` stop inheriting and let SYSTEM
-/// and Administrators change it and everyone signed in read it.
-#[must_use]
-pub fn icacls_readable_args(root: &Path) -> Vec<OsString> {
-    let grant = |sid: &str, rights: &str| OsString::from(format!("*{sid}:(OI)(CI){rights}"));
-    vec![
-        root.as_os_str().to_owned(),
-        "/inheritance:r".into(),
-        "/grant:r".into(),
-        grant(SYSTEM_SID, "F"),
-        grant(ADMINISTRATORS_SID, "F"),
-        grant(USERS_SID, "RX"),
-        "/Q".into(),
-    ]
-}
-
 /// Makes `dir` (created if needed) readable by everyone signed in on this
 /// PC and changeable by SYSTEM and Administrators only: the Windows
-/// service's window-token folder. Anything someone else put there first is
-/// taken over (owner SYSTEM, permissions reset), so they can't keep a way to
-/// change it. Elsewhere nothing changes.
+/// service's window-token folder. What someone else put there first, the
+/// folder itself included, is moved aside, so they can't keep a way to
+/// change it. Elsewhere it is only created.
 ///
 /// # Errors
 /// Why it couldn't be done.
 pub fn readable_folder(dir: &Path) -> Result<(), String> {
-    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     #[cfg(windows)]
     {
-        windows::icacls(icacls_owner_args(dir))?;
-        windows::icacls(icacls_reset_args(dir))?;
-        windows::icacls(icacls_readable_args(dir))
+        windows::secure(dir, &[SYSTEM_SID, ADMINISTRATORS_SID], &[USERS_SID]).map(|_| ())
     }
     #[cfg(not(windows))]
     {
-        Ok(())
+        fs::create_dir_all(dir).map_err(|e| e.to_string())
+    }
+}
+
+/// Makes the data folder ready for the Windows service, as the setup does
+/// before it first starts: SYSTEM's and Administrators' only. Not even the
+/// administrator's own account is trusted, as programs run by it without
+/// approval could have made the folder. Whether one was there and was moved
+/// aside whole, so nothing from before is left.
+///
+/// # Errors
+/// Why it couldn't be done, or that this isn't Windows.
+pub fn prepare_for_service() -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        let root = data_folder().ok_or("%ProgramData% isn't set")?;
+        windows::secure(&root, &[SYSTEM_SID, ADMINISTRATORS_SID], &[])
+    }
+    #[cfg(not(windows))]
+    {
+        Err("this is for the Windows setup".to_owned())
     }
 }
 
@@ -330,21 +360,35 @@ pub fn parse_whoami(text: &str) -> Option<String> {
     valid_sid(sid).then(|| sid.to_owned())
 }
 
-/// `<SID>\t<path>` lines, as the owner check prints them.
-#[must_use]
-pub fn parse_owners(text: &str) -> Vec<(String, PathBuf)> {
-    text.lines()
-        .filter_map(|line| {
-            let (sid, path) = line.trim_end_matches('\r').split_once('\t')?;
-            valid_sid(sid).then(|| (sid.to_owned(), PathBuf::from(path)))
-        })
-        .collect()
+/// What the check of a folder found about one item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Finding {
+    /// Planted, and why it is taken to be: to be moved aside.
+    Planted(&'static str),
+    /// Its permissions couldn't be read or changed.
+    Failed,
+    /// The check got to its end.
+    Done,
 }
 
-/// Whether a file owned by `owner` can be trusted.
+/// `<finding>\t<path>` lines, as the check prints them.
 #[must_use]
-pub fn trusted_owner(owner: &str, user_sid: &str) -> bool {
-    owner == user_sid || owner == SYSTEM_SID || owner == ADMINISTRATORS_SID
+pub fn parse_findings(text: &str) -> Vec<(Finding, PathBuf)> {
+    text.lines()
+        .filter_map(|line| {
+            let (what, path) = line.trim_end_matches('\r').split_once('\t')?;
+            let finding = match what {
+                "link" => Finding::Planted("is a link"),
+                "owner" => Finding::Planted("is owned by another user"),
+                "unreadable" => Finding::Planted("doesn't say who owns it"),
+                "file" => Finding::Planted("isn't a folder"),
+                "failed" => Finding::Failed,
+                "done" => Finding::Done,
+                _ => return None,
+            };
+            Some((finding, PathBuf::from(path)))
+        })
+        .collect()
 }
 
 /// Protects the data folder (Windows; see the module notes). Logs one line
@@ -352,7 +396,13 @@ pub fn trusted_owner(owner: &str, user_sid: &str) -> bool {
 pub fn protect_data_folder() {
     #[cfg(windows)]
     if let Some(root) = data_folder() {
-        let protected = windows::protect(&root);
+        let protected = match restrict_folder(&root) {
+            Ok(()) => true,
+            Err(e) => {
+                warn!("can't protect {}: {e}", root.display());
+                false
+            }
+        };
         PROTECTED.store(protected, Ordering::Relaxed);
         if protected {
             log::info!(
@@ -479,11 +529,10 @@ mod windows {
     use std::path::{Path, PathBuf};
     use std::process::{Command, Output};
 
-    use log::{error, warn};
+    use log::warn;
 
     use super::{
-        icacls_protect_args, icacls_reset_args, parse_owners, parse_whoami, set_aside,
-        trusted_owner, untrusted, OWNER_SCRIPT, UNTRUSTED_MARK,
+        parse_findings, parse_whoami, set_aside, untrusted, Finding, ROOT_TRIES, SECURE_SCRIPT,
     };
     use crate::wake::CREATE_NO_WINDOW;
 
@@ -498,10 +547,6 @@ mod windows {
         command.creation_flags(CREATE_NO_WINDOW).output()
     }
 
-    fn is_link(path: &Path) -> bool {
-        std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
-    }
-
     /// This user's SID.
     pub(super) fn user_sid() -> Option<String> {
         let mut command = Command::new(system32("whoami.exe"));
@@ -510,21 +555,8 @@ mod windows {
         parse_whoami(&String::from_utf8_lossy(&output.stdout))
     }
 
-    pub(super) fn icacls(args: Vec<std::ffi::OsString>) -> Result<(), String> {
-        let mut command = Command::new(system32("icacls.exe"));
-        command.args(args);
-        let output = run(command).map_err(|e| e.to_string())?;
-        if output.status.success() {
-            Ok(())
-        } else {
-            let text = String::from_utf8_lossy(&output.stdout);
-            let text = text.trim();
-            Err(format!("icacls failed ({}): {text}", output.status))
-        }
-    }
-
-    /// Owners of `root` and everything in it.
-    pub(super) fn owners(root: &Path) -> Result<Vec<(String, PathBuf)>, String> {
+    /// Runs [`SECURE_SCRIPT`] on `root`.
+    fn check(root: &Path, full: &[&str], read: &[&str]) -> Result<Vec<(Finding, PathBuf)>, String> {
         let mut command = Command::new(system32("WindowsPowerShell\\v1.0\\powershell.exe"));
         command
             .args([
@@ -533,88 +565,64 @@ mod windows {
                 "-ExecutionPolicy",
                 "Bypass",
                 "-Command",
-                OWNER_SCRIPT,
+                SECURE_SCRIPT,
             ])
-            .env("BLUETEETH_CHECK_DIR", root);
+            .env("BLUETEETH_CHECK_DIR", root)
+            .env("BLUETEETH_CHECK_FULL", full.join(","))
+            .env("BLUETEETH_CHECK_READ", read.join(","))
+            // Whoever may change everything may also own it.
+            .env("BLUETEETH_CHECK_OWNERS", full.join(","));
         let output = run(command).map_err(|e| e.to_string())?;
-        if !output.status.success() {
-            return Err(format!(
-                "the owner check failed ({}): {}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr).trim()
-            ));
+        let found = parse_findings(&String::from_utf8_lossy(&output.stdout));
+        if output.status.success() && found.last().is_some_and(|(f, _)| *f == Finding::Done) {
+            return Ok(found);
         }
-        Ok(parse_owners(&String::from_utf8_lossy(&output.stdout)))
+        Err(format!(
+            "the check of its owners and permissions failed ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        ))
     }
 
-    /// Applies permissions to `root` for `sid` (see the module notes).
-    pub(super) fn apply(root: &Path, sid: &str) -> Result<(), String> {
-        // Reset first (everything inherits, extra entries go), then protect
-        // the root: Windows passes its new entries on to everything inside.
-        let reset = icacls(icacls_reset_args(root));
-        icacls(icacls_protect_args(root, sid))?;
-        reset
-    }
-
-    /// Protects `root`; whether it is protected.
-    pub(super) fn protect(root: &Path) -> bool {
-        if is_link(root) {
-            error!("{} is a link, not a folder: not used", root.display());
-            untrusted().insert(root.to_owned());
-            return false;
-        }
-        if let Err(e) = std::fs::create_dir_all(root) {
-            error!("can't make {}: {e}", root.display());
-            return false;
-        }
-        let Some(sid) = user_sid() else {
-            error!("can't tell this user's SID (whoami): the data folder can't be protected");
-            return false;
-        };
-        let mut protected = true;
-        if let Err(e) = apply(root, &sid) {
-            warn!("can't protect {}: {e}", root.display());
-            protected = false;
-        }
-        match owners(root) {
-            Ok(items) => {
-                if !items.iter().any(|(_, p)| p == root) {
-                    warn!("the owner check didn't list {}", root.display());
-                    protected = false;
-                }
-                // Parents come before what's in them; once a folder is moved
-                // aside, what was in it is skipped.
-                let mut moved: Vec<PathBuf> = Vec::new();
-                for (owner, path) in items {
-                    if moved.iter().any(|m| path.starts_with(m))
-                        || path.to_string_lossy().contains(UNTRUSTED_MARK)
-                    {
-                        continue;
+    /// Makes `root` (created if needed) and everything in it changeable by
+    /// `full` and readable by `read` only (SIDs), and moves aside what isn't
+    /// owned by one of `full`, `root` itself included. Whether `root` was.
+    pub(super) fn secure(root: &Path, full: &[&str], read: &[&str]) -> Result<bool, String> {
+        let mut moved = false;
+        for _ in 0..ROOT_TRIES {
+            let mut failed = 0;
+            let mut again = false;
+            for (finding, path) in check(root, full, read)? {
+                match finding {
+                    Finding::Done => {}
+                    Finding::Failed => {
+                        warn!("can't change the permissions of {}", path.display());
+                        failed += 1;
                     }
-                    let why = if is_link(&path) {
-                        "is a link"
-                    } else if !trusted_owner(&owner, &sid) {
-                        "is owned by another user"
-                    } else {
-                        continue;
-                    };
-                    if path == root {
-                        error!("{} {why}: not used", root.display());
-                        untrusted().insert(root.to_owned());
-                        protected = false;
-                    } else if set_aside(&path, why) {
-                        moved.push(path);
-                    } else {
-                        protected = false;
+                    Finding::Planted(why) => {
+                        if set_aside(&path, why) {
+                            again |= path == root;
+                        } else if path == root {
+                            return Err(format!("it {why} and can't be moved aside"));
+                        } else {
+                            failed += 1;
+                        }
                     }
                 }
             }
-            Err(e) => {
-                warn!("can't check who owns the files in {}: {e}", root.display());
-                protected = false;
+            if again {
+                moved = true;
+                continue;
             }
+            untrusted().remove(root);
+            return if failed == 0 {
+                Ok(moved)
+            } else {
+                Err(format!("{failed} items in it couldn't be secured"))
+            };
         }
-        protected
+        untrusted().insert(root.to_owned());
+        Err("somebody else keeps making it again".to_owned())
     }
 }
 
@@ -712,115 +720,145 @@ mod tests {
     }
 
     #[test]
-    fn the_icacls_arguments_are_by_sid() {
-        let root = Path::new(r"C:\ProgramData\Blueteeth");
-        let sid = "S-1-5-21-1-2-3-1001";
-        assert_eq!(
-            icacls_protect_args(root, sid),
-            [
-                r"C:\ProgramData\Blueteeth",
-                "/inheritance:r",
-                "/grant:r",
-                "*S-1-5-21-1-2-3-1001:(OI)(CI)F",
-                "*S-1-5-18:(OI)(CI)F",
-                "*S-1-5-32-544:(OI)(CI)F",
-                "/Q",
-            ]
-            .map(OsString::from)
-        );
-        assert_eq!(
-            icacls_reset_args(root),
-            [r"C:\ProgramData\Blueteeth", "/reset", "/T", "/C", "/Q"].map(OsString::from)
-        );
-    }
-
-    #[test]
-    fn whoami_and_owner_lines_are_read() {
+    fn whoami_and_the_checks_lines_are_read() {
         assert_eq!(
             parse_whoami("\"oak\\ana\",\"S-1-5-21-16-39-22-1103\"\r\n").as_deref(),
             Some("S-1-5-21-16-39-22-1103")
         );
         assert_eq!(parse_whoami("\"oak\\ana\",\"nobody\""), None);
         assert_eq!(parse_whoami(""), None);
-        let owners = parse_owners(
-            "S-1-5-21-1-1103\tC:\\ProgramData\\Blueteeth\r\nS-1-5-32-545\tC:\\ProgramData\\Blueteeth\\x y\r\nbad line\n",
-        );
         assert_eq!(
-            owners,
-            vec![
+            parse_findings(
+                "owner\tC:\\ProgramData\\Blueteeth\\x y\r\nbad line\nother\tC:\\z\ndone\tC:\\ProgramData\\Blueteeth\r\n"
+            ),
+            [
                 (
-                    "S-1-5-21-1-1103".to_owned(),
-                    PathBuf::from(r"C:\ProgramData\Blueteeth")
-                ),
-                (
-                    "S-1-5-32-545".to_owned(),
+                    Finding::Planted("is owned by another user"),
                     PathBuf::from(r"C:\ProgramData\Blueteeth\x y")
                 ),
+                (Finding::Done, PathBuf::from(r"C:\ProgramData\Blueteeth")),
             ]
         );
-        assert!(trusted_owner("S-1-5-21-1-1103", "S-1-5-21-1-1103"));
-        assert!(trusted_owner(SYSTEM_SID, "S-1-5-21-1-1103"));
-        assert!(trusted_owner(ADMINISTRATORS_SID, "S-1-5-21-1-1103"));
-        assert!(!trusted_owner("S-1-5-32-545", "S-1-5-21-1-1103"), "Users");
-        assert!(!trusted_owner("S-1-5-21-1-1104", "S-1-5-21-1-1103"));
     }
 
-    /// Applies the permissions to a temporary folder and checks them with
-    /// `icacls` (Windows; starts `icacls`, `whoami` and PowerShell).
     #[cfg(windows)]
-    #[test]
-    #[ignore = "changes permissions of a temporary folder with icacls"]
-    fn a_temporary_folder_is_protected() {
-        let root = temporary_dir("acl");
-        create_dir(&root.join("secrets")).unwrap();
-        fs::write(root.join("secrets").join("node-AB.key"), [1; 32]).unwrap();
-        fs::write(root.join("config.toml"), "").unwrap();
-        // A planted junction is moved aside, not followed.
-        let elsewhere = temporary_dir("acl-elsewhere");
-        let status = std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .arg(root.join("logs"))
-            .arg(&elsewhere)
-            .output()
-            .unwrap()
-            .status;
-        assert!(status.success());
-        assert!(windows::protect(&root), "protected");
-        assert!(!root.join("logs").exists(), "the junction was moved aside");
-        let aside: Vec<String> = fs::read_dir(&root)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|n| n.starts_with("logs.untrusted-"))
-            .collect();
-        assert_eq!(aside.len(), 1, "{aside:?}");
-        assert!(
-            windows::protect(&root),
-            "again: what's set aside stays aside"
-        );
-        let _ = fs::remove_dir(root.join(&aside[0]));
-        let _ = fs::remove_dir_all(&elsewhere);
-        for path in [
-            root.clone(),
-            root.join("secrets"),
-            root.join("secrets").join("node-AB.key"),
-        ] {
-            let output = std::process::Command::new("icacls")
-                .arg(&path)
-                .output()
-                .unwrap();
-            let text = String::from_utf8_lossy(&output.stdout).to_string();
-            assert!(!text.contains("BUILTIN\\Users"), "{text}");
-            assert!(!text.contains("Everyone"), "{text}");
-            assert!(text.contains("NT AUTHORITY\\SYSTEM"), "{text}");
-        }
-        // A file written afterwards inherits the protection.
-        write_private(&root.join("secrets").join("bonds.bin"), b"x").unwrap();
-        let output = std::process::Command::new("icacls")
-            .arg(root.join("secrets").join("bonds.bin"))
+    fn output_of(program: &str, args: &[&std::ffi::OsStr]) -> String {
+        let output = std::process::Command::new(program)
+            .args(args)
             .output()
             .unwrap();
-        let text = String::from_utf8_lossy(&output.stdout).to_string();
-        assert!(!text.contains("BUILTIN\\Users"), "{text}");
-        let _ = fs::remove_dir_all(&root);
+        assert!(output.status.success(), "{program} {args:?}");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
+    #[cfg(windows)]
+    fn permissions(path: &Path) -> String {
+        output_of("icacls", &[path.as_os_str()])
+    }
+
+    #[cfg(windows)]
+    fn junction(link: &Path, to: &Path) {
+        let args = ["/C", "mklink", "/J"].map(std::ffi::OsStr::new);
+        output_of(
+            "cmd",
+            &[args[0], args[1], args[2], link.as_os_str(), to.as_os_str()],
+        );
+    }
+
+    /// What was moved aside from `path`.
+    #[cfg(windows)]
+    fn aside(path: &Path) -> Vec<PathBuf> {
+        let name = path.file_name().unwrap().to_string_lossy().into_owned() + UNTRUSTED_MARK;
+        fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with(&name))
+            .collect()
+    }
+
+    /// A folder is closed to others with everything in it; a junction in it is
+    /// moved aside, and what it leads to stays as it is, permissions included.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_is_closed_and_a_planted_junction_not_followed() {
+        let base = temporary_dir("acl");
+        let (root, elsewhere) = (base.join("data"), base.join("elsewhere"));
+        create_dir(&root.join("secrets")).unwrap();
+        create_dir(&elsewhere).unwrap();
+        let (key, private) = (
+            root.join("secrets").join("node-AB.key"),
+            elsewhere.join("private"),
+        );
+        let everyone: OsString = "*S-1-1-0:F".into();
+        for file in [&key, &private] {
+            fs::write(file, [1; 32]).unwrap();
+            output_of("icacls", &[file.as_os_str(), "/grant".as_ref(), &everyone]);
+        }
+        let before = (permissions(&elsewhere), permissions(&private));
+        let link = root.join("logs");
+        junction(&link, &elsewhere);
+
+        let sid = windows::user_sid().unwrap();
+        assert_eq!(
+            windows::secure(&root, &[&sid, SYSTEM_SID, ADMINISTRATORS_SID], &[]),
+            Ok(false),
+            "the folder itself is kept"
+        );
+        assert!(fs::symlink_metadata(&link).is_err(), "moved aside");
+        assert_eq!(aside(&link).len(), 1);
+        restrict_folder(&root).unwrap(); // what is aside stays there
+        assert_eq!(aside(&link).len(), 1);
+        assert_eq!(
+            (permissions(&elsewhere), permissions(&private)),
+            before,
+            "the junction wasn't followed"
+        );
+        let later = root.join("secrets").join("bonds.bin");
+        write_private(&later, b"x").unwrap();
+        for path in [&root, &root.join("secrets"), &key, &later] {
+            // SYSTEM, Administrators and this user.
+            let text = permissions(path);
+            assert_eq!(text.matches(":(").count(), 3, "{text}");
+        }
+        assert_eq!(fs::read(&key).unwrap(), [1; 32], "kept");
+        fs::remove_dir(&aside(&link)[0]).unwrap();
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// A folder made by another account (here: this one, which the service
+    /// doesn't trust) is moved aside whole; so is a junction in its place.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_somebody_else_made_is_moved_aside_whole() {
+        // A group, so never the owner of what this account makes.
+        const EVERYONE: &str = "S-1-1-0";
+        let sid = windows::user_sid().unwrap();
+        let base = temporary_dir("planted-root");
+        let (root, elsewhere) = (base.join("data"), base.join("elsewhere"));
+        create_dir(&root).unwrap();
+        create_dir(&elsewhere).unwrap();
+        fs::write(root.join("adapters.toml"), "planted").unwrap();
+        fs::write(elsewhere.join("file"), "x").unwrap();
+        let before = permissions(&elsewhere.join("file"));
+
+        // Every new one is this account's too, so it gives up in the end.
+        windows::secure(&root, &[EVERYONE], &[]).unwrap_err();
+        let moved = aside(&root);
+        assert!(moved.iter().any(|dir| dir.join("adapters.toml").is_file()));
+        assert!(is_untrusted(&root.join("adapters.toml")));
+        for dir in moved {
+            fs::remove_dir_all(&dir).unwrap();
+        }
+
+        junction(&root, &elsewhere);
+        assert_eq!(
+            windows::secure(&root, &[&sid, SYSTEM_SID, ADMINISTRATORS_SID], &[]),
+            Ok(true)
+        );
+        assert!(!is_untrusted(&root), "a new one, its own");
+        assert!(root.is_dir() && !root.join("file").exists());
+        assert_eq!(permissions(&elsewhere.join("file")), before);
+        fs::remove_dir(&aside(&root)[0]).unwrap(); // the junction only
+        fs::remove_dir_all(&base).unwrap();
     }
 }

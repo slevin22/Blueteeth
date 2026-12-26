@@ -65,7 +65,7 @@ pub fn is_client() -> bool {
     current() == Role::Client
 }
 
-/// Writes `role` to the role file (the installer's `--set-role`); the
+/// Writes `role` to the role file (`--set-role`, or the setup); the
 /// service reads it when it starts.
 ///
 /// # Errors

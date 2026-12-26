@@ -241,7 +241,7 @@ the exit codes and the test harness (`firmware/pc/test`).
 
   ```toml
   [[adapter]]
-  program  = 'C:\path\to\blueteeth-pc.exe'   # the tunnel variant
+  program  = 'C:\path\to\blueteeth-pc.exe'   # the tunnel variant; the Windows service runs only its own
   device   = '<the adapter''s device path>'
   data     = 'C:\path\to\its\own\data\folder'
   firmware = 'C:\path\to\the\realtek\files'
