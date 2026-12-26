@@ -1109,6 +1109,12 @@ impl Computers {
             .collect()
     }
 
+    /// Whether computer `id` is a client of the cluster.
+    #[must_use]
+    pub fn is_client(&self, id: &str) -> bool {
+        self.current_member(id).is_some_and(|m| m.client)
+    }
+
     /// The local sign-in accounts (`crate::web::accounts`), by user.
     #[must_use]
     pub fn accounts(&self) -> Vec<(String, Value)> {

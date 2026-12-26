@@ -625,6 +625,12 @@ pub fn same_presentation(dev: &DevConnected, before: &Choices, after: &Choices) 
                     && (after.joycon_single || before.joycon_partner == after.joycon_partner))))
 }
 
+/// Whether [`build`] passes `dev` through as it is: it has no profile, or
+/// the owner chose so.
+pub fn passes_through(dev: &DevConnected, choices: &Choices) -> bool {
+    chosen_passthrough(dev, choices) || xbox360_option(dev) == Xbox360Option::NotApplicable
+}
+
 /// Whether the owner chose to pass `dev` through as it is.
 fn chosen_passthrough(dev: &DevConnected, choices: &Choices) -> bool {
     dev.id_source != IdSource::Unknown

@@ -1001,6 +1001,7 @@ impl computers::sharing::SettingsIo for SharedSettings {
                 let outcome = book.forget(bytes).0;
                 shared.apply_bonds(&book, outcome);
                 drop(book);
+                shared.disapprove(&bytes);
                 // Connected through one of this server's nodes: drop it.
                 shared.drop_forgotten(&bytes);
                 return true;

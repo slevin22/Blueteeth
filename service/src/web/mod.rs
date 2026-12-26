@@ -52,6 +52,7 @@ use crate::tunnel::message::{DevConnected, Message};
 
 pub mod accounts;
 pub mod adapters;
+pub mod approvals;
 pub mod assets;
 pub mod automations;
 pub mod backup;
@@ -225,6 +226,8 @@ pub struct Shared {
     serial_ports: Mutex<serial_flash::SerialPorts>,
     /// The scan, the pairing, and each node's pairing support and settings.
     radio: Mutex<Radio>,
+    /// The devices somebody approved, as far as the shared table lacks them.
+    approvals: Mutex<approvals::Approvals>,
     /// The master copy of the Bluetooth bonds.
     bonds: Mutex<BondBook>,
     /// Where the bonds are kept (`None`: in memory only).
@@ -329,6 +332,7 @@ impl Shared {
             boards: Mutex::new(Boards::default()),
             serial_ports: Mutex::new(serial_flash::SerialPorts::default()),
             radio: Mutex::new(Radio::default()),
+            approvals: Mutex::default(),
             bonds: Mutex::new(BondBook::default()),
             bond_file: Mutex::new(None),
             identity: Mutex::new(IdentityBook::default()),

@@ -51,6 +51,8 @@ pub const SETTINGS: &str = "settings/";
 /// keys and all, as hex) and `.../name` (secret items: stored apart, never
 /// logged).
 pub const BONDS: &str = "secret/bonds/";
+/// The devices somebody approved, by address (`crate::web::approvals`).
+pub const APPROVED: &str = "approved/";
 /// The shared Bluetooth identity (hex), a secret item. Written once, by the
 /// first server to have one, and never replaced by a server's own.
 pub const IDENTITY: &str = "secret/shared_identity";
@@ -768,7 +770,19 @@ impl Sharing {
     /// before it has caught up doesn't share this computer's own.
     pub fn join_cluster(&self) {
         if let Some(state) = lock(&self.state).as_mut() {
+            // Its devices stay approved, as they stay paired. A client can't
+            // give the cluster these.
+            let approved = state.table.live_under(APPROVED);
+            let approved: Vec<(String, Value)> = approved
+                .filter(|(address, _)| !state.client && crate::hex::address(address).is_some())
+                .map(|(address, item)| (format!("{APPROVED}{address}"), item.clone()))
+                .collect();
             state.table = Table::new();
+            for (key, item) in approved {
+                state
+                    .table
+                    .set(&key, item, &mut state.clock, share::now_ms());
+            }
             state.adopting = Some(Adopting::Join);
             state.seen = None;
             state.looked = None;
