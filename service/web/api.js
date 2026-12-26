@@ -824,6 +824,20 @@ export async function borrowNode(serial) {
 }
 
 // ---------- node Bluetooth on/off ----------
+// Soloing: this node's Bluetooth on and every other's off, over their own settings, until it ends.
+export async function setNodeSolo(serial, on) {
+  store.ui.bluetooth = { [serial]: { state: 'sending', at: Date.now() } };
+  emit();
+  try {
+    await backend.send('POST', '/nodes/' + encodeURIComponent(serial) + '/solo', { on });
+    store.ui.bluetooth = {};
+    await refreshState();
+  } catch (e) {
+    if (e.status === 401) store.unauthorized = true;
+    store.ui.bluetooth[serial] = { state: 'error', msg: e.message };
+    emit();
+  }
+}
 // Keeps the owner's wish in the service; the node's own state arrives in its `bluetooth` in the state.
 export async function setNodeBluetooth(serial, enabled) {
   store.ui.bluetooth[serial] = { state: 'sending', enabled, at: Date.now() };

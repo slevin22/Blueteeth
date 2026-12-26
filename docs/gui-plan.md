@@ -764,6 +764,11 @@ The Network page and node "Connection" setting above are its UI.
     service sends `BLUETOOTH_SET` once per disagreement (again after a reconnect, never in a
     loop). Older nodes never send it and are never sent to; an `ERROR` for 0x7D marks a node
     unsupported.
+  - Soloing: `POST /api/v1/nodes/<serial>/solo` with `{"on": bool}`. The settings' `solo` names the
+    one node whose Bluetooth is on while every other node's is off, over their own wishes, which
+    stay as they are: ending it (`on: false`, or setting any node's Bluetooth) brings them back,
+    also after soloing one node and then another. Shared with every server; one before this
+    version doesn't follow it. Each node has `solo` and `bluetooth_set` (its own wish).
   - State: each node has `bluetooth: {enabled, wanted, supported}`; `enabled` is the node's last
     `BLUETOOTH_STATE` (`null` unknown or unsupported), `supported` `null` until its firmware is
     known. `features.node_bluetooth` is true.

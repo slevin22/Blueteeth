@@ -810,7 +810,61 @@ impl Shared {
             c.set_node_bluetooth(serial, enabled);
             Ok(())
         })?;
-        Ok(self.send_bluetooth(serial, enabled))
+        let sent = self.send_bluetooth(serial, enabled);
+        self.node_bluetooths_changed(); // the others', if one was soloing
+        Ok(sent)
+    }
+
+    /// `POST /api/v1/nodes/<serial>/solo`: `on`, whether the node solos (its
+    /// Bluetooth on, every other node's off). One does at a time; nothing
+    /// changes in the nodes' own settings, so ending it brings those back.
+    ///
+    /// # Errors
+    /// [`Refused`]: 400, 404 for a node nobody knows, 409 for one that can't
+    /// turn its Bluetooth on, 500 if the settings can't be saved.
+    pub fn solo_node(
+        &self,
+        serial: &str,
+        body: &serde_json::Value,
+    ) -> Result<serde_json::Value, Refused> {
+        let refused = |status, text: &str| Refused {
+            status,
+            text: text.into(),
+        };
+        let Some(on) = body["on"].as_bool() else {
+            return Err(refused(400, "send {\"on\": true} or {\"on\": false}"));
+        };
+        let known = self.model().nodes.iter().any(|n| n.serial == serial)
+            || self.node_elsewhere(serial).is_some()
+            || self.computers().known_nodes().iter().any(|n| n == serial);
+        if on && !known {
+            return Err(refused(404, "No such node"));
+        }
+        self.edit_settings(|c| {
+            if on {
+                serial.clone_into(&mut c.solo);
+            } else if c.solo == serial {
+                c.solo.clear();
+            }
+            Ok(())
+        })?;
+        log::info!(
+            "node {serial}: {} soloing",
+            if on { "now" } else { "no longer" }
+        );
+        self.node_bluetooths_changed();
+        self.state_changed();
+        Ok(serde_json::json!({ "solo": on }))
+    }
+
+    /// The settings changed: the nodes connected here are asked to turn
+    /// Bluetooth on or off where they differ.
+    pub(crate) fn node_bluetooths_changed(&self) {
+        let config = self.config().clone();
+        let ask = self.model().bluetooth_to_ask(&config);
+        for (serial, enabled) in ask {
+            self.send_bluetooth(&serial, enabled);
+        }
     }
 
     /// A node sent its `BLUETOOTH_STATE`: notes it, and returns the

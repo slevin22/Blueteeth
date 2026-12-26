@@ -662,6 +662,20 @@ impl Model {
         true
     }
 
+    /// The connected nodes whose Bluetooth isn't as `config` wants it, and
+    /// weren't asked for that yet, with what it wants.
+    #[must_use]
+    pub fn bluetooth_to_ask(&self, config: &Config) -> Vec<(String, bool)> {
+        let nodes = self.nodes.iter().filter(|n| n.plugged_in);
+        nodes
+            .filter_map(|n| {
+                let wanted = config.node_bluetooth(&n.serial);
+                let now = n.bluetooth_sent.or(n.bluetooth)?;
+                (now != wanted).then(|| (n.serial.clone(), wanted))
+            })
+            .collect()
+    }
+
     /// A `BLUETOOTH_SET` with `enabled` is being sent to a node.
     pub fn bluetooth_asked(&mut self, serial: &str, enabled: bool) {
         self.node_mut(serial).bluetooth_sent = Some(enabled);

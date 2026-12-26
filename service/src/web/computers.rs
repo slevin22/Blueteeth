@@ -385,6 +385,7 @@ impl Shared {
             info!("sharing: kept the edits made here meanwhile");
         }
         info!("sharing: settings changed on another computer");
+        self.node_bluetooths_changed();
         self.presentation_changed();
         self.handoff_choices_changed();
         let before = &edited.before.settings.roaming;

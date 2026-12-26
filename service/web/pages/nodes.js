@@ -1,5 +1,5 @@
 import { store, emit, patchSettings, setNodeWifi, forgetNodeWifi, scanNodeWifi, showSetupNetwork, updateNode, setNodeBluetooth, setNodeSettings, nodeAction, useSharedIdentity, isLimited, isAdmin, LAN, wantAdapters, useAdapter, removeAdapter, adapterRun } from '../api.js';
-import { removeNode, borrowNode } from '../api.js';
+import { removeNode, borrowNode, setNodeSolo } from '../api.js';
 import { roomChoices, spent, h, mark, notice, num, triIcon, group, choose, field, slider, dbm, savedBadge, nodeOf, realNodes, badInput, inputNote, confirmBox, errorLine, saveFailed, refusal, nodeLabel, andList, progressBar, visibleDevices } from '../dom.js';
 import { wifiInfo, linkName, offlineText, isSoftware, seenLine, seenShort, typicalMs, delayTitle, recentStutter, stutterShort, stutterParagraphs } from '../wifi.js';
 
@@ -273,31 +273,32 @@ function bluetoothSection(st, n) {
   const ask = store.ui.btAsk === n.serial;
   const askSolo = store.ui.soloAsk === n.serial;
   // Solo: Bluetooth on here and off on every other node (of every server), so devices connect only through this one.
+  // It lies over the nodes' own settings: any other choice, on any node, ends it and those count again.
   const others = (st.nodes || []).filter((o) => o.serial !== n.serial && o.link !== 'computer' && !bluetoothInfo(o).unsupported);
   const othersOn = others.filter((o) => bluetoothInfo(o).wanted);
   // Nodes too old to turn Bluetooth off still take devices while soloing.
   const stuck = (st.nodes || []).filter((o) => o.serial !== n.serial && o.link !== 'computer' && bluetoothInfo(o).unsupported);
-  const solo = bt.wanted && others.length > 0 && othersOn.length === 0;
+  const soloing = (st.nodes || []).find((o) => o.solo) || null;
+  const solo = !!n.solo;
   const dropping = othersOn.reduce((sum, o) => sum + (o.plugged_in ? o.devices || 0 : 0), 0);
-  const goSolo = () => {
-    store.ui.soloAsk = null;
-    if (!bt.wanted) setNodeBluetooth(n.serial, true);
-    for (const o of othersOn) setNodeBluetooth(o.serial, false);
-  };
+  const goSolo = () => { store.ui.soloAsk = null; setNodeSolo(n.serial, true); };
+  const endSolo = () => { store.ui.soloAsk = null; setNodeSolo(n.serial, false); };
   // Off with devices connected through it disconnects them: ask first.
   const pick = (v) => {
+    if (askSolo || ask) { store.ui.soloAsk = store.ui.btAsk = null; emit(); } // another choice answers the question
     if (v === 'solo') {
-      if (solo) return;
-      if (dropping > 0) { store.ui.soloAsk = n.serial; emit(); return; }
-      goSolo();
+      if (solo ? n.bluetooth_set === false && n.plugged_in && n.devices > 0 : dropping > 0) { store.ui.soloAsk = n.serial; emit(); return; }
+      if (solo) endSolo(); else goSolo();
       return;
     }
-    if ((v === 'on') === bt.wanted) return; // On while soloing: it's on already
+    if ((v === 'on') === bt.wanted && !soloing) return;
     if (v === 'off' && n.plugged_in && n.devices > 0) { store.ui.btAsk = n.serial; emit(); return; }
     setNodeBluetooth(n.serial, v === 'on');
   };
   const name = n.name || 'this node';
-  const confirmSolo = askSolo ? confirmBox({ id: 'solo-' + n.serial, title: 'Solo ' + name + '?', yes: 'Solo',
+  const confirmSolo = askSolo && solo ? confirmBox({ id: 'solo-' + n.serial, title: 'Stop soloing ' + name + '?', yes: 'Stop soloing',
+    why: 'Its Bluetooth was off before, so it goes off again and the ' + (n.devices === 1 ? 'device' : n.devices + ' devices') + ' connected through it disconnect now. Choose On to keep it on.',
+    onYes: endSolo, onNo: () => { store.ui.soloAsk = null; emit(); } }) : askSolo ? confirmBox({ id: 'solo-' + n.serial, title: 'Solo ' + name + '?', yes: 'Solo',
     why: 'Bluetooth goes off on ' + (othersOn.length === 1 ? (othersOn[0].name || 'the other node') : othersOn.length + ' other nodes') + ', and the ' + (dropping === 1 ? 'device' : dropping + ' devices') + ' connected through ' + (othersOn.length === 1 ? 'it' : 'them') + ' disconnect now.',
     onYes: goSolo, onNo: () => { store.ui.soloAsk = null; emit(); } }) : null;
   const confirm = ask ? confirmBox({ id: 'bt-' + n.serial, title: 'Turn Bluetooth off on ' + name + '?', yes: 'Turn off', no: 'Keep it on',
@@ -318,6 +319,8 @@ function bluetoothSection(st, n) {
     confirmSolo,
     h('p', { class: 'sm muted' }, 'Off: no controllers connect through this node. It stays off after restarts.' + drops +
       (others.length ? ' Solo: on here and off on every other node, so devices connect only through this one.' : '')),
+    soloing ? h('p', { class: 'sm muted', role: 'status' }, solo ? 'Soloing. Click Solo again, or On, to put the other nodes back as they were.'
+      : nodeLabel(soloing) + ' is soloing, so this one is off. On or Off here ends that and puts the other nodes back as they were.') : null,
     solo && stuck.length ? h('p', { class: 'sm bad', role: 'status' }, andNames(stuck) + ' can’t' +
       ' turn Bluetooth off (firmware before ' + BLUETOOTH_FIRMWARE + '), so devices may still connect through ' + (stuck.length === 1 ? 'it' : 'them') + '.') : null,
     bt.unsupported ? notice('Needs node firmware ' + BLUETOOTH_FIRMWARE + ' — update it from the Firmware page.', 'info') : null,

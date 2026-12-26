@@ -10,7 +10,8 @@
 //!   server or client in a room. A node's room is among its settings
 //!   (`super::pairing::NodeChange`), a device's home room among its own.
 //! - The state has `rooms`, and `room_id` and `room_name` on every node, device
-//!   and member ([`add_rooms`]).
+//!   and member ([`add_rooms`]). Each node also has `solo`, whether it is
+//!   soloing, and `bluetooth_set`, its own Bluetooth setting.
 
 // =============================================================================
 // Imports
@@ -329,6 +330,17 @@ pub fn add_rooms(state: &mut Value, config: &Config) {
             .or_else(|| config.server_room(holder).filter(|_| software))
             .map(str::to_owned)
     });
+    // As the settings here have it: another server's status comes later.
+    for node in state["nodes"].as_array_mut().into_iter().flatten() {
+        let Some(serial) = node["serial"].as_str().map(str::to_owned) else {
+            continue;
+        };
+        node["solo"] = json!(config.solo == serial);
+        node["bluetooth_set"] = json!(config.node_bluetooth_set(&serial));
+        if node["bluetooth"].is_object() {
+            node["bluetooth"]["wanted"] = json!(config.node_bluetooth(&serial));
+        }
+    }
     let rooms: BTreeMap<String, String> = state["nodes"]
         .as_array()
         .into_iter()

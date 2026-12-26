@@ -1060,13 +1060,29 @@ export function createBackend() {
         }, 1000);
         return { flashing: true, port: p.port, version: job.version };
       }
+      // As the service: what is wanted is the node soloing, or each node's own setting.
+      const soloDemo = (serial) => {
+        for (const x of state.nodes) {
+          x.solo = x.serial === serial;
+          if (!x.bluetooth) continue;
+          x.bluetooth.wanted = serial ? x.solo : x.bluetooth_set !== false;
+          if (!x.plugged_in || !x.bluetooth.supported) continue;
+          x.bluetooth.enabled = x.bluetooth.wanted;
+          if (!x.bluetooth.enabled) for (const d of state.devices) if (d.node === x.serial) Object.assign(d, { connected: false, node: null, busid: null, reports_per_s: 0, latency_ms: null });
+        }
+        recompute();
+      };
+      const so = path.match(/^\/nodes\/([^/]+)\/solo$/);
+      if (so && method === 'POST') { soloDemo(body.on ? decodeURIComponent(so[1]) : null); return { solo: !!body.on }; }
       const bt = path.match(/^\/nodes\/([^/]+)\/bluetooth$/);
       if (bt && method === 'POST') {
         const nd = state.nodes.find((x) => x.serial === decodeURIComponent(bt[1]));
         if (!nd) throw Object.assign(new Error('No such node'), { status: 404 });
         if (typeof body.enabled !== 'boolean') throw Object.assign(new Error('send {"enabled": true} or {"enabled": false}'), { status: 400 });
         if (!body.enabled && !nd.bluetooth.supported) throw Object.assign(new Error('Needs node firmware 0.9.2 — update it from the Firmware page'), { status: 409 });
-        nd.bluetooth.wanted = body.enabled;
+        const was = state.nodes.find((x) => x.solo);
+        nd.bluetooth_set = body.enabled;
+        if (was) soloDemo(null); else nd.bluetooth.wanted = body.enabled;
         const now = nd.plugged_in && nd.bluetooth.supported;
         if (now) {
           setTimeout(() => {

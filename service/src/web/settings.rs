@@ -704,6 +704,10 @@ pub struct Config {
     /// The room each server or client is in, by its id.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub server_rooms: BTreeMap<String, String>,
+    /// The node (serial) soloing: its Bluetooth is on and every other node's
+    /// off, whatever their own settings say. Empty: none.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub solo: String,
     /// Rooms were made from the nodes' names (`super::places`): never again.
     #[serde(skip_serializing_if = "is_false")]
     pub rooms_made: bool,
@@ -1299,16 +1303,27 @@ impl Config {
         name
     }
 
-    /// Whether the owner wants a node's Bluetooth on (it is unless they
-    /// turned it off).
+    /// Whether the owner wants a node's Bluetooth on: its own setting, or
+    /// while a node is soloing, whether it's that one.
     #[must_use]
     pub fn node_bluetooth(&self, serial: &str) -> bool {
+        if self.solo.is_empty() {
+            self.node_bluetooth_set(serial)
+        } else {
+            self.solo == serial
+        }
+    }
+
+    /// A node's own Bluetooth setting (on unless it was turned off).
+    #[must_use]
+    pub fn node_bluetooth_set(&self, serial: &str) -> bool {
         self.nodes.get(serial).is_none_or(|n| n.bluetooth)
     }
 
-    /// Notes whether the owner wants a node's Bluetooth on. A node left
-    /// with only defaults is dropped from the file.
+    /// Notes whether the owner wants a node's Bluetooth on; no node solos
+    /// any more. A node left with only defaults is dropped from the file.
     pub fn set_node_bluetooth(&mut self, serial: &str, enabled: bool) {
+        self.solo.clear();
         let node = self.nodes.entry(serial.to_owned()).or_default();
         node.bluetooth = enabled;
         if *node == NodeSettings::default() {
@@ -1560,6 +1575,10 @@ impl Config {
     /// was kept.
     pub fn forget_node(&mut self, serial: &str) -> bool {
         let mut changed = self.nodes.remove(serial).is_some();
+        if !serial.is_empty() && self.solo == serial {
+            self.solo.clear();
+            changed = true;
+        }
         if self.settings.pairing.search_node == serial {
             self.settings.pairing.search_node.clear();
             changed = true;
@@ -2168,6 +2187,28 @@ mod tests {
         );
         let text = toml::to_string_pretty(&config).unwrap();
         assert_eq!(Config::from_toml(&text).unwrap(), config);
+    }
+
+    #[test]
+    fn soloing_a_node_overrides_the_others_until_one_is_switched() {
+        let mut config = Config::default();
+        config.set_node_bluetooth("A", false);
+        let on = |c: &Config| ["A", "B", "C"].map(|n| c.node_bluetooth(n));
+        config.solo = "A".into();
+        assert_eq!(on(&config), [true, false, false]);
+        config.solo = "B".into();
+        assert_eq!(on(&config), [false, true, false], "one at a time");
+        let text = toml::to_string_pretty(&config).unwrap();
+        assert_eq!(Config::from_toml(&text).unwrap(), config);
+        let mut ended = config.clone();
+        ended.solo.clear();
+        assert_eq!(on(&ended), [false, true, true], "as before the first");
+        config.set_node_bluetooth("C", false);
+        assert_eq!(on(&config), [false, true, false], "that, and C is off");
+        assert!(config.solo.is_empty());
+        config.solo = "B".into();
+        assert!(config.forget_node("B"));
+        assert!(config.node_bluetooth("D"), "its node is gone");
     }
 
     #[test]

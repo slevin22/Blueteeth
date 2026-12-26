@@ -299,6 +299,8 @@ pub enum Route {
     RemoveButtons(String),
     /// `POST /api/v1/rooms/order`.
     OrderRooms,
+    /// `POST /api/v1/nodes/<serial>/solo`.
+    SoloNode(String),
     /// `POST /api/v1/rooms/place`.
     PlaceInRoom,
     /// `PATCH /api/v1/rooms/<id>`.
@@ -1767,6 +1769,9 @@ impl Window {
                 self.quick_edit(&request.body, |s, b| s.patch_button_profile(&id, b))
             }
             Route::RemoveButtons(id) => refusable(self.shared.remove_button_profile(&id), 200),
+            Route::SoloNode(serial) => {
+                self.quick_edit(&request.body, |s, b| s.solo_node(&serial, b))
+            }
             Route::OrderRooms => self.quick_edit(&request.body, |s, b| s.order_rooms(b)),
             Route::PlaceInRoom => self.quick_edit(&request.body, |s, b| s.place_in_room(b)),
             Route::PatchRoom(id) => self.quick_edit(&request.body, |s, b| s.patch_room(&id, b)),
@@ -2711,6 +2716,9 @@ pub fn route(method: &str, url: &str) -> Route {
             }
             ["nodes", serial, "borrow"] if valid_serial(serial) => {
                 only("POST", Route::BorrowNode((*serial).to_owned()))
+            }
+            ["nodes", serial, "solo"] if valid_serial(serial) => {
+                only("POST", Route::SoloNode((*serial).to_owned()))
             }
             ["nodes", serial, "bluetooth"] if valid_serial(serial) => {
                 only("POST", Route::SetNodeBluetooth((*serial).to_owned()))
@@ -4690,6 +4698,63 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("isn't in the cluster"));
+    }
+
+    #[test]
+    fn soloing_switches_every_node_here_and_ending_it_puts_them_back() {
+        use crate::web::model::Link;
+        let shared = Arc::new(Shared::new(
+            Config::default(),
+            None,
+            Arc::new(LogRing::default()),
+        ));
+        let w = Window::new(shared.clone(), TOKEN.into(), PORT);
+        let mut sent = Vec::new();
+        for node in ["A", "B", "C"] {
+            let (outputs, got) = std::sync::mpsc::channel();
+            shared.node_attached(node, outputs);
+            shared.model().node_found(node, Link::Wifi);
+            shared.model().node_hello(node, [0, 9, 2], 1, 5);
+            sent.push(got);
+        }
+        shared.config().set_node_bluetooth("C", false);
+        for (node, on) in [("A", true), ("B", true), ("C", false)] {
+            assert_eq!(shared.bluetooth_state(node, on), None);
+        }
+        // What each node is asked, and answers.
+        let asked = || {
+            let all = ["A", "B", "C"].iter().zip(&sent).map(|(node, got)| {
+                let last = got.try_iter().filter_map(|m| match m {
+                    Message::BluetoothSet { enabled } => Some(enabled),
+                    _ => None,
+                });
+                let last = last.last();
+                if let Some(on) = last {
+                    assert_eq!(shared.bluetooth_state(node, on), None);
+                }
+                last
+            });
+            all.collect::<Vec<_>>()
+        };
+        let post = |path: &str, body: &str| {
+            let url = format!("/api/v1/nodes/{path}");
+            answer(w.handle(&request("POST", &url, &[AUTH], body))).status
+        };
+        let (on, off) = (Some(true), Some(false));
+        assert_eq!(post("X/solo", r#"{"on": true}"#), 404);
+        assert_eq!(post("A/solo", "{}"), 400);
+        assert_eq!(post("A/solo", r#"{"on": true}"#), 200);
+        assert_eq!(asked(), [None, off, None]);
+        assert_eq!(post("C/solo", r#"{"on": true}"#), 200);
+        assert_eq!(asked(), [off, None, on], "C instead of A");
+        assert_eq!(post("C/solo", r#"{"on": false}"#), 200);
+        assert_eq!(asked(), [on, on, off], "as before A");
+        // Switching one by itself ends it too.
+        assert_eq!(post("A/solo", r#"{"on": true}"#), 200);
+        assert_eq!(asked(), [None, off, None]);
+        assert_eq!(post("C/bluetooth", r#"{"enabled": true}"#), 200);
+        assert_eq!(asked(), [None, on, on]);
+        assert!(shared.config().solo.is_empty());
     }
 
     #[test]

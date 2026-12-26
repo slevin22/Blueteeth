@@ -44,6 +44,7 @@ impl Shared {
         info!(
             "window: settings reset to defaults ({devices} device(s) and {nodes} node(s) had their own); pairings, node keys and Wi-Fi setups kept"
         );
+        self.node_bluetooths_changed();
         self.presentation_changed();
         let before = &old.settings.roaming;
         if *before != new.settings.roaming {
