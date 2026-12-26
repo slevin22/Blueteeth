@@ -127,6 +127,9 @@ const QUICK_IN_MENU: usize = 4;
 
 const DEMO_SUFFIX: &str = " (demo data)";
 
+/// After what only an administrator's account may do.
+const ASK_ADMIN: &str = " (ask an administrator of this PC)";
+
 // =============================================================================
 // Helpers
 // =============================================================================
@@ -290,6 +293,7 @@ fn add_device_entry(running: Option<&Status>, why_not: &str) -> Entry {
     let why = match running {
         None => why_not,
         Some(status) if status.is_client() => " (do it on a server)",
+        Some(status) if status.limited => ASK_ADMIN,
         Some(_) => "",
     };
     Entry::Item {
@@ -305,6 +309,7 @@ fn playing_entry(running: Option<&Status>, why_not: &str) -> Entry {
     let playing = running.and_then(|s| s.playing.as_ref());
     let why = match (running, playing) {
         (None, _) => why_not.to_owned(),
+        (Some(status), _) if status.limited => ASK_ADMIN.to_owned(),
         (Some(_), None) => " (update the service)".to_owned(),
         (Some(_), Some(p)) => p
             .fixed
@@ -448,6 +453,24 @@ mod tests {
                 _ => None,
             })
             .unwrap()
+    }
+
+    #[test]
+    fn a_limited_account_moves_devices_and_changes_nothing() {
+        let mut status = Status::demo();
+        status.limited = true;
+        let entries = build(&ServiceState::Running(status), true, false, false);
+        assert!(!enabled(&entries, Action::AddDevice));
+        assert!(enabled(&entries, Action::Open));
+        assert!(entries.iter().any(|e| matches!(e,
+            Entry::Check { action: Action::TogglePlaying, enabled: false, label, .. }
+                if label.ends_with(ASK_ADMIN))));
+        let devices = submenu(&entries, "Devices");
+        assert!(
+            devices
+                .iter()
+                .any(|e| matches!(e, Entry::Item { enabled: true, .. }))
+        );
     }
 
     #[test]

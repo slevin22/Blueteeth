@@ -7,4 +7,6 @@
 #![warn(clippy::undocumented_unsafe_blocks)]
 
 #[cfg(windows)]
+pub mod peer;
+#[cfg(windows)]
 pub mod wlan;

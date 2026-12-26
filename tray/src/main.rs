@@ -868,6 +868,11 @@ impl App {
         }
     }
 
+    /// Whether the service lets this account only see and move devices.
+    fn limited(&self) -> bool {
+        matches!(&self.state, ServiceState::Running(status) if status.limited)
+    }
+
     /// Takes in the window's settings, read with a status poll.
     fn follow_settings(&mut self, settings: TraySettings) {
         self.window = settings.window;
@@ -892,6 +897,10 @@ impl App {
     /// Applies the window's "Start with Windows" choice when it differs from
     /// what Windows has, unless the tray itself just changed it.
     fn follow_window_autostart(&mut self, wanted: bool) {
+        // That choice is the administrators'; this account keeps its own.
+        if self.limited() {
+            return;
+        }
         if !self.synced {
             self.synced = true;
             if wanted != self.autostart {
@@ -925,6 +934,9 @@ impl App {
     /// Tells the window what Windows has, off this thread (the request can
     /// wait up to a second); meanwhile the window's old choice is ignored.
     fn send_autostart_setting(&mut self) {
+        if self.limited() {
+            return;
+        }
         self.tray_change_until = Some(Instant::now() + TRAY_CHANGE_GRACE);
         let client = Arc::clone(&self.client);
         let on = self.autostart;

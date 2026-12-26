@@ -54,6 +54,10 @@ enum {
 bool switch2_on_advertisement(uint8_t address_type, const bd_addr_t address, const uint8_t *ad,
                               uint8_t ad_len, bool *connect);
 
+// The name of the Switch 2 controller whose advert this is ("Joy-Con 2 (R)"),
+// or NULL. They don't advertise a name themselves.
+const char *switch2_advert_name(const uint8_t *ad, uint8_t ad_len);
+
 // Whether `address` is a Switch 2 controller seen advertising. `pair` uses
 // this to connect it as one; it's then connected whenever it advertises.
 bool switch2_claim(const bd_addr_t address);

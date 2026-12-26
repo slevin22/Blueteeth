@@ -1,4 +1,4 @@
-import { store, patchSettings, emit, fetchSignal } from '../api.js';
+import { store, patchSettings, emit, fetchSignal, isAdmin, isLimited } from '../api.js';
 import { h, s, group, choose, slider, notice, savedBadge, devLabel, nodeName, nodeOf, nodeBySerial, visibleDevices, halves, sideName, isPad, weakPct, weakLevel, agoText as ago, hhmm } from '../dom.js';
 import { isOlder } from './nodes.js';
 import { ROOM, ON_OFF } from '../rooms.js';
@@ -162,7 +162,7 @@ export default function signal({ chip }) {
           : 'No choice recorded yet. It’s made when a Bluetooth LE device connects while its nodes have firmware 0.11.'),
     d ? roomEvents(d).map((t) => h('p', { class: 'sm muted nomar' }, t)) : null,
     d ? decisions(st, d) : null,
-    h('a', { class: 'link', href: '#/log' }, 'Open the log →'));
+    isAdmin() ? h('a', { class: 'link', href: '#/log' }, 'Open the log →') : null);
 
   // The same labels and hints as Settings → Choosing a node (rooms.js).
   const knob = (key, id, min, max, val, fmt, step) => h('div', null,
@@ -206,7 +206,7 @@ export default function signal({ chip }) {
     choice('prefer_last', r?.prefer_last, (v) => P({ prefer_last: v })),
     wired,
     choice('handoff', r?.handoff, (v) => P({ handoff: v })),
-    h('a', { class: 'link', href: '#/settings/rooms', }, 'All of these settings →'));
+    isLimited() ? null : h('a', { class: 'link', href: '#/settings/rooms', }, 'All of these settings →'));
 
   return h('main', { class: 'main' }, h('div', { class: 'row grow' }, h('div', { class: 'col grow2' }, top, why), rules));
 }

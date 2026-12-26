@@ -299,6 +299,16 @@ void fake_le_advertises(uint8_t address_type, const uint8_t address[6])
     fake_emit(fake_hci, event);
 }
 
+void fake_le_advertises_data(const uint8_t address[6], const uint8_t *data, uint8_t length)
+{
+    uint8_t event[FAKE_EVENT_MAX] = {GAP_EVENT_ADVERTISING_REPORT, (uint8_t)(10 + length)};
+    reverse_bd_addr(address, &event[4]);
+    event[10] = (uint8_t)-50;
+    event[11] = length;
+    memcpy(&event[12], data, length);
+    fake_emit(fake_hci, event);
+}
+
 void fake_sm_set_index(hci_con_handle_t handle, int index)
 {
     fake_index[hci_connection_for_handle(handle) - fake_pool] = index;

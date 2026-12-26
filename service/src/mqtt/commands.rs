@@ -5,7 +5,7 @@
 //! | `<base>/node/<serial>/bluetooth/set` | `ON` / `OFF` | the node's Bluetooth |
 //! | `<base>/node/<serial>/command` | `restart` | restarts the node |
 //! | | `identify` | blinks its light |
-//! | | `pair` | pairs the first device in pairing mode it finds |
+//! | | `pair` | pairs the first controller in pairing mode it finds |
 //! | `<base>/device/<id>/command` | `reconnect` | unplugs and plugs it in again, in Windows |
 //! | | `reconnect_bluetooth` | its node drops the Bluetooth link so it connects again |
 //! | | `disconnect_bluetooth` | its node drops the Bluetooth link and lets it sleep |
@@ -13,7 +13,7 @@
 //! | | `forget` | unpairs it everywhere |
 //! | `<base>/device/<id>/player/set` | `Auto` / `1` … `8` | its Player setting |
 //! | `<base>/device/<id>/plays_on/set` | a computer's name / `Default (<name>)` | its Plays on setting |
-//! | `<base>/pairing/command` | `start` / `stop` | pairs the first device in pairing mode any room finds / stops |
+//! | `<base>/pairing/command` | `start` / `stop` | pairs the first controller in pairing mode any room finds / stops |
 //!
 //! Each runs through the same code and checks as the window's API
 //! (`crate::web::http`): the same [`Shared`] methods, the same refusals.
@@ -64,7 +64,7 @@ pub enum Command {
     NodeRestart(String),
     /// Blink a node's light.
     NodeIdentify(String),
-    /// Pair the first device in pairing mode this node finds.
+    /// Pair the first controller in pairing mode this node finds.
     NodePair(String),
     /// "Reconnect" a device in Windows.
     Reconnect(String),
@@ -90,7 +90,7 @@ pub enum Command {
         /// The choice, as the select sends it.
         choice: String,
     },
-    /// Pair the first device in pairing mode any node finds.
+    /// Pair the first controller in pairing mode any node finds.
     PairStart,
     /// Stop looking for devices.
     PairStop,
@@ -483,7 +483,7 @@ impl Actions for Shared {
         let nodes = node.map(|n| vec![n.to_owned()]);
         let started = self.scan_everywhere(nodes, None).map_err(refusal)?;
         Ok(format!(
-            "Looking for devices for {} s; the first in pairing mode is paired",
+            "Looking for devices for {} s; the first controller in pairing mode is paired",
             started["seconds"]
         ))
     }
@@ -501,7 +501,9 @@ impl Actions for Shared {
 
     fn pair(&self, address: &str, node: Option<&str>) -> Result<String, String> {
         let bytes = crate::hex::address(address).ok_or("Not a Bluetooth address")?;
-        let started = self.pair_everywhere(bytes, node).map_err(refusal)?;
+        let started = self
+            .pair_controller_everywhere(bytes, node)
+            .map_err(refusal)?;
         Ok(format!(
             "Pairing through node {}",
             started["node"].as_str().unwrap_or("?")

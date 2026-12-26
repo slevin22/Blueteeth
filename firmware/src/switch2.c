@@ -416,11 +416,9 @@ static void switch2_on_gatt_event(uint8_t packet_type, uint16_t channel, uint8_t
 // Public API
 // =============================================================================
 
-bool switch2_on_advertisement(uint8_t address_type, const bd_addr_t address, const uint8_t *ad,
-                              uint8_t ad_len, bool *connect)
+// The manufacturer data of a Switch 2 controller's advert, or NULL if it isn't one's.
+static const uint8_t *switch2_advert(const uint8_t *ad, uint8_t ad_len, uint16_t *product_id)
 {
-    (void)address_type;
-    *connect = false;
     ad_context_t context;
     for (ad_iterator_init(&context, ad_len, ad); ad_iterator_has_more(&context);
          ad_iterator_next(&context)) {
@@ -433,20 +431,38 @@ bool switch2_on_advertisement(uint8_t address_type, const bd_addr_t address, con
             little_endian_read_16(data, SWITCH2_AD_VENDOR_AT) != SWITCH2_VENDOR) {
             continue;
         }
-        uint16_t product_id = little_endian_read_16(data, SWITCH2_AD_PRODUCT_AT);
-        if (product_id < SWITCH2_PRODUCT_FIRST || product_id > SWITCH2_PRODUCT_LAST) {
-            continue;
+        *product_id = little_endian_read_16(data, SWITCH2_AD_PRODUCT_AT);
+        if (*product_id >= SWITCH2_PRODUCT_FIRST && *product_id <= SWITCH2_PRODUCT_LAST) {
+            return data;
         }
-        switch2_seen_t *seen = switch2_seen_add(address, product_id);
-        // Its stored host, reversed: ours if it did Nintendo's pairing here.
-        bd_addr_t host;
-        reverse_bd_addr(data + SWITCH2_AD_HOST_AT, host);
-        bd_addr_t local;
-        gap_local_bd_addr(local);
-        *connect = seen->claimed || switch2_is_known(address) || memcmp(host, local, BD_ADDR_LEN) == 0;
-        return true;
     }
-    return false;
+    return NULL;
+}
+
+const char *switch2_advert_name(const uint8_t *ad, uint8_t ad_len)
+{
+    uint16_t product_id;
+    return switch2_advert(ad, ad_len, &product_id) != NULL ? switch2_name(product_id) : NULL;
+}
+
+bool switch2_on_advertisement(uint8_t address_type, const bd_addr_t address, const uint8_t *ad,
+                              uint8_t ad_len, bool *connect)
+{
+    (void)address_type;
+    *connect = false;
+    uint16_t       product_id;
+    const uint8_t *data = switch2_advert(ad, ad_len, &product_id);
+    if (data == NULL) {
+        return false;
+    }
+    switch2_seen_t *seen = switch2_seen_add(address, product_id);
+    // Its stored host, reversed: ours if it did Nintendo's pairing here.
+    bd_addr_t host;
+    reverse_bd_addr(data + SWITCH2_AD_HOST_AT, host);
+    bd_addr_t local;
+    gap_local_bd_addr(local);
+    *connect = seen->claimed || switch2_is_known(address) || memcmp(host, local, BD_ADDR_LEN) == 0;
+    return true;
 }
 
 bool switch2_is_ours(const bd_addr_t address)

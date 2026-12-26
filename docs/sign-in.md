@@ -36,9 +36,13 @@ items (`secret/access/...`), never shown back:
 `<issuer>/.well-known/openid-configuration` over HTTPS (system trusted certificates, as the
 update check). The redirect is `https://<pc name>:47801/api/v1/lan/oidc/back`; the owner adds it
 to the IdP. `state`, `nonce` and the PKCE verifier are random, kept server-side for 10 minutes,
-single use. The code is exchanged at the token endpoint from the service itself over TLS, so the
+single use. The browser that starts a sign-in also gets the `state` in a cookie for those 10 minutes
+(`__Host-blueteeth-oidc`, `SameSite=Lax` as it comes back from the provider's site), and only that
+browser can end it: a link made from somebody else's sign-in does nothing. The code is exchanged at the token endpoint from the service itself over TLS, so the
 ID token comes straight from the IdP; OIDC Core §3.1.3.7 lets TLS stand in for the token's
-signature in that case. Still checked: `iss`, `aud`, `azp`, `exp`, `iat`, `nonce`. The account
+signature in that case. Checking it as well would add nothing: the keys to check it with come from the
+same provider over the same TLS, so who could forge the token could forge them; and it would shut out
+providers that sign with a client secret (HS256), which a public client doesn't have. Still checked: `iss`, `aud`, `azp`, `exp`, `iat`, `nonce`. The account
 is `email` (only if `email_verified` is `true`), else `preferred_username`, else `sub`; a
 `preferred_username` or `sub` with an `@` is never taken (it would pass for an address the provider
 hasn't verified). Groups are from the `groups` claim. **No new crates**: ureq, rustls, sha2, getrandom and serde_json are there.
@@ -100,6 +104,10 @@ return {
 Entries that relied on a `preferred_username` with an `@` (some providers send the address there)
 no longer match: use the verified e-mail address, a user name without `@`, or a group.
 
+**User names are weaker.** A list entry without an `@` matches `preferred_username` or `sub`, which at
+many providers a person can choose or change. They still work, but Settings warns: prefer the verified
+e-mail address or a group.
+
 ## As built (2026-12-17): LDAP, option 2 (owner's choice)
 
 - `service/src/web/ldap.rs`, no crate: BER for a simple bind, one search and an unbind, over
@@ -134,8 +142,8 @@ The owner wanted local accounts too, not only LDAP and OpenID Connect.
   Settings → Sign-in → Blueteeth accounts, with `access.local.on` to offer them.
 - The sign-in page's user name and password form posts to `/api/v1/lan/password/sign-in`
   (renamed from `/lan/ldap/sign-in`): a Blueteeth account with that name first, else LDAP if
-  it's on. Tries count with codes, as with LDAP. Removing an account doesn't end the sessions
-  it made; those are removed on the Network page.
+  it's on. Tries count with codes, as with LDAP. Removing an account or changing its password
+  ends the sessions it made ("When a session ends", below).
 
 ## SAML
 
@@ -156,7 +164,9 @@ Three roles, set when a device signs in and kept in its session (`lan::Session.r
 |---|---|
 | Admin | Everything other devices may do (as before roles) |
 | Operator | Look; change devices and pair them; add, rename, order and remove rooms and move nodes and PCs between them; use quick switches; change button profiles. Not a node's or PC's own settings, the server's settings, or accounts |
-| Read only | Look (`GET`), sign out, save diagnostics |
+| Read only | Look (not at Radio), sign out |
+
+Only an admin gets the log, diagnostics, and the `access`, `mqtt`, `network` and `advanced` settings.
 
 In API paths, an Operator may also write `PATCH /devices/<a>`, the `/devices/<a>/…` actions
 (except listening to its buttons), `/forgotten/<a>`, `/pair`, `/pair/input`, `/scan`,
@@ -170,8 +180,28 @@ In API paths, an Operator may also write `PATCH /devices/<a>`, the `/devices/<a>
   scope (only then: some providers refuse a scope they don't know). Authentik sends `groups`
   with `profile` anyway.
 - The 6-digit code is shown on a PC, so a device signed in with it is an admin; so is the window
-  on the PC itself (the token). Sessions from before roles are admins.
-- A role is set at sign-in; to change one at once, remove the device on the Network page. The
-  Network page lists each signed-in device's role.
+  on the PC itself for its administrators ([packaging.md](packaging.md)). Sessions from before roles
+  are admins.
+- A change of role counts at once (below). The Network page lists each signed-in device's role.
 - Like the rest of `access`, the roles are shared by the cluster and changed in any server's own
   window (not from other devices). The Guide has Authentik's setup ("Signing in with accounts").
+
+## When a session ends or changes
+
+A session keeps who its account is (`web/standing.rs`): its name, its groups when it signed in, and
+which password, issuer or directory that was with. The server that holds it asks its settings and
+accounts again whenever they change, on every request and once a second in a live page. As the
+cluster shares both, that is so on every server, a moment after the change reaches it.
+
+- Signed out: a Blueteeth account that was removed or got another password; an account no longer in
+  "Who may sign in"; everyone of a provider that was turned off, or changed for another.
+- A new role: when the lists under Roles change.
+- Not affected: devices signed in with the code, and every other account.
+- Groups are those of the sign-in. Taking somebody out of a group at the provider counts at the next
+  sign-in; to have it at once, remove the device on the Network page. The same for an account
+  removed at the provider.
+- Sessions from 0.9.4 or older hold only a name. A Blueteeth account's ends if its account is gone or
+  its password was changed since. Another's stays as it is if its name is still in the list or the
+  list names groups; from the next change of the lists its name alone counts, until it signs in
+  again.
+- Going back to 0.9.4 signs everyone out: it can't read these sessions.

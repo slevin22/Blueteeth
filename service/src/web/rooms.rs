@@ -55,6 +55,7 @@ use super::settings::Roaming;
 use super::through::{Came, Wish};
 use super::Shared;
 use crate::hid_kind::{self, Choice as MoveChoice, Kind};
+use crate::profile::switch::gen2;
 use crate::tunnel::bonds::Address;
 use crate::tunnel::message::{
     setting, HandoffOverride, Message, NodeSetting, Transport, MAX_HANDOFF_OVERRIDES,
@@ -360,6 +361,8 @@ pub struct Rooms {
     nodes: BTreeMap<String, RoomNode>,
     /// Switch 2 controllers refused, each logged once.
     refused_switch2: BTreeSet<Address>,
+    /// The nodes told to forget one of those.
+    told_switch2: BTreeSet<(String, Address)>,
     /// Other servers' nodes that reported here (this server chooses for
     /// the cluster): their server, how they were, and when last heard.
     remote: BTreeMap<String, (String, NodeView, Instant)>,
@@ -1938,6 +1941,12 @@ impl Shared {
         let text = address_text(address);
         // One lock at a time.
         let pairing = self.radio().pairing_or_paired(address);
+        // Shared by every server, so forgetting it on one is enough. A saved
+        // name or settings can be left on another.
+        if let Some(approved) = self.approved(&text) {
+            let forgotten = self.config().forgotten.contains_key(&text);
+            return pairing || (approved && !forgotten);
+        }
         let named = self.model().remembered.contains_key(&text);
         let config = self.config();
         let kept = config.devices.contains_key(&text);
@@ -1946,16 +1955,66 @@ impl Shared {
         pairing || (!forgotten && (named || kept))
     }
 
-    /// Says once for each address (up to a few) that it was refused.
+    /// Has node `serial` forget the Switch 2 controller at `address`, which
+    /// it still connects by itself: it was forgotten on another server, or
+    /// while this node was off. It has no bond whose removal would tell it.
+    fn switch2_forget_on(&self, serial: &str, address: &Address) {
+        if self.approved(&address_text(address)) == Some(false) {
+            self.send_to_node(serial, Message::BondDelete { address: *address });
+        }
+    }
+
+    /// Drops the connected Switch 2 controllers that were forgotten, here or
+    /// on another server. About once a second.
+    pub(super) fn drop_forgotten_switch2(&self) {
+        let connected: Vec<(String, Address)> = {
+            let model = self.model();
+            let gen2 = model.devices.iter().filter(|d| {
+                d.connected && d.transport == "le" && gen2::is_product(d.vendor_id, d.product_id)
+            });
+            gen2.filter_map(|d| Some((d.node.clone()?, crate::hex::address(&d.address)?)))
+                .filter(|(node, _)| !crate::computers::is_computer_id(node))
+                .collect()
+        };
+        for (node, address) in connected {
+            if !self.switch2_known(&address) {
+                self.switch2_forget_on(&node, &address);
+            }
+        }
+    }
+
+    /// A Switch 2 controller connected that may: forgets of it still on
+    /// their way are off.
+    pub fn switch2_taken(&self, address: &Address) {
+        self.rooms().told_switch2.retain(|(_, a)| a != address);
+        let mut book = self.bonds();
+        if book.keep(address) {
+            let outcome = crate::tunnel::bonds::Outcome {
+                changed: true,
+                ..Default::default()
+            };
+            self.apply_bonds(&book, outcome);
+        }
+    }
+
+    /// Refuses a Switch 2 controller: its node forgets it. Says so once for
+    /// each address (up to a few).
     pub fn switch2_refused(&self, serial: &str, address: &Address) {
+        let tell = {
+            let told = &mut self.rooms().told_switch2;
+            told.len() < 64 && told.insert((serial.to_owned(), *address))
+        };
+        if tell {
+            self.switch2_forget_on(serial, address);
+        }
         let first = {
             let refused = &mut self.rooms().refused_switch2;
             refused.len() < 32 && refused.insert(*address)
         };
         if first {
             warn!(
-                "node {serial}: {} says it's a Switch 2 controller of yours, but it was never \
-                 paired here; not connected. If it's yours, pair it on the Pair page",
+                "node {serial}: {} says it's a Switch 2 controller of yours, but it isn't \
+                 paired (or was forgotten); not connected. If it's yours, pair it on the Pair page",
                 address_text(address)
             );
         }

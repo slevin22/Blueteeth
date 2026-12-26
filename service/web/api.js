@@ -36,13 +36,15 @@ export function emit() {
 export const LAN = location.protocol === 'https:';
 const CREDENTIALS = LAN ? 'same-origin' : 'omit';
 export const ONLY_HERE = 'Only on this PC';
-// What a browser signed in over the network may do (service: web/lan.rs role_allows): 'admin', 'operator' or
-// 'read_only'; null on the PC itself, which may do everything.
+// What this window may do (service: web/lan.rs role_allows). Over the network 'admin', 'operator' or 'read_only', by
+// who signed in. On the PC itself null, everything, for its administrators; 'limited' for its other accounts.
 export const role = () => store.state?.lan?.role || null;
 export const isAdmin = () => !role() || role() === 'admin';
 // Nothing here can be changed: on a client's own window, or signed in as read-only.
 export const looksOnly = () => store.state?.service?.role === 'client' || role() === 'read_only';
+export const isLimited = () => role() === 'limited';
 export const ONLY_ADMIN = 'Only an admin can change this';
+export const ASK_ADMIN = 'ask an administrator of this PC';
 
 // ---------- the window token ----------
 // The tray opens this page as /#t=<token> (then &r=<route>, such as /add). The token is never in a cookie (cookies
@@ -67,18 +69,30 @@ function token() {
 // from its own origin only), and the page reloads as if the tray had opened it. Resolves to 'opened' (reloading)
 // or 'failed'.
 export async function reopenFromTray() {
+  if (await fetchToken() === null) return 'failed';
+  location.reload();
+  return 'opened';
+}
+
+// Asks the service for the token: whether it's another than this page had, or null if it gave none.
+async function fetchToken() {
   try {
     const r = await fetch('/api/v1/reopen', { method: 'POST', cache: 'no-store' });
     const j = r.ok ? await r.json() : null;
-    if (!j?.token) return 'failed';
+    if (!j?.token) return null;
+    const other = j.token !== token();
     heldToken = j.token;
     try { sessionStorage.setItem(TOKEN_KEY, j.token); } catch (e) { /* held in memory: reload would lose it */ }
-    location.reload();
-    return 'opened';
+    return other;
   } catch (e) {
-    return 'failed';
+    return null;
   }
 }
+
+// A page opened from a bookmark has no token, and one from before the service restarted an old one. With "Only open
+// from the tray icon" off both still get an answer, but a limited one, whoever asks: with the token, an
+// administrator's window has everything again.
+const limitedByToken = async (st) => !LAN && st?.lan?.role === 'limited' && await fetchToken() === true;
 
 function authHeaders(more) {
   const t = token();
@@ -152,6 +166,14 @@ const real = {
   // 1 s, doubling to 15 s while it keeps failing; stops for good on 401 (a new token is needed).
   events(onState, onLog, onStatus) {
     const handlers = { state: onState, log: onLog, same: sameState, shown: null, last: null };
+    let asked = false; // on this connection, whether the token is why it's limited
+    handlers.state = (st) => {
+      if (asked || st?.lan?.role !== 'limited') return onState(st);
+      asked = true;
+      const c = ctrl;
+      limitedByToken(st).then((again) => { if (again) c.abort(); }); // the reconnect sends the new token
+      return false;
+    };
     let stopped = false;
     let ctrl = null;
     let timer = null;
@@ -170,6 +192,7 @@ const real = {
     const connect = async () => {
       ctrl = new AbortController();
       const mine = ctrl;
+      asked = false;
       last = Date.now();
       watch(mine); // covers the wait for the response headers too
       try {
@@ -317,7 +340,7 @@ export async function savedLogs(id, most) {
 // The live stream sends only new lines, and a restarted service numbers them from 1 again: after a lost connection
 // the log is read afresh, so none are missing and none are taken for ones already here.
 async function reloadLog() {
-  if (held) return;
+  if (held || !isAdmin()) return;
   held = [];
   let lines = null;
   try { lines = (await backend.get('/log?after=0')).lines; } catch (e) { /* the lines here stay */ }
@@ -361,7 +384,10 @@ export async function init() {
   try {
     if (DEMO) await useDemo();
     else {
-      try { store.state = await real.get('/state'); }
+      try {
+        store.state = await real.get('/state');
+        if (await limitedByToken(store.state)) store.state = await real.get('/state');
+      }
       catch (e) {
         if (e.status === 401) { store.unauthorized = true; if (LAN) store.signIn = {}; store.loading = false; emit(); return; }
         // Down, starting, or not the Blueteeth service: say so and try again shortly.
@@ -378,7 +404,7 @@ export async function init() {
     retries = 0;
     if (!store.state) store.state = await backend.get('/state');
     try { store.settings = await backend.get('/settings'); applyTheme(store.settings.general?.theme); } catch (e) { store.settings = null; }
-    try { const r = await backend.get('/log?after=0'); (r.lines || []).forEach((l) => addLog(l)); } catch (e) { /* log optional */ }
+    if (isAdmin()) try { const r = await backend.get('/log?after=0'); (r.lines || []).forEach((l) => addLog(l)); } catch (e) { /* log optional */ }
   } catch (e) {
     store.fatal = e.message || String(e);
     store.loading = false; emit(); return;
@@ -1232,7 +1258,7 @@ export async function removeAccount(user) {
   store.ui.accountsErr = null;
   try {
     await backend.send('DELETE', '/accounts/' + encodeURIComponent(user));
-    store.ui.accountsDone = 'Removed ' + user + '. Devices already signed in with it stay signed in until removed under Network → Remote access.';
+    store.ui.accountsDone = 'Removed ' + user + '. Devices signed in with it are signed out.';
   } catch (e) {
     store.ui.accountsErr = failed(e);
   }

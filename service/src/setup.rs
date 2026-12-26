@@ -3,8 +3,11 @@
 //!
 //! It asks the running service over the window's API on `127.0.0.1`, with
 //! the window token, as the tray does: the service makes the same checks,
-//! and nothing here reads or writes its files. The token is readable by
-//! everyone signed in to this PC, so the command needs no administrator.
+//! and nothing here writes its files. The token is readable by everyone
+//! signed in to this PC, and the service sees whose program asks: an
+//! administrator (on Linux, a member of `sudo` or `wheel`) needs no `sudo`.
+//! Run as root or elevated, it uses the administrators' token instead,
+//! which only they can read.
 //!
 //! [`parse`] reads the command line and [`run`] carries it out through an
 //! [`Api`], so both are tested without a service; [`Service`] is the real one.
@@ -20,6 +23,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use crate::web::http::DEFAULT_PORT;
+use crate::web::lan::{role_refusal, Role};
 use crate::web::token;
 
 // =============================================================================
@@ -38,6 +42,11 @@ usage: blueteeth-setup COMMAND
   sign-in-code              show a code to sign in from a browser
   play-devices on|off       in a cluster: whether devices can play on this
                             server; off for one that nobody plays on
+  window                    an address that opens the window with full
+                            control, for when it only opens a limited one
+
+These are for administrators of this PC. On Linux those are the members of
+the group sudo or wheel; anyone else runs them with sudo.
 
 join takes the cluster's settings in place of this server's own. If this
 server has paired devices, it asks for --replace first.
@@ -46,6 +55,9 @@ server has paired devices, it asks for --replace first.
 /// Where the Linux system service writes the token (its unit's
 /// `RuntimeDirectory`).
 const SERVICE_DIR: &str = "/run/blueteeth-window";
+/// Where that service keeps the administrators' token (its
+/// `StateDirectory`).
+const SERVICE_STATE: &str = "/var/lib/blueteeth";
 /// The token's file name.
 const TOKEN_FILE: &str = "window-token";
 /// Joining looks the name up and talks to the other server, each with its
@@ -84,6 +96,8 @@ pub enum Command {
     SignInCode,
     /// `play-devices`.
     PlayDevices(bool),
+    /// `window`.
+    Window,
 }
 
 /// The service, as [`run`] asks it.
@@ -93,12 +107,20 @@ pub trait Api {
     /// # Errors
     /// Why not, in words for the person: the service's own when it refused.
     fn ask(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value, String>;
+
+    /// The window's address with the administrators' token; `None` if this
+    /// account can't read that.
+    fn full_window(&self) -> Option<String> {
+        None
+    }
 }
 
 /// The service running on this PC.
 pub struct Service {
     agent: ureq::Agent,
     token: String,
+    /// Whether `token` is the administrators'.
+    full: bool,
     port: u16,
 }
 
@@ -138,6 +160,7 @@ pub fn parse(args: &[String]) -> Option<Command> {
         ["play-devices", "on"] => Some(Command::PlayDevices(true)),
         ["play-devices", "off"] => Some(Command::PlayDevices(false)),
         ["sign-in-code"] => Some(Command::SignInCode),
+        ["window"] => Some(Command::Window),
         _ => None,
     }
 }
@@ -159,6 +182,15 @@ pub fn run(command: &Command, api: &dyn Api) -> Result<String, String> {
         Command::PhoneAccess(on) => phone_access(api, *on),
         Command::SignInCode => sign_in_code(api),
         Command::PlayDevices(on) => play_devices(api, *on),
+        Command::Window => api
+            .full_window()
+            .map(|url| {
+                format!(
+                    "Open this address in a browser on this PC. It gives full control of \
+                     Blueteeth\nuntil the service starts again, so don't pass it on:\n  {url}\n"
+                )
+            })
+            .ok_or_else(|| format!("Only for an administrator. {AS_ADMINISTRATOR}")),
     }
 }
 
@@ -177,10 +209,23 @@ impl Service {
         let path = newest(paths.into_iter().flatten()).ok_or_else(not_running)?;
         let text = std::fs::read_to_string(&path)
             .map_err(|e| format!("Can't read {}: {e}", path.display()))?;
-        let token = text.trim().to_owned();
-        if token.is_empty() {
+        let everyone = text.trim().to_owned();
+        if everyone.is_empty() {
             return Err(not_running());
         }
+        let administrators = if path == Path::new(SERVICE_DIR).join(TOKEN_FILE) {
+            Some(Path::new(SERVICE_STATE).join(token::ADMIN_FILE))
+        } else if token::is_shared() {
+            token::admin_path()
+        } else {
+            Some(path.with_file_name(token::ADMIN_FILE))
+        };
+        let administrators = administrators
+            .and_then(|file| std::fs::read_to_string(file).ok())
+            .map(|text| text.trim().to_owned())
+            .filter(|text| !text.is_empty());
+        let full = administrators.is_some();
+        let token = administrators.unwrap_or(everyone);
         let port = std::fs::read_to_string(token::port_path(&path))
             .ok()
             .and_then(|text| text.trim().parse().ok())
@@ -191,7 +236,12 @@ impl Service {
             .http_status_as_error(false) // the answer says why
             .build()
             .into();
-        Ok(Self { agent, token, port })
+        Ok(Self {
+            agent,
+            token,
+            full,
+            port,
+        })
     }
 }
 
@@ -220,16 +270,32 @@ impl Api for Service {
         if ok {
             return Ok(value);
         }
+        let limited = role_refusal(Role::Limited);
+        if value["error"] == limited {
+            return Err(format!("{limited} {AS_ADMINISTRATOR}"));
+        }
         Err(value["error"].as_str().map_or_else(
             || format!("The Blueteeth service answered HTTP {status}"),
             str::to_owned,
         ))
+    }
+
+    fn full_window(&self) -> Option<String> {
+        self.full
+            .then(|| format!("http://127.0.0.1:{}/#t={}", self.port, self.token))
     }
 }
 
 // =============================================================================
 // Helpers
 // =============================================================================
+
+/// What to do about a refusal.
+const AS_ADMINISTRATOR: &str = if cfg!(windows) {
+    "Run this from a terminal opened with \u{201c}Run as administrator\u{201d}."
+} else {
+    "Run this with sudo."
+};
 
 fn not_running() -> String {
     "The Blueteeth service isn't running. Start it with: sudo systemctl start blueteeth".to_owned()
@@ -534,6 +600,13 @@ mod tests {
         ] {
             assert_eq!(command(wrong), None, "{wrong}");
         }
+    }
+
+    #[test]
+    fn the_full_window_is_only_for_who_can_read_its_token() {
+        let window = command("window").unwrap();
+        let refused = run(&window, &Fake::new(alone())).unwrap_err();
+        assert!(refused.contains("Only for an administrator"), "{refused}");
     }
 
     #[test]

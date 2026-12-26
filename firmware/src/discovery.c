@@ -16,6 +16,7 @@
 #include "btstack.h"
 #include "name_cut.h"
 #include "pairing.h"
+#include "switch2.h"
 #include "tunnel_msg.h"
 
 // =============================================================================
@@ -582,6 +583,12 @@ void discovery_on_le_report(uint8_t event_type, uint8_t address_type, const uint
                 }
             }
         }
+    }
+    // Switch 2 controllers say what they are, but not as a name: without one
+    // the window would list them among the unknown devices it hides.
+    const char *switch2 = switch2_advert_name(ad_data, ad_len);
+    if (switch2 != NULL) {
+        name_new = discovery_set_name(device, (const uint8_t *)switch2, strlen(switch2)) || name_new;
     }
     if (first || name_new) {
         char name[DISCOVERY_PRINT_NAME + 1];

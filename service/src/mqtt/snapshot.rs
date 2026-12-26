@@ -32,9 +32,9 @@ pub const PLAYER_CHOICES: &[&str] = &["Auto", "1", "2", "3", "4", "5", "6", "7",
 /// What "Default" is called in the Plays on select: `Default (<name>)`.
 const DEFAULT_WORD: &str = "Default";
 
-/// Device kinds a "Pair a device" from MQTT may pair, as the BOOTSEL button
-/// does (`protocol/tunnel.md` §17): input devices only.
-const PAIRABLE: &[&str] = &["gamepad", "keyboard", "mouse"];
+/// The device kind a "Pair a device" from MQTT may pair: not a keyboard or
+/// mouse, with which a stranger's would type on this PC.
+const PAIRABLE: &str = "gamepad";
 
 // =============================================================================
 // Types
@@ -126,7 +126,7 @@ pub struct Snapshot {
     /// A pairing is under way.
     pub pairing: bool,
     /// Devices the scan found that "Pair a device" may pair: in pairing
-    /// mode, not paired yet, input devices; strongest first. Addresses.
+    /// mode, not paired yet, controllers; strongest first. Addresses.
     pub candidates: Vec<String>,
     /// The same, of those paired already: paired again if nothing new turns
     /// up.
@@ -339,7 +339,7 @@ impl Snapshot {
                 .filter(|r| {
                     r["pairing_mode"].as_bool().unwrap_or(false)
                         && r["known"].as_bool() == Some(paired)
-                        && r["kind"].as_str().is_some_and(|k| PAIRABLE.contains(&k))
+                        && r["kind"].as_str() == Some(PAIRABLE)
                 })
                 .filter_map(|r| text(&r["address"]))
                 .collect()
@@ -521,7 +521,9 @@ pub(crate) mod tests {
                     { "address": "11:22:33:44:55:66", "kind": "gamepad", "pairing_mode": true, "known": false },
                     { "address": "11:22:33:44:55:77", "kind": "audio", "pairing_mode": true, "known": false },
                     { "address": "11:22:33:44:55:88", "kind": "gamepad", "pairing_mode": true, "known": true },
-                    { "address": "11:22:33:44:55:99", "kind": "mouse", "pairing_mode": false, "known": false }
+                    { "address": "11:22:33:44:55:99", "kind": "gamepad", "pairing_mode": false, "known": false },
+                    { "address": "11:22:33:44:55:AA", "kind": "keyboard", "pairing_mode": true, "known": false },
+                    { "address": "11:22:33:44:55:BB", "kind": "mouse", "pairing_mode": true, "known": true }
                 ] },
                 "pair": null
             }

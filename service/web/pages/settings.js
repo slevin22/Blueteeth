@@ -1,4 +1,4 @@
-import { store, patchSettings, emit, LAN, ONLY_HERE, loadAccounts, saveAccount, removeAccount } from '../api.js';
+import { store, patchSettings, emit, isAdmin, LAN, ONLY_HERE, loadAccounts, saveAccount, removeAccount } from '../api.js';
 import { scopePicker, scoped } from '../scope.js';
 import { h, group, choose, slider, field, row, savedBadge, notice, folderNotice, badInput, inputNote, numberField, confirmBox, hhmm } from '../dom.js';
 import { pairingsRow, diagnosticsRow, resetRow } from '../tools.js';
@@ -108,7 +108,7 @@ function localRows(o, p) {
     h('h3', { class: 'h3' }, 'Blueteeth accounts'),
     row({ label: 'Sign in with a Blueteeth account', control: group({ label: 'Sign in with a Blueteeth account', value: !!o.on, onPick: (v) => p({ on: v }), options: ON_OFF }),
       hint: 'Adds a user name and password form under the code, for the accounts below. Only a salted hash of each password is kept, the same on every server of the cluster. Wrong passwords count like wrong codes.' }),
-    row({ label: 'Accounts', hint: list.length ? 'Removing an account doesn’t sign out devices already signed in with it: remove those under Network → Remote access.' : 'None yet.',
+    row({ label: 'Accounts', hint: list.length ? 'Removing an account, or giving it a new password, signs out the devices signed in with it.' : 'None yet.',
       control: h('div', { class: 'stack6' },
         list.length ? h('ul', { class: 'plain stack6' }, list.map(item)) : null,
         h('form', { class: 'wrap gap12 endalign', onsubmit: add, 'aria-label': 'Add an account or change its password' },
@@ -128,9 +128,12 @@ function whoNote(kind, o, p) {
   const last = store.state?.lan?.not_let_in;
   const account = last && last.with === kind && !(o.allowed || []).some((a) => a.toLowerCase() === last.account.toLowerCase()) ? last.account : null;
   const empty = o.on && !(o.allowed || []).length;
-  if (!empty && !account) return null;
+  // At many providers people choose their own user name, or get one somebody else had.
+  const names = kind === 'oidc' && o.on ? (o.allowed || []).filter((a) => !a.includes('@') && !a.trim().startsWith('group:')) : [];
+  if (!empty && !account && !names.length) return null;
   return h('div', { class: 'stack6' },
     empty ? notice('Nobody can sign in this way yet, because this list is empty.' + (account ? '' : ' Try to sign in once: your account can then be added here with a click.'), 'warn') : null,
+    names.length ? notice((names.length === 1 ? names[0] + ' is a user name' : names.join(', ') + ' are user names') + ', not a verified e-mail address. If people can choose or change their own user name at the provider, somebody else could take it and get in. An e-mail address the provider has verified, or a group, is safer.', 'warn') : null,
     account ? h('p', { class: 'sm nomar' }, account + ' tried to sign in and was turned away. ',
       h('button', { type: 'button', class: 'act', onclick: () => p({ allowed: (o.allowed || []).concat(account) }) }, 'Add ' + account)) : null);
 }
@@ -194,7 +197,7 @@ function roleRows(o, p) {
     h('h3', { class: 'h3' }, 'Roles'),
     notice(none
       ? 'Everyone who signs in with an account is an admin. Name admins or operators below, and everyone else who may sign in can only look.'
-      : 'Everyone else who may sign in can only look. Devices signed in with the code shown on a PC are admins. Each role applies from the next sign-in.', 'info'),
+      : 'Everyone else who may sign in can only look. Devices signed in with the code shown on a PC are admins. A change here or under “Who may sign in” counts at once, also for devices signed in now.', 'info'),
     list('admins', 'r-adm', 'Admins', 'Full control. Accounts (e-mail or user name) and groups as group:name, separated by commas, as in “Who may sign in”; groups work with OpenID Connect and LDAP.'),
     list('operators', 'r-op', 'Operators', 'Devices (settings, pairing, forgetting, moving), button profiles, quick switches (only an admin sets their buttons) and rooms, with the nodes and PCs in them. Not a node’s or PC’s own settings, the server’s settings, or accounts.'),
   ];
@@ -271,13 +274,16 @@ function sectionBody(sec, set) {
 
 export default function settings({ chip, route }) {
   const set = store.settings;
+  // The service gives the last three to an admin only.
+  const sections = SECTIONS.filter(([id]) => isAdmin() || !['mqtt', 'access', 'advanced'].includes(id));
   // Each section has its own address (#/settings/general); plain #/settings stays on the last one.
-  if (SECTIONS.some(([id]) => id === route.arg)) store.ui.settingsSec = route.arg;
-  const sec = store.ui.settingsSec;
+  if (sections.some(([id]) => id === route.arg)) store.ui.settingsSec = route.arg;
+  const sec = sections.some(([id]) => id === store.ui.settingsSec) ? store.ui.settingsSec : 'general';
   const title = Object.fromEntries(SECTIONS)[sec];
   const navp = h('nav', { class: 'panel snav', 'aria-label': 'Settings sections', 'data-view': '' },
     h('div', { class: 'between' }, h('h1', { class: 'h1 tight2' }, 'Settings'), chip()),
-    h('div', { class: 'stabs' }, SECTIONS.map(([id, l]) => h('a', { class: 'sbtn', href: '#/settings/' + id, 'aria-current': id === sec ? 'true' : null }, l))),
+    h('div', { class: 'stabs' }, sections.map(([id, l]) => h('a', { class: 'sbtn', href: '#/settings/' + id, 'aria-current': id === sec ? 'true' : null }, l))),
+    isAdmin() ? null : h('p', { class: 'sm muted pad10' }, 'Only an admin sees Home Assistant, Sign-in and Advanced.'),
     h('p', { class: 'sm muted pad10' }, 'Each device can override the controller defaults on its own page. Players live on the Players page; each node’s signal correction on the Nodes page.'));
   const body = h('section', { class: 'panel c-tr grow2', 'aria-label': title },
     h('div', { class: 'between' }, h('h2', { class: 'h2' }, title), savedBadge(store, 'settings')),

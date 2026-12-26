@@ -1,4 +1,4 @@
-import { store, looksOnly } from '../api.js';
+import { store, looksOnly, isAdmin, isLimited } from '../api.js';
 import { roomsPanel } from '../places.js';
 import { bluetoothInfo, updatable } from './nodes.js';
 import { h, s, checkIcon, triIcon, updateNotice, hhmm, devLabel, visibleDevices, liveSlots, realNodes, weakLevel } from '../dom.js';
@@ -18,7 +18,7 @@ const driverName = (st) => (st.service.system === 'Linux' ? 'USB/IP driver' : 'u
 
 // What a new installation still needs, in order (docs/gui-plan.md §4.1); null once every step is done.
 function setupPanel(st, boards, devs) {
-  if (st.service.role === 'client') return null; // set up from one of the cluster's servers
+  if (st.service.role === 'client' || isLimited()) return null; // set up from one of the cluster's servers, by an administrator
   const linux = st.service.system === 'Linux';
   const link = (href, text) => h('a', { class: 'link', href }, text);
   const steps = [
@@ -76,11 +76,11 @@ export default function home({ chip }) {
       st.service.usbip
         ? h('li', { class: 'muted' }, checkIcon(), driverName(st))
         : h('li', { class: 'warnt' }, triIcon(12), driverName(st) + ' not found')),
-    looksOnly() ? null : h('a', { class: 'pri add', href: '#/pair' }, s('svg', { width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': 2.4, 'stroke-linecap': 'round', 'aria-hidden': 'true' }, s('path', { d: 'M12 5v14M5 12h14' })), 'Pair a device'));
+    looksOnly() || isLimited() ? null : h('a', { class: 'pri add', href: '#/pair' }, s('svg', { width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': 2.4, 'stroke-linecap': 'round', 'aria-hidden': 'true' }, s('path', { d: 'M12 5v14M5 12h14' })), 'Pair a device'));
 
   const rooms = roomsPanel(st, devs, weakDbm, bluetoothInfo);
   // Node firmware behind what this PC has: said once, with the way there.
-  const behind = st.service.role === 'client' ? 0 : updatable(st).length;
+  const behind = st.service.role === 'client' || isLimited() ? 0 : updatable(st).length;
   const firmware = behind ? h('div', { class: 'notice info', role: 'note' }, h('span', null, behind === 1 ? '1 node can be updated. ' : behind + ' nodes can be updated. ',
     h('a', { class: 'link', href: '#/firmware' }, 'Open the Firmware page'))) : null;
 
@@ -106,7 +106,8 @@ export default function home({ chip }) {
         h('span', { class: 'ell' }, unnumbered.map((p) => p.name).join(', ')),
         h('span', { class: 'sm muted' }, 'no number: slots full')) : null));
 
-  const recent = h('section', { class: 'panel recent', 'aria-labelledby': 'ev-h' },
+  // From the log, which is an admin's.
+  const recent = !isAdmin() ? null : h('section', { class: 'panel recent', 'aria-labelledby': 'ev-h' },
     h('h2', { id: 'ev-h', class: 'h3' }, 'Recently'),
     lines.length ? lines.map((l) => h('div', { class: 'ev' }, h('span', { class: 'mono muted' }, hhmm(l.time)), h('span', null, l.text))) : h('p', { class: 'sm muted' }, 'Nothing yet.'),
     h('a', { class: 'link', href: '#/diagnose' }, 'What happened →'));

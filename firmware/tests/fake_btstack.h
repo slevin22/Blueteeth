@@ -41,6 +41,7 @@ hci_con_handle_t fake_le_connects(void);
 void             fake_le_cancel_ends(void);
 bool             fake_le_was_cancelled(void);
 void             fake_le_advertises(uint8_t address_type, const uint8_t address[6]);
+void             fake_le_advertises_data(const uint8_t address[6], const uint8_t *data, uint8_t length);
 
 // The Security Manager: the bond slot of a link (-1 none), whether pairing or
 // encryption was asked for on it, and the slot the link's device had then.

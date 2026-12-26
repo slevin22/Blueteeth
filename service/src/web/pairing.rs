@@ -154,6 +154,9 @@ struct PairJob {
     /// The address its bond is under, when the node sent it: for LE the
     /// device's identity address, which may differ from `address`.
     bond: Option<Address>,
+    /// What the device is approved for once paired ([`super::approvals`]):
+    /// `None`, whatever it shows first.
+    can: Option<u8>,
 }
 
 /// An unknown device that nodes ask the owner about (§17), merged per
@@ -383,7 +386,10 @@ pub fn device_kind(class_of_device: u32, appearance: u16, name: &str) -> &'stati
 #[must_use]
 pub fn never_bonds(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
-    name.starts_with("joy-con 2") || name.contains("switch 2") || name.contains("switch2")
+    name.starts_with("joy-con 2")
+        || name.contains("switch 2")
+        || name.contains("switch2")
+        || name == "nintendo gamecube controller"
 }
 
 fn transport_text(transport: Transport) -> &'static str {
@@ -473,6 +479,14 @@ fn settings_json(node: Option<&NodeRadio>, firmware: Option<[u8; 3]>) -> Value {
             .find(|s| s.key == setting::REST_AFTER)
             .and_then(|s| Some(u16::from_le_bytes(s.value.as_slice().try_into().ok()?))),
     })
+}
+
+/// To MQTT, for a device the window asks about.
+pub(super) fn waits_for_a_yes() -> Refused {
+    refused(
+        409,
+        "The window asks whether this device may connect; answer there",
+    )
 }
 
 impl PairJob {
@@ -758,6 +772,7 @@ impl Radio {
             prompt: None,
             result: None,
             bond: None,
+            can: None,
         });
         Ok((node, message))
     }
@@ -1093,12 +1108,13 @@ impl Radio {
     }
 
     /// Whether the pairing asked for here, on node `serial`, made the bond for
-    /// `address` ([`Self::bonded`]).
+    /// `address` ([`Self::bonded`]): what the device is then approved for.
     #[must_use]
-    pub fn pairing_made(&self, serial: &str, address: &Address) -> bool {
+    pub fn pairing_made(&self, serial: &str, address: &Address) -> Option<Option<u8>> {
         self.pair
             .as_ref()
-            .is_some_and(|j| j.node == serial && j.bond == Some(*address))
+            .filter(|j| j.node == serial && j.bond == Some(*address))
+            .map(|j| j.can)
     }
 
     /// Allow for an unknown device asked about (the window's `POST /pair`):
@@ -1169,6 +1185,7 @@ impl Radio {
             prompt: None,
             result: None,
             bond: None,
+            can: None,
         });
         Ok(Some((chosen, sends)))
     }
@@ -1604,8 +1621,9 @@ impl Shared {
                     address_text(&address),
                     pair_result_text(status)
                 );
-                if status == PAIRED && self.radio().job_for(serial, &address).is_some() {
-                    self.approve(address, None);
+                let made = self.radio().job_for(serial, &address).map(|j| j.can);
+                if let Some(can) = made.filter(|_| status == PAIRED) {
+                    self.approve(address, can);
                 }
                 // Out of the `if let`, or the radio would stay locked in it.
                 let name = self.radio().pair_result(serial, &address, status);
@@ -1615,6 +1633,10 @@ impl Shared {
                 if status == PAIRED {
                     // Now, not with its bond: a Switch 2 controller makes none.
                     self.restore_after_pairing(&address);
+                    let named = self.radio().name_for(&address);
+                    if named.is_some_and(|name| never_bonds(&name)) {
+                        self.switch2_taken(&address);
+                    }
                 }
                 if !matches!(status, PAIRED | PAIR_BUSY) {
                     self.give_bond_back(serial, address);
@@ -1666,9 +1688,9 @@ impl Shared {
                 }
                 self.apply_bonds(&book, outcome);
                 drop(book); // the settings lock is taken alone
-                let made = !listed && self.radio().pairing_made(serial, &address);
-                if made {
-                    self.approve(address, None);
+                let made = self.radio().pairing_made(serial, &address);
+                if let Some(can) = made.filter(|_| !listed) {
+                    self.approve(address, can);
                 }
                 if added {
                     self.restore_after_pairing(&address);
@@ -1781,6 +1803,7 @@ impl Shared {
             self.give_bond_back(&node, address);
         }
         self.approve_known();
+        self.drop_forgotten_switch2();
         let mut book = self.bonds();
         let outcome = book.push_put_off(now);
         self.apply_bonds(&book, outcome);
@@ -2040,6 +2063,27 @@ impl Shared {
             address_text(&address)
         );
         Ok(json!({ "pairing": true, "node": node }))
+    }
+
+    /// [`Self::start_pair`] of a device nobody looked at first (MQTT): once
+    /// paired it is approved as a controller only. If it can type or point
+    /// after all, the window asks. Never a yes to a question of the window's.
+    ///
+    /// # Errors
+    /// [`Refused`] with the window's words.
+    pub fn start_pair_controller(
+        &self,
+        address: Address,
+        node: Option<&str>,
+    ) -> Result<Value, Refused> {
+        if self.radio().has_ask(None, Some(&address)) {
+            return Err(waits_for_a_yes());
+        }
+        let started = self.start_pair(address, node)?;
+        if let Some(job) = self.radio().pair.as_mut().filter(|j| j.address == address) {
+            job.can = Some(0);
+        }
+        Ok(started)
     }
 
     /// `POST /api/v1/pair/input`: the owner's answer to a passkey prompt.

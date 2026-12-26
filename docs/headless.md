@@ -89,7 +89,10 @@ paired with it may need pairing again. If it has any, `join` stops and asks for 
 ## How it works
 
 `blueteeth-setup` (`service/src/setup.rs`) asks the running service over the window's API on
-`127.0.0.1`, with the window token, as the tray does. Everyone signed in to the server can read that
-token (`docs/packaging.md`), so the command needs no `sudo` and gives nobody anything new. The
+`127.0.0.1`, as the tray does. An administrator of the server (in `sudo`, `wheel` or `admin`) needs no
+`sudo` for it; others are told to use it ([packaging.md](packaging.md), "Who controls the window").
+`sudo blueteeth-setup window` shows an address that opens the window with full control, for a server
+whose administrator is in none of those groups. Over `ssh -L 47800:127.0.0.1:47800 you@server` the
+window is as good as your account there. The
 service makes the same checks as for the window, and the window stays closed to the network until you
 open it.

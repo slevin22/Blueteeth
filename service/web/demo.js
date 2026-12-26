@@ -28,10 +28,12 @@ export function createBackend() {
   const fresh = asked.has('new');
   const state = {
     // ?demo&lan shows the window as in a browser signed in over the network;
-    // with &operator as an Operator (else an admin);
+    // with &operator as an Operator, &readonly as read-only (else an admin);
+    // ?demo&limited as for an account of this PC that isn't an administrator's;
     // ?demo&client a client's window; ?demo&new one with nothing set up yet, ?demo&linux one on Linux.
-    ...(asked.has('lan') ? { lan: { on: true, running: true, here: 'lan', urls: ['https://DESK-PC:47801', 'https://192.168.1.20:47801', 'https://10.0.0.4:47801'], session: 's1', account: 'ana via Authentik', role: asked.has('operator') ? 'operator' : 'admin', fingerprint: 'AB:CD:EF:01:23:45',
-      ...(asked.has('operator') ? {} : { sessions: [{ id: 's1', agent: 'Safari on iPhone', ip: '192.168.1.31', signed_in: started, last_seen: started, role: 'admin' }] }) } } : {}),
+    ...(asked.has('lan') ? { lan: { on: true, running: true, here: 'lan', urls: ['https://DESK-PC:47801', 'https://192.168.1.20:47801', 'https://10.0.0.4:47801'], session: 's1', account: 'ana via Authentik', role: asked.has('operator') ? 'operator' : asked.has('readonly') ? 'read_only' : 'admin', fingerprint: 'AB:CD:EF:01:23:45',
+      ...(asked.has('operator') || asked.has('readonly') ? {} : { sessions: [{ id: 's1', agent: 'Safari on iPhone', ip: '192.168.1.31', signed_in: started, last_seen: started, role: 'admin' }] }) } } : {}),
+    ...(asked.has('limited') ? { lan: { on: false, running: false, here: 'pc', role: 'limited', urls: [] } } : {}),
     service: { version: '0.1.0', usbip: !fresh, system: asked.has('linux') ? 'Linux' : 'Windows', started, role: asked.has('client') ? 'client' : 'server' },
     wifi_quiet: { state: 'off', error: null },
     features: { quiet_wifi: true, scan_clear: true, settings: true, pairing: true, forget: true, node_settings: true, signal: true, network: true, wifi_setup: true, wifi_scan: true, ota: true, flashing: true, node_bluetooth: true, identity: true, reconnect: true, computers: true, node_forget: true, server_names: true },
@@ -383,6 +385,14 @@ export function createBackend() {
       const holder = d.connected && !d.held_by && !d.plays_on && st.nodes.find((n) => n.serial === d.node)?.held_by;
       if (holder) { d.via = { node: d.node, server: holder.name }; d.node = holder.id; }
     }
+    // As service/src/web/limited.rs, near enough.
+    if (st.lan?.role === 'limited') {
+      st.update = {}; st.pairing = { scan: null, pair: null, asks: [] };
+      for (const k of ['forgotten', 'boot_boards', 'serial_boards', 'esp32_boards', 'automations', 'automation_asks', 'automation_runs']) st[k] = [];
+      delete st.wifi_quiet; delete st.security;
+      st.computers.join = {}; st.computers.cluster.slots = []; delete st.computers.cluster.per_server;
+      for (const n of st.nodes) { n.settings = {}; n.pairing = false; delete n.wifi; delete n.wifi_scan; }
+    }
     return st;
   }
   const subs = { state: [], log: [] };
@@ -650,7 +660,9 @@ export function createBackend() {
       const { p, q } = route(path);
       if (p === '/state') { inRooms(); return shownState(); }
       if (p === '/accounts') return { accounts: clone(accounts) };
-      if (p === '/settings') return clone(settings);
+      const role = state.lan?.role || 'admin';
+      if (p === '/settings') { const s = clone(settings); if (role !== 'admin') for (const k of ['access', 'mqtt', 'network', 'advanced']) delete s[k]; return s; }
+      if (role !== 'admin' && /^\/logs?(\/|$)/.test(p)) throw err(403, 'Only an admin can see the log.');
       if (p === '/mqtt') return mqttView();
       if (p === '/adapters') return clone(adapters);
       if (/^\/computers\/[^/]+\/adapters$/.test(p)) return clone(otherAdapters);
@@ -720,6 +732,9 @@ export function createBackend() {
       // What an Operator may change (service/src/web/lan.rs role_allows).
       if (state.lan?.role === 'operator' && !(/^\/(devices\/|forgotten\/|quick-switches|rooms|button-profiles)/.test(path) && !/^\/devices\/.*\/buttons$/.test(path))
         && !/^\/(pair|pair\/input|scan|scan\/results|lan\/sign-out|diagnostics)$/.test(path)) throw err(403, 'Your account changes devices and pairing only. An admin can change the rest.');
+      // What a limited window may (role_allows, limited.rs allows).
+      if (state.lan?.role === 'limited' && !(method === 'PATCH' ? /^\/devices\/[^/]+$/.test(path) && Object.keys(body).join() === 'computer'
+        : /^\/(devices\/[^/]+\/(reconnect|reconnect-bluetooth|identify|node|play-here|give-back)|quick-switches\/[^/]+\/run)$/.test(path))) throw err(403, 'Your account on this PC sees and moves devices only. Ask an administrator of this PC.');
       const ad = path.match(/^(?:\/computers\/[^/]+)?\/adapters\/([0-9a-f]{12})\/(use|remove|start|stop|restart)$/);
       if (ad && method === 'POST') {
         const its = path.startsWith('/computers/') ? otherAdapters : adapters;

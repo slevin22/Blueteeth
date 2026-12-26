@@ -1,4 +1,4 @@
-import { store, patchDevice, forgetDevice, dropForgotten, deviceAction, watchDiagnose, stopDiagnose, emit, looksOnly } from '../api.js';
+import { store, patchDevice, forgetDevice, dropForgotten, deviceAction, watchDiagnose, stopDiagnose, emit, looksOnly, isLimited } from '../api.js';
 import { DEVICE_ICONS, DEVICE_COLORS, autoIcon, deviceIcon, iconById } from '../icons.js';
 import { roomLine, roomEvents } from './signal.js';
 import { profiles, mapText } from './buttons.js';
@@ -34,11 +34,11 @@ function computerBox(st, d, set) {
       : 'Plays on ' + (playsElsewhere(st, d) || 'this PC') + ' now.';
   return h('div', { class: 'colc' },
     h('label', { for: 'pc', class: 'lbl block' }, 'Plays on'),
-    h('select', { id: 'pc', class: 'fld', onchange: (e) => patchDevice(d.address, { computer: e.target.value }) },
+    h('select', { id: 'pc', class: 'fld', 'data-limited': '', onchange: (e) => patchDevice(d.address, { computer: e.target.value }) },
       h('option', { value: 'default', selected: value === 'default' }, 'Default (' + nameOf(def) + ')'),
       idle.includes('this') ? null : h('option', { value: 'this', selected: value === 'this' }, 'This PC (' + c.this.name + ')'),
       c.joined.filter((x) => !idle.includes(x.id)).map((x) => h('option', { value: x.id, selected: value === x.id }, x.name))),
-    h('p', { class: 'note' }, (now ? now + ' ' : '') + (isJoyCon(d) && set.joycon !== 'single' ? 'Joy-Cons used together play where the right half’s setting says. ' : '') + 'Changes apply at once. Add PCs under Network → Servers.'));
+    h('p', { class: 'note' }, (now ? now + ' ' : '') + (isJoyCon(d) && set.joycon !== 'single' ? 'Joy-Cons used together play where the right half’s setting says. ' : '') + 'Changes apply at once.' + (isLimited() ? '' : ' Add PCs under Network → Servers.')));
 }
 
 // The addresses a choice is saved for: both halves of Joy-Cons used together, which go by the right one's. The other
@@ -397,12 +397,12 @@ function detail(st, d, features, weakDbm) {
         roomEvents(d).map((t) => h('p', { class: 'sm muted nomar' }, t))),
       savedBadge(store, key), closeButton()),
     h('div', { class: 'wrap gap8' },
-      h('a', { class: 'act', href: '#/test/' + d.address }, 'Test'),
-      h('button', { type: 'button', class: 'act', disabled: !canId || idBusy, title: canId ? IDENTIFY_HINT : idWhy,
+      isLimited() ? null : h('a', { class: 'act', href: '#/test/' + d.address }, 'Test'),
+      h('button', { type: 'button', class: 'act', 'data-limited': '', disabled: !canId || idBusy, title: canId ? IDENTIFY_HINT : idWhy,
         onclick: () => deviceAction(d.address, 'identify') }, 'Identify'),
-      h('button', { type: 'button', class: 'act', 'data-view': '', disabled: !d.connected, title: d.connected ? 'Live facts and controls' : 'Connect it first', 'aria-expanded': diagOpen ? 'true' : 'false',
+      isLimited() ? null : h('button', { type: 'button', class: 'act', 'data-view': '', disabled: !d.connected, title: d.connected ? 'Live facts and controls' : 'Connect it first', 'aria-expanded': diagOpen ? 'true' : 'false',
         onclick: () => { if (diagOpen) { stopDiagnose(); emit(); } else watchDiagnose(d.address); } }, 'Live view'),
-      !d.connected ? h('span', { class: 'sm muted' }, 'Identify and Live view need it connected.')
+      !d.connected ? h('span', { class: 'sm muted' }, isLimited() ? 'Identify needs it connected.' : 'Identify and Live view need it connected.')
         : !d.identify ? h('span', { class: 'sm muted' }, 'Identify: ' + idWhy + '.') : null),
     identified?.state === 'error' ? errorLine('Couldn’t identify it', identified.msg, 'Check that it’s awake, then try again.') : null,
     diagOpen && d.connected ? diagnosePanel(d) : null,
@@ -452,10 +452,10 @@ function detail(st, d, features, weakDbm) {
           tech.map(([k, v]) => h('div', { class: 'between sm srow' }, h('span', { class: 'muted' }, k), h('span', { class: 'mono' }, v)))))),
     lookBox(d, set),
     h('div', { class: 'actions' },
-      h('a', { class: 'act', href: '#/test/' + d.address }, 'Test'),
-      h('button', { type: 'button', class: 'act', disabled: !canRc || rcBusy, title: canRc ? RECONNECT_HINT : rcWhy,
+      isLimited() ? null : h('a', { class: 'act', href: '#/test/' + d.address }, 'Test'),
+      h('button', { type: 'button', class: 'act', 'data-limited': '', disabled: !canRc || rcBusy, title: canRc ? RECONNECT_HINT : rcWhy,
         onclick: () => deviceAction(d.address, 'reconnect') }, 'Replug'),
-      h('button', { type: 'button', class: 'act', disabled: !canRb || rbBusy, title: canRb ? RECONNECT_BT_HINT : rbWhy,
+      h('button', { type: 'button', class: 'act', 'data-limited': '', disabled: !canRb || rbBusy, title: canRb ? RECONNECT_BT_HINT : rbWhy,
         onclick: () => deviceAction(d.address, 'reconnect-bluetooth') }, 'Reconnect Bluetooth'),
       h('button', { type: 'button', class: 'act', disabled: !canRb || dbBusy, title: canRb ? DISCONNECT_BT_HINT : rbWhy,
         onclick: () => deviceAction(d.address, 'disconnect-bluetooth') }, 'Disconnect Bluetooth'),
@@ -543,7 +543,7 @@ export default function devices({ route, chip }) {
 
   const list = h('section', { class: 'panel listp' + (route.arg ? '' : ' c-tr'), 'aria-labelledby': 'list-h' },
     h('div', { class: 'between wrap dhead' }, h('h1', { id: 'list-h', class: 'h1' }, 'Devices'), chip(),
-      looksOnly() ? null : h('a', { class: 'plus', href: '#/pair', 'aria-label': 'Pair a device' }, icon('M12 5v14M5 12h14', 16))),
+      looksOnly() || isLimited() ? null : h('a', { class: 'plus', href: '#/pair', 'aria-label': 'Pair a device' }, icon('M12 5v14M5 12h14', 16))),
     deviceTable(st, all, cur && cur.address, weakDbm),
     forgottenBox(st));
 

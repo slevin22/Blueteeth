@@ -27,8 +27,11 @@
 //! LAN address on that port, the `Origin` its HTTPS origin (required for
 //! anything but `GET`), and the credential is the session cookie a sign-in
 //! code gives ([`super::lan`]); the window token is never accepted there,
-//! and what only this PC may do is refused 403. Requests on `127.0.0.1` are
-//! answered exactly as before.
+//! and what only this PC may do is refused 403.
+//!
+//! On `127.0.0.1` a program of an administrator of this PC may do
+//! everything; every other account's gets a limited window
+//! ([`super::caller`], [`super::limited`]).
 
 // =============================================================================
 // Imports
@@ -50,14 +53,17 @@ use super::accounts;
 use super::adapters;
 use super::assets;
 use super::boards;
+use super::caller::Caller;
 use super::computers;
 use super::front::{self, Conn, Limits, Side};
 use super::lan::{self, CodeCheck, Lan, SignInError};
 use super::ldap;
+use super::limited;
 use super::logs::line_json;
 use super::oidc;
 use super::pairing::{NodeChange, Refused};
 use super::quick;
+use super::standing::Account;
 use super::testing;
 use super::time::rfc3339;
 use super::token;
@@ -462,6 +468,15 @@ fn sign_in_page(status: u16, text: &str, session: Option<&str>) -> Answer {
     }
 }
 
+/// The `Cookie` headers.
+fn cookies(headers: &[(String, String)]) -> Vec<&str> {
+    headers
+        .iter()
+        .filter(|(n, _)| n.eq_ignore_ascii_case("Cookie"))
+        .map(|(_, v)| v.as_str())
+        .collect()
+}
+
 /// What a sign-in over the limits is told, and the seconds to wait.
 fn too_many_tries(refused: &SignInError) -> (u64, String) {
     let seconds = match refused {
@@ -519,14 +534,15 @@ fn is_identify_device(path: &str) -> bool {
 /// an `Origin` that is this window's own (a browser always sends it on a
 /// `POST`), and `Host` checked as always; never over the network. The
 /// token file is readable by every user of this PC, so this gives a local
-/// program nothing new; a web page elsewhere can't ask.
+/// program nothing new; a web page elsewhere can't ask. Never the
+/// administrators' token.
 const TOKEN_FOR_PAGE: &str = "/api/v1/reopen";
 
 /// The window's request handler.
 #[derive(Clone)]
 pub struct Window {
     shared: Arc<Shared>,
-    token: String,
+    tokens: Tokens,
     port: u16,
     /// This PC's event streams open now.
     streams: Arc<AtomicUsize>,
@@ -542,11 +558,26 @@ pub struct Window {
     oidc: Arc<super::oidc::Oidc>,
 }
 
+/// The window's tokens on this PC ([`token`]).
+#[derive(Clone)]
+pub struct Tokens {
+    /// The administrators': full control, whoever sends it.
+    pub administrators: String,
+    /// The one everyone signed in to this PC may read: what it opens goes by
+    /// whose program sends it.
+    pub everyone: String,
+}
+
 /// Who is asking.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Asker {
-    /// This PC (`127.0.0.1`, with the window token).
+    /// An administrator of this PC (`127.0.0.1`, by the account of the
+    /// program that asks or the administrators' token), or another server of
+    /// the cluster: full control.
     Pc,
+    /// Another account of this PC (`127.0.0.1`), or one that can't be told:
+    /// a limited window ([`lan::Role::Limited`]).
+    PcLimited,
     /// Another device on the network, signed in with this session.
     Lan(String),
 }
@@ -574,13 +605,13 @@ pub struct Place<K: Eq + Hash> {
 ///
 /// # Errors
 /// If the port can't be opened.
-pub fn start(shared: Arc<Shared>, token: String, port: u16) -> io::Result<()> {
+pub fn start(shared: Arc<Shared>, tokens: Tokens, port: u16) -> io::Result<()> {
     let listener = TcpListener::bind(("127.0.0.1", port))?;
     if let Err(e) = boards::watch(shared.clone()) {
         warn!("window: can't look for boards in boot mode: {e}");
     }
     let lan = Arc::new(Lan::new(KeyStore::default_dir(), lan_port(port)));
-    let window = Arc::new(Window::with_lan(shared, token, port, lan));
+    let window = Arc::new(Window::with_lan(shared, tokens, port, lan));
     if let Err(e) = super::lan_tls::supervise(window.clone()) {
         warn!("window: can't watch \"Open this window from other PCs, phones and tablets\": {e}");
     }
@@ -640,6 +671,17 @@ pub fn serve_local(window: Arc<Window>, listener: TcpListener, limits: Limits) -
             }
         })?;
     Ok(())
+}
+
+impl Tokens {
+    /// `administrators` as theirs, with a new one for everyone.
+    #[must_use]
+    pub fn with(administrators: String) -> Self {
+        Self {
+            administrators,
+            everyone: token::generate(),
+        }
+    }
 }
 
 impl Slot {
@@ -703,20 +745,20 @@ impl<K: Eq + Hash> Drop for Place<K> {
 }
 
 impl Window {
-    /// A handler for the server on `port`, accepting `token`. Sign-ins
-    /// from other devices are kept in memory only.
+    /// A handler for the server on `port`, accepting `token` as the
+    /// administrators'. Sign-ins from other devices are kept in memory only.
     #[must_use]
     pub fn new(shared: Arc<Shared>, token: String, port: u16) -> Self {
         let lan = Arc::new(Lan::new(None, lan_port(port)));
-        Self::with_lan(shared, token, port, lan)
+        Self::with_lan(shared, Tokens::with(token), port, lan)
     }
 
     /// A handler with `lan` for other devices' sign-ins.
     #[must_use]
-    pub fn with_lan(shared: Arc<Shared>, token: String, port: u16, lan: Arc<Lan>) -> Self {
+    pub fn with_lan(shared: Arc<Shared>, tokens: Tokens, port: u16, lan: Arc<Lan>) -> Self {
         let window = Self {
             shared,
-            token,
+            tokens,
             port,
             streams: Arc::new(AtomicUsize::new(0)),
             lan_streams: Arc::new(AtomicUsize::new(0)),
@@ -1002,12 +1044,8 @@ impl Window {
         {
             return Ok(None);
         }
-        let cookies: Vec<&str> = request
-            .headers
-            .iter()
-            .filter(|(n, _)| n.eq_ignore_ascii_case("Cookie"))
-            .map(|(_, v)| v.as_str())
-            .collect();
+        let cookies = cookies(&request.headers);
+        self.review_sessions();
         let Some(id) = self
             .lan
             .session(&cookies, peer, Instant::now(), SystemTime::now())
@@ -1029,6 +1067,16 @@ impl Window {
             return Err(error(403, lan::role_refusal(role)));
         }
         Ok(Some(id))
+    }
+
+    /// Signs out the devices whose account may no longer sign in, and gives
+    /// the others the role it has now ([`Lan::review`]).
+    fn review_sessions(&self) {
+        let access = self.shared.config().settings.access.clone();
+        let computers = self.shared.computers();
+        let accounts = computers.accounts_ready().then(|| computers.accounts());
+        let (now, wall) = (Instant::now(), SystemTime::now());
+        self.lan.review(&access, &accounts, now, wall);
     }
 
     /// The account sign-ins the sign-in page offers: `[{label, start}]`.
@@ -1093,20 +1141,19 @@ impl Window {
                 .into_iter()
                 .find(|(name, _)| *name == key)
         });
-        let (label, role) = if access.local.on && local.is_some() {
-            if !accounts::check(local.as_ref().map(|(_, item)| item), &password) {
+        let (account, role) = if let Some((name, item)) = local.filter(|_| access.local.on) {
+            if !accounts::check(Some(&item), &password) {
                 return wrong();
             }
-            let name = local.map(|(name, _)| name).unwrap_or_default();
             let role = access
                 .roles
                 .role_for(&|list| oidc::allowed(list, &name, &[]));
-            (format!("{name} (Blueteeth account)"), role)
+            (Account::local(&name, &item), role)
         } else if access.ldap.on {
-            let settings = access.ldap;
+            let settings = &access.ldap;
             let name = settings.name.trim().to_owned();
             let groups =
-                match ldap::sign_in(&settings, &user, &password, access.roles.names_groups()) {
+                match ldap::sign_in(settings, &user, &password, access.roles.names_groups()) {
                     Ok(groups) => groups,
                     Err(ldap::LdapError::Wrong) => return wrong(),
                     Err(ldap::LdapError::Failed(why)) => {
@@ -1123,7 +1170,7 @@ impl Window {
             let role = access
                 .roles
                 .role_for(&|list| ldap::allowed(list, &user, &bind, &groups));
-            (format!("{user} via {name}"), role)
+            (Account::ldap(&user, groups, &access), role)
         } else {
             // No such account: as long as a real check, so it doesn't show.
             let _ = accounts::check(None, &password);
@@ -1133,7 +1180,7 @@ impl Window {
         let agent = header(&request.headers, "User-Agent");
         match self
             .lan
-            .add_session(peer, agent, Some(label), role, now, SystemTime::now())
+            .add_session(peer, agent, Some(account), role, now, SystemTime::now())
         {
             Some(secret) => {
                 let mut answer = ok(&json!({ "signed_in": true }));
@@ -1154,7 +1201,7 @@ impl Window {
         if !rest.is_empty() && !rest.starts_with('/') {
             return None;
         }
-        if matches!(asker, Asker::Lan(_)) {
+        if *asker != Asker::Pc {
             return Some(error(403, lan::ONLY_HERE));
         }
         let computers = self.shared.computers();
@@ -1261,10 +1308,14 @@ impl Window {
                 .start(&settings, discovery, &redirect, groups, Instant::now())
         });
         match started {
-            Ok(url) => Answer {
+            Ok((url, state)) => Answer {
                 status: 302,
                 content_type: None,
-                headers: vec![("Location", url), ("Cache-Control", "no-store".into())],
+                headers: vec![
+                    ("Location", url),
+                    ("Cache-Control", "no-store".into()),
+                    ("Set-Cookie", oidc::state_cookie(&state)),
+                ],
                 body: Vec::new(),
             },
             Err(why) => {
@@ -1283,7 +1334,8 @@ impl Window {
 
     /// `GET /api/v1/lan/oidc/back`: the provider sent the browser back.
     fn oidc_back(&self, request: &Incoming, peer: IpAddr) -> Answer {
-        let settings = self.shared.config().settings.access.oidc.clone();
+        let access = self.shared.config().settings.access.clone();
+        let settings = &access.oidc;
         if !settings.on || request.method != "GET" {
             return error(404, "not found");
         }
@@ -1293,7 +1345,15 @@ impl Window {
             let said: String = said.chars().filter(|c| !c.is_control()).take(120).collect();
             return sign_in_page(403, &format!("{} said: {said}.", settings.name), None);
         }
-        let pending = query("state").and_then(|state| self.oidc.take(&state, now));
+        let state = query("state").unwrap_or_default();
+        if !oidc::started_here(&cookies(&request.headers), &state) {
+            return sign_in_page(
+                400,
+                "This sign-in wasn't started in this browser, or has expired. Start again.",
+                None,
+            );
+        }
+        let pending = self.oidc.take(&state, now);
         let (Some(pending), Some(code)) = (pending, query("code")) else {
             return sign_in_page(
                 400,
@@ -1343,20 +1403,21 @@ impl Window {
             }
             return sign_in_page(403, &not_let_in(&account, &settings.allowed), None);
         }
-        let label = format!("{account} via {}", settings.name.trim());
-        let role = self
-            .shared
-            .config()
-            .settings
-            .access
+        let role = access
             .roles
             .role_for(&|list| oidc::allowed(list, &account, &groups));
+        let account = Account::oidc(&account, groups, &access);
         let agent = header(&request.headers, "User-Agent");
         match self
             .lan
-            .add_session(peer, agent, Some(label), role, now, SystemTime::now())
+            .add_session(peer, agent, Some(account), role, now, SystemTime::now())
         {
-            Some(secret) => sign_in_page(200, "Signed in. Opening Blueteeth…", Some(&secret)),
+            Some(secret) => {
+                let mut page = sign_in_page(200, "Signed in. Opening Blueteeth…", Some(&secret));
+                let done = ("Set-Cookie", oidc::cleared_state_cookie());
+                page.headers.push(done);
+                page
+            }
             None => sign_in_page(500, "Couldn't make a session.", None),
         }
     }
@@ -1394,28 +1455,45 @@ impl Window {
     }
 
     /// The checks made before a request's body is read: `Host`, `Origin`
-    /// and, for the API, the token. `None` if it passes.
-    #[must_use]
-    pub fn screen(&self, request: &Incoming) -> Option<Answer> {
+    /// and, for the API, the token and whether who asks may do this.
+    /// `administrator` says whether it's a program of an administrator of
+    /// this PC ([`super::caller::Caller`]); it's asked only when it counts.
+    ///
+    /// # Errors
+    /// The answer that refuses it.
+    pub fn screen(
+        &self,
+        request: &Incoming,
+        administrator: &dyn Fn() -> bool,
+    ) -> Result<Asker, Answer> {
         let header = |name: &str| header(&request.headers, name);
         if !host_ok(header("Host"), self.port)
             || !origin_ok(header("Origin"), self.port)
             || !fetch_site_ok(header("Sec-Fetch-Site"))
         {
-            return Some(error(403, "not allowed from here"));
+            return Err(error(403, "not allowed from here"));
         }
-        let path = request
-            .url
-            .split_once('?')
-            .map_or(&*request.url, |(p, _)| p);
-        if path.starts_with("/api/")
-            && path != TOKEN_FOR_PAGE
-            && self.shared.config().settings.advanced.tray_only
-            && !self.authorized(&request.headers)
-        {
-            return Some(error(401, "open Blueteeth from the tray icon"));
+        let path = path_of(&request.url);
+        if !path.starts_with("/api/") || path == TOKEN_FOR_PAGE {
+            return Ok(Asker::PcLimited); // the page's files, which are no secret
         }
-        None
+        let token = page_token(&request.headers);
+        if token.is_some_and(|t| token::matches(t, &self.tokens.administrators)) {
+            return Ok(Asker::Pc);
+        }
+        // Without a token always limited: a program has to have looked for
+        // this window to get more.
+        if token.is_some_and(|t| token::matches(t, &self.tokens.everyone)) {
+            if administrator() {
+                return Ok(Asker::Pc);
+            }
+        } else if self.shared.config().settings.advanced.tray_only {
+            return Err(error(401, "open Blueteeth from the tray icon"));
+        }
+        if !lan::role_allows(lan::Role::Limited, &request.method, path) {
+            return Err(error(403, lan::role_refusal(lan::Role::Limited)));
+        }
+        Ok(Asker::PcLimited)
     }
 
     /// A place for one more event stream of this PC's, if fewer than
@@ -1436,12 +1514,21 @@ impl Window {
         Some((own, Slot::take(&self.lan_streams, MAX_LAN_STREAMS)?))
     }
 
-    /// Answers one request.
+    /// Answers one request from a program nothing is known of but what it
+    /// sends.
     #[must_use]
     pub fn handle(&self, request: &Incoming) -> Reply {
-        if let Some(answer) = self.screen(request) {
-            return Reply::Answer(answer);
-        }
+        self.handle_from(request, &|| false)
+    }
+
+    /// Answers one request from this PC; `administrator` as for
+    /// [`Self::screen`].
+    #[must_use]
+    pub fn handle_from(&self, request: &Incoming, administrator: &dyn Fn() -> bool) -> Reply {
+        let asker = match self.screen(request, administrator) {
+            Ok(asker) => asker,
+            Err(answer) => return Reply::Answer(answer),
+        };
         let path = path_of(&request.url);
         if path == SIGN_IN {
             return Reply::Answer(error(404, "not found")); // only over the network
@@ -1452,7 +1539,7 @@ impl Window {
         if crate::role::is_client() && !client_may_ask(&request.method, path) {
             return Reply::Answer(error(403, CLIENT_ONLY_SHOWS));
         }
-        self.dispatch(request, &Asker::Pc)
+        self.dispatch(request, &asker)
     }
 
     /// Answers a request that passed its checks.
@@ -1470,6 +1557,9 @@ impl Window {
         let route = route(&request.method, &request.url);
         if request.body_too_large {
             return Reply::Answer(error(413, "request too large"));
+        }
+        if *asker == Asker::PcLimited && !limited::allows(&request.method, path, &request.body) {
+            return Reply::Answer(error(403, lan::role_refusal(lan::Role::Limited)));
         }
         if let Some(answer) = self.lan_answer(&request.method, &request.url, asker) {
             return Reply::Answer(answer);
@@ -1525,12 +1615,23 @@ impl Window {
         }
         Reply::Answer(match route {
             Route::Asset(asset) => asset_answer(asset, &request.headers),
-            Route::Status => ok(&self.shared.status_json()),
+            Route::Status => {
+                let mut status = self.shared.status_json();
+                // The tray then leaves out what it couldn't do.
+                status["limited"] = json!(*asker == Asker::PcLimited);
+                ok(&status)
+            }
             // Up to a second old, unless something was changed through the
             // window since (see `changes_state`): the tray asks every 2 s.
             Route::State => ok(&self.recent_state_for(asker)),
             Route::PatchDevice(address) => self.patch_device(&address, &request.body),
-            Route::GetSettings => ok(&json!(self.shared.config().settings)),
+            Route::GetSettings => {
+                let settings = json!(self.shared.config().settings);
+                ok(&match self.role(asker) {
+                    lan::Role::Admin => settings,
+                    _ => limited::settings(settings),
+                })
+            }
             Route::PatchSettings => self.patch_settings(&request.body, asker),
             Route::LogDays => {
                 let days = self.shared.logs.days();
@@ -1760,6 +1861,7 @@ impl Window {
     /// asks. Only here does it get the sign-ins, which another device sees
     /// only as an admin.
     fn for_asker(&self, common: &Value, asker: &Asker) -> Value {
+        self.review_sessions();
         let mut state = common.clone();
         state["service"] = service_json(self.shared.started);
         let (looking, on) = {
@@ -1770,21 +1872,36 @@ impl Window {
         state["update"] = self.updates.json(looking);
         state["update"]["upgrade"] = self.shared.upgrades().json();
         state["wifi_quiet"] = self.shared.wifi_quiet().json();
+        let role = self.role(asker);
+        if role == lan::Role::Limited {
+            return limited::state(&state);
+        }
         let session = match asker {
-            Asker::Pc => None,
+            Asker::Pc | Asker::PcLimited => None,
             Asker::Lan(id) => Some(id.as_str()),
         };
-        let wall = SystemTime::now();
-        let admin = session.is_none_or(|id| self.lan.role_of(id, wall) == lan::Role::Admin);
+        let admin = role == lan::Role::Admin;
+        if !admin {
+            limited::without_networks(&mut state);
+        }
         state["lan"] = self.lan.json(
             on,
             *asker == Asker::Pc,
             admin,
             session,
             Instant::now(),
-            wall,
+            SystemTime::now(),
         );
         state
+    }
+
+    /// What `asker` may do.
+    fn role(&self, asker: &Asker) -> lan::Role {
+        match asker {
+            Asker::Pc => lan::Role::Admin,
+            Asker::PcLimited => lan::Role::Limited,
+            Asker::Lan(id) => self.lan.role_of(id, SystemTime::now()),
+        }
     }
 
     /// `/api/v1/lan/…` other than signing in: the code, the signed-in
@@ -1795,12 +1912,11 @@ impl Window {
         let rest = path.strip_prefix("/api/v1/lan/")?;
         let now = Instant::now();
         let wall = SystemTime::now();
-        if let Asker::Lan(id) = asker {
-            // Checked before the body was read too (`screen_lan`).
-            let role = self.lan.role_of(id, wall);
-            if rest != "sign-out" && role != lan::Role::Admin {
-                return Some(error(403, lan::role_refusal(role)));
-            }
+        // Checked before the body was read too (`screen_lan`, `screen`).
+        let role = self.role(asker);
+        let out = matches!(asker, Asker::Lan(_)) && rest == "sign-out";
+        if role != lan::Role::Admin && !out {
+            return Some(error(403, lan::role_refusal(role)));
         }
         Some(match (asker, method, rest) {
             (_, "POST", "code") => match self.lan.open_code(now) {
@@ -1935,13 +2051,7 @@ impl Window {
         if header(&request.headers, "Origin").is_none() {
             return error(403, "not allowed from here");
         }
-        ok(&json!({ "token": self.token }))
-    }
-
-    fn authorized(&self, headers: &[(String, String)]) -> bool {
-        header(headers, TOKEN_HEADER)
-            .or_else(|| OLD_TOKEN_HEADERS.iter().find_map(|h| header(headers, h)))
-            .is_some_and(|t| token::matches(t, &self.token))
+        ok(&json!({ "token": self.tokens.everyone }))
     }
 
     fn quick_edit(
@@ -1989,10 +2099,7 @@ impl Window {
     /// reads them. `controls_error` says why it couldn't be asked.
     fn diagnose_device(&self, address: &str, asker: &Asker) -> Answer {
         // What is typed on a keyboard is for an admin.
-        let may_see = match asker {
-            Asker::Pc => true,
-            Asker::Lan(id) => self.lan.role_of(id, SystemTime::now()) == lan::Role::Admin,
-        };
+        let may_see = self.role(asker) == lan::Role::Admin;
         let own = self.shared.diagnose(address);
         // Read many times a second: the state others keep fresh will do.
         let own_id = self.shared.computers().own_id();
@@ -2101,6 +2208,7 @@ impl Window {
             Ok(patch) => patch,
             Err(answer) => return answer,
         };
+
         refusable(self.shared.patch_device(address, &patch, "window"), 200)
     }
 
@@ -2109,7 +2217,7 @@ impl Window {
             Ok(patch) => patch,
             Err(answer) => return answer,
         };
-        if matches!(asker, Asker::Lan(_)) && lan::local_settings(&patch) {
+        if *asker != Asker::Pc && lan::local_settings(&patch) {
             return error(403, lan::ONLY_HERE);
         }
         if let Some(computer) = patch["computers"]["default"].as_str() {
@@ -2289,6 +2397,9 @@ impl Window {
         struct Pair {
             address: String,
             node: Option<String>,
+            /// From MQTT on another server: as a controller only.
+            #[serde(default)]
+            controller: bool,
         }
         let Ok(pair) = serde_json::from_slice::<Pair>(body) else {
             return error(
@@ -2307,7 +2418,9 @@ impl Window {
             );
         }
         refusable(
-            if passed_on {
+            if pair.controller {
+                self.shared.start_pair_controller(address, node)
+            } else if passed_on {
                 self.shared.start_pair(address, node)
             } else {
                 self.shared.pair_everywhere(address, node)
@@ -2736,6 +2849,12 @@ impl Reply {
     }
 }
 
+/// The window token a request has.
+fn page_token(headers: &[(String, String)]) -> Option<&str> {
+    header(headers, TOKEN_HEADER)
+        .or_else(|| OLD_TOKEN_HEADERS.iter().find_map(|h| header(headers, h)))
+}
+
 fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
     headers
         .iter()
@@ -2863,27 +2982,37 @@ fn local_connection(window: &Window, stream: TcpStream, limits: Limits) -> io::R
     stream.set_read_timeout(Some(front::TICK.min(limits.head)))?;
     stream.set_write_timeout(Some(limits.body))?;
     stream.set_nodelay(true)?;
+    let caller = Caller::of(&stream);
     let mut conn = Conn::new(stream);
-    let Some(asker) = front::requests(window, &mut conn, Side::Pc, &NEVER, limits)? else {
+    let Some(asker) = front::requests(window, &mut conn, Side::Pc(&caller), &NEVER, limits)? else {
         return Ok(());
     };
+    // One who is no longer an administrator: the stream ends, and the page
+    // asks for the next as who it is now.
+    let was = asker == Asker::Pc && caller.administrator();
+    let still = || !was || caller.administrator();
     let Some(slot) = window.stream_slot() else {
         let full = error(503, "too many Blueteeth windows are open");
         return front::write_answer(&mut conn.stream, full, false);
     };
     conn.stream.set_read_timeout(None)?;
-    stream_events(window, Box::new(conn.stream), &asker);
+    stream_events(window, Box::new(conn.stream), &asker, &still);
     drop(slot);
     Ok(())
 }
 
-/// Sends the state about once a second and each new log line, until the
-/// client goes away (or, for another device, its session ends or the
-/// window is closed to the network).
 /// Sent on the event stream in place of a state that is as the last one was.
 const SAME_STATE: &str = ":same\n\n";
 
-pub(super) fn stream_events(window: &Window, mut out: Box<dyn Write + Send>, asker: &Asker) {
+/// Sends the state about once a second and, to an admin, each new log line,
+/// until the client goes away, `still` says no or, for another device, its
+/// session ends or the window is closed to the network.
+pub(super) fn stream_events(
+    window: &Window,
+    mut out: Box<dyn Write + Send>,
+    asker: &Asker,
+    still: &dyn Fn() -> bool,
+) {
     let send = |out: &mut Box<dyn Write + Send>, text: &str| {
         out.write_all(text.as_bytes()).and_then(|()| out.flush())
     };
@@ -2898,9 +3027,13 @@ pub(super) fn stream_events(window: &Window, mut out: Box<dyn Write + Send>, ask
     let mut sent = String::new();
     loop {
         if let Asker::Lan(id) = asker {
+            window.review_sessions();
             if !window.lan.alive(id, SystemTime::now()) || !window.lan.status().running {
                 return;
             }
+        }
+        if !still() {
+            return;
         }
         if Instant::now() >= next_state {
             let state = window.recent_state_for(asker).to_string();
@@ -2919,6 +3052,12 @@ pub(super) fn stream_events(window: &Window, mut out: Box<dyn Write + Send>, ask
         if lines.is_empty() {
             continue;
         }
+        if let Some(last) = lines.last() {
+            seq = last.seq;
+        }
+        if window.role(asker) != lan::Role::Admin {
+            continue;
+        }
         let frames: String = {
             let config = window.shared.config();
             lines
@@ -2926,9 +3065,6 @@ pub(super) fn stream_events(window: &Window, mut out: Box<dyn Write + Send>, ask
                 .map(|l| sse_frame("log", &line_json(l, &config).to_string()))
                 .collect()
         };
-        if let Some(last) = lines.last() {
-            seq = last.seq;
-        }
         if send(&mut out, &frames).is_err() {
             return;
         }
@@ -3118,7 +3254,13 @@ mod tests {
         let origin = format!("http://127.0.0.1:{PORT}");
         let own = [("Origin", origin.as_str())];
         let ask = answer(w.handle(&request("POST", "/api/v1/reopen", &own, "")));
-        assert_eq!(body(&ask)["token"], TOKEN);
+        let given = body(&ask)["token"].as_str().unwrap().to_owned();
+        assert_eq!(given, w.tokens.everyone, "never the administrators'");
+        let page = [(TOKEN_HEADER, given.as_str())];
+        assert_eq!(
+            answer(w.handle(&request("GET", "/api/v1/state", &page, ""))).status,
+            200
+        );
         // Not without an Origin, not from elsewhere, not by GET.
         assert_eq!(
             answer(w.handle(&request("POST", "/api/v1/reopen", &[], ""))).status,
@@ -3135,6 +3277,91 @@ mod tests {
         );
         let status = answer(w.handle(&request("GET", "/api/v1/status", &[AUTH], "")));
         assert_eq!(body(&status)["devices"], json!([]));
+    }
+
+    #[test]
+    fn only_an_administrators_programs_have_full_control() {
+        let w = window();
+        let everyone = w.tokens.everyone.clone();
+        let page = [(TOKEN_HEADER, everyone.as_str())];
+        let ask = |method: &str, path: &str, text: &str, administrator: bool| match w
+            .handle_from(&request(method, path, &page, text), &|| administrator)
+        {
+            Reply::Answer(answer) => answer.status,
+            Reply::Events => 200,
+        };
+        let device = "/api/v1/devices/28:CD:C1:00:00:A1";
+        for (method, path, text) in [
+            ("GET", "/api/v1/log", ""),
+            ("GET", "/api/v1/logs", ""),
+            ("POST", "/api/v1/diagnostics", ""),
+            ("GET", "/api/v1/adapters", ""),
+            ("GET", "/api/v1/accounts", ""),
+            ("GET", "/api/v1/mqtt", ""),
+            ("GET", "/api/v1/radio?node=N1", ""),
+            ("GET", &format!("{device}/diagnose"), ""),
+            ("GET", &format!("{device}/diagnose/keys"), ""),
+            ("POST", &format!("{device}/buttons"), r#"{"start":true}"#),
+            ("POST", &format!("{device}/forget"), ""),
+            ("POST", &format!("{device}/borrow"), "{}"),
+            (
+                "PATCH",
+                &format!("{device}?x=1"),
+                r#"{"computer":"this","name":"x"}"#,
+            ),
+            ("PATCH", "/api/v1/settings", r#"{"general":{}}"#),
+            ("POST", "/api/v1/settings/reset", "{}"),
+            ("POST", "/api/v1/pairings/export", "{}"),
+            ("POST", "/api/v1/pairings/import", "{}"),
+            ("POST", "/api/v1/accounts", "{}"),
+            ("POST", "/api/v1/mqtt/password", "{}"),
+            ("POST", "/api/v1/computers", "{}"),
+            ("POST", "/api/v1/computers/join-code", ""),
+            ("POST", "/api/v1/computers/leave", ""),
+            ("POST", "/api/v1/scan", ""),
+            ("POST", "/api/v1/pair", "{}"),
+            ("POST", "/api/v1/lan/code", ""),
+            ("POST", "/api/v1/nodes/N1/restart", ""),
+            ("POST", "/api/v1/nodes/N1/update", ""),
+            ("POST", "/api/v1/boards/E/flash", "{}"),
+            ("POST", "/api/v1/serial/flash", "{}"),
+            ("POST", "/api/v1/upgrade", "{}"),
+            ("POST", "/api/v1/automations", "{}"),
+            ("POST", "/api/v1/quick-switches", "{}"),
+            ("POST", "/api/v1/rooms", "{}"),
+            ("GET", "/api/v1/not-made-yet", ""),
+        ] {
+            assert_eq!(ask(method, path, text, false), 403, "{method} {path}");
+        }
+        for (method, path) in [
+            ("GET", "/api/v1/state"),
+            ("GET", "/api/v1/status"),
+            ("GET", "/api/v1/settings"),
+            ("GET", "/api/v1/events"),
+        ] {
+            assert_eq!(ask(method, path, "", false), 200, "{method} {path}");
+        }
+        // Moving a device passes; there is none here to move.
+        let moved = format!("{device}/reconnect");
+        assert_ne!(ask("POST", &moved, "", false), 403);
+        let plays = r#"{"computer":"this"}"#;
+        assert_eq!(ask("PATCH", device, plays, false), 200);
+        // The same page in an administrator's browser.
+        for path in ["/api/v1/log", "/api/v1/accounts", "/api/v1/adapters"] {
+            assert_eq!(ask("GET", path, "", true), 200, "{path}");
+        }
+        // Without a token, limited whoever asks.
+        let off = r#"{"advanced":{"tray_only":false}}"#;
+        assert_eq!(ask("PATCH", "/api/v1/settings", off, true), 200);
+        let bare = |path: &str| {
+            let asked = request("GET", path, &[], "");
+            answer(w.handle_from(&asked, &|| true)).status
+        };
+        assert_eq!(bare("/api/v1/state"), 200);
+        assert_eq!(bare("/api/v1/log"), 403);
+        // A wrong token is as none.
+        let wrong = request("GET", "/api/v1/log", &[(TOKEN_HEADER, "0")], "");
+        assert_eq!(answer(w.handle_from(&wrong, &|| true)).status, 403);
     }
 
     #[test]
@@ -3351,12 +3578,25 @@ mod tests {
 
     /// Signs a phone in with an account of `role`; its `Cookie` header.
     fn signed_in_as(w: &Window, role: lan::Role) -> String {
+        let access = {
+            let access = &mut w.shared.config().settings.access;
+            access.oidc.on = true;
+            access.oidc.allowed = vec!["ana".into()];
+            access.roles.admins = vec!["ben".into()];
+            access.roles.operators.clear();
+            match role {
+                lan::Role::Admin => access.roles.admins.push("ana".into()),
+                lan::Role::Operator => access.roles.operators.push("ana".into()),
+                _ => {}
+            }
+            access.clone()
+        };
         let secret = w
             .lan
             .add_session(
                 PHONE.parse().unwrap(),
                 None,
-                Some("ana".into()),
+                Some(Account::oidc("ana", Vec::new(), &access)),
                 role,
                 Instant::now(),
                 SystemTime::now(),
@@ -3531,6 +3771,26 @@ mod tests {
             body(&refused)["accounts"],
             json!([{ "label": "Sign in with Authentik", "start": oidc::START }])
         );
+        // A sign-in another browser started isn't ended in this one, and
+        // stays for that one.
+        let settings = w.shared.config().settings.access.oidc.clone();
+        let (_, state) = w
+            .oidc
+            .start(
+                &settings,
+                oidc::Discovery {
+                    issuer: settings.issuer.clone(),
+                    authorization_endpoint: "https://auth.example.com/a".into(),
+                    token_endpoint: "https://auth.invalid/t".into(),
+                },
+                "https://192.168.1.20:47801/back",
+                false,
+                Instant::now(),
+            )
+            .unwrap();
+        let theirs = get(&format!("{}?code=c&state={state}", oidc::BACK));
+        assert_eq!(theirs.status, 400);
+        assert!(w.oidc.take(&state, Instant::now()).is_some());
         // Back from the provider with a state this PC never gave: no session.
         let back = get(&format!("{}?code=c&state=made-up", oidc::BACK));
         assert_eq!(back.status, 400);
@@ -3568,6 +3828,58 @@ mod tests {
         // Others still can, and nothing was paused.
         assert_eq!(start("192.168.1.31").status, 502);
         assert!(w.lan.paused_s(Instant::now()).is_none());
+    }
+
+    #[test]
+    fn a_new_password_or_list_signs_out_whom_it_should_at_once() {
+        let shared = Arc::new(Shared::new(
+            Config::default(),
+            None,
+            Arc::new(LogRing::default()),
+        ));
+        shared.start_computers(None);
+        shared.start_sharing(None, None);
+        shared.config().settings.access.local.on = true;
+        let w = Window::new(shared, TOKEN.into(), PORT);
+        w.lan.set_status(
+            lan::Status {
+                running: true,
+                names: vec!["192.168.1.20".into()],
+                ..lan::Status::default()
+            },
+            None,
+        );
+        let set = |user: &str, password: &str| {
+            let body = json!({ "user": user, "password": password }).to_string();
+            let set = request("POST", accounts::API, &[AUTH], &body);
+            assert_eq!(answer(w.handle(&set)).status, 200);
+        };
+        let sign_in = |user: &str| {
+            let body = json!({ "user": user, "password": "longenough" }).to_string();
+            let ask = lan_request("POST", accounts::SIGN_IN, &[LAN_ORIGIN], &body);
+            let reply = answer(w.handle_lan(&ask, PHONE.parse().unwrap()));
+            assert_eq!(reply.status, 200);
+            let cookie = reply.headers.iter().find(|(n, _)| *n == "Set-Cookie");
+            cookie.unwrap().1.split(';').next().unwrap().to_owned()
+        };
+        let asks = |cookie: &str, url: &str| {
+            let ask = lan_request("GET", url, &[("Cookie", cookie)], "");
+            answer(w.handle_lan(&ask, PHONE.parse().unwrap())).status
+        };
+        let state = "/api/v1/state";
+        set("ana", "longenough");
+        set("ben", "longenough");
+        let (ana, ben, code) = (sign_in("ana"), sign_in("ben"), signed_in(&w));
+        assert_eq!(asks(&ana, "/api/v1/log?after=0"), 200);
+        w.shared.config().settings.access.roles.admins = vec!["ben".into()];
+        assert_eq!(asks(&ana, "/api/v1/log?after=0"), 403, "only looks now");
+        assert_eq!(asks(&ben, "/api/v1/log?after=0"), 200);
+        set("ana", "another one");
+        assert_eq!(asks(&ana, state), 401);
+        assert_eq!(asks(&ben, state), 200);
+        w.shared.computers().set_account("ben", None);
+        assert_eq!(asks(&ben, state), 401);
+        assert_eq!(asks(&code, state), 200, "no account's");
     }
 
     #[test]
@@ -3915,14 +4227,14 @@ mod tests {
         let w = window();
         let mut stranger = request("POST", "/api/v1/settings", &[], "");
         stranger.body.clear();
-        assert_eq!(w.screen(&stranger).unwrap().status, 401);
+        let screened = |r: &Incoming| w.screen(r, &|| false).map_err(|refused| refused.status);
+        assert_eq!(screened(&stranger), Err(401));
         let mut rebound = request("GET", "/", &[], "");
         rebound.headers[0].1 = "rebound.example:47800".into();
-        assert_eq!(w.screen(&rebound).unwrap().status, 403);
-        assert!(w
-            .screen(&request("PATCH", "/api/v1/settings", &[AUTH], ""))
-            .is_none());
-        assert!(w.screen(&request("GET", "/app.js", &[], "")).is_none());
+        assert_eq!(screened(&rebound), Err(403));
+        let settings = request("PATCH", "/api/v1/settings", &[AUTH], "");
+        assert_eq!(screened(&settings), Ok(Asker::Pc));
+        assert!(screened(&request("GET", "/app.js", &[], "")).is_ok());
     }
 
     #[test]
@@ -5616,7 +5928,7 @@ mod tests {
         };
         let logs = Arc::new(LogRing::default());
         let shared = Arc::new(Shared::new(Config::default(), None, logs.clone()));
-        start(shared, TOKEN.into(), port).unwrap();
+        start(shared, Tokens::with(TOKEN.into()), port).unwrap();
 
         let get = |path: &str, extra: &str| {
             let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();

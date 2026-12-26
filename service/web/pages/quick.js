@@ -301,7 +301,7 @@ function card(st, q) {
       ? confirmBox({ id: 'rmquick-' + q.id, title: 'Remove ' + q.name + '?', why: 'The devices stay where they are.', yes: 'Remove',
         onYes: () => { store.ui.confirmQuick = null; removeQuick(q.id); }, onNo: () => { store.ui.confirmQuick = null; emit(); } })
       : h('div', { class: 'wrap gap8' },
-        byItself ? null : h('button', { type: 'button', class: 'act', disabled: !whole || run?.state === 'saving', 'aria-label': 'Switch now: ' + q.name, onclick: () => runQuick(q.id) }, 'Switch now'),
+        byItself ? null : h('button', { type: 'button', class: 'act', 'data-limited': '', disabled: !whole || run?.state === 'saving', 'aria-label': 'Switch now: ' + q.name, onclick: () => runQuick(q.id) }, 'Switch now'),
         h('button', { type: 'button', class: 'act', 'aria-label': 'Change ' + q.name, onclick: () => edit(q) }, 'Change'),
         h('button', { type: 'button', class: 'act danger', 'aria-label': 'Remove ' + q.name, onclick: () => { store.ui.confirmQuick = q.id; emit(); } }, 'Remove…')));
 }

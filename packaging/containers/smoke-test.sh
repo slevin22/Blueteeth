@@ -81,7 +81,9 @@ for _ in $(seq 60); do
     curl -s -o /dev/null "http://127.0.0.1:$port/" && break
     sleep 0.5
 done
-token=$(cat "$shared/window-token" 2>/dev/null)
+# The administrators' (root reads it), and the one everyone may read.
+token=$(cat "$state/admin-token" 2>/dev/null)
+everyone=$(cat "$shared/window-token" 2>/dev/null)
 api=http://127.0.0.1:$port/api/v1
 check "the service starts as its own user and answers" \
     bash -c "curl -fsS -H 'X-Blueteeth-Token: $token' $api/state | jq -e '.devices | type == \"array\"'"
@@ -91,6 +93,20 @@ check "a setting saves" curl -fsS -X PATCH -H "X-Blueteeth-Token: $token" -H 'Co
 # --- Strangers get nothing -------------------------------------------------------------
 check "nothing without the token (401)" \
     bash -c "[ \"\$(curl -s -o /dev/null -w '%{http_code}' $api/state)\" = 401 ]"
+check "other users can't read the administrators' token" \
+    bash -c "[ -s $state/admin-token ] && ! runuser -u nobody -- cat $state/admin-token"
+limited() { # USER METHOD PATH WANTED_STATUS
+    bash -c "[ \"\$(runuser -u $1 -- curl -s -o /dev/null -w '%{http_code}' -X $2 -H 'X-Blueteeth-Token: $everyone' $api$3)\" = $4 ]"
+}
+check "another account gets a limited window" limited nobody GET /state 200
+check "without the log" limited nobody GET /log 403
+check "and can't change settings" limited nobody PATCH /settings 403
+admins=sudo
+getent group wheel >/dev/null && admins=wheel
+useradd -M -G "$admins" blueteeth-test-admin
+check "an administrator's account has full control" limited blueteeth-test-admin GET /log 200
+userdel blueteeth-test-admin
+check "blueteeth-setup finds the administrators' token" bash -c "blueteeth-setup window | grep -q '#t='"
 check "other users can't read its settings and keys" \
     bash -c "[ -s $state/.config/blueteeth/config.toml ] && ! runuser -u nobody -- cat $state/.config/blueteeth/config.toml"
 kill "$(cat /tmp/service.pid)" 2>/dev/null

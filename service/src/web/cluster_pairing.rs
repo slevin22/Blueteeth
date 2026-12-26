@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 
 use super::computers::merge_pairing;
 use super::model::address_text;
-use super::pairing::Refused;
+use super::pairing::{waits_for_a_yes, Refused};
 use super::Shared;
 use crate::tunnel::bonds::Address;
 
@@ -250,6 +250,28 @@ impl Shared {
     /// # Errors
     /// [`Refused`] with the window's words.
     pub fn pair_everywhere(&self, address: Address, node: Option<&str>) -> Result<Value, Refused> {
+        self.pair_over_cluster(address, node, false)
+    }
+
+    /// [`Self::pair_everywhere`] for MQTT
+    /// ([`start_pair_controller`](Shared::start_pair_controller)).
+    ///
+    /// # Errors
+    /// [`Refused`] with the window's words.
+    pub fn pair_controller_everywhere(
+        &self,
+        address: Address,
+        node: Option<&str>,
+    ) -> Result<Value, Refused> {
+        self.pair_over_cluster(address, node, true)
+    }
+
+    fn pair_over_cluster(
+        &self,
+        address: Address,
+        node: Option<&str>,
+        controller: bool,
+    ) -> Result<Value, Refused> {
         // Where it pairs: the server asking about it (an unknown device),
         // else the one holding the node asked for, else the one holding the
         // node that hears it best over the whole cluster.
@@ -266,9 +288,13 @@ impl Shared {
         };
         let mut node = node.map(str::to_owned);
         let asked_here = self.radio().has_ask(None, Some(&address));
+        let asked_there = asked_elsewhere();
+        if controller && (asked_here || asked_there.is_some()) {
+            return Err(waits_for_a_yes());
+        }
         let target = if asked_here {
             None
-        } else if let Some(id) = asked_elsewhere() {
+        } else if let Some(id) = asked_there {
             Some(id)
         } else {
             if node.is_none() {
@@ -290,15 +316,27 @@ impl Shared {
         };
         let answer = match &target {
             Some(id) => {
-                let body = json!({ "address": wanted, "node": node });
-                self.ask_server(id, "POST", "/api/v1/pair", &body)
+                let mut body = json!({ "address": wanted, "node": node });
+                let plain = body.clone();
+                if controller {
+                    body["controller"] = json!(true);
+                }
+                match self.ask_server(id, "POST", "/api/v1/pair", &body) {
+                    // 0.9.4 or older doesn't know the word, and approves
+                    // nothing itself: what is approved below counts.
+                    Err(e) if controller && e.status == 400 => {
+                        self.ask_server(id, "POST", "/api/v1/pair", &plain)
+                    }
+                    answer => answer,
+                }
             }
+            None if controller => self.start_pair_controller(address, node.as_deref()),
             None => self.start_pair(address, node.as_deref()),
         }?;
         // The radio quiet and the list still: every other search stops.
         if target.is_some() {
             // That one may be a client, or too old to say so itself.
-            self.approve(address, None);
+            self.approve(address, controller.then_some(0));
             self.stop_scan();
         }
         self.stop_remote_scans(target.as_deref());

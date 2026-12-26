@@ -528,6 +528,13 @@ impl BondBook {
         changed
     }
 
+    /// A device that makes no bond (a Switch 2 controller) was paired again
+    /// after a forget: nodes not told of the forget yet aren't told any more,
+    /// or it would undo the new pairing. Returns whether that changed anything.
+    pub fn keep(&mut self, address: &Address) -> bool {
+        self.deleting.remove(address).is_some()
+    }
+
     /// The owner forgot a device: drops its record and sends `BOND_DELETE`
     /// to every connected node; the others are told when they connect.
     /// Returns that, and how many nodes are told later.

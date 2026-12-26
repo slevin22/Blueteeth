@@ -1,4 +1,4 @@
-import { store, init, subscribe, LAN, signIn, signInAccount, signOut, retryNow, reopenFromTray, emit, upgradeRestarts, refreshSettings, role } from './api.js';
+import { store, init, subscribe, LAN, signIn, signInAccount, signOut, retryNow, reopenFromTray, emit, upgradeRestarts, refreshSettings, role, isLimited, ASK_ADMIN } from './api.js';
 import { h, s, morph, icon, triIcon } from './dom.js';
 import { askBanner, automationAsk } from './ask.js';
 import { pausedStrip } from './paused.js';
@@ -28,11 +28,21 @@ const TITLES = Object.fromEntries(NAV.flatMap((n) => n[4].map(([id, label]) => [
 const CLIENT_NAV = ['home', 'devices', 'diagnose', 'network', 'guide'];
 const clientPage = (page) => page !== 'pair' && CLIENT_NAV.includes(partOf(page)[0]);
 const isClient = () => store.state?.service?.role === 'client';
+// What this PC's window shows to someone who isn't an administrator of the PC (service: web/limited.rs).
+const LIMITED_PAGES = ['home', 'devices', 'players', 'quick', 'nodes', 'signal', 'guide'];
+// The log is an admin's, and Radio an operator's too.
+const HIDDEN = { operator: ['log'], read_only: ['log', 'radio'] };
+const mayOpen = (page) => (isClient() && !clientPage(page) ? false : isLimited() ? LIMITED_PAGES.includes(page) : !HIDDEN[role()]?.includes(page));
 // What a role changes (service: web/lan.rs role_allows): an admin everything, an operator these pages, and on these
-// others there's nothing an operator can't do; read-only changes nothing.
+// others there's nothing an operator can't do; read-only changes nothing, and a limited window only what's marked
+// data-limited.
 const OPERATOR_PAGES = ['home', 'devices', 'pair', 'players', 'quick', 'buttons', 'diagnose', 'test', 'radio', 'log', 'guide'];
-const lookOnly = (page) => role() === 'read_only' || (role() === 'operator' && !OPERATOR_PAGES.includes(page));
-const navPages = () => (isClient() ? NAV.filter((n) => CLIENT_NAV.includes(n[0])) : NAV);
+const lookOnly = (page) => role() === 'read_only' || (isLimited() && page !== 'guide') || (role() === 'operator' && !OPERATOR_PAGES.includes(page));
+// A bar page whose own first part isn't there opens the first that is.
+const navPages = () => NAV.map(([id, label, href, d, parts]) => {
+  const open = parts.filter(([p]) => mayOpen(p));
+  return open.length ? [id, label, open.includes(parts[0]) ? href : '#/' + open[0][0], d, open] : null;
+}).filter(Boolean);
 const loaders = Object.fromEntries(PAGES.map((p) => [p, () => import('./pages/' + p + '.js')]));
 const modules = {};
 
@@ -115,7 +125,7 @@ document.addEventListener('focusin', (e) => { if (moreOpen && !e.target.closest(
 
 // The parts of a page with several, above it.
 function tabs() {
-  const parts = partOf(route.page)[4].filter(([id]) => !isClient() || clientPage(id));
+  const parts = partOf(route.page)[4].filter(([id]) => mayOpen(id));
   if (parts.length < 2) return null;
   return h('nav', { class: 'tabs', 'aria-label': partOf(route.page)[1], 'data-key': 'tabs', 'data-view': '' },
     parts.map(([id, label]) => h('a', { href: '#/' + id, 'aria-current': id === route.page ? 'page' : null }, label)));
@@ -149,6 +159,11 @@ function clientStrip() {
 
 // Signed in with a role that can't change this page: there as long as the page is, so it may push the rest down.
 function roleStrip() {
+  if (isLimited()) {
+    return h('div', { class: 'notice info', role: 'note', 'data-key': 'role' },
+      h('span', null, h('b', null, 'Your account on this PC sees devices and moves them. '), 'For anything else: ' + ASK_ADMIN + '. ',
+        h('a', { class: 'link', href: '#/guide/computers' }, 'Are you one?')));
+  }
   const all = role() === 'read_only';
   return h('div', { class: 'notice info', role: 'note', 'data-key': 'role' },
     h('span', null, h('b', null, 'You can look, but not change anything' + (all ? '. ' : ' on this page. ')), all ? 'This browser is signed in as read-only.' : 'You’re signed in as an operator; an admin can change it.'));
@@ -266,6 +281,11 @@ function build() {
       main = message('Not on a client', 'This PC is a Blueteeth client. Open this page on one of the cluster’s servers.', h('a', { class: 'btn', href: '#/' }, 'Home'));
       main.classList.remove('msgmain');
     }
+    else if (!mayOpen(route.page)) {
+      main = message('Not for this account', isLimited() ? 'Your account on this PC sees devices and moves them. For this page: ' + ASK_ADMIN + '.'
+        : route.page === 'log' ? 'Only an admin can see the log.' : 'Only an operator or an admin can see this page.', h('a', { class: 'btn', href: '#/' }, 'Home'));
+      main.classList.remove('msgmain');
+    }
     else if (!mod) main = message('Loading…', '');
     else {
       try { main = mod.default({ route, chip }); main.setAttribute('data-key', route.page); helpLink(main); }
@@ -279,7 +299,7 @@ function build() {
     main.prepend(banners);
     // Before what shows over the page: an operator may answer what is asked there.
     if (lookOnly(route.page) && !main.classList.contains('msgmain')) {
-      holdEdits(main, null, '[data-anyrole]');
+      holdEdits(main, null, isLimited() ? '[data-limited]' : null);
       banners.prepend(roleStrip());
     }
     // What comes and goes by itself shows over the page, so nobody loses their place while reading.

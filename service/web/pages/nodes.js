@@ -1,4 +1,4 @@
-import { store, emit, patchSettings, setNodeWifi, forgetNodeWifi, scanNodeWifi, showSetupNetwork, updateNode, setNodeBluetooth, setNodeSettings, nodeAction, useSharedIdentity, LAN, wantAdapters, useAdapter, removeAdapter, adapterRun } from '../api.js';
+import { store, emit, patchSettings, setNodeWifi, forgetNodeWifi, scanNodeWifi, showSetupNetwork, updateNode, setNodeBluetooth, setNodeSettings, nodeAction, useSharedIdentity, isLimited, isAdmin, LAN, wantAdapters, useAdapter, removeAdapter, adapterRun } from '../api.js';
 import { removeNode, borrowNode } from '../api.js';
 import { spent, h, mark, notice, num, triIcon, group, choose, field, slider, dbm, savedBadge, nodeOf, realNodes, badInput, inputNote, confirmBox, errorLine, saveFailed, refusal, nodeLabel, andList, progressBar, visibleDevices } from '../dom.js';
 import { wifiInfo, linkName, offlineText, isSoftware, seenLine, seenShort, typicalMs, delayTitle, recentStutter, stutterShort, stutterParagraphs } from '../wifi.js';
@@ -431,7 +431,7 @@ function wifiSection(st, n) {
     onWifi ? notice('Set up and change Wi-Fi while the node is plugged in by USB.', 'info') : null,
     !onWifi && !n.plugged_in ? notice('Plug the node in by USB to set up Wi-Fi.', 'info') : null,
     !onWifi && n.plugged_in && stale ? notice('This node has not reported Wi-Fi. Update its firmware to 0.8 or newer first.', 'info') : null,
-    actions, form, msg, isSoftware(n) ? null : phoneSetup(n));
+    actions, form, msg, isSoftware(n) || !isAdmin() ? null : phoneSetup(n));
 }
 
 // Setting up Wi-Fi from a phone: the node's own network and its password, shown only when asked for.
@@ -631,7 +631,7 @@ function settingsSection(st, n, f) {
 // A section of its own, apart from the nodes: every connected server of the cluster has a part, this PC first; '' is
 // this PC. Null with nothing to show (from a phone, or before the first answer).
 function adaptersPanel(st) {
-  if (LAN) return null;
+  if (LAN || isLimited()) return null;
   const cluster = st.computers?.cluster;
   const others = st.service?.role !== 'client' && cluster?.in_cluster ? (cluster.members || []).filter((m) => !m.this && m.state === 'connected') : [];
   const parts = [adaptersOf('', st.computers?.this?.name), ...others.map((m) => adaptersOf(m.id, m.name))].filter(Boolean);
@@ -766,12 +766,12 @@ export default function nodes({ route, chip }) {
   const adapters = adaptersPanel(st);
   const cards = h('div', { class: 'cards' },
     st.nodes.map((n) => card(st, n, sel && sel.serial)),
-    h('div', { class: 'ncard dashedcard' }, h('span', { class: 'h2' }, 'Adding a node'),
+    isLimited() ? null : h('div', { class: 'ncard dashedcard' }, h('span', { class: 'h2' }, 'Adding a node'),
       h('span', { class: 'sm muted' }, 'Plug the new board into this PC by USB, then install Blueteeth on it from the Firmware page.'),
       h('a', { class: 'pri self', href: '#/firmware' }, 'Firmware page'),
       adapters ? h('button', { type: 'button', class: 'linkbtn self sm', onclick: () => document.getElementById('adapters-h')?.scrollIntoView({ block: 'start' }) }, 'Or use a Bluetooth adapter') : null));
 
-  const settings = sel ? h('section', { class: 'panel c-br grow2 nset', 'aria-labelledby': 'ns-h' },
+  const settings = isLimited() ? null : sel ? h('section', { class: 'panel c-br grow2 nset', 'aria-labelledby': 'ns-h' },
     h('a', { class: 'back', href: '#/nodes' }, '← All nodes'),
     h('div', { class: 'between wrap gap12' },
       h('h2', { id: 'ns-h', class: 'h2', 'data-focus': '' }, nodeLabel(sel) + ' settings'),
@@ -786,5 +786,5 @@ export default function nodes({ route, chip }) {
     f.node_forget ? removeSection(st, sel) : null) : h('section', { class: 'panel c-br grow2' }, notice('No nodes yet. Plug one in by USB.', 'info'));
 
   // On a phone the cards and one node's settings take turns (app.css .split).
-  return h('main', { class: 'main split' + (picked ? ' picked' : '') }, head, cards, settings, adapters);
+  return h('main', { class: 'main split' + (picked && settings ? ' picked' : '') }, head, cards, settings, adapters);
 }

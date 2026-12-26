@@ -60,7 +60,13 @@ const PRODUCTS: std::ops::RangeInclusive<u16> = 0x2060..=0x207F;
 /// Whether a device was announced as a Switch 2 controller.
 #[must_use]
 pub fn is_gen2(dev: &DevConnected) -> bool {
-    dev.transport == Transport::Le && dev.vendor_id == 0x057E && PRODUCTS.contains(&dev.product_id)
+    dev.transport == Transport::Le && is_product(dev.vendor_id, dev.product_id)
+}
+
+/// Whether these are a Switch 2 controller's USB IDs.
+#[must_use]
+pub fn is_product(vendor_id: u16, product_id: u16) -> bool {
+    vendor_id == 0x057E && PRODUCTS.contains(&product_id)
 }
 
 /// Tunnel report IDs (firmware `switch2.h`).

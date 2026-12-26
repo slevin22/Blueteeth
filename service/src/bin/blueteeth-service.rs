@@ -2336,15 +2336,15 @@ fn run_session(
                 presenting.announced.remove(&dev.dev);
                 routing.take(options, dev.dev, 0x08);
                 waiting.remove(&dev.dev);
-                if !computer
-                    && profile::switch::gen2::is_gen2(&dev)
-                    && !options.shared.switch2_known(&dev.address)
-                {
-                    options.shared.switch2_refused(node, &dev.address);
-                    let _ = outputs.send(Message::DevDrop {
-                        address: dev.address,
-                    });
-                    continue;
+                if !computer && profile::switch::gen2::is_gen2(&dev) {
+                    if !options.shared.switch2_known(&dev.address) {
+                        options.shared.switch2_refused(node, &dev.address);
+                        let _ = outputs.send(Message::DevDrop {
+                            address: dev.address,
+                        });
+                        continue;
+                    }
+                    options.shared.switch2_taken(&dev.address);
                 }
                 if !computer && options.shared.wished_elsewhere(node, &dev.address) {
                     let _ = outputs.send(Message::DevDrop {
@@ -3540,23 +3540,27 @@ fn load_settings(path: Option<PathBuf>) -> (Config, Option<PathBuf>) {
     }
 }
 
-/// Makes the window token, writes it where the tray reads it, and starts
-/// the web server on `advanced.window_port`, writing that port beside the
-/// token for the tray. The service runs on without the window if that
-/// fails.
+/// Makes the window tokens, writes the one for everyone where the tray reads
+/// it and the administrators' where only they do, and starts the web server
+/// on `advanced.window_port`, writing that port beside the token for the
+/// tray. The service runs on without the window if that fails.
 fn start_window(shared: &Arc<Shared>) {
-    let token = token::generate();
+    let tokens = http::Tokens::with(token::generate());
+    if let Err(e) = token::write_admin(&tokens.administrators) {
+        warn!("can't write the administrators' window token: {e}");
+    }
     let path = token::default_path();
     match &path {
         Some(path) => {
-            if let Err(e) = token::write(path, &token) {
+            if let Err(e) = token::write(path, &tokens.everyone) {
                 warn!("can't write the window token to {}: {e}", path.display());
             }
         }
         None => warn!("no place for the window token; the tray can't open the window"),
     }
     let port = shared.config().settings.advanced.window_port;
-    match http::start(shared.clone(), token, port) {
+
+    match http::start(shared.clone(), tokens, port) {
         Ok(()) => {
             info!("Blueteeth window on http://127.0.0.1:{port}/");
             if let Some(path) = &path {

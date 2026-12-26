@@ -600,6 +600,26 @@ static void a_scan_started_again_looks_for_classic_devices_too(void)
     teardown();
 }
 
+// A Joy-Con 2 (R) advertises no name, only Nintendo's data.
+static void a_scan_names_a_switch2_controller(void)
+{
+    static const uint8_t ad[] = {0x02, 0x01, 0x06, 0x13, 0xFF, 0x53, 0x05, 0x01, 0x00, 0x03, 0x7E, 0x05,
+                                 0x66, 0x20, 0x00, 0x01, 0x00, 0,    0,    0,    0,    0,    0};
+    static const char    name[] = "Joy-Con 2 (R)";
+    setup();
+    uint8_t seconds = 20;
+    CHECK(from_service(TUNNEL_TYPE_SCAN_START, &seconds, 1) == 0);
+    fake_le_advertises_data(PAD, ad, sizeof ad);
+    const sent_t *result = NULL;
+    for (int i = 0; i < test_sent_count; i++) {
+        result = test_sent[i].type == TUNNEL_TYPE_SCAN_RESULT ? &test_sent[i] : result;
+    }
+    size_t length = sizeof name - 1;
+    CHECK(result != NULL && result->length > length &&
+          memcmp(&result->payload[result->length - length], name, length) == 0);
+    teardown();
+}
+
 // =============================================================================
 // Main
 // =============================================================================
@@ -718,6 +738,7 @@ int main(void)
     RUN_TEST(cancelling_a_classic_pairing_keeps_the_old_bond);
     RUN_TEST(a_device_that_opens_hid_again_is_announced_again);
     RUN_TEST(a_scan_started_again_looks_for_classic_devices_too);
+    RUN_TEST(a_scan_names_a_switch2_controller);
     RUN_TEST(a_strangers_advertisements_read_no_flash);
     RUN_TEST(bonded_addresses_follow_every_change_here);
     RUN_TEST(bonded_addresses_follow_btstacks_own_changes);

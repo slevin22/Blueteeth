@@ -1,7 +1,7 @@
 // Rooms on Home (docs/rooms.md): each holds its nodes, its PCs and the devices connected there. A device's card opens the
 // choice of the PC it plays on and the node it connects through; it can also be dragged onto either. "Edit rooms" adds, renames, orders and removes rooms
 // and puts nodes and PCs in them; dragging one into another room does the same.
-import { store, emit, patchDevice, connectThrough, addRoom, patchRoom, removeRoom, orderRooms, placeServer, placeNode, looksOnly } from './api.js';
+import { store, emit, patchDevice, connectThrough, addRoom, patchRoom, removeRoom, orderRooms, placeServer, placeNode, looksOnly, isLimited } from './api.js';
 import { offlineText, linkName, recentStutter, stutterShort } from './wifi.js';
 import { h, icon, triIcon, mark, dbm, devLabel, slotOf, weakPct, nodeName, nodeLabel, realNodes, visibleDevices, batteries, battSaid, weakest, savedBadge, saveFailed, spent, refusal, confirmBox, notice, nodeOf, playsAt } from './dom.js';
 
@@ -33,11 +33,14 @@ function wishText(d) {
 export const wishLine = (d) => { const w = wishText(d); return w ? h('p', { class: 'sm nomar ' + (w.bad ? 'warnv' : 'muted'), role: 'status' }, w.text) : null; };
 
 // The nodes it can connect through, to pick one; null with fewer than two. Home's card and the device page show it.
+// Rooms are changed by those who may change more than where a device is.
+const editsRooms = () => !looksOnly() && !isLimited();
+
 export function throughPick(st, d, after) {
   const nodes = realNodes(st);
   if (nodes.length < 2) return null;
   return [h('p', { class: 'lbl nomar' }, 'Connect through'),
-    h('div', { class: 'picklist' }, nodes.map((n) => {
+    h('div', { class: 'picklist', 'data-limited': '' }, nodes.map((n) => {
       const now = d.connected && nodeOf(d) === n.serial;
       return h('button', { type: 'button', class: 'pickrow', 'aria-pressed': now || (waiting(d) && d.wish.node === n.serial), disabled: now || !nodeReady(n),
         onclick: () => { connectThrough(d.address, n.serial); after?.(); emit(); } },
@@ -62,13 +65,14 @@ function playPicker(st, d) {
   const at = playsAt(st, d);
   return h('div', { class: 'playpick', role: 'group', 'aria-label': 'Where ' + devLabel(d) + ' plays and connects' },
     all.length > 1 ? [h('p', { class: 'lbl nomar' }, d.connected ? 'Plays on' : 'Plays on, when it wakes'),
-      h('div', { class: 'picklist' }, all.map((m) => {
+      h('div', { class: 'picklist', 'data-limited': '' }, all.map((m) => {
         const chosen = d.connected ? m.id === at : d.settings?.computer === asSetting(m);
         const off = m.state !== 'this' && m.state !== 'connected';
         return h('button', { type: 'button', class: 'pickrow', 'aria-pressed': chosen, disabled: off,
           onclick: () => { playOn(st, d, m); store.ui.playPick = null; emit(); } },
         h('span', { class: 'ell', title: m.name }, m.name), h('span', { class: 'sm muted' }, off ? 'offline' : m.this ? 'this PC' : m.room_name || ''));
-      }))] : h('p', { class: 'sm muted nomar' }, 'It plays on this PC. To choose between PCs, add one under ', h('a', { class: 'link nomar', href: '#/network' }, 'Network → Servers'), '.'),
+      }))] : isLimited() ? h('p', { class: 'sm muted nomar' }, 'It plays on this PC.')
+      : h('p', { class: 'sm muted nomar' }, 'It plays on this PC. To choose between PCs, add one under ', h('a', { class: 'link nomar', href: '#/network' }, 'Network → Servers'), '.'),
     throughPick(st, d, () => { store.ui.playPick = null; }),
     h('a', { class: 'link nomar', href: '#/devices/' + d.address }, 'All its settings →'));
 }
@@ -114,7 +118,7 @@ function deviceCard(st, d, weakDbm, many) {
   // Where nothing can be changed, its cards open the device's page.
   if (looksOnly()) return h('a', { class: 'dev', href: '#/devices/' + d.address }, inside);
   return h('div', { class: 'stack2', 'data-key': 'dev-' + d.address },
-    h('button', { type: 'button', class: 'dev' + (open ? ' open' : ''), 'aria-expanded': open ? 'true' : 'false', title: 'Choose where it plays and connects, or drag it onto a PC or a node',
+    h('button', { type: 'button', 'data-limited': '', class: 'dev' + (open ? ' open' : ''), 'aria-expanded': open ? 'true' : 'false', title: 'Choose where it plays and connects, or drag it onto a PC or a node',
       ...drag('device', d.address), onclick: () => { store.ui.playPick = open ? null : d.address; emit(); } }, inside),
     open ? playPicker(st, d) : null);
 }
@@ -128,7 +132,7 @@ function pcRow(st, m, room) {
   const key = 'pc-' + m.id;
   const can = !looksOnly();
   const takes = (x) => x.kind === 'device' && m.plays_devices !== false && !off;
-  return h('div', { class: 'pcrow' + (held ? ' paused' : '') + (over === key ? ' dropping' : ''), 'data-key': key, ...(can ? drag('pc', m.id) : {}),
+  return h('div', { class: 'pcrow' + (held ? ' paused' : '') + (over === key ? ' dropping' : ''), 'data-key': key, ...(editsRooms() ? drag('pc', m.id) : {}),
     ...(can ? target(key, takes, (x) => { const d = st.devices.find((y) => y.address === x.id); if (d) playOn(st, d, m); }) : {}) },
     icon(PC, 20, { class: 'kindicon' }),
     h('div', { class: 'grow0' }, h('div', { class: 'strong500 wrapany' }, m.name), h('div', { class: 'sm muted' }, say)),
@@ -139,7 +143,7 @@ function nodeRow(st, n, bluetoothInfo) {
   const can = !looksOnly();
   const key = 'node-' + n.serial;
   const takes = (x) => { const d = x.kind === 'device' && st.devices.find((y) => y.address === x.id); return !!d && nodeReady(n) && !(d.connected && nodeOf(d) === n.serial); };
-  return h('a', { class: 'pcrow' + (over === key ? ' dropping' : ''), ...(can ? target(key, takes, (x) => connectThrough(x.id, n.serial)) : {}), href: '#/nodes/' + encodeURIComponent(n.serial), 'data-key': 'node-' + n.serial, ...(can ? drag('node', n.serial) : {}) },
+  return h('a', { class: 'pcrow' + (over === key ? ' dropping' : ''), ...(can ? target(key, takes, (x) => connectThrough(x.id, n.serial)) : {}), href: '#/nodes/' + encodeURIComponent(n.serial), 'data-key': 'node-' + n.serial, ...(editsRooms() ? drag('node', n.serial) : {}) },
     icon(NODE, 20, { class: 'kindicon' }),
     h('div', { class: 'grow0' }, h('div', { class: 'strong500 wrapany' }, nodeLabel(n)),
       h('div', { class: 'sm muted' }, n.plugged_in ? 'Node · ' + linkName(n) + ' · ' + n.devices + ' of ' + n.max_devices : offlineText(n),
@@ -179,12 +183,12 @@ function editBox(st, room, nodes, pcs, at) {
 
 function placeCard(st, room, at, has, weakDbm, bluetoothInfo) {
   const { nodes, pcs, devs } = has;
-  const editing = store.ui.editRooms && !looksOnly();
+  const editing = store.ui.editRooms && editsRooms();
   const key = 'room-' + (room ? room.id : 'none');
   const takes = (x) => x.kind !== 'device';
   const drop = (x) => { if (x.kind === 'pc') placeServer(x.id, room ? room.id : null); else placeNode(x.id, room ? room.id : null); };
   const awake = devs.filter((d) => d.connected).length;
-  return h('section', { class: 'place' + (over === key ? ' dropping' : ''), 'data-key': key, 'aria-label': room ? room.name : 'No room', ...(looksOnly() ? {} : target(key, takes, drop)) },
+  return h('section', { class: 'place' + (over === key ? ' dropping' : ''), 'data-key': key, 'aria-label': room ? room.name : 'No room', ...(editsRooms() ? target(key, takes, drop) : {}) },
     h('div', { class: 'placehead' },
       editing && room
         ? h('input', { class: 'fld grow0', value: room.name, maxlength: 64, 'aria-label': 'Name of ' + room.name, onchange: (e) => { const v = e.target.value.trim(); if (v && v !== room.name) patchRoom(room.id, { name: v }); else { e.target.value = room.name; } } })
@@ -192,7 +196,7 @@ function placeCard(st, room, at, has, weakDbm, bluetoothInfo) {
       h('span', { class: 'sm muted' }, awake ? awake + ' connected' : '')),
     pcs.length || nodes.length ? h('div', { class: 'stack6' }, pcs.map((m) => pcRow(st, m, room)), nodes.map((n) => nodeRow(st, n, bluetoothInfo))) : null,
     devs.length ? h('div', { class: 'stack6' }, devs.map((d) => deviceCard(st, d, weakDbm, nodes.length > 1)))
-      : nodes.length ? null : pcs.length ? h('p', { class: 'sm muted nomar' }, 'No node here, so no device connects in this room.') : h('div', { class: 'dashed' }, looksOnly() ? 'Empty.' : 'Empty. Drag a node or a PC here, or use Edit rooms.'),
+      : nodes.length ? null : pcs.length ? h('p', { class: 'sm muted nomar' }, 'No node here, so no device connects in this room.') : h('div', { class: 'dashed' }, !editsRooms() ? 'Empty.' : 'Empty. Drag a node or a PC here, or use Edit rooms.'),
     editing ? editBox(st, room, nodes, pcs, at) : null);
 }
 
@@ -210,7 +214,7 @@ export function roomsPanel(st, devs, weakDbm, bluetoothInfo) {
   });
   const none = inRoom(null);
   const asleep = devs.filter((d) => !d.connected && !d.room_id && !waiting(d));
-  const editing = store.ui.editRooms;
+  const editing = store.ui.editRooms && editsRooms();
   const add = async (e) => {
     e.preventDefault();
     const f = document.getElementById('newroom');
@@ -223,7 +227,7 @@ export function roomsPanel(st, devs, weakDbm, bluetoothInfo) {
       h('span', { class: 'sm muted grow0' }, looksOnly() ? 'What is in each room, and the devices connected there now.'
         : choices(st).length > 1 || boards.length > 1 ? 'Click a device to choose where it plays and connects, or drag it onto a PC or a node.' : 'What is in each room, and the devices connected there now.'),
       savedBadge(store, 'rooms'),
-      looksOnly() ? null : h('button', { type: 'button', class: 'act', 'aria-pressed': editing ? 'true' : 'false', onclick: () => { store.ui.editRooms = !editing; store.ui.roomAsk = null; emit(); } }, editing ? 'Done' : 'Edit rooms')),
+      !editsRooms() ? null : h('button', { type: 'button', class: 'act', 'aria-pressed': editing ? 'true' : 'false', onclick: () => { store.ui.editRooms = !editing; store.ui.roomAsk = null; emit(); } }, editing ? 'Done' : 'Edit rooms')),
     !boards.length ? notice('No nodes yet. Plug a node in by USB: the Firmware page shows how to set up a new board.', 'info') : null,
     editing ? h('form', { class: 'newroom topgap12', onsubmit: add }, h('label', { for: 'newroom', class: 'sr' }, 'New room’s name'),
       h('input', { id: 'newroom', class: 'fld', 'data-keep': '', maxlength: 64, autocomplete: 'off', placeholder: 'New room, such as Den' }),

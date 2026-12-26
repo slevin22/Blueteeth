@@ -112,6 +112,19 @@ impl Shared {
         }
     }
 
+    /// Whether the device at `address` is approved; `None` while approvals
+    /// aren't kept or are still arriving.
+    pub(super) fn approved(&self, address: &str) -> Option<bool> {
+        if self.computers().sharing().adopting() {
+            return None;
+        }
+        match self.approval(address) {
+            Approval::NotKept => None,
+            Approval::No => Some(false),
+            Approval::Yes(_) => Some(true),
+        }
+    }
+
     /// Starts keeping approvals, once: every device known by now is approved,
     /// so nobody is asked about one they use. The start-up and the room
     /// chooser's thread call this.
@@ -363,6 +376,42 @@ mod tests {
     }
 
     #[test]
+    fn a_switch2_controller_forgotten_on_another_server_is_let_go() {
+        let shared = server();
+        let (tx, rx) = std::sync::mpsc::channel();
+        shared.node_attached(NODE, tx);
+        let _ = shared.bonds().node_connected(NODE);
+        let told = || {
+            rx.try_iter()
+                .any(|m| matches!(m, Message::BondDelete { address } if address == OLD))
+        };
+        let seen = || Message::AdvSeen {
+            address_type: 0,
+            address: OLD,
+            rssi: -50,
+            kind: 2,
+            flags: 0,
+        };
+        shared.approve_known();
+        shared.radio_message(NODE, seen());
+        assert!(shared.switch2_known(&OLD) && !told());
+        // The other server's forget takes the approval; the name stays here.
+        shared.disapprove(&OLD);
+        assert!(!shared.switch2_known(&OLD));
+        shared.radio_message(NODE, seen());
+        assert!(told(), "its node forgets it");
+        shared.radio_message(NODE, seen());
+        assert!(!told(), "once");
+        // Forgotten here, then paired again: nodes that were off when it was
+        // forgotten don't undo that.
+        shared.forget_device(OLD, true);
+        assert!(shared.bonds().forgetting(&OLD) && told());
+        shared.approve(OLD, None);
+        shared.switch2_taken(&OLD);
+        assert!(!shared.bonds().forgetting(&OLD));
+    }
+
+    #[test]
     fn a_known_device_plays_on_but_not_as_something_more() {
         let shared = server();
         shared.approve_known();
@@ -377,5 +426,22 @@ mod tests {
         // Allowed: both from now on.
         shared.start_pair(OLD, None).unwrap();
         assert!(plays(&shared, OLD, &KEYBOARD) && plays(&shared, OLD, &MOUSE));
+    }
+
+    #[test]
+    fn mqtt_never_says_yes_to_a_keyboard() {
+        let shared = server();
+        shared.approve_known();
+        assert!(!plays(&shared, NEW, &KEYBOARD));
+        for refused in [
+            shared.start_pair_controller(NEW, None),
+            shared.pair_controller_everywhere(NEW, None),
+        ] {
+            assert_eq!(refused.unwrap_err().status, 409);
+        }
+        assert!(!plays(&shared, NEW, &KEYBOARD), "still waits");
+        // Paired as a controller, it is no keyboard.
+        shared.approve(NEW, Some(0));
+        assert!(!plays(&shared, NEW, &KEYBOARD));
     }
 }
