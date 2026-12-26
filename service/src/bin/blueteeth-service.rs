@@ -3189,10 +3189,6 @@ fn run_wifi_node(incoming: Incoming, server: &Server, options: &Options, active:
         );
         return;
     }
-    if computer {
-        // Clusters: link back to it, or follow it to a new address.
-        options.shared.computers().note_incoming(&serial, peer.ip());
-    }
     if !computer && !options.shared.config().settings.network.wifi_nodes {
         net::warn_refused(
             peer.ip(),
@@ -3239,6 +3235,12 @@ fn run_wifi_node(incoming: Incoming, server: &Server, options: &Options, active:
             return;
         }
     };
+    if computer {
+        // Clusters: link back to it, or follow it to a new address. Only now
+        // that it has proven its key: anyone can send a hello with its id,
+        // and would have this one call them, and keep their address.
+        options.shared.computers().note_incoming(&serial, peer.ip());
+    }
     let Some(stop) = claim(active, &serial, link) else {
         warn!("node {serial}: already connected; refusing its Wi-Fi connection from {peer}");
         return;
@@ -4549,10 +4551,18 @@ mod tests {
     }
 
     impl Computer {
+        fn dir(name: &str) -> PathBuf {
+            std::env::temp_dir().join(format!("blueteeth-two-{name}-{}", std::process::id()))
+        }
+
         fn new(name: &str, wifi_nodes: bool) -> Self {
-            let dir =
-                std::env::temp_dir().join(format!("blueteeth-two-{name}-{}", std::process::id()));
+            let dir = Self::dir(name);
             let _ = std::fs::remove_dir_all(&dir);
+            Self::on(dir, wifi_nodes)
+        }
+
+        /// On what `dir` already holds.
+        fn on(dir: PathBuf, wifi_nodes: bool) -> Self {
             let keys = Arc::new(KeyStore::new(dir));
             let mut options = options();
             options.keys = Some(keys.clone());
@@ -4655,12 +4665,16 @@ mod tests {
 
     impl FakeNode {
         fn connect(address: SocketAddr, key: &NodeKey) -> Self {
+            Self::connect_as(address, NODE_SERIAL, key)
+        }
+
+        fn connect_as(address: SocketAddr, serial: &str, key: &NodeKey) -> Self {
             // As a real node does: try again if the server turned it away
             // (at most two handshakes per address, and every test is on
             // 127.0.0.1).
             let mut tries = 0;
             let (mut reader, mut writer, stream) = loop {
-                match net::connect_as_node(address, NODE_SERIAL, key) {
+                match net::connect_as_node(address, serial, key) {
                     Ok(link) => break link,
                     Err(e) => {
                         tries += 1;
@@ -6396,6 +6410,43 @@ mod tests {
                 .is_some_and(|(_, firmware)| firmware.is_some())
         });
         drop((impostor, node));
+        main.close();
+    }
+
+    #[test]
+    fn an_unproven_hello_with_a_servers_id_changes_nothing_about_that_server() {
+        const DESK: &str = "RC00112233445566";
+        // A PC that joined this one before clusters: its key is held, but
+        // not its address, which its first call gives.
+        let dir = Computer::dir("unproven-server");
+        let _ = std::fs::remove_dir_all(&dir);
+        let key = NodeKey::generate().unwrap();
+        KeyStore::new(dir.clone()).set_key(DESK, &key).unwrap();
+        std::fs::write(
+            dir.join("computers.json"),
+            json!({"id": "RC0011223344556F", "joined": [],
+                   "used_by": [{"id": DESK, "name": "DESK"}]})
+            .to_string(),
+        )
+        .unwrap();
+        let main = Computer::on(dir, false);
+        assert!(main.shared().computers().is_used_by(DESK));
+        let called = || {
+            let json = main
+                .shared()
+                .computers()
+                .json(&|_| false, 0, Instant::now());
+            !json["joined"].as_array().unwrap().is_empty()
+        };
+        let to = main.listener.local_addr();
+        let impostor = net::connect_as_node(to, DESK, &NodeKey::generate().unwrap()).unwrap();
+        thread::sleep(Duration::from_millis(500));
+        assert!(!called(), "it would call whoever sent the hello");
+        drop(impostor);
+        // The PC itself is still linked back to.
+        let desk = FakeNode::connect_as(to, DESK, &key);
+        wait_until("the way back to the real one", called);
+        drop(desk);
         main.close();
     }
 
