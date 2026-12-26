@@ -11,7 +11,9 @@
 //! The Test page borrows a device the same way
 //! (`POST /api/v1/devices/<address>/borrow`), but only while it is open: it
 //! says so every few seconds (`…/borrow/keep`), and a loan it is silent
-//! about for [`LOAN_FOR`] ends by itself, whatever became of the page.
+//! about for [`LOAN_FOR`] ends by itself, whatever became of the page. The
+//! computer lending it keeps its virtual device and player number meanwhile
+//! (the settings' `lent`), so it's the same player there once it's back.
 
 // =============================================================================
 // Imports
@@ -47,6 +49,11 @@ pub(super) type Stolen = HashMap<String, Vec<(String, String)>>;
 // =============================================================================
 // Helpers
 // =============================================================================
+
+/// Whether `address` is one of the devices `before` tells of.
+fn is_among(before: &[(String, String)], address: &str) -> bool {
+    before.iter().any(|(one, _)| one == address)
+}
 
 pub(super) fn list(value: &Value) -> &[Value] {
     value.as_array().map_or(&[], Vec::as_slice)
@@ -198,6 +205,12 @@ impl Shared {
     /// [`Refused`]: 404 for a device that isn't connected, 409 if it plays
     /// here already, or why the settings can't be changed.
     pub fn play_here(&self, address: &str) -> Result<Value, Refused> {
+        self.take_device(address, false)
+    }
+
+    /// [`Self::play_here`]; `lent`: only for a while, so the computer it
+    /// plays on keeps its place.
+    fn take_device(&self, address: &str, lent: bool) -> Result<Value, Refused> {
         let state = self.state_now();
         let device = list(&state["devices"])
             .iter()
@@ -229,7 +242,18 @@ impl Shared {
                 })
                 .collect()
         };
-        self.patch_device(address, &here, "steal device")?;
+        if lent {
+            // Before it moves, so whoever moves it knows.
+            self.edit_settings(|c| {
+                let both = before.iter().map(|(one, _)| (one.clone(), from_id.clone()));
+                c.lent.extend(both);
+                Ok(())
+            })?;
+        }
+        if let Err(why) = self.patch_device(address, &here, "steal device") {
+            self.edit_settings_anyway(|c| c.lent.retain(|a, _| !is_among(&before, a)));
+            return Err(why);
+        }
         self.stolen().insert(address.to_owned(), before);
         Ok(json!({"name": name, "from": from}))
     }
@@ -260,6 +284,7 @@ impl Shared {
         // Both halves of a pair or neither.
         self.edit_settings(|c| {
             c.borrowed_devices.remove(address);
+            c.lent.retain(|a, _| !is_among(&before, a));
             before.iter().try_for_each(|(one, computer)| {
                 let patch = json!({ "computer": computer });
                 c.patch_device(one, &patch).map(|_| ())
@@ -278,7 +303,7 @@ impl Shared {
     /// # Errors
     /// As [`Self::play_here`].
     pub fn borrow_device(&self, address: &str) -> Result<Value, Refused> {
-        let taken = self.play_here(address)?;
+        let taken = self.take_device(address, true)?;
         // Kept, so it goes back even if the service is killed meanwhile.
         let before = self.stolen().get(address).cloned().unwrap_or_default();
         self.edit_settings_anyway(|c| {
@@ -331,10 +356,17 @@ impl Shared {
             self.loans().remove(&address);
             if self.config().borrowed_devices.contains_key(&address) {
                 self.edit_settings_anyway(|c| {
-                    c.borrowed_devices.remove(&address);
+                    let before = c.borrowed_devices.remove(&address).unwrap_or_default();
+                    c.lent.retain(|a, _| !is_among(&before, a));
                 });
             }
         }
+    }
+
+    /// The computer lending the device at `address` for a test, if one is.
+    #[must_use]
+    pub fn lent_by(&self, address: &str) -> Option<String> {
+        self.config().lent.get(address).cloned()
     }
 
     fn loans(&self) -> MutexGuard<'_, Loans> {

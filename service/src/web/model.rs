@@ -55,6 +55,10 @@ const DEFAULT_MAX_DEVICES: u8 = 5;
 /// A Wi-Fi scan with no result after this long is given up on.
 const SCAN_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long a lent device's slot is kept once it isn't lent any more: it's
+/// on its way back, or the settings that say so are on theirs.
+const LENT_LINGER: Duration = Duration::from_secs(15);
+
 /// How long a node restarting into an update over USB has to come back
 /// (docs/ota.md §5).
 pub const UPDATE_RESTART_TIMEOUT: Duration = Duration::from_secs(30);
@@ -383,6 +387,10 @@ pub struct Model {
     /// Devices away for their grace period (`crate::grace`): still players,
     /// so a handoff between nodes doesn't cost a slot.
     pub parked: BTreeSet<String>,
+    /// Devices lent to another computer for a test: still players here, so
+    /// they have their slot when they're back. Each with when it was last
+    /// known to be lent.
+    pub lent: BTreeMap<String, Instant>,
     /// Counts changes to the slots; node threads compare it to show a
     /// device's new number on its lights.
     pub players_epoch: Arc<AtomicU64>,
@@ -956,6 +964,9 @@ impl Model {
             None => self.devices.push(state),
         }
         self.parked.remove(&address);
+        if routed.is_none() {
+            self.lent.remove(&address);
+        }
     }
 
     /// A device connected through a node plays on another computer
@@ -1167,6 +1178,33 @@ impl Model {
         }
     }
 
+    /// The device at `address` leaves, lent to another computer: it keeps
+    /// its slot until it's back or [`Self::lent_over`].
+    pub fn device_lent(&mut self, address: &str, now: Instant) {
+        self.lent.insert(address.to_owned(), now);
+        self.settle_players();
+    }
+
+    /// Forgets the devices that weren't lent any more for [`LENT_LINGER`],
+    /// by `is_lent`, and didn't come back; returns them.
+    pub fn lent_over(&mut self, is_lent: impl Fn(&str) -> bool, now: Instant) -> Vec<String> {
+        let mut over = Vec::new();
+        self.lent.retain(|address, seen| {
+            if is_lent(address) {
+                *seen = now;
+            }
+            let keep = now.saturating_duration_since(*seen) < LENT_LINGER;
+            if !keep {
+                over.push(address.clone());
+            }
+            keep
+        });
+        if !over.is_empty() {
+            self.settle_players();
+        }
+        over
+    }
+
     /// The computer gave the device at `address` player number `n`, by its
     /// lights (`host_player`); `None`: its virtual device is new and hasn't
     /// been given one yet. In Auto the device takes that number.
@@ -1231,6 +1269,23 @@ impl Model {
                     }
                 },
                 None => groups.push(vec![address]),
+            }
+        }
+        // Lent ones stay the players they are; of a pair, one half may be
+        // back already.
+        for address in self.lent.keys() {
+            let Some(player) = self.players.player_of(address) else {
+                continue;
+            };
+            if groups.iter().any(|g| g.contains(address)) {
+                continue;
+            }
+            let rest = groups
+                .iter_mut()
+                .find(|g| g.iter().any(|a| player.members.contains(a)));
+            match rest {
+                Some(group) => group.push(address.clone()),
+                None => groups.push(vec![address.clone()]),
             }
         }
         groups
@@ -2510,6 +2565,53 @@ mod tests {
             4,
             "7 is past the slots"
         );
+    }
+
+    #[test]
+    fn a_lent_player_has_its_number_when_its_back() {
+        let mut model = Model::default();
+        let pad = |n: u8| address_text(&[0xAA, 0xBB, 0xCC, 0xDD, 0xEE, n]);
+        let join = |model: &mut Model, dev: u8, busid: &str| {
+            connect(
+                model,
+                "N",
+                &announced(dev, dev, "Pro Controller", 0x2009),
+                busid,
+            );
+        };
+        model.node_found("N", Link::Usb);
+        // A pair (2 and 3) after player 1, which leaves.
+        join(&mut model, 1, "1-1");
+        join(&mut model, 2, "1-2");
+        join(&mut model, 3, "1-2");
+        let slots = |model: &Model| [2, 3, 4].map(|n| model.player_slot(&pad(n)));
+        assert_eq!(slots(&model), [Some(2), Some(2), None]);
+        model.device_disconnected("N", 1);
+
+        // Lent, both halves: another one connecting takes the free slot.
+        let start = Instant::now();
+        for dev in [2, 3] {
+            model.device_lent(&pad(dev), start);
+            model.device_disconnected("N", dev);
+        }
+        join(&mut model, 4, "1-3");
+        assert_eq!(slots(&model), [Some(2), Some(2), Some(1)]);
+        let later = start + LENT_LINGER * 3;
+        assert!(model.lent_over(|_| true, later).is_empty(), "still lent");
+        // Back, one half after the other, as a new virtual device.
+        join(&mut model, 3, "1-4");
+        assert_eq!(slots(&model), [Some(2), Some(2), Some(1)]);
+        join(&mut model, 2, "1-4");
+        assert_eq!(slots(&model), [Some(2), Some(2), Some(1)]);
+        assert!(model.lent_over(|_| false, later + LENT_LINGER).is_empty());
+
+        // One that never comes back gives its slot up.
+        model.device_lent(&pad(4), later);
+        model.device_disconnected("N", 4);
+        assert_eq!(slots(&model)[2], Some(1));
+        let over = model.lent_over(|_| false, later + LENT_LINGER);
+        assert_eq!(over, [pad(4)]);
+        assert_eq!(slots(&model)[2], None);
     }
 
     #[test]

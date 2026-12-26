@@ -134,6 +134,7 @@ const ENTRIES: &[&str] = &[
     "automations_active",
     "server_cards",
     "solo",
+    "lent",
 ];
 /// Whether `key` (a [`SETTINGS`] item) is new in 0.9.0, so that a settings
 /// file from before can't have it.

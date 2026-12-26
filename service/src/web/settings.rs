@@ -719,6 +719,10 @@ pub struct Config {
     /// Never shared.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub borrowed_nodes: BTreeMap<String, BorrowedNode>,
+    /// Devices borrowed for a test, by address, with the server lending
+    /// each: it keeps the device's place until it's back.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub lent: BTreeMap<String, String>,
     /// Devices the Test page borrowed from another PC, by address: each half
     /// with the computer it was set to play on (`super::plays`). Never shared.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]

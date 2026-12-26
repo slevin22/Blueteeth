@@ -212,6 +212,10 @@ Built 2026-12-16 (`service/src/players.rs`, the slot table, is the one source of
   a pair's halves share one). Player settings apply at once.
 
 ### 4.5 Joy-Con: together or on its own
+- A device borrowed for a test (`/devices/<address>/borrow`) stays a player where it was: the server
+  lending it (the settings' `lent`) keeps its virtual device, so Windows and games keep its number,
+  and its slot. A Joy-Con pair keeps the slot but is plugged in afresh when it's back. Both servers,
+  and the one with the node, need this version.
 - Per Joy-Con setting **Joy-Con**: **Together** (with the other half, default; stored `pair`) or
   **On its own** (sideways; stored `single`). The global default for new Joy-Cons is **Joy-Con
   halves: Together / On their own**. Home shows each half's battery, "L 60% · R 55%".

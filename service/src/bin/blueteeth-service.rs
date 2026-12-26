@@ -157,6 +157,14 @@ const WIFI_SILENCE: Duration = Duration::from_secs(5);
 /// The first firmware that takes `NET_SETUP`.
 const NET_SETUP_FIRMWARE: [u8; 3] = [0, 8, 1];
 
+/// The reason a computer is given for a device that leaves it because
+/// another borrows it for a test (none of Bluetooth's; an older version
+/// takes it as any other): it keeps the device's place.
+const LENT: u8 = 0xFE;
+
+/// The longest a lent device's virtual device is kept.
+const LENT_AT_MOST: Duration = Duration::from_secs(2 * 60 * 60);
+
 /// How often devices in their grace period are checked for running out.
 const GRACE_CHECK: Duration = Duration::from_millis(250);
 
@@ -588,6 +596,7 @@ fn depart(
     asked: bool,
 ) {
     let grace = options.shared.grace_period();
+    let lent = reason == LENT;
     let kept = held.as_ref().is_some_and(|h| {
         // Announced through another node before this one noticed it left:
         // it's there already, so keeping this copy would make two.
@@ -603,12 +612,13 @@ fn depart(
         }
         !elsewhere
             && device.1.pair().is_none()
-            && grace::should_park(
-                grace,
-                device.1.can_hold(),
-                asked || options.shared.handed_off_recently(&h.address),
-                reason,
-            )
+            && (lent && device.1.can_hold()
+                || grace::should_park(
+                    grace,
+                    device.1.can_hold(),
+                    asked || options.shared.handed_off_recently(&h.address),
+                    reason,
+                ))
     });
     let held = match held {
         Some(held) if kept => held,
@@ -633,11 +643,19 @@ fn depart(
             debug!("node {node} dev {dev}: neutral report: {e}");
         }
     }
-    info!(
-        "node {node} dev {dev}: keeping {} for {} s in case it comes back",
-        handle.busid(),
-        grace.as_secs()
-    );
+    let grace = if lent { LENT_AT_MOST } else { grace };
+    if lent {
+        info!(
+            "node {node} dev {dev}: keeping {} until the test it's borrowed for is over",
+            handle.busid()
+        );
+    } else {
+        info!(
+            "node {node} dev {dev}: keeping {} for {} s in case it comes back",
+            handle.busid(),
+            grace.as_secs()
+        );
+    }
     let address = held.address;
     // Still a player while it's away: it keeps its slot.
     options
@@ -732,7 +750,17 @@ fn watch_stutters(shared: &Shared, source: &dyn ScanSource) {
 fn reap_grace(server: &Server, options: &Options) {
     loop {
         thread::sleep(GRACE_CHECK);
-        let due = lock_grace(&options.grace).expired(Instant::now());
+        let lent = options.shared.config().lent.clone();
+        let is_lent = |address: &str| lent.contains_key(address);
+        // The guard goes before the grace book is locked.
+        let over = options.shared.model().lent_over(is_lent, Instant::now());
+        let mut due = lock_grace(&options.grace).expired(Instant::now());
+        for text in over {
+            if let Some(bytes) = blueteeth::hex::address(&text) {
+                let left = lock_grace(&options.grace).take(&bytes);
+                due.extend(left.map(|parked| (bytes, parked)));
+            }
+        }
         for (bytes, parked) in due {
             info!(
                 "{}: didn't come back within the grace period",
@@ -897,6 +925,55 @@ impl Presenting {
         }
     }
 
+    /// A device kept while it was away ([`depart`]) carries on, if it can
+    /// ([`resume`]). Returns whether it does.
+    fn carry_on(
+        &mut self,
+        server: &Server,
+        options: &Options,
+        node: &str,
+        dev: &DevConnected,
+        outputs: &Sender<Message>,
+        choices: &Choices,
+    ) -> bool {
+        let parked = lock_grace(&options.grace).take(&dev.address);
+        let Some(parked) = parked else {
+            return false;
+        };
+        match resume(node, dev, parked, outputs, choices) {
+            Ok((resumed, kept)) => {
+                show_connected(options, node, dev, &resumed);
+                self.devices.insert(dev.dev, resumed);
+                self.held.insert(dev.dev, kept);
+                self.announced
+                    .insert(dev.dev, (dev.clone(), choices.clone()));
+                true
+            }
+            Err(parked) => {
+                info!(
+                    "node {node} dev {}: back, but not as the same device",
+                    dev.dev
+                );
+                let handle = &parked.device.0;
+                remove_device(server, &options.attach, &parked.node, parked.dev, handle);
+                false
+            }
+        }
+    }
+
+    /// Takes a device out that another computer borrows: its virtual device
+    /// stays until it's back.
+    fn lend(&mut self, server: &Server, options: &Options, node: &str, dev: u8) {
+        if let Some((_, converter)) = self.devices.get_mut(&dev) {
+            let (tx, rx) = mpsc::channel();
+            converter.stop_rumble(dev, &tx);
+            for message in rx.try_iter() {
+                options.shared.send_to_node(node, message);
+            }
+        }
+        self.disconnected(server, options, node, dev, LENT);
+    }
+
     /// Takes a device out and releases its virtual device (unless the
     /// other Joy-Con of its pair keeps it).
     fn release(&mut self, server: &Server, options: &Options, node: &str, dev: u8) {
@@ -954,6 +1031,10 @@ impl Presenting {
         let Some(gone) = self.devices.remove(&dev) else {
             return;
         };
+        if let (LENT, Some((d, _))) = (reason, &announced) {
+            let mut model = options.shared.model();
+            model.device_lent(&address(&d.address), Instant::now());
+        }
         if let Some((announced, _)) = &announced {
             let_go(node, dev, &gone, &announced.descriptor);
         }
@@ -1428,6 +1509,20 @@ impl Routing {
             options.shared.computers().unroute(route, reason);
         }
         Some(away)
+    }
+
+    /// Why `dev` leaves the computer it plays on, as that is told: lent by
+    /// it ([`LENT`]), or moved.
+    fn reason_to_leave(&self, options: &Options, dev: u8) -> u8 {
+        let lent = self.devices.get(&dev).is_some_and(|away| {
+            let lender = options.shared.lent_by(&address(&away.announced.address));
+            matches!((&away.target, lender), (Target::On(id), Some(by)) if *id == by)
+        });
+        if lent {
+            LENT
+        } else {
+            0x16
+        }
     }
 
     /// Sends a message of `dev`'s stream to its computer, if it plays on
@@ -1946,10 +2041,16 @@ fn run_session(
             }
             for (dev, target) in routing.moves(&presenting, options, node) {
                 // Out of where it plays now…
-                let announced = if let Some(away) = routing.take(options, dev, 0x16) {
+                let reason = routing.reason_to_leave(options, dev);
+                let announced = if let Some(away) = routing.take(options, dev, reason) {
                     away.announced
                 } else if let Some((announced, _)) = presenting.announced.get(&dev).cloned() {
-                    presenting.release(server, options, node, dev);
+                    let lender = options.shared.lent_by(&address(&announced.address));
+                    if lender == Some(options.shared.computers().own_id()) {
+                        presenting.lend(server, options, node, dev);
+                    } else {
+                        presenting.release(server, options, node, dev);
+                    }
                     presenting.announced.remove(&dev);
                     requests.forget(dev);
                     latency.remove(&dev);
@@ -1968,7 +2069,9 @@ fn run_session(
                 info!("node {node} dev {dev}: plays here now");
                 players_epoch = None;
                 let choices = options.shared.choices_for(&options.choices, &announced);
-                if !presenting.present(server, options, node, &announced, &outputs, choices) {
+                if !presenting.carry_on(server, options, node, &announced, &outputs, &choices)
+                    && !presenting.present(server, options, node, &announced, &outputs, choices)
+                {
                     if !presenting.devices.contains_key(&dev) {
                         options.shared.model().device_disconnected(node, dev);
                     }
@@ -2371,7 +2474,11 @@ fn run_session(
                 let target = target_for(options, node, &dev, &choices);
                 if target != Target::Here {
                     // Kept here for its grace period: it plays elsewhere now.
-                    let parked = lock_grace(&options.grace).take(&dev.address);
+                    // Lent, it stays kept until it's back.
+                    let lent = options.shared.lent_by(&address(&dev.address)).is_some();
+                    let parked = (!lent)
+                        .then(|| lock_grace(&options.grace).take(&dev.address))
+                        .flatten();
                     if let Some(parked) = parked {
                         options
                             .shared
@@ -2382,35 +2489,15 @@ fn run_session(
                     routing.place(options, node, &dev, target, &outputs);
                     continue;
                 }
-                let parked = lock_grace(&options.grace).take(&dev.address);
-                if let Some(parked) = parked {
-                    match resume(node, &dev, parked, &outputs, &choices) {
-                        Ok((resumed, kept)) => {
-                            show_connected(options, node, &dev, &resumed);
-                            if can_get_reports {
-                                for asked in reports_to_read(&dev, &resumed.1, options) {
-                                    let _ = outputs.send(requests.ask(asked, Instant::now()));
-                                }
-                            }
-                            presenting.devices.insert(dev.dev, resumed);
-                            presenting.held.insert(dev.dev, kept);
-                            presenting.announced.insert(dev.dev, (dev.clone(), choices));
-                            continue;
-                        }
-                        Err(parked) => {
-                            info!(
-                                "node {node} dev {}: back, but not as the same device",
-                                dev.dev
-                            );
-                            remove_device(
-                                server,
-                                attach,
-                                &parked.node,
-                                parked.dev,
-                                &parked.device.0,
-                            );
+                if presenting.carry_on(server, options, node, &dev, &outputs, &choices) {
+                    if let (true, Some((_, converter))) =
+                        (can_get_reports, presenting.devices.get(&dev.dev))
+                    {
+                        for asked in reports_to_read(&dev, converter, options) {
+                            let _ = outputs.send(requests.ask(asked, Instant::now()));
                         }
                     }
+                    continue;
                 }
                 if !presenting.present(server, options, node, &dev, &outputs, choices) {
                     continue;
@@ -6132,6 +6219,40 @@ mod tests {
     /// desk with two keys, isn't sent on while they're still held there, and
     /// brings both back with the next press. Set up on the desk, by
     /// listening to the keyboard on main.
+    /// One computer borrows the pad of the other for a test: the other keeps
+    /// its virtual device and player number until it's back, whether the
+    /// pad's node is its own or not.
+    fn borrowed_for_a_test_and_back(main: &Computer, desk: &Computer, pad: &DevConnected) {
+        let text = address(&pad.address);
+        let plays = |c: &Computer| c.device(&pad.address).and_then(|d| d.busid);
+        let there_and_back = |lender: &Computer, borrower: &Computer| {
+            wait_until("the pad on the lender", || plays(lender).is_some());
+            let before = (plays(lender), lender.shared().player_slot(&text));
+            assert_eq!(before.1, Some(1));
+            wait_until("borrowed", || {
+                borrower.shared().borrow_device(&text).is_ok()
+            });
+            wait_until("the pad on the borrower", || plays(borrower).is_some());
+            wait_until("kept by the lender", || {
+                lock_grace(&lender.options.grace).len() == 1
+            });
+            assert_eq!(lender.shared().player_slot(&text), before.1, "held");
+            borrower.shared().give_back(&text).unwrap();
+            wait_until("the pad back", || plays(lender).is_some());
+            let after = (plays(lender), lender.shared().player_slot(&text));
+            assert_eq!(after, before, "the same virtual device and number");
+            wait_until("gone from the borrower", || plays(borrower).is_none());
+            assert!(borrower.shared().config().lent.is_empty());
+            assert!(lock_grace(&borrower.options.grace).is_empty());
+        };
+        there_and_back(main, desk);
+        let desk_id = desk.shared().computers().own_id();
+        patch_device(&main.options, pad, &json!({"computer": desk_id}));
+        there_and_back(desk, main);
+        patch_device(&main.options, pad, &json!({"computer": "this"}));
+        wait_until("the pad on main again", || plays(main).is_some());
+    }
+
     fn quick_switch_there_and_back(
         main: &Computer,
         desk: &Computer,
@@ -6430,6 +6551,7 @@ mod tests {
         });
 
         quick_switch_there_and_back(&main, &desk, &node, &dev);
+        borrowed_for_a_test_and_back(&main, &desk, &dev);
 
         // And back, through the default.
         patch_device(&main.options, &dev, &json!({"computer": "default"}));
