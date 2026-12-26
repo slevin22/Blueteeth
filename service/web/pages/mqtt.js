@@ -84,7 +84,7 @@ export function mqttRows(set) {
   return [
     statusLine(m, v),
     row({ label: 'Connect to an MQTT broker', control: group({ label: 'Connect to an MQTT broker', value: !!m.enabled, onPick: (x) => p({ enabled: x }), options: ON_OFF }),
-      hint: 'Shows each node and device in Home Assistant (or anything that speaks MQTT), and takes commands back: Bluetooth on or off, restart, pairing, reconnect and forget.' }),
+      hint: 'Shows each node and device in Home Assistant (or anything that speaks MQTT), and takes commands back: Bluetooth on or off, restart, pairing a controller, reconnect and forget. Anyone who can send to the broker can give these.' }),
     row({ label: 'Broker address', forId: 'mq-host', hint: 'Its host name or IP address, such as homeassistant.local or 192.168.1.10.',
       control: field({ id: 'mq-host', mono: true, value: m.host, label: 'Broker address', width: 220, placeholder: 'homeassistant.local', onCommit: (x) => p({ host: x.trim() }) }) }),
     row({ label: 'Port', forId: 'mq-port', hint: '1883, or 8883 with TLS.',
@@ -96,6 +96,8 @@ export function mqttRows(set) {
     row({ label: 'User name', forId: 'mq-user', hint: 'If the broker wants one. In Home Assistant’s Mosquitto add-on, a Home Assistant user.',
       control: field({ id: 'mq-user', value: m.username, label: 'User name', width: 180, onCommit: (x) => p({ username: x }) }) }),
     passwordRow(v),
+    // Only said: turning it on by itself would cut off a broker without it.
+    !m.tls && (m.username || v?.password === 'set') ? notice('TLS is off, so the password travels unencrypted: anyone on the network between this PC and the broker can read it. Turn TLS on if the broker offers it.') : null,
     row({ label: 'Base topic', forId: 'mq-base', hint: 'Every Blueteeth topic starts with this, such as blueteeth/node/…/state.' + (store.state?.computers?.cluster?.in_cluster ? ' One for the whole cluster.' : ''),
       control: field({ id: 'mq-base', mono: true, value: m.base_topic, label: 'Base topic', width: 160, onCommit: (x) => p({ base_topic: x.trim() }) }) }),
     row({ label: 'Home Assistant discovery', control: group({ label: 'Home Assistant discovery', value: !!m.discovery, onPick: (x) => p({ discovery: x }), options: ON_OFF }),

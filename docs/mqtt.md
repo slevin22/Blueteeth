@@ -24,7 +24,9 @@ the window.
 
 TLS: turn **TLS** on (the port moves to 8883). The broker's certificate is checked against the
 certificates Windows trusts, or against **CA file** (a PEM file) for a broker with its own
-certificate authority. Without a valid certificate it doesn't connect.
+certificate authority. Without a valid certificate it doesn't connect. With TLS off the password
+crosses the network unencrypted, and the window says so; it is never turned on by itself, as a broker
+without it would be cut off.
 
 To try it without Home Assistant: run `mosquitto -v` on this PC, set the broker to `127.0.0.1`,
 and watch with `mosquitto_sub -v -t 'blueteeth/#' -t 'homeassistant/#'`.
@@ -55,7 +57,7 @@ Bluetooth addresses are never published. Nodes are named by their serial number.
 | `<base>/node/<serial>/bluetooth/set` | `ON` / `OFF` | Node Bluetooth on or off (kept in the settings, sent now or when it connects) |
 | `<base>/node/<serial>/command` | `restart` | Restarts the node |
 | | `identify` | Blinks its light |
-| | `pair` | Looks for devices in that room and pairs the first one in pairing mode |
+| | `pair` | Looks for devices in that room and pairs the first controller in pairing mode |
 | `<base>/device/<id>/command` | `reconnect` | Unplugs it and plugs it in again, in Windows |
 | | `reconnect_bluetooth` | Its node drops the Bluetooth link so it connects again |
 | | `disconnect_bluetooth` | Its node drops the Bluetooth link and lets it sleep (most controllers switch off) |
@@ -63,7 +65,7 @@ Bluetooth addresses are never published. Nodes are named by their serial number.
 | | `forget` | Unpairs it on every node, and removes it from Home Assistant |
 | `<base>/device/<id>/player/set` | `Auto`, `1` … `8` | Sets its Player, as the window does |
 | `<base>/device/<id>/plays_on/set` | a computer's name, or `Default (<name>)` | Sets where it plays, as the window does |
-| `<base>/pairing/command` | `start` | Looks for devices in every room and pairs the first one in pairing mode |
+| `<base>/pairing/command` | `start` | Looks for devices in every room and pairs the first controller in pairing mode |
 | | `stop` | Stops looking |
 
 - Each command goes through the same code and checks as the window's buttons, and is refused
@@ -75,10 +77,12 @@ Bluetooth addresses are never published. Nodes are named by their serial number.
 - Retained messages are never run (a retained `forget` would run again at every connect).
 - Restart and Forget need their own word as payload; in Home Assistant they are buttons, never
   switches.
-- Pairing from MQTT works like the node's BOOTSEL button: it pairs the first controller, keyboard
-  or mouse found in pairing mode that isn't paired yet, on whichever server of a cluster holds the
-  node. If none turns up in 8 s, one that is paired already is paired again. A device that asks for a passkey is shown
-  in the window.
+- Pairing from MQTT pairs the first controller found in pairing mode that isn't paired yet, on
+  whichever server of a cluster holds the node. If none turns up in 8 s, one that is paired already
+  is paired again. **Never a keyboard or mouse** (0.9.4 and older did): with one, somebody nearby who can
+  send to the broker could type on the PC. What the search found is on the window's Pair page, where
+  a person picks it. A device that asks for a passkey is shown there too. The kind is what the device
+  says it is, so this doesn't replace the broker's own user names and ACLs.
 
 ## Home Assistant entities
 

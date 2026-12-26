@@ -896,9 +896,11 @@ fn filtered<S: Service + ?Sized>(
     snap
 }
 
-/// "Pair a device": pairs the first device in pairing mode the scan finds, as
-/// the BOOTSEL button does; after [`PAIRED_AFTER`] without a new one, one
-/// that is paired already is paired again.
+/// "Pair a device": pairs the first controller in pairing mode the scan
+/// finds; after [`PAIRED_AFTER`] without a new one, one that is paired
+/// already is paired again. Never a keyboard or mouse: whoever can send to
+/// the broker would have one of their own type on this PC. Those are paired
+/// in the window, by somebody who sees which.
 fn auto_pair<S: Service + ?Sized>(
     service: &S,
     waiting: &mut Option<AutoPair>,
@@ -919,12 +921,15 @@ fn auto_pair<S: Service + ?Sized>(
         .filter(|_| snap.looking && waited >= PAIRED_AFTER);
     if let Some(address) = snap.candidates.first().or(again) {
         match service.pair(address, wait.node.as_deref()) {
-            Ok(text) => info!("mqtt: found a device in pairing mode; {text}"),
-            Err(e) => warn!("mqtt: found a device in pairing mode but couldn't pair it: {e}"),
+            Ok(text) => info!("mqtt: found a controller in pairing mode; {text}"),
+            Err(e) => warn!("mqtt: found a controller in pairing mode but couldn't pair it: {e}"),
         }
         *waiting = None;
     } else if !snap.looking && waited > PAIR_GRACE {
-        info!("mqtt: no device in pairing mode was found");
+        info!(
+            "mqtt: no controller in pairing mode was found (a keyboard or mouse is paired on the \
+             Pair page)"
+        );
         *waiting = None;
     }
 }
