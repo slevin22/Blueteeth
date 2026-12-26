@@ -217,6 +217,10 @@ themselves: see [docs/rename.md](docs/rename.md).
 - Nodes install only firmware signed by your PC's key, and never an older version.
 - Blueteeth's data folder is readable only by you. Link keys, Wi-Fi passwords and the window token
   are never logged.
+- A node holds your Wi-Fi password and pairings unencrypted. Before giving one away,
+  [erase it](docs/boards.md#giving-a-node-away-or-losing-one).
+- Switch 2 controllers connect without encryption, because they refuse Bluetooth's own pairing.
+  Somebody nearby who copies one's address could send gamepad input in its place, not type.
 - The window answers only on the PC unless phone access is on. Phone access needs a sign-in, and
   roles limit what each account may change.
 

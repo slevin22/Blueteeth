@@ -13,9 +13,12 @@
 #include <string.h>
 
 #include "hardware/flash.h"
+#include "hardware/sync.h"
+#include "hardware/watchdog.h"
 #include "hardware/regs/addressmap.h"
 #include "pico/btstack_flash_bank.h"
 #include "pico/flash.h"
+#include "storage.h"
 
 #define FLASH_BANK_SIZE (PICO_FLASH_BANK_TOTAL_SIZE / 2)
 
@@ -140,6 +143,25 @@ static const hal_flash_bank_t flash_bank = {
     &flash_bank_get_size, &flash_bank_get_alignment, &flash_bank_erase,
     &flash_bank_read,     &flash_bank_write,
 };
+
+bool storage_erase_all_and_restart(void)
+{
+    for (int bank = 0; bank < 2; bank++) {
+        flash_bank_erase(NULL, bank);
+    }
+    // Read back: what matters is what's on the chip.
+    const uint8_t *bytes = (const uint8_t *)FLASH_BANK_READ_BASE;
+    for (uint32_t i = 0; i < PICO_FLASH_BANK_TOTAL_SIZE; i++) {
+        if (bytes[i] != 0xFF) {
+            return false;
+        }
+    }
+    save_and_disable_interrupts(); // nothing may write again
+    watchdog_reboot(0, 0, 1);
+    for (;;) {
+        tight_loop_contents();
+    }
+}
 
 const hal_flash_bank_t *__wrap_pico_flash_bank_instance(void);
 
