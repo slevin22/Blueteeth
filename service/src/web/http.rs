@@ -463,6 +463,15 @@ fn sign_in_page(status: u16, text: &str, session: Option<&str>) -> Answer {
     }
 }
 
+/// The `Cookie` headers.
+fn cookies(headers: &[(String, String)]) -> Vec<&str> {
+    headers
+        .iter()
+        .filter(|(n, _)| n.eq_ignore_ascii_case("Cookie"))
+        .map(|(_, v)| v.as_str())
+        .collect()
+}
+
 /// What a sign-in over the limits is told, and the seconds to wait.
 fn too_many_tries(refused: &SignInError) -> (u64, String) {
     let seconds = match refused {
@@ -1003,12 +1012,7 @@ impl Window {
         {
             return Ok(None);
         }
-        let cookies: Vec<&str> = request
-            .headers
-            .iter()
-            .filter(|(n, _)| n.eq_ignore_ascii_case("Cookie"))
-            .map(|(_, v)| v.as_str())
-            .collect();
+        let cookies = cookies(&request.headers);
         self.review_sessions();
         let Some(id) = self
             .lan
@@ -1272,10 +1276,14 @@ impl Window {
                 .start(&settings, discovery, &redirect, groups, Instant::now())
         });
         match started {
-            Ok(url) => Answer {
+            Ok((url, state)) => Answer {
                 status: 302,
                 content_type: None,
-                headers: vec![("Location", url), ("Cache-Control", "no-store".into())],
+                headers: vec![
+                    ("Location", url),
+                    ("Cache-Control", "no-store".into()),
+                    ("Set-Cookie", oidc::state_cookie(&state)),
+                ],
                 body: Vec::new(),
             },
             Err(why) => {
@@ -1305,7 +1313,15 @@ impl Window {
             let said: String = said.chars().filter(|c| !c.is_control()).take(120).collect();
             return sign_in_page(403, &format!("{} said: {said}.", settings.name), None);
         }
-        let pending = query("state").and_then(|state| self.oidc.take(&state, now));
+        let state = query("state").unwrap_or_default();
+        if !oidc::started_here(&cookies(&request.headers), &state) {
+            return sign_in_page(
+                400,
+                "This sign-in wasn't started in this browser, or has expired. Start again.",
+                None,
+            );
+        }
+        let pending = self.oidc.take(&state, now);
         let (Some(pending), Some(code)) = (pending, query("code")) else {
             return sign_in_page(
                 400,
@@ -1364,7 +1380,12 @@ impl Window {
             .lan
             .add_session(peer, agent, Some(account), role, now, SystemTime::now())
         {
-            Some(secret) => sign_in_page(200, "Signed in. Opening Blueteeth…", Some(&secret)),
+            Some(secret) => {
+                let mut page = sign_in_page(200, "Signed in. Opening Blueteeth…", Some(&secret));
+                let done = ("Set-Cookie", oidc::cleared_state_cookie());
+                page.headers.push(done);
+                page
+            }
             None => sign_in_page(500, "Couldn't make a session.", None),
         }
     }
@@ -3695,6 +3716,26 @@ mod tests {
             body(&refused)["accounts"],
             json!([{ "label": "Sign in with Authentik", "start": oidc::START }])
         );
+        // A sign-in another browser started isn't ended in this one, and
+        // stays for that one.
+        let settings = w.shared.config().settings.access.oidc.clone();
+        let (_, state) = w
+            .oidc
+            .start(
+                &settings,
+                oidc::Discovery {
+                    issuer: settings.issuer.clone(),
+                    authorization_endpoint: "https://auth.example.com/a".into(),
+                    token_endpoint: "https://auth.invalid/t".into(),
+                },
+                "https://192.168.1.20:47801/back",
+                false,
+                Instant::now(),
+            )
+            .unwrap();
+        let theirs = get(&format!("{}?code=c&state={state}", oidc::BACK));
+        assert_eq!(theirs.status, 400);
+        assert!(w.oidc.take(&state, Instant::now()).is_some());
         // Back from the provider with a state this PC never gave: no session.
         let back = get(&format!("{}?code=c&state=made-up", oidc::BACK));
         assert_eq!(back.status, 400);

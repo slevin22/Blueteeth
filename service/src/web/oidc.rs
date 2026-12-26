@@ -4,7 +4,10 @@
 //!
 //! `GET /api/v1/lan/oidc/start` (network only, before a session) sends the
 //! browser to the provider with a fresh `state`, `nonce` and PKCE verifier,
-//! kept here 10 minutes and used once. The provider sends it back to
+//! kept here 10 minutes and used once. The browser keeps the `state` too, in
+//! a cookie ([`state_cookie`]): only the one that started a sign-in ends it,
+//! so nobody can sign another in as themselves with a link of their own.
+//! The provider sends it back to
 //! `GET /api/v1/lan/oidc/back?code=…&state=…`; the service exchanges the code
 //! at the token endpoint itself, over HTTPS with the system's trusted
 //! certificates, so the ID token comes straight from the provider (OIDC
@@ -28,6 +31,8 @@ use super::settings::SettingsError;
 pub const START: &str = "/api/v1/lan/oidc/start";
 /// Where the provider sends it back.
 pub const BACK: &str = "/api/v1/lan/oidc/back";
+/// The cookie that holds a started sign-in's `state`.
+const STATE_COOKIE: &str = "__Host-blueteeth-oidc";
 /// How long a started sign-in may take.
 const PENDING_FOR: Duration = Duration::from_secs(600);
 /// At most this many started sign-ins at once.
@@ -190,7 +195,7 @@ impl Oidc {
         self.pending.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Starts a sign-in: where to send the browser.
+    /// Starts a sign-in: where to send the browser, and its `state`.
     ///
     /// # Errors
     /// Why not, as a sentence (no randomness, too many at once).
@@ -201,7 +206,7 @@ impl Oidc {
         redirect: &str,
         groups: bool,
         now: Instant,
-    ) -> Result<String, String> {
+    ) -> Result<(String, String), String> {
         let (Some(state), Some(nonce), Some(verifier)) =
             (random_b64(24), random_b64(24), random_b64(48))
         else {
@@ -226,7 +231,7 @@ impl Oidc {
             return Err("Too many sign-ins at once; try again in a few minutes".into());
         }
         pending.insert(
-            state,
+            state.clone(),
             Pending {
                 discovery,
                 nonce,
@@ -235,7 +240,7 @@ impl Oidc {
                 until: now + PENDING_FOR,
             },
         );
-        Ok(url)
+        Ok((url, state))
     }
 
     /// Takes the sign-in `state` names (once), if it is current.
@@ -243,6 +248,32 @@ impl Oidc {
     pub fn take(&self, state: &str, now: Instant) -> Option<Pending> {
         self.pending().remove(state).filter(|p| p.until > now)
     }
+}
+
+/// `Set-Cookie` for a started sign-in. `Lax`, as the browser comes back from
+/// the provider's site; the session's own cookie is `Strict`.
+#[must_use]
+pub fn state_cookie(state: &str) -> String {
+    let age = PENDING_FOR.as_secs();
+    format!("{STATE_COOKIE}={state}; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age={age}")
+}
+
+/// `Set-Cookie` that ends it.
+#[must_use]
+pub fn cleared_state_cookie() -> String {
+    format!("{STATE_COOKIE}=; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=0")
+}
+
+/// Whether a request's `Cookie` header(s) say its browser started the
+/// sign-in `state` names.
+#[must_use]
+pub fn started_here(cookies: &[&str], state: &str) -> bool {
+    !state.is_empty()
+        && cookies
+            .iter()
+            .flat_map(|header| header.split(';'))
+            .filter_map(|pair| pair.trim().split_once('='))
+            .any(|(name, value)| name == STATE_COOKIE && value == state)
 }
 
 /// The PKCE `S256` challenge for `verifier`.
@@ -709,7 +740,7 @@ mod tests {
             client_id: "blueteeth".into(),
             ..OidcSettings::default()
         };
-        let url = oidc
+        let (url, given) = oidc
             .start(&settings, discovery(), &pending().redirect, false, now)
             .unwrap();
         assert!(url.starts_with("https://auth.example.com/authorize?response_type=code&client_id=blueteeth&redirect_uri=https%3A%2F%2Fdesk%3A47801%2F"));
@@ -718,6 +749,14 @@ mod tests {
             .split('&')
             .find_map(|p| p.strip_prefix("state="))
             .unwrap();
+        assert_eq!(state, given);
+        // Only the browser it was started in has the cookie.
+        let cookie = state_cookie(state);
+        let cookie = cookie.split(';').next().unwrap();
+        assert!(started_here(&["theme=dark", cookie], state));
+        assert!(!started_here(&[cookie], "other"));
+        assert!(!started_here(&["theme=dark"], state));
+        assert!(!started_here(&["__Host-blueteeth-oidc="], ""));
         assert!(oidc.take("other", now).is_none());
         let taken = oidc.take(state, now).unwrap();
         assert_eq!(
@@ -727,7 +766,7 @@ mod tests {
                 .unwrap()
         );
         assert!(oidc.take(state, now).is_none(), "once");
-        let url = oidc
+        let (url, _) = oidc
             .start(&settings, discovery(), &pending().redirect, false, now)
             .unwrap();
         let state = url

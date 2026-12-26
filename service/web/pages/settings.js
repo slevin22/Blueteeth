@@ -128,9 +128,12 @@ function whoNote(kind, o, p) {
   const last = store.state?.lan?.not_let_in;
   const account = last && last.with === kind && !(o.allowed || []).some((a) => a.toLowerCase() === last.account.toLowerCase()) ? last.account : null;
   const empty = o.on && !(o.allowed || []).length;
-  if (!empty && !account) return null;
+  // At many providers people choose their own user name, or get one somebody else had.
+  const names = kind === 'oidc' && o.on ? (o.allowed || []).filter((a) => !a.includes('@') && !a.trim().startsWith('group:')) : [];
+  if (!empty && !account && !names.length) return null;
   return h('div', { class: 'stack6' },
     empty ? notice('Nobody can sign in this way yet, because this list is empty.' + (account ? '' : ' Try to sign in once: your account can then be added here with a click.'), 'warn') : null,
+    names.length ? notice((names.length === 1 ? names[0] + ' is a user name' : names.join(', ') + ' are user names') + ', not a verified e-mail address. If people can choose or change their own user name at the provider, somebody else could take it and get in. An e-mail address the provider has verified, or a group, is safer.', 'warn') : null,
     account ? h('p', { class: 'sm nomar' }, account + ' tried to sign in and was turned away. ',
       h('button', { type: 'button', class: 'act', onclick: () => p({ allowed: (o.allowed || []).concat(account) }) }, 'Add ' + account)) : null);
 }
