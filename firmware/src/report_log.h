@@ -26,11 +26,18 @@ void report_log_forget(const char *transport, uint16_t id);
 // console only: see report_log_to_screen(). Timing stats are always kept.
 void report_log_set_printing(bool enabled);
 
-// Shows one line of report bytes on the console's screen, or drops it if
-// what is printed now goes anywhere else (a LOG frame, a log file, the
-// service). Provided by the platform: here on the Pico, serial_link.c on the
-// ESP32 and pc_main.c on a PC.
+// Shows one line that mustn't be kept on the console's screen: report bytes, a
+// passkey, a Wi-Fi network's name or password. Drops it if what is printed now
+// goes anywhere else (a LOG frame, a log file, the service). Provided by the
+// platform: here on the Pico, serial_link.c on the ESP32, pc_main.c on a PC.
 void report_log_to_screen(const char *line);
+
+// The same, formatted as printf does (lines over 159 characters are cut).
+void report_log_private(const char *format, ...)
+#if defined(__GNUC__) || defined(__clang__)
+    __attribute__((format(printf, 1, 2)))
+#endif
+    ;
 
 // Prints report timing stats for every connected device (report_stats.h).
 void report_log_print_stats(void);

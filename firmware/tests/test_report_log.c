@@ -87,11 +87,21 @@ static void test_stops_when_turned_off(void)
     CHECK(test_lines == 0);
 }
 
+// Passkeys and Wi-Fi names go the same way: to the screen, never to printf.
+static void test_private_lines_go_to_the_screen_only(void)
+{
+    test_reset();
+    report_log_private("type %06d on the keyboard", 1234);
+    CHECK(test_lines == 1);
+    CHECK_STR(test_screen, "type 001234 on the keyboard");
+}
+
 int main(void)
 {
     RUN_TEST(test_shows_no_report_bytes_unless_asked);
     RUN_TEST(test_shows_sampled_bytes_on_the_screen_once_asked);
     RUN_TEST(test_cuts_long_reports);
     RUN_TEST(test_stops_when_turned_off);
+    RUN_TEST(test_private_lines_go_to_the_screen_only);
     return test_harness_summary();
 }

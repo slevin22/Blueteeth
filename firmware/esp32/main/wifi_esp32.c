@@ -9,6 +9,7 @@
  * ESP-IDF's own DHCP server stopped: setup_net.c answers DHCP and DNS.
  */
 
+#include "report_log.h"
 #include "wifi.h"
 
 #include <stdint.h>
@@ -157,9 +158,10 @@ static void wifi_join(void)
     }
     wifi_join_started_ms = btstack_run_loop_get_time_ms();
     if (err != ESP_OK) {
-        printf("[wifi] can't start joining \"%s\" (%s)\n", wifi_ssid, esp_err_to_name(err));
+        printf("[wifi] can't start joining (%s)\n", esp_err_to_name(err));
     } else {
-        printf("[wifi] joining \"%s\" (%s)\n", wifi_ssid, secured ? "WPA2/WPA3" : "open");
+        report_log_private("[wifi] the stored network is \"%s\"", wifi_ssid);
+        printf("[wifi] joining it (%s)\n", secured ? "WPA2/WPA3" : "open");
     }
 }
 
@@ -291,7 +293,7 @@ static void wifi_on_timer(btstack_timer_source_t *timer)
                 // Power saving adds tens of ms of latency (gui-plan §5.6: off).
                 esp_wifi_set_ps(WIFI_PS_NONE);
                 uint32_t ip = wifi_event_ip;
-                printf("[wifi] connected to \"%s\" as %u.%u.%u.%u\n", wifi_ssid, (unsigned)(ip & 0xff),
+                printf("[wifi] connected as %u.%u.%u.%u\n", (unsigned)(ip & 0xff),
                        (unsigned)(ip >> 8 & 0xff), (unsigned)(ip >> 16 & 0xff), (unsigned)(ip >> 24));
             } else {
                 printf("[wifi] %s\n", wifi_status_text(status));
@@ -527,7 +529,8 @@ void wifi_print_status(void)
         printf("[wifi] no network stored\n");
         return;
     }
-    printf("[wifi] \"%s\": %s", state.ssid, wifi_status_text(state.link_status));
+    report_log_private("[wifi] the network is \"%s\"", state.ssid);
+    printf("[wifi] %s", wifi_status_text(state.link_status));
     if (state.link_status == CYW43_LINK_UP) {
         printf(", %u.%u.%u.%u, %d dBm, channel %u", state.ip[0], state.ip[1], state.ip[2],
                state.ip[3], state.rssi, state.channel);

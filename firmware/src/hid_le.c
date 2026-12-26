@@ -899,9 +899,10 @@ static void hid_le_on_sm_event(uint8_t packet_type, uint16_t channel, uint8_t *p
     }
 
     case SM_EVENT_PASSKEY_DISPLAY_NUMBER:
-        printf("[le] type %06" PRIu32 " on the keyboard, then press Enter\n",
-               sm_event_passkey_display_number_get_passkey(packet));
         sm_event_passkey_display_number_get_address(packet, address);
+        printf("[le] %s has a passkey to type on it\n", bd_addr_to_str(address));
+        report_log_private("[le] type %06" PRIu32 " on the keyboard, then press Enter",
+                           sm_event_passkey_display_number_get_passkey(packet));
         pairing_prompt(address, sm_event_passkey_display_number_get_handle(packet),
                        TUNNEL_PROMPT_SHOW_PASSKEY,
                        sm_event_passkey_display_number_get_passkey(packet));

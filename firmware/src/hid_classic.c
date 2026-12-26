@@ -731,8 +731,9 @@ static void hid_classic_on_hci_event(uint8_t packet_type, uint16_t channel, uint
                              hci_event_user_passkey_notification_get_numeric_value(packet))) {
             break;
         }
-        printf("[classic] type %06" PRIu32 " on the keyboard, then press Enter\n",
-               hci_event_user_passkey_notification_get_numeric_value(packet));
+        printf("[classic] %s has a passkey to type on it\n", bd_addr_to_str(address));
+        report_log_private("[classic] type %06" PRIu32 " on the keyboard, then press Enter",
+                           hci_event_user_passkey_notification_get_numeric_value(packet));
         pairing_prompt(address, HCI_CON_HANDLE_INVALID, TUNNEL_PROMPT_SHOW_PASSKEY,
                        hci_event_user_passkey_notification_get_numeric_value(packet));
         break;

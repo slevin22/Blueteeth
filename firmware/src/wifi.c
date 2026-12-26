@@ -6,6 +6,7 @@
 // Includes
 // =============================================================================
 
+#include "report_log.h"
 #include "wifi.h"
 
 #include <stdint.h>
@@ -170,9 +171,10 @@ static void wifi_join_now(void)
     memset(&network, 0, sizeof network);
     wifi_join_started_ms = btstack_run_loop_get_time_ms();
     if (result != 0) {
-        printf("[wifi] can't start joining \"%s\" (error %d)\n", wifi_ssid, result);
+        printf("[wifi] can't start joining (error %d)\n", result);
     } else {
-        printf("[wifi] joining \"%s\" (%s)", wifi_ssid,
+        report_log_private("[wifi] the stored network is \"%s\"", wifi_ssid);
+        printf("[wifi] joining it (%s)",
                secured ? WIFI_AUTH_NAMES[wifi_auth_index(wifi_auth_try)] : "open");
         if (wifi_ap_rssi != 0) {
             printf(", channel %u, %d dBm", wifi_ap_channel, wifi_ap_rssi);
@@ -324,7 +326,7 @@ static void wifi_on_timer(btstack_timer_source_t *timer)
                 // The low nibble is the mode; the rest are timings.
                 printf("[wifi] power saving %s (0x%08lx)\n",
                        (pm & 0xf) == CYW43_NO_POWERSAVE_MODE ? "off" : "ON", (unsigned long)pm);
-                printf("[wifi] connected to \"%s\" as %s\n", wifi_ssid,
+                printf("[wifi] connected as %s\n",
                        ip4addr_ntoa(netif_ip4_addr(&cyw43_state.netif[CYW43_ITF_STA])));
             } else {
                 printf("[wifi] %s\n", wifi_status_text(status));
@@ -536,7 +538,8 @@ void wifi_print_status(void)
         return;
     }
     int status = cyw43_tcpip_link_status(&cyw43_state, CYW43_ITF_STA);
-    printf("wifi: \"%s\", %s", wifi_ssid, wifi_status_text(status));
+    report_log_private("wifi: the network is \"%s\"", wifi_ssid);
+    printf("wifi: %s", wifi_status_text(status));
     if (status == CYW43_LINK_UP) {
         int32_t rssi = 0;
         cyw43_wifi_get_rssi(&cyw43_state, &rssi);
