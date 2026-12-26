@@ -1055,6 +1055,7 @@ export function createBackend() {
         }
         return { bluetooth: clone(nd.bluetooth), applies: now ? 'now' : 'conn' };
       }
+      if (/^\/nodes\/[^/]+\/wifi\/phone$/.test(path) && method === 'POST') return { ssid: 'Blueteeth-setup-1A2B', password: 'abcd-efgh-jkmn' };
       const sc = path.match(/^\/nodes\/([^/]+)\/wifi\/scan$/);
       if (sc && method === 'POST') {
         const nd = state.nodes.find((x) => x.serial === decodeURIComponent(sc[1]));

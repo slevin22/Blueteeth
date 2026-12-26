@@ -340,7 +340,10 @@ any image, older ones included. From 0.11.13 the node also checks a signature an
 **What is signed.** `"roamba-fw-sig-v1"` (16 bytes ASCII; the old name, kept: `docs/rename.md`) ‖ version major, minor, patch ‖ size
 u32 LE ‖ SHA-256 of the image (32) = 55 bytes; ECDSA P-256 over their SHA-256, sent as `r‖s`
 (32 bytes each, big-endian) at the end of `UPDATE_BEGIN`. The version is inside, so an old
-signed image can't be passed off as a new one. Vectors: `fwsig` lines in
+signed image can't be passed off as a new one. The board isn't a field of its own, but the image names
+the board it was built for and its hash is signed, and the node compares that name with its own before it
+restarts (`UPDATE_DONE` 6). A field would add nothing, and nodes up to 0.15.0 would refuse such a
+signature. Vectors: `fwsig` lines in
 `protocol/vectors.txt` (made by an independent script), checked by the service's
 `tests/tunnel_vectors.rs` and the firmware's `tests/test_fw_sign.c`.
 

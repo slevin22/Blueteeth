@@ -5,10 +5,11 @@
  * the run loop; ESP-IDF's event task only records what happened. ESP-IDF
  * picks WPA2 or WPA3 by itself, so the Pico's mode cycling isn't needed.
  *
- * The setup network (node_page.c) is the ESP32's access point, open, with
+ * The setup network (node_page.c) is the ESP32's access point, WPA2, with
  * ESP-IDF's own DHCP server stopped: setup_net.c answers DHCP and DNS.
  */
 
+#include "report_log.h"
 #include "wifi.h"
 
 #include <stdint.h>
@@ -157,9 +158,10 @@ static void wifi_join(void)
     }
     wifi_join_started_ms = btstack_run_loop_get_time_ms();
     if (err != ESP_OK) {
-        printf("[wifi] can't start joining \"%s\" (%s)\n", wifi_ssid, esp_err_to_name(err));
+        printf("[wifi] can't start joining (%s)\n", esp_err_to_name(err));
     } else {
-        printf("[wifi] joining \"%s\" (%s)\n", wifi_ssid, secured ? "WPA2/WPA3" : "open");
+        report_log_private("[wifi] the stored network is \"%s\"", wifi_ssid);
+        printf("[wifi] joining it (%s)\n", secured ? "WPA2/WPA3" : "open");
     }
 }
 
@@ -291,7 +293,7 @@ static void wifi_on_timer(btstack_timer_source_t *timer)
                 // Power saving adds tens of ms of latency (gui-plan §5.6: off).
                 esp_wifi_set_ps(WIFI_PS_NONE);
                 uint32_t ip = wifi_event_ip;
-                printf("[wifi] connected to \"%s\" as %u.%u.%u.%u\n", wifi_ssid, (unsigned)(ip & 0xff),
+                printf("[wifi] connected as %u.%u.%u.%u\n", (unsigned)(ip & 0xff),
                        (unsigned)(ip >> 8 & 0xff), (unsigned)(ip >> 16 & 0xff), (unsigned)(ip >> 24));
             } else {
                 printf("[wifi] %s\n", wifi_status_text(status));
@@ -464,21 +466,25 @@ void wifi_get_state(wifi_state_t *state)
     }
 }
 
-bool wifi_ap_start(const char *ssid)
+bool wifi_ap_start(const char *ssid, const char *password)
 {
     wifi_config_t config;
     memset(&config, 0, sizeof config);
     size_t length = strnlen(ssid, sizeof config.ap.ssid);
     memcpy(config.ap.ssid, ssid, length);
     config.ap.ssid_len       = (uint8_t)length;
-    config.ap.authmode       = WIFI_AUTH_OPEN;
+    memcpy(config.ap.password, password, strnlen(password, sizeof config.ap.password - 1));
+    config.ap.authmode       = WIFI_AUTH_WPA2_PSK;
+    config.ap.pmf_cfg.capable = true;
     config.ap.max_connection = 2;
     config.ap.channel        = 6;
     if (esp_wifi_set_mode(WIFI_MODE_APSTA) != ESP_OK ||
         esp_wifi_set_config(WIFI_IF_AP, &config) != ESP_OK) {
+        memset(&config, 0, sizeof config);
         esp_wifi_set_mode(WIFI_MODE_STA);
         return false;
     }
+    memset(&config, 0, sizeof config);
     wifi_ap_on = true;
     wifi_radio(true);
     return true;
@@ -527,7 +533,8 @@ void wifi_print_status(void)
         printf("[wifi] no network stored\n");
         return;
     }
-    printf("[wifi] \"%s\": %s", state.ssid, wifi_status_text(state.link_status));
+    report_log_private("[wifi] the network is \"%s\"", state.ssid);
+    printf("[wifi] %s", wifi_status_text(state.link_status));
     if (state.link_status == CYW43_LINK_UP) {
         printf(", %u.%u.%u.%u, %d dBm, channel %u", state.ip[0], state.ip[1], state.ip[2],
                state.ip[3], state.rssi, state.channel);

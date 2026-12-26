@@ -9,8 +9,10 @@
 #include "esp_mac.h"
 #include "esp_system.h"
 #include "hardware/watchdog.h"
+#include "nvs_flash.h"
 #include "pico/cyw43_arch.h"
 #include "pico/unique_id.h"
+#include "storage.h"
 
 void pico_get_unique_board_id(pico_unique_board_id_t *id)
 {
@@ -34,6 +36,16 @@ void pico_get_unique_board_id_string(char *out, unsigned length)
     if (length > 0) {
         out[at < length ? at : length - 1] = '\0';
     }
+}
+
+// The whole NVS partition: BTstack's store, and what ESP-IDF keeps there.
+bool storage_erase_all_and_restart(void)
+{
+    nvs_flash_deinit(); // else the erase is refused
+    if (nvs_flash_erase() != ESP_OK) {
+        return false;
+    }
+    esp_restart(); // at once: nothing may write again
 }
 
 void cyw43_hal_get_mac(int interface, uint8_t mac[6])

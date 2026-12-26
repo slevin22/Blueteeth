@@ -732,7 +732,7 @@ void btstack_aes128_calc(const uint8_t *key, const uint8_t *in, uint8_t *out)
 // BTstack: HID, SDP and GATT
 // =============================================================================
 
-uint8_t hids_client_connect(hci_con_handle_t handle, btstack_packet_handler_t handler,
+uint8_t hids_host_connect(hci_con_handle_t handle, btstack_packet_handler_t handler,
                             hid_protocol_mode_t mode, uint16_t *cid)
 {
     (void)mode;
@@ -743,13 +743,13 @@ uint8_t hids_client_connect(hci_con_handle_t handle, btstack_packet_handler_t ha
 
 static const uint8_t fake_descriptor[] = {0x05, 0x01, 0x09, 0x05, 0xA1, 0x01, 0xC0};
 
-const uint8_t *hids_client_descriptor_storage_get_descriptor_data(uint16_t cid, uint8_t service)
+const uint8_t *hids_host_descriptor_storage_get_descriptor_data(uint16_t cid, uint8_t service)
 {
     (void)cid, (void)service;
     return fake_descriptor;
 }
 
-uint16_t hids_client_descriptor_storage_get_descriptor_len(uint16_t cid, uint8_t service)
+uint16_t hids_host_descriptor_storage_get_descriptor_len(uint16_t cid, uint8_t service)
 {
     (void)cid, (void)service;
     return sizeof fake_descriptor;
@@ -822,7 +822,7 @@ int     gap_pin_code_response_binary(const bd_addr_t a, const uint8_t *pin, uint
 int     gap_read_rssi(hci_con_handle_t handle) { (void)handle; return 1; }
 int     gap_remote_name_request(const bd_addr_t a, uint8_t mode, uint16_t offset) { (void)a, (void)mode, (void)offset; return 0; }
 void    gap_set_default_link_policy_settings(uint16_t settings) { (void)settings; }
-void    gap_set_scan_params(uint8_t t, uint16_t i, uint16_t w, uint8_t f) { (void)t, (void)i, (void)w, (void)f; }
+uint8_t gap_set_scan_params(uint8_t t, uint16_t i, uint16_t w, uint8_t f) { (void)t, (void)i, (void)w, (void)f; return 0; }
 int     gap_ssp_passkey_negative(const bd_addr_t a) { (void)a; return 0; }
 int     gap_ssp_passkey_response(const bd_addr_t a, uint32_t p) { (void)a, (void)p; return 0; }
 void    gap_ssp_set_authentication_requirement(int r) { (void)r; }
@@ -832,12 +832,16 @@ void    gap_start_scan(void) {}
 void    gap_stop_scan(void) {}
 int     gap_update_connection_parameters(hci_con_handle_t h, uint16_t a, uint16_t b, uint16_t c, uint16_t d) { (void)h, (void)a, (void)b, (void)c, (void)d; return 0; }
 void    device_information_service_client_init(void) {}
-void    hids_client_init(uint8_t *storage, uint16_t size) { (void)storage, (void)size; }
-uint8_t hids_client_send_write_report(uint16_t c, uint8_t i, hid_report_type_t t, const uint8_t *r, uint8_t n) { (void)c, (void)i, (void)t, (void)r, (void)n; return 0; }
+void    hids_host_init(uint8_t *storage, uint16_t size) { (void)storage, (void)size; }
+uint8_t hids_host_send_write_report(uint16_t c, uint8_t i, hid_report_type_t t, const uint8_t *r, uint8_t n) { (void)c, (void)i, (void)t, (void)r, (void)n; return 0; }
+void    gap_set_security_level(gap_security_level_t l) { (void)l; }
+void    gap_set_required_encryption_key_size(uint8_t n) { (void)n; }
+void    sm_set_secure_connections_only_mode(bool on) { (void)on; }
+void    sm_set_encryption_key_size_range(uint8_t least, uint8_t most) { (void)least, (void)most; }
 void    hid_host_init(uint8_t *storage, uint16_t size) { (void)storage, (void)size; }
 uint8_t hid_host_accept_connection(uint16_t cid, hid_protocol_mode_t mode) { (void)cid, (void)mode; return 0; }
 uint8_t hid_host_send_get_report(uint16_t c, hid_report_type_t t, uint16_t i) { (void)c, (void)t, (void)i; return 0; }
-uint8_t hid_host_send_report(uint16_t c, uint16_t i, const uint8_t *r, uint8_t n) { (void)c, (void)i, (void)r, (void)n; return 0; }
+uint8_t hid_host_send_report(uint16_t c, uint16_t i, const uint8_t *r, uint16_t n) { (void)c, (void)i, (void)r, (void)n; return 0; }
 uint8_t hid_host_send_set_report(uint16_t c, hid_report_type_t t, uint16_t i, const uint8_t *r, uint8_t n) { (void)c, (void)t, (void)i, (void)r, (void)n; return 0; }
 uint8_t sdp_client_query_uuid16(btstack_packet_handler_t h, bd_addr_t a, uint16_t u) { (void)h, (void)a, (void)u; return 0; }
 bool    de_element_get_uint16(const uint8_t *e, uint16_t *v) { (void)e, (void)v; return 0; }

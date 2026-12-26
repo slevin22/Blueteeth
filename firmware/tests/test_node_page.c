@@ -17,7 +17,9 @@
 #include "pico/time.h"
 #include "pico/unique_id.h"
 #include "radio.h"
+#include "report_log.h"
 #include "setup_net.h"
+#include "storage.h"
 #include "test_harness.h"
 #include "tunnel_node.h"
 #include "usb_link.h"
@@ -68,6 +70,38 @@ void pico_get_unique_board_id_string(char *out, unsigned length)
 {
     snprintf(out, length, "2307530000006681");
 }
+
+// The node's flash: one record, the setup network's password.
+static char test_stored[32];
+static int  test_stored_size;
+static bool test_flash_refuses;
+
+int storage_get(uint32_t tag, void *out, uint32_t size)
+{
+    (void)tag;
+    if (test_stored_size == 0 || (uint32_t)test_stored_size > size) {
+        return 0;
+    }
+    memcpy(out, test_stored, (size_t)test_stored_size);
+    return test_stored_size;
+}
+bool storage_set(uint32_t tag, const void *data, uint32_t size)
+{
+    (void)tag;
+    if (test_flash_refuses || size > sizeof test_stored) {
+        return false;
+    }
+    memcpy(test_stored, data, size);
+    test_stored_size = (int)size;
+    return true;
+}
+void report_log_private(const char *format, ...)
+{
+    (void)format;
+}
+
+static char test_ap_password[64]; // what the setup network was opened with
+static int  test_ap_starts;
 
 static bool test_status_page = true; // the setting, off by default on a node
 
@@ -145,9 +179,11 @@ bool wifi_set(const char *ssid, const char *password)
     (void)ssid, (void)password;
     return true;
 }
-bool wifi_ap_start(const char *ssid)
+bool wifi_ap_start(const char *ssid, const char *password)
 {
     (void)ssid;
+    snprintf(test_ap_password, sizeof test_ap_password, "%s", password);
+    test_ap_starts++;
     return true;
 }
 void wifi_ap_stop(void)
@@ -431,6 +467,43 @@ static void setup_serves_with_the_status_page_off(void)
     test_status_page = true;
 }
 
+// The home network's password is typed on the setup page, so the setup network
+// must never be open: always the node's own password, the same every time.
+static void the_setup_network_has_the_nodes_password(void)
+{
+    test_ap.up           = true;
+    test_ap.address.addr = 0x0104A8C0u;
+    test_ap.netmask.addr = 0x00FFFFFFu;
+    test_stored_size     = 0;
+    test_ap_starts       = 0;
+    CHECK(node_page_setup_start(false));
+    CHECK(test_ap_starts == 1);
+    CHECK(strlen(test_ap_password) == 14 && test_ap_password[4] == '-');
+    node_page_setup_stop();
+
+    char first[64];
+    strcpy(first, test_ap_password);
+    CHECK(node_page_setup_start(false));
+    CHECK_STR(test_ap_password, first);
+    node_page_setup_stop();
+
+    // A record that makes no sense is replaced, not used.
+    memset(test_stored, 0, sizeof test_stored);
+    CHECK(node_page_setup_start(false));
+    CHECK(strlen(test_ap_password) == 14);
+    node_page_setup_stop();
+
+    // One that can't be stored could never be shown to anybody.
+    test_stored_size   = 0;
+    test_flash_refuses = true;
+    test_ap_starts     = 0;
+    node_page_setup_start(false);
+    CHECK(test_ap_starts == 0);
+    CHECK(!node_page_setup_active());
+    test_flash_refuses = false;
+    test_ap.up         = false;
+}
+
 int main(void)
 {
     RUN_TEST(a_browser_gets_the_status_page);
@@ -442,5 +515,6 @@ int main(void)
     RUN_TEST(a_browser_that_leaves_without_asking_is_closed);
     RUN_TEST(an_answer_never_acknowledged_is_given_up);
     RUN_TEST(setup_serves_with_the_status_page_off);
+    RUN_TEST(the_setup_network_has_the_nodes_password);
     return test_harness_summary();
 }

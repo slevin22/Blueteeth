@@ -5,9 +5,10 @@
  * from plain data. No lwIP, no hardware: tested on the host
  * (tests/test_web_text.c). node_page.c serves them.
  *
- * Everything shown that came from outside the firmware (device names from
- * the air, network names from a scan, the room name) goes through
- * web_put_escaped(). Passwords are never part of any page.
+ * Everything shown that came from outside the firmware (network names from a
+ * scan, the room name) goes through web_put_escaped(). Passwords are never
+ * part of any page. The status page is open to the whole network, so its data
+ * has no place for the Wi-Fi network's name or a device's.
  */
 
 #ifndef WEB_TEXT_H
@@ -66,7 +67,6 @@ typedef struct {
 
 // A connected device on the status page.
 typedef struct {
-    const char *name; // may be empty
     bool        le;   // Bluetooth LE, else Classic Bluetooth
     int8_t      rssi; // dBm, 0 not known yet
 } web_device_t;
@@ -77,7 +77,7 @@ typedef struct {
     uint8_t             version[3];
     uint32_t            uptime_s;
     bool                wifi_up;
-    const char         *wifi_ssid; // the stored network, "" if none
+    bool                wifi_stored; // a network is stored
     int8_t              wifi_rssi; // dBm, 0 unknown
     const char         *link;      // "USB", "Wi-Fi" or "Offline: <reason>"
     bool                bluetooth_on;

@@ -38,6 +38,7 @@
 #include "net_kx.h"
 #include "net_link.h"
 #include "node_page.h"
+#include "setup_password.h"
 #include "wifi.h"
 #endif
 #if BLUETEETH_OTA
@@ -250,8 +251,8 @@ static const uint8_t *tunnel_node_descriptor(const tunnel_node_device_t *device,
     if (switch2_is_id(device->id)) {
         return switch2_descriptor(length);
     }
-    *length = hids_client_descriptor_storage_get_descriptor_len(device->id, 0);
-    return hids_client_descriptor_storage_get_descriptor_data(device->id, 0);
+    *length = hids_host_descriptor_storage_get_descriptor_len(device->id, 0);
+    return hids_host_descriptor_storage_get_descriptor_data(device->id, 0);
 }
 
 // How many bytes of `name` fit in a DEV_CONNECTED name: at most
@@ -385,6 +386,26 @@ static void tunnel_node_send_wifi_status(void)
     memcpy(&p[9], state.ssid, ssid_length);
     p[9 + ssid_length] = state.channel;
     tunnel_node_send(TUNNEL_TYPE_WIFI_STATUS, 10 + ssid_length, time_us_32());
+}
+
+// SETUP_NETWORK: name_len, name, pass_len, password (0: it couldn't be stored).
+static void tunnel_node_send_setup_network(void)
+{
+    char name[NODE_PAGE_SETUP_NAME];
+    char password[SETUP_PASSWORD_LENGTH + 1];
+    node_page_setup_name(name);
+    size_t name_length     = strlen(name);
+    size_t password_length = setup_password_get(password) ? strlen(password) : 0;
+
+    uint8_t *p = tunnel_node_payload;
+    p[0]       = (uint8_t)name_length;
+    memcpy(&p[1], name, name_length);
+    p[1 + name_length] = (uint8_t)password_length;
+    memcpy(&p[2 + name_length], password, password_length);
+    size_t length = 2 + name_length + password_length;
+    tunnel_node_send(TUNNEL_TYPE_SETUP_NETWORK, length, time_us_32());
+    memset(p, 0, length);
+    memset(password, 0, sizeof password);
 }
 
 // WIFI_SETUP: ssid_len, ssid, pass_len, password; ssid_len 0 forgets.
@@ -1289,6 +1310,9 @@ void tunnel_node_on_frame(const tunnel_frame_t *frame)
         // The network link drops these, so this one came over USB.
         tunnel_node_payload[0] = net_link_setup(frame->payload, frame->length) ? 0 : 1;
         tunnel_node_send(TUNNEL_TYPE_NET_SETUP_DONE, 1, time_us_32());
+        break;
+    case TUNNEL_TYPE_SETUP_NETWORK_GET:
+        tunnel_node_send_setup_network();
         break;
     case TUNNEL_TYPE_INPUT_OFFER:
         if (frame->length >= 2) {

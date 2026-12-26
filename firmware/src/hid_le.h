@@ -1,5 +1,5 @@
 /*
- * BLE HID host (HID over GATT, BTstack hids_client). Scans continuously,
+ * BLE HID host (HID over GATT, BTstack hids_host). Scans continuously,
  * reconnects to bonded devices when they advertise, pairs new ones on
  * request, and logs whether each link was encrypted with stored keys or a
  * new pairing, the evidence M1 needs (plan §7, M1).

@@ -9,6 +9,7 @@
 #include "report_log.h"
 
 #include <inttypes.h>
+#include <stdarg.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
@@ -128,6 +129,17 @@ void report_log_report(const char *transport, uint16_t id, const uint8_t *report
         used += snprintf(line + used, sizeof line - (size_t)used, " %02x", report[i]);
     }
     snprintf(line + used, sizeof line - (size_t)used, "%s", shown < len ? " ..." : "");
+    report_log_to_screen(line);
+    memset(line, 0, sizeof line);
+}
+
+void report_log_private(const char *format, ...)
+{
+    char    line[REPORT_LOG_MAX_LINE];
+    va_list arguments;
+    va_start(arguments, format);
+    vsnprintf(line, sizeof line, format, arguments);
+    va_end(arguments);
     report_log_to_screen(line);
     memset(line, 0, sizeof line);
 }

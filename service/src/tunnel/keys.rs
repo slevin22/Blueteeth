@@ -13,7 +13,10 @@
 //! with any of them until it is known to have the new one. And
 //! `node-<serial>.usb` holds when (Unix ms) the node was last connected to this
 //! PC by USB, so a removal elsewhere that is older than that never takes a
-//! key made since ([`KeyStore::usb_contact_ms`]).
+//! key made since ([`KeyStore::usb_contact_ms`]). `node-<serial>.phone` is
+//! the name and password of the Wi-Fi network the node opens to be set up
+//! from a phone ([`KeyStore::setup_network`]), to show while it can't be
+//! reached.
 //!
 //! Where: `%ProgramData%\Blueteeth\secrets\` on Windows. Elsewhere
 //! `/etc/blueteeth/secrets/` if this process can write there (running as
@@ -46,6 +49,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use thiserror::Error;
 
+use super::message::WifiPassword;
 use super::net::{NetError, NodeKey, KEY_LEN};
 use crate::computers::cluster::fingerprint;
 use crate::computers::shared_slot::{node_key, Secret, SHARED_SLOT};
@@ -76,7 +80,7 @@ pub enum KeyError {
 /// while it was away.
 const MAX_OLD_KEYS: usize = 4;
 /// The files kept for a node, by extension (`node-<serial>.<extension>`).
-const NODE_FILES: [&str; 5] = ["key", "old", "setup", "v2", "usb"];
+const NODE_FILES: [&str; 6] = ["key", "old", "setup", "v2", "usb", "phone"];
 /// One of them in the file: its key slot, then the key.
 const OLD_KEY_LEN: usize = 1 + KEY_LEN;
 
@@ -552,6 +556,45 @@ impl KeyStore {
         NODE_FILES
             .iter()
             .any(|ext| self.path(serial, ext).is_ok_and(|path| path.exists()))
+    }
+
+    /// Keeps what the node said of its phone set-up network (its name and
+    /// password), if that is new.
+    ///
+    /// # Errors
+    /// [`KeyError::BadSerial`] or an I/O error.
+    pub fn keep_setup_network(
+        &self,
+        serial: &str,
+        ssid: &str,
+        password: &WifiPassword,
+    ) -> Result<(), KeyError> {
+        let path = self.path(serial, "phone")?;
+        let Some(password) = password.text().filter(|_| !ssid.contains('\n')) else {
+            return Ok(()); // nothing a phone could join with
+        };
+        if self
+            .setup_network(serial)
+            .is_some_and(|(s, p)| s == ssid && *p == *password)
+        {
+            return Ok(());
+        }
+        let text = zeroize::Zeroizing::new(format!("{ssid}\n{password}\n"));
+        create_dir(&self.dir)?;
+        write_private(&path, text.as_bytes())?;
+        Ok(())
+    }
+
+    /// The name and password of the node's phone set-up network, as it last
+    /// said them to this server.
+    #[must_use]
+    pub fn setup_network(&self, serial: &str) -> Option<(String, zeroize::Zeroizing<String>)> {
+        let text = private_files::read_to_string(&self.path(serial, "phone").ok()?).ok()?;
+        let text = zeroize::Zeroizing::new(text);
+        let mut lines = text.lines();
+        let ssid = lines.next()?.to_owned();
+        let password = lines.next().filter(|p| !p.is_empty())?.to_owned();
+        Some((ssid, zeroize::Zeroizing::new(password)))
     }
 
     /// Notes that the node is connected to this PC by USB at `at_ms` (Unix

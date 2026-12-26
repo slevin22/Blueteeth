@@ -1,4 +1,4 @@
-import { store, emit, patchSettings, setNodeWifi, forgetNodeWifi, scanNodeWifi, updateNode, setNodeBluetooth, setNodeSettings, nodeAction, useSharedIdentity, LAN, wantAdapters, useAdapter, removeAdapter, adapterRun } from '../api.js';
+import { store, emit, patchSettings, setNodeWifi, forgetNodeWifi, scanNodeWifi, showSetupNetwork, updateNode, setNodeBluetooth, setNodeSettings, nodeAction, useSharedIdentity, LAN, wantAdapters, useAdapter, removeAdapter, adapterRun } from '../api.js';
 import { removeNode, borrowNode } from '../api.js';
 import { spent, h, mark, notice, num, triIcon, group, choose, field, slider, dbm, savedBadge, nodeOf, realNodes, badInput, inputNote, confirmBox, errorLine, saveFailed, refusal, nodeLabel, andList, progressBar, visibleDevices } from '../dom.js';
 import { wifiInfo, linkName, offlineText, isSoftware, seenLine, seenShort, typicalMs, delayTitle, recentStutter, stutterShort, stutterParagraphs } from '../wifi.js';
@@ -431,7 +431,20 @@ function wifiSection(st, n) {
     onWifi ? notice('Set up and change Wi-Fi while the node is plugged in by USB.', 'info') : null,
     !onWifi && !n.plugged_in ? notice('Plug the node in by USB to set up Wi-Fi.', 'info') : null,
     !onWifi && n.plugged_in && stale ? notice('This node has not reported Wi-Fi. Update its firmware to 0.8 or newer first.', 'info') : null,
-    actions, form, msg);
+    actions, form, msg, isSoftware(n) ? null : phoneSetup(n));
+}
+
+// Setting up Wi-Fi from a phone: the node's own network and its password, shown only when asked for.
+function phoneSetup(n) {
+  const ui = store.ui;
+  const known = ui.setupNetwork && ui.setupNetwork.serial === n.serial ? ui.setupNetwork : null;
+  return h('details', { class: 'techbox', 'data-key': 'phone-' + n.serial },
+    h('summary', null, 'Set up from a phone instead'),
+    h('p', { class: 'sm muted' }, 'With no working Wi-Fi, hold the node’s button for 5 s. It opens its own network for 10 minutes; join it with the phone and choose your Wi-Fi there.'),
+    !known ? h('button', { type: 'button', class: 'act', onclick: () => showSetupNetwork(n.serial) }, 'Show its network and password')
+      : known.error ? errorLine('Couldn’t show it', known.error, '')
+        : h('p', null, 'Network ', h('span', { class: 'mono' }, known.ssid), ', password ', h('span', { class: 'mono strong' }, known.password), ' ',
+          h('button', { type: 'button', class: 'act', onclick: () => { ui.setupNetwork = null; emit(); } }, 'Hide')));
 }
 
 // The first node firmware with NODE_SETTINGS (most devices, status light, transmit power, identify, restart).
@@ -514,7 +527,7 @@ function statusPage(n, ns, on, save) {
   const old = ns.supported === false || (ns.supported === true && !listed);
   return h('div', null, h('p', { class: 'lbl' }, 'Status page'),
     group({ label: 'Status page', value: pageOn ? 'on' : 'off', disabled: !enabled, onPick: (v) => save({ status_page: v === 'on' }), options: [['on', 'On'], ['off', 'Off']] }),
-    h('p', { class: 'note' }, 'A small read-only page' + (pageOn && url ? ' at ' + url : '') + ' showing this node’s name, Wi-Fi and devices to anyone on your network. Off unless you turn it on.'),
+    h('p', { class: 'note' }, 'A small read-only page' + (pageOn && url ? ' at ' + url : '') + ' showing this node’s name, how it is connected and how many devices it has to anyone on your network. Off unless you turn it on.'),
     old ? h('p', { class: 'sm muted' }, 'Needs node firmware ' + STATUS_PAGE_FIRMWARE + ' — update it from the Firmware page.') : null,
     enabled && pageOn && url ? h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, 'Open ' + url) : null);
 }

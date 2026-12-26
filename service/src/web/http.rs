@@ -223,6 +223,10 @@ pub enum Route {
     ForgetNodeWifi(String),
     /// `POST /api/v1/nodes/<serial>/wifi/scan`: look for Wi-Fi networks.
     ScanNodeWifi(String),
+    /// `POST /api/v1/nodes/<serial>/wifi/phone`: the name and password of the
+    /// network it opens to be set up from a phone. Not a `GET`, which every
+    /// role may send: only an administrator may see it.
+    NodeSetupNetwork(String),
     /// `POST /api/v1/nodes/<serial>/update`: install the service's firmware.
     UpdateNode(String),
     /// `POST /api/v1/nodes/<serial>/borrow`: take it from the server that
@@ -382,6 +386,7 @@ fn passed_on_about(route: &Route) -> Option<About<'_>> {
         Route::SetNodeWifi(s)
         | Route::ForgetNodeWifi(s)
         | Route::ScanNodeWifi(s)
+        | Route::NodeSetupNetwork(s)
         | Route::UpdateNode(s)
         | Route::SetNodeBluetooth(s)
         | Route::NodeSettings(s)
@@ -1566,6 +1571,7 @@ impl Window {
                 }
                 Err(e) => error(409, &e.to_string()),
             },
+            Route::NodeSetupNetwork(serial) => self.node_setup_network(&serial),
             Route::UpdateNode(serial) => self.update_node(&serial, &request.body),
             Route::BorrowNode(serial) => refusable(self.shared.borrow_node(&serial), 202),
             Route::SetNodeBluetooth(serial) => self.set_node_bluetooth(&serial, &request.body),
@@ -2154,6 +2160,20 @@ impl Window {
         self.send_wifi(serial, message, "join a Wi-Fi network")
     }
 
+    fn node_setup_network(&self, serial: &str) -> Answer {
+        let keys = self.shared.computers().key_store();
+        match keys.and_then(|keys| keys.setup_network(serial)) {
+            Some((ssid, password)) => {
+                info!("window: showed the phone set-up password of node {serial}");
+                ok(&json!({ "ssid": ssid, "password": *password }))
+            }
+            None => error(
+                409,
+                "This server doesn't know it yet: a node with firmware newer than 0.15.0 tells it when it connects. Older firmware opens the network without a password",
+            ),
+        }
+    }
+
     /// Keeps the owner's wish for a node's Bluetooth, and sends it at once
     /// if the node is connected; otherwise it's applied when it connects.
     /// Starts a node's firmware update. The body may be empty, or
@@ -2589,6 +2609,9 @@ pub fn route(method: &str, url: &str) -> Route {
             },
             ["nodes", serial, "wifi", "scan"] if valid_serial(serial) => {
                 only("POST", Route::ScanNodeWifi((*serial).to_owned()))
+            }
+            ["nodes", serial, "wifi", "phone"] if valid_serial(serial) => {
+                only("POST", Route::NodeSetupNetwork((*serial).to_owned()))
             }
             _ => Route::NotFound,
         };
@@ -4138,6 +4161,44 @@ mod tests {
         assert_eq!(post(join).status, 409, "only over USB");
         let unauthorised = answer(w.handle(&request("POST", url, &[], join)));
         assert_eq!(unauthorised.status, 401);
+    }
+
+    #[test]
+    fn the_phone_set_up_password_is_shown_only_when_asked_for() {
+        let shared = Arc::new(Shared::new(
+            Config::default(),
+            None,
+            Arc::new(LogRing::default()),
+        ));
+        let dir = std::env::temp_dir().join(format!("blueteeth-phone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let keys = Arc::new(crate::tunnel::keys::KeyStore::new(dir.clone()));
+        shared.start_computers(Some(keys.clone()));
+        shared
+            .model()
+            .node_found("N1", crate::web::model::Link::Usb);
+        let w = Window::new(shared, TOKEN.into(), PORT);
+        let url = "/api/v1/nodes/N1/wifi/phone";
+        let post = || answer(w.handle(&request("POST", url, &[AUTH], "")));
+
+        // Every role may send a GET (lan.rs), so it isn't one.
+        assert_eq!(route("GET", url), Route::WrongMethod);
+        assert_eq!(answer(w.handle(&request("POST", url, &[], ""))).status, 401);
+        assert_eq!(post().status, 409, "the node hasn't said it");
+
+        let password = WifiPassword::new(b"abcd-efgh-jkmn".to_vec());
+        keys.keep_setup_network("N1", "Blueteeth-setup-00N1", &password)
+            .unwrap();
+        assert_eq!(
+            body(&post()),
+            json!({"ssid": "Blueteeth-setup-00N1", "password": "abcd-efgh-jkmn"})
+        );
+        let state = answer(w.handle(&request("GET", "/api/v1/state", &[AUTH], "")));
+        assert!(!String::from_utf8_lossy(&state.body).contains("abcd-efgh"));
+
+        keys.forget("N1").unwrap();
+        assert_eq!(post().status, 409, "gone with the node");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

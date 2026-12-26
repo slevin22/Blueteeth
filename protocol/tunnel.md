@@ -129,6 +129,8 @@ than its layout is an error.
 | `0x25` | `NODE_BOARD` | node → service | 1 (firmware 0.11.16) |
 | `0x26` | `RADIO_STATS` | node → service | 1 (firmware 0.15.0, §11) |
 | `0x27` | `RADIO_WATCH` | service → node | 1 (firmware 0.15.0, §11) |
+| `0x28` | `SETUP_NETWORK_GET` | service → node | 1 (firmware after 0.15.0, §8) |
+| `0x29` | `SETUP_NETWORK` | node → service | 1 (firmware after 0.15.0, §8) |
 | `0x60` | `GET_REPORT` | service → node | 1 (firmware 0.5) |
 | `0x61` | `REPORT_REPLY` | node → service | 1 (firmware 0.5) |
 | `0x30`–`0x3F` | identity, bonds, pairing | | reserved (M6) |
@@ -439,6 +441,17 @@ nonces, every time.
   u8, ssid, then from firmware 0.14.1 channel u8 (the access point's, 0 if unknown; Pico
   nodes fill it in from 0.14.7, when they chose the access point).
 
+**The phone set-up network (firmware after 0.15.0).** The Wi-Fi network a node opens to be set up from a
+phone has a password of the node's own (docs/gui-plan.md, "First-time Wi-Fi setup without a computer").
+
+- `SETUP_NETWORK_GET` (0x28), service → node, no payload. Sent when a node with firmware after 0.15.0
+  connects, over USB or the encrypted link. Older nodes answer `ERROR` (unknown type), so they
+  aren't asked.
+- `SETUP_NETWORK` (0x29), node → service: ssid_len u8, ssid, pass_len u8, password. pass_len 0: the node
+  couldn't store one, and doesn't open the network. The service keeps it with its keys, so the window can
+  show it while the node is offline, and shows it only to an administrator who asks. Never logged, and
+  not in the window's state, diagnostics or what servers share.
+
 ### 8.1 Test vectors
 
 Known answers for the key derivation and the records, computed by the service
@@ -702,7 +715,7 @@ says the node needs firmware 0.10.
 | `0x04`–`0x08` | Choosing a room | see §14 (firmware 0.11) |
 | `0x09`–`0x0A` | Pairing from the BOOTSEL button, unknown devices | see §17 (firmware 0.11.10) |
 | `0x0B` | Find the service by its beacon | see §18 (firmware 0.11.11) |
-| `0x0C` | The node's own status page | u8: 0 off (default from firmware 0.14.8), 1 on (default up to 0.14.7). Firmware 0.11.15, Wi-Fi nodes. Kept in flash only once it differs from the default, so a node whose page was never switched follows its firmware's default. A read-only page on port 80 of the node's Wi-Fi address (docs/gui-plan.md, "Small setup and status page on each node"). Off closes the port; Wi-Fi setup from the BOOTSEL button (held 5 s) works either way. |
+| `0x0C` | The node's own status page | u8: 0 off (default from firmware 0.14.8), 1 on (default up to 0.14.7). Firmware 0.11.15, Wi-Fi nodes. Kept in flash only once it differs from the default, so a node whose page was never switched follows its firmware's default. A read-only page on port 80 of the node's Wi-Fi address (docs/gui-plan.md, "Small setup and status page on each node"). Anyone on the network can open it, so after firmware 0.15.0 it names neither the Wi-Fi network nor a device. Off closes the port; Wi-Fi setup from the BOOTSEL button (held 5 s) works either way. |
 | `0x0E` | Kinds of device a handoff may move | see §14 (firmware 0.11.18) |
 | `0x0D` | Room name for the node's own page | UTF-8, 0–32 bytes, no NUL (default empty: the page says "Blueteeth node <last 4 of the serial>"). Firmware 0.11.15. Stored in flash only when it changes. The service should send the node's name (its room) when it differs from what the node lists. Too long or containing a NUL: skipped. |
 | `0x02` | Status light | u8: 0 off, 1 on (default), 2 quiet (firmware 0.11.18): off, with an 80 ms blink every 4 s. Identify, pairing (from the BOOTSEL button or the window), scans and the Wi-Fi setup network still blink it fast. The light is on the CYW43's GPIO (no PWM), so it is only written when it changes: two bus writes per quiet blink. Older nodes skip 2 as out of range and keep their value; the service only offers it from firmware 0.11.18. There is no error blink yet. |

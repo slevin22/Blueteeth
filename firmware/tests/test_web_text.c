@@ -134,8 +134,8 @@ static void test_network_checks(void)
 static void test_pages(void)
 {
     web_device_t devices[2] = {
-        {.name = "<img src=x onerror=alert(1)>", .le = true, .rssi = -58},
-        {.name = "", .le = false, .rssi = 0},
+        {.le = true, .rssi = -58},
+        {.le = false, .rssi = 0},
     };
     web_status_t status = {
         .room         = "Kid's \"room\"",
@@ -143,7 +143,7 @@ static void test_pages(void)
         .version      = {0, 11, 15},
         .uptime_s     = 2 * 3600 + 13 * 60,
         .wifi_up      = true,
-        .wifi_ssid    = "Home<1>",
+        .wifi_stored  = true,
         .wifi_rssi    = -70,
         .link         = "Offline: can't reach the Blueteeth computer",
         .bluetooth_on = true,
@@ -155,13 +155,10 @@ static void test_pages(void)
     web_render_status(&out, &status);
     CHECK(!out.overflow);
     CHECK(strncmp(buffer, "HTTP/1.1 200 OK\r\n", 17) == 0);
-    CHECK(strstr(buffer, "<img") == NULL);
-    CHECK(strstr(buffer, "&lt;img src=x onerror=alert(1)&gt;") != NULL);
     CHECK(strstr(buffer, "Kid&#39;s &quot;room&quot;") != NULL);
-    CHECK(strstr(buffer, "Home&lt;1&gt;") != NULL);
+    CHECK(strstr(buffer, "Connected, ") != NULL);
     CHECK(strstr(buffer, "Bluetooth LE") != NULL);
     CHECK(strstr(buffer, "Classic Bluetooth") != NULL);
-    CHECK(strstr(buffer, "(no name)") != NULL);
     CHECK(strstr(buffer, "2 h 13 min") != NULL);
     CHECK(strstr(buffer, "0.11.15") != NULL);
     CHECK(strstr(buffer, "Offline: can&#39;t reach the Blueteeth computer") != NULL);
@@ -169,17 +166,13 @@ static void test_pages(void)
     CHECK(strstr(buffer, "<form") == NULL); // read-only
     // The largest status page fits the node's 4 KB buffer.
     web_device_t many[8];
-    char         long_name[65];
-    memset(long_name, '&', 64);
-    long_name[64] = '\0';
     for (int i = 0; i < 8; i++) {
-        many[i] = (web_device_t){.name = long_name, .le = false, .rssi = -90};
+        many[i] = (web_device_t){.le = false, .rssi = -90};
     }
     status.devices      = many;
     status.device_count = 8;
     web_out_init(&out, buffer, sizeof buffer);
     web_render_status(&out, &status);
-    // Escaped "&" is 5 bytes: 8 × 320 bytes of names alone. Measure it.
     size_t worst = out.used;
     CHECK(!out.overflow);
     CHECK(worst < 6144);

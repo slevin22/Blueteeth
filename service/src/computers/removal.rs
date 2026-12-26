@@ -113,6 +113,11 @@ impl Computers {
         }
     }
 
+    /// The nodes' key files on this server, once it has started.
+    pub(crate) fn key_store(&self) -> Option<Arc<KeyStore>> {
+        self.inner().keys.clone()
+    }
+
     /// This server's part of removing node `serial` from the cluster, and
     /// the deleted marker that has every other server do theirs: its key
     /// files go, and so does the node's item in the table (with its `last`).

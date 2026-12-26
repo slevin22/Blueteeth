@@ -23,4 +23,15 @@ bool storage_set(uint32_t tag, const void *data, uint32_t size);
 
 void storage_delete(uint32_t tag);
 
+#if BLUETEETH_OTA
+// Erases the whole store from flash: the Wi-Fi network, the servers' keys,
+// every pairing, names and settings. storage_delete() only marks a record as
+// gone, and its bytes stay readable until the store is next tidied; after this
+// none are. Provided by the board (flash_bank.c, esp32/main/platform.c).
+//
+// The store in RAM no longer matches after it, so the node restarts at once,
+// as if new. Returns only if flash refused (false: some may be left).
+bool storage_erase_all_and_restart(void);
+#endif
+
 #endif

@@ -4,15 +4,17 @@
  *
  * Status page: plain HTTP on port 80 of the node's Wi-Fi address, read-only
  * (no settings, no forms), refreshed by the browser every 30 s. Shows the
- * room, firmware, uptime, Wi-Fi, the link to the Blueteeth computer and the
- * connected devices (name, Bluetooth LE or Classic Bluetooth, signal); no
- * addresses, keys or passwords. Node setting 0x0C turns it off.
+ * room, firmware, uptime, Wi-Fi, the link to the Blueteeth computer and
+ * how many devices are connected, with their signal. Anyone on the network can
+ * open it, so it names neither the Wi-Fi network nor a device, and has no
+ * addresses, keys or passwords. Off unless node setting 0x0C turns it on.
  *
  * Wi-Fi setup without a computer: holding BOOTSEL for 5 s, when no network
  * is stored or the stored one hasn't been joined for 3 minutes, scans for
  * networks and opens the access point "Blueteeth-setup-<last 4 of the serial>"
- * for 10 minutes: open, one DHCP lease, a DNS that answers everything with
- * the node (so phones show the page as a sign-in page). Its page lists the
+ * for 10 minutes: WPA2 with the node's own password (setup_password.h), which
+ * the Blueteeth window and the console show; one DHCP lease, a DNS that
+ * answers everything with the node (so phones show the page as a sign-in page). Its page lists the
  * networks and takes a name and password; the POST must carry the session's
  * random token and come from the access point's own subnet. The password is
  * stored like WIFI_SETUP's (wifi_set), never shown or logged; then the access
@@ -49,5 +51,9 @@ void node_page_scan_done(bool ok);
 
 // Prints the page's state (console `page`).
 void node_page_print_status(void);
+
+// The setup network's name.
+enum { NODE_PAGE_SETUP_NAME = 32 };
+void node_page_setup_name(char out[NODE_PAGE_SETUP_NAME]);
 
 #endif // NODE_PAGE_H

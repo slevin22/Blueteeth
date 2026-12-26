@@ -260,26 +260,34 @@ $BuildSoftwareNode = -not $SkipSoftwareNode
 # (firmware/CMakePresets.json), which may be of another checkout.
 $Builds = Join-Path $env:USERPROFILE '.cache\blueteeth\build'
 $sdk = if ($env:PICO_SDK_PATH) { $env:PICO_SDK_PATH } else { Join-Path $env:USERPROFILE '.pico-sdk\sdk\2.2.0' }
-$btstack = Join-Path $sdk 'lib\btstack'
 if (-not $IdfPath) { $IdfPath = if ($env:IDF_PATH) { $env:IDF_PATH } else { Join-Path $env:USERPROFILE 'esp\esp-idf' } }
 $export = Join-Path $IdfPath 'export.ps1'
+# BTstack and lwIP, at the commits firmware\libs.cmake names: fetched here if they
+# aren't on this PC yet, and checked. Every build below checks them again.
+$libs = @{}
+if (($BuildSoftwareNode -or -not $SkipFirmware) -and (Get-Command cmake -ErrorAction SilentlyContinue) -and (Get-Command git -ErrorAction SilentlyContinue)) {
+    foreach ($line in (& cmake -P (Join-Path $Repo 'firmware\libs.cmake'))) {
+        if ($line -match '(BTSTACK|LWIP)=(.+)$') { $libs[$Matches[1]] = $Matches[2].Trim() }
+    }
+    if ($LASTEXITCODE -ne 0 -or $libs.Count -ne 2) { throw "BTstack and lwIP couldn't be fetched or checked (firmware\libs.cmake, above)" }
+}
 # The licences of the libraries built into the Pico firmware (ESP-IDF's is added
 # when there is an ESP32 image).
 $notices = [ordered]@{
-    'BTstack'                                     = "$sdk\lib\btstack\LICENSE"
+    'BTstack'                                     = "$($libs['BTSTACK'])\LICENSE"
     'BTstack, on Raspberry Pi hardware'           = "$sdk\src\rp2_common\pico_btstack\LICENSE.RP"
     'Raspberry Pi Pico SDK'                       = "$sdk\LICENSE.TXT"
     'cyw43-driver (Pico)'                         = "$sdk\lib\cyw43-driver\LICENSE"
     'cyw43-driver, on Raspberry Pi hardware'      = "$sdk\lib\cyw43-driver\LICENSE.RP"
     'TinyUSB (Pico)'                              = "$sdk\lib\tinyusb\LICENSE"
-    'lwIP'                                        = "$sdk\lib\lwip\COPYING"
+    'lwIP'                                        = "$($libs['LWIP'])\COPYING"
     'Mbed TLS'                                    = "$sdk\lib\mbedtls\LICENSE"
 }
 
 # --- Everything the build needs, before it starts -----------------------------------
 $missing = @()
 $tools = @('cargo', 'git')
-if ($BuildSoftwareNode -or $BuildFirmware) { $tools += 'cmake' }
+if ($BuildSoftwareNode -or -not $SkipFirmware) { $tools += 'cmake' }
 if ($BuildFirmware) { $tools += 'ninja' }
 foreach ($tool in $tools) {
     if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) { $missing += "$tool (not on PATH)" }
@@ -298,7 +306,7 @@ if (-not $SkipInstaller) {
 }
 $files = @((Join-Path $Repo 'firmware\signing\firmware-signing.pub'))
 if (-not $SkipInstaller) { $files += (Join-Path $Repo 'packaging\windows\usbip-win2.lock'), (Join-Path $Repo 'packaging\windows\usbip-win2-LICENSE.txt') }
-if ($BuildSoftwareNode) { $files += (Join-Path $Repo 'packaging\windows\realtek-firmware.lock'), (Join-Path $btstack 'LICENSE') }
+if ($BuildSoftwareNode) { $files += (Join-Path $Repo 'packaging\windows\realtek-firmware.lock'), "$($libs['BTSTACK'])\LICENSE" }
 if ($BuildFirmware) {
     # The tools and the SDK where the presets say they are.
     $presets = Get-Content -Raw (Join-Path $Repo 'firmware\CMakePresets.json') | ConvertFrom-Json
@@ -413,7 +421,7 @@ try {
         # The C runtime built in (/MT): the installer carries no runtime of its own.
         Start-Step 'blueteeth-pc' (Join-Path $Logs 'software-node.log') $Repo @(
             @{ Exe = 'cmake'; Args = @('-S', 'firmware\pc', '-B', $nodeBuild, '-G', 'Visual Studio 17 2022', '-A', 'x64',
-                    "-DBTSTACK_ROOT=$btstack", '-DBLUETEETH_PC_TUNNEL=ON', '-DCMAKE_POLICY_DEFAULT_CMP0091=NEW',
+                    '-DBLUETEETH_PC_TUNNEL=ON', '-DCMAKE_POLICY_DEFAULT_CMP0091=NEW',
                     '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded') },
             @{ Exe = 'cmake'; Args = @('--build', $nodeBuild, '--config', 'Release', '--parallel', '--target', 'blueteeth-pc') }) $releaseEnv
         # blueteeth-winusb: gives the adapter WinUSB with a driver package signed on
@@ -521,7 +529,7 @@ try {
     }
 
     # --- Software node (a PC's own adapter) --------------------------------------------
-    # blueteeth-pc, the tunnel variant, with BTstack from the Pico SDK; Realtek's
+    # blueteeth-pc, the tunnel variant, with BTstack (firmware/libs.cmake); Realtek's
     # firmware files beside it, unmodified; their licences in its folder.
     $SoftwareNotice = $null
     if (-not $BuildSoftwareNode) {
@@ -575,7 +583,7 @@ try {
             'modification; no reverse engineering.',
             '',
             ('=' * 78), 'BTstack', ('=' * 78), '',
-            [System.IO.File]::ReadAllText((Join-Path $btstack 'LICENSE')),
+            [System.IO.File]::ReadAllText("$($libs['BTSTACK'])\LICENSE"),
             '', ('=' * 78), 'Realtek Bluetooth firmware', ('=' * 78), '',
             [System.IO.File]::ReadAllText($licence),
             '', ('=' * 78), 'libwdi (GNU Lesser General Public License 3.0)', ('=' * 78), '',

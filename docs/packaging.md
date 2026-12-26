@@ -176,8 +176,8 @@ from `packaging/build-release.ps1` and `packaging/test-release.sh`. Nothing that
 
 ### The software node (2026-12-17)
 
-`build-release.ps1` builds `blueteeth-pc` (the tunnel variant, `firmware/pc`, BTstack from the
-Pico SDK 2.2.0) and stages it in `software-node\` with Realtek's two firmware files for the
+`build-release.ps1` builds `blueteeth-pc` (the tunnel variant, `firmware/pc`, BTstack as
+`firmware/libs.cmake` pins it) and stages it in `software-node\` with Realtek's two firmware files for the
 RTL8761B family and `THIRD-PARTY-LICENSES.txt`; the installer copies that folder to
 `{app}\software-node`. `-SkipSoftwareNode` leaves it out.
 
@@ -211,7 +211,7 @@ RTL8761B family and `THIRD-PARTY-LICENSES.txt`; the installer copies that folder
 
 - **On Linux** `packaging/linux/software-node.sh` builds it inside the package's build container and
   puts it, with the same two Realtek files, in `/usr/libexec/blueteeth/software-node/`. BTstack is
-  fetched by commit (the Pico SDK 2.2.0's) and Realtek's files by the same lock file. Its build
+  fetched and checked by `firmware/libs.cmake` and Realtek's files by the same lock file. Its build
   folder is kept in the package's target volume. It links to
   the distribution's libusb-1.0. The script stops if the adapters in `firmware/pc/pc_adapter.h` and
   in `70-blueteeth.rules` differ. No driver is installed: the program detaches `btusb` through

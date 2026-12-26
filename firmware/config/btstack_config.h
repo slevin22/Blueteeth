@@ -30,7 +30,7 @@
 
 #ifdef ENABLE_BLE
 #define ENABLE_LE_CENTRAL
-// Nodes never advertise, but BTstack's hci.c (in the SDK 2.2.0 copy) reads
+// Nodes never advertise, but BTstack's hci.c (seen in 1.6.2) reads
 // peripheral-only state outside its #ifdef, so a central-only build fails.
 #define ENABLE_LE_PERIPHERAL
 #define ENABLE_LE_SECURE_CONNECTIONS
@@ -39,7 +39,7 @@
 #define ENABLE_GATT_CLIENT_PAIRING
 // BTstack's default way of finding the "send reports" setting (CCC) never
 // finishes on a device that lists its descriptors one at a time: it finds the
-// setting, keeps searching, and forgets it (gatt_client.c, SDK 2.2.0). Seen on
+// setting, keeps searching, and forgets it (gatt_client.c, 1.6.2). Seen on
 // a "BT5.0 KB" keyboard, which paired and then timed out, 2026-12-16. This one
 // asks for the setting by its type.
 #define ENABLE_GATT_LEGACY_CCC_DISCOVERY
@@ -78,7 +78,7 @@
 #define MAX_NR_WHITELIST_ENTRIES    16
 #define MAX_NR_LE_DEVICE_DB_ENTRIES 16
 #define MAX_NR_HID_HOST_CONNECTIONS 9
-#define MAX_NR_HIDS_CLIENTS         9
+#define MAX_NR_HIDS_HOSTS           9
 
 // Fewer controller buffers than the CYW43 offers, so the shared SPI bus
 // between the RP2 and the radio can't be overrun.

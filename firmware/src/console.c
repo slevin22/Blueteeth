@@ -22,6 +22,7 @@
 #include "hid_le.h"
 #include "identity.h"
 #include "radio.h"
+#include "storage.h"
 #if BLUETEETH_USB_LINK
 #include "tunnel_node.h"
 #endif
@@ -62,6 +63,9 @@ static const char CONSOLE_HELP[] =
 #endif
     "  import <line>        store one exported line; reboot after importing\n"
     "  forget all           delete every bond (keeps the identity)\n"
+#if BLUETEETH_OTA
+    "  erase everything     before giving the node away: Wi-Fi, keys, pairings, names\n"
+#endif
     "  stats [reset]        report timing per device (M3 capacity test)\n"
     "  reports on|off       show or hide sampled report lines (KEYS TYPED!), off at start\n"
     "  radio on|off         switch Bluetooth on or off\n"
@@ -169,6 +173,25 @@ static void console_reboot(void)
     btstack_run_loop_add_timer(&reboot_timer);
 }
 
+#if BLUETEETH_OTA
+static void console_on_erase(btstack_timer_source_t *timer)
+{
+    (void)timer;
+    storage_erase_all_and_restart(); // returns only if it couldn't
+    printf("couldn't erase the flash; some of it may be left. Try again.\n");
+}
+
+static void console_erase(void)
+{
+    static btstack_timer_source_t erase_timer;
+    printf("erasing. The node restarts as if new when it's done: unplug it then.\n");
+    btstack_run_loop_remove_timer(&erase_timer); // typed twice
+    btstack_run_loop_set_timer_handler(&erase_timer, &console_on_erase);
+    btstack_run_loop_set_timer(&erase_timer, CONSOLE_REBOOT_DELAY_MS);
+    btstack_run_loop_add_timer(&erase_timer);
+}
+#endif
+
 static void console_execute(const char *line)
 {
     const char *argument;
@@ -193,6 +216,13 @@ static void console_execute(const char *line)
     } else if (strcmp(line, "forget all") == 0) {
         bonds_forget_all();
         printf("all bonds deleted\n");
+#if BLUETEETH_OTA
+    } else if (strcmp(line, "erase everything") == 0) {
+        printf("This erases the Wi-Fi network, the servers' keys, every pairing, names and settings.\n"
+               "The firmware stays. It can't be undone. To go ahead: erase everything yes\n");
+    } else if (strcmp(line, "erase everything yes") == 0) {
+        console_erase();
+#endif
     } else if (strcmp(line, "stats") == 0) {
         report_log_print_stats();
     } else if (strcmp(line, "stats reset") == 0) {

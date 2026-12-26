@@ -72,17 +72,12 @@ static const char HID_CLASSIC_WII_NAME[] = "Nintendo RVL-CNT-01";
 // (HID profile 1.1.1, 3.1.1), which BTstack leaves in.
 enum { HID_CLASSIC_INPUT_HEADER = 0xA1 };
 
-// Report mode gives full reports; boot mode is the fallback for devices
-// that don't support it. Devices that reconnect to us get both.
-static const hid_protocol_mode_t HID_CLASSIC_PROTOCOL =
-    HID_PROTOCOL_MODE_REPORT_WITH_FALLBACK_TO_BOOT;
-
-// When we connect, plain report mode first: HID devices start in it, and
-// with the fallback BTstack sends SET_PROTOCOL and drops the connection if
-// the device refuses it, as Switch Joy-Con do. If the device has no HID
-// SDP record (status UNSUPPORTED_FEATURE...), we try once more with the
-// boot fallback, after BTstack has cleared the failed connection away.
-static const hid_protocol_mode_t HID_CLASSIC_PROTOCOL_OUTGOING = HID_PROTOCOL_MODE_REPORT;
+// Report mode gives full reports, and HID devices start in it. In boot mode
+// BTstack sends SET_PROTOCOL and drops the connection if the device refuses
+// it, as Switch Joy-Con do. So when we connect it's only for a device with no
+// HID SDP record (status UNSUPPORTED_FEATURE...): we try once more with it,
+// after BTstack has cleared the failed connection away.
+static const hid_protocol_mode_t HID_CLASSIC_PROTOCOL = HID_PROTOCOL_MODE_REPORT;
 enum { HID_CLASSIC_FALLBACK_DELAY_MS = 200 };
 
 // =============================================================================
@@ -736,8 +731,9 @@ static void hid_classic_on_hci_event(uint8_t packet_type, uint16_t channel, uint
                              hci_event_user_passkey_notification_get_numeric_value(packet))) {
             break;
         }
-        printf("[classic] type %06" PRIu32 " on the keyboard, then press Enter\n",
-               hci_event_user_passkey_notification_get_numeric_value(packet));
+        printf("[classic] %s has a passkey to type on it\n", bd_addr_to_str(address));
+        report_log_private("[classic] type %06" PRIu32 " on the keyboard, then press Enter",
+                           hci_event_user_passkey_notification_get_numeric_value(packet));
         pairing_prompt(address, HCI_CON_HANDLE_INVALID, TUNNEL_PROMPT_SHOW_PASSKEY,
                        hci_event_user_passkey_notification_get_numeric_value(packet));
         break;
@@ -790,8 +786,8 @@ static void hid_classic_on_fallback_timer(btstack_timer_source_t *timer)
     hid_classic_fallback_pending = false;
     uint16_t cid                 = 0;
     uint8_t  status = hid_host_connect(hid_classic_fallback_address,
-                                       HID_PROTOCOL_MODE_REPORT_WITH_FALLBACK_TO_BOOT, &cid);
-    printf("[classic] %s: trying again with boot mode allowed (%s)\n",
+                                       HID_PROTOCOL_MODE_BOOT, &cid);
+    printf("[classic] %s: trying again in boot mode (%s)\n",
            bd_addr_to_str(hid_classic_fallback_address),
            status == ERROR_CODE_SUCCESS ? "connecting" : "can't start");
     if (status != ERROR_CODE_SUCCESS) {
@@ -834,6 +830,12 @@ static void hid_classic_on_hid_event(uint8_t packet_type, uint16_t channel, uint
     switch (hci_event_hid_meta_get_subevent_code(packet)) {
     case HID_SUBEVENT_INCOMING_CONNECTION:
         hid_subevent_incoming_connection_get_address(packet, address);
+        status = hid_subevent_incoming_connection_get_status(packet);
+        if (status != ERROR_CODE_SUCCESS) {
+            printf("[classic] %s: couldn't take its connection (status 0x%02x)\n",
+                   bd_addr_to_str(address), status);
+            break;
+        }
         printf("[classic] %s is connecting; accepting\n", bd_addr_to_str(address));
         hid_host_accept_connection(hid_subevent_incoming_connection_get_hid_cid(packet),
                                    HID_CLASSIC_PROTOCOL);
@@ -845,6 +847,21 @@ static void hid_classic_on_hid_event(uint8_t packet_type, uint16_t channel, uint
         if (status != ERROR_CODE_SUCCESS) {
             printf("[classic] %s: HID connection failed (status 0x%02x)\n", bd_addr_to_str(address),
                    status);
+            link = hid_classic_link_by_address(address);
+            if (link != NULL && link->hid_cid != 0 &&
+                link->hid_cid == hid_subevent_connection_opened_get_hid_cid(packet)) {
+                // A device that connected to us and was reported open, but
+                // whose HID record then couldn't be read. BTstack has
+                // forgotten it without closing its channels, and won't say it
+                // closed: count it out here, and end the link so the device
+                // can start again.
+                if (hid_classic_open > 0) {
+                    hid_classic_open--;
+                }
+                report_log_forget("classic", link->hid_cid);
+                link->hid_cid = 0;
+                gap_disconnect(link->handle);
+            }
             if (!hid_classic_maybe_fall_back(address, status,
                                              hid_subevent_connection_opened_get_incoming(packet))) {
                 pairing_failed(address, status);
@@ -941,6 +958,14 @@ static void hid_classic_on_hid_event(uint8_t packet_type, uint16_t channel, uint
 
 void hid_classic_init(void)
 {
+    // The HID channels only on a link that is encrypted with a stored or just
+    // made key (BTstack's default, but everything rests on it). hid_host_init
+    // reads it, so it comes first.
+    gap_set_security_level(LEVEL_2);
+    // The shortest encryption key the Bluetooth standard lets a device ask
+    // for. BTstack's default is the longest (16) since 1.8.3, which some older
+    // devices in use can't do.
+    gap_set_required_encryption_key_size(7);
     hid_host_init(hid_classic_descriptors, sizeof hid_classic_descriptors);
     hid_host_register_packet_handler(&hid_classic_on_hid_event);
 
@@ -985,7 +1010,7 @@ uint8_t hid_classic_pair(const uint8_t address[6])
 #endif
     hid_classic_fallback_tried = false;
     uint16_t cid               = 0;
-    uint8_t  status            = hid_host_connect(target, HID_CLASSIC_PROTOCOL_OUTGOING, &cid);
+    uint8_t  status            = hid_host_connect(target, HID_CLASSIC_PROTOCOL, &cid);
     if (status != ERROR_CODE_SUCCESS) {
         printf("[classic] can't start connecting to %s (status 0x%02x)\n", bd_addr_to_str(target),
                status);

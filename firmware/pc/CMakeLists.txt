@@ -2,18 +2,19 @@
 # or Linux, on one named Realtek USB adapter, with a small platform layer for each.
 #
 # Build outside the synced folder:
-#   cmake -S firmware/pc -B <build folder> -G "Visual Studio 17 2022" -A x64 -DBTSTACK_ROOT=<BTstack folder>
+#   cmake -S firmware/pc -B <build folder> -G "Visual Studio 17 2022" -A x64
 #   cmake --build <build folder> --config Release
 # Linux (needs libusb-1.0's development files and pkg-config):
-#   cmake -S firmware/pc -B <build folder> -DCMAKE_BUILD_TYPE=Release -DBTSTACK_ROOT=<BTstack folder>
+#   cmake -S firmware/pc -B <build folder> -DCMAKE_BUILD_TYPE=Release
 #   cmake --build <build folder>
 #
-# BTstack: the version the Pico SDK 2.2.0 carries (commit 501e6d2b), unmodified. It is not in the repository.
+# BTstack: the version every node is built with, fetched and checked by ../libs.cmake. It is not in the repository.
 cmake_minimum_required(VERSION 3.20)
 project(blueteeth-pc C)
 
-set(BTSTACK_ROOT "$ENV{USERPROFILE}/.pico-sdk/sdk/2.2.0/lib/btstack" CACHE PATH "BTstack source")
-file(TO_CMAKE_PATH "${BTSTACK_ROOT}" BTSTACK_ROOT)
+include(${CMAKE_CURRENT_LIST_DIR}/../libs.cmake)
+unset(BTSTACK_ROOT CACHE) # a build folder from before it was fetched
+blueteeth_library(BTSTACK BTSTACK_ROOT)
 
 set(CMAKE_C_STANDARD 11)
 # Static C runtime: the PC needs nothing installed.
@@ -57,7 +58,7 @@ list(REMOVE_ITEM BTSTACK_SOURCES ${BTSTACK_ROOT}/src/ble/le_device_db_memory.c)
 
 add_library(btstack STATIC
     ${BTSTACK_SOURCES}
-    ${BTSTACK_ROOT}/src/ble/gatt-service/hids_client.c
+    ${BTSTACK_ROOT}/src/ble/gatt-service/hids_host.c
     ${BTSTACK_ROOT}/src/ble/gatt-service/device_information_service_client.c
     ${BTSTACK_ROOT}/3rd-party/micro-ecc/uECC.c
     ${BTSTACK_ROOT}/3rd-party/rijndael/rijndael.c

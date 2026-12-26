@@ -886,10 +886,11 @@ The Network page and node "Connection" setting above are its UI.
   - **Status page, read-only.** `http://<node's Wi-Fi address>/` (port 80, lwIP's raw TCP API:
     smaller than the SDK's httpd, which needs a generated file system). Shows the room (key
     `0x0D`, sent by the service; until then "Blueteeth node <last 4 of the serial>"), firmware,
-    how long it has run, the Wi-Fi network and its signal, the link to the Blueteeth computer
+    how long it has run, whether Wi-Fi is connected and its signal, the link to the Blueteeth computer
     ("USB", "Wi-Fi", or "Offline: not linked yet…" / "Offline: can't reach the Blueteeth
-    computer"), Bluetooth On/Off, and the devices connected there: name, "Bluetooth LE" or
-    "Classic Bluetooth", signal. No addresses, keys or passwords; no forms, no settings; no
+    computer"), Bluetooth On/Off, and the devices connected there: a number, "Bluetooth LE" or
+    "Classic Bluetooth", signal. It has no sign-in, so after firmware 0.15.0 it names neither the
+    Wi-Fi network nor the devices (the window does). No addresses, keys or passwords; no forms, no settings; no
     script; a meta refresh every 30 s and nothing live. At most 2 connections, one request
     each, closed once answered, after 5 s without a whole request, or 10 s unacknowledged.
     Headers: `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline';
@@ -901,7 +902,8 @@ The Network page and node "Connection" setting above are its UI.
     2 s still cancels) when no network is stored, or the stored one hasn't been joined for
     3 minutes (otherwise the console says why not; console `wifi setup` skips that rule, for
     testing). The node stops joining, scans, then opens the access point
-    **Blueteeth-setup-<last 4 of the serial>** for 10 minutes: open, its own DHCP (one lease,
+    **Blueteeth-setup-<last 4 of the serial>** for 10 minutes: WPA2 with the node's own
+    password (below; open up to firmware 0.15.0), its own DHCP (one lease,
     192.168.4.2, to the first client only) and a DNS that answers every name with the node,
     so a phone shows the page as a sign-in page (or open `http://192.168.4.1/`). The light
     blinks fast meanwhile. The page lists the networks found (strongest first) and takes a
@@ -915,8 +917,17 @@ The Network page and node "Connection" setting above are its UI.
     open, so nothing on the home network can post at all. The password is never shown,
     printed or logged; the request buffer, the page buffer and the password are wiped after
     use. Names from the air (devices, networks) and the room name are HTML-escaped.
-  - **Threat model** (someone within Wi-Fi range during the 10 minutes after the owner held
-    the button). The access point is open, so they can: (1) join first and take the one DHCP
+  - **The network's password** (after firmware 0.15.0). The node makes it at random the first time it
+    is needed (12 letters and digits, about 59 bits) and keeps it in flash. It isn't made from the
+    serial, which is in the network's name. Whoever sets the node up can see it on the node's page in
+    the window (**Set up from a phone instead**, administrators only, also while the node is offline)
+    and on its serial console (`page`, or when the network opens). The service learns it when the node
+    connects (`SETUP_NETWORK`, `protocol/tunnel.md` §8). A node updated over the air tells it when it is
+    back. A node no server has met since the update can't be set up from a phone until it has been
+    plugged in, and setting it up by USB always works. WPA2 doesn't hide the traffic from somebody who
+    has this password and saw the phone join.
+  - **Threat model up to firmware 0.15.0** (someone within Wi-Fi range during the 10 minutes after the
+    owner held the button). The access point is open, so they can: (1) join first and take the one DHCP
     lease (the owner then can't get an address: hold the button again later); (2) read the
     setup page: the networks the node sees (public anyway) and the token; (3) submit their
     own network, so the node joins it: it still can't reach the service without the key
@@ -925,18 +936,15 @@ The Network page and node "Connection" setting above are its UI.
     capture the home Wi-Fi password as the phone sends it (plain HTTP on an open network).
     (4) is the real cost. Proportionate because it needs physical access to start (the
     button), someone listening in that window, and it closes as soon as the password is
-    sent. A WPA2 password made from the serial would be no better (the serial is in the
-    network name and on the board), and a code blinked by the light was judged too fiddly.
-    The page says the setup network is open and that setting up Wi-Fi from the window over
-    USB is safer; that stays the recommended way. CSRF from another site is covered by the
+    sent. With the password above, all four need the password first. Setting up Wi-Fi from
+    the window over USB stays the recommended way. CSRF from another site is covered by the
     token (and the phone has no other network meanwhile).
   - **Cost** (0.11.15 against 0.11.14, with the reset report): flash +24.3 KB (the pages and
     their text ~11 KB, the server, DHCP/DNS and the reset report), RAM +12.3 KB (two 2 KB
     request buffers, a 6 KB page buffer, the device list, lwIP pools: 8 TCP and 6 UDP pcbs);
     232 KB of 512 KB used before the heap. The page is sent from its buffer without a copy,
     so lwIP's heap (shared with the Wi-Fi tunnel) isn't used for it; a second connection
-    waits (≤1 s) until the first is acknowledged. Pages: status ~2.5 KB (≤4.8 KB with 8
-    devices whose names are all escapes), setup ~2.2 KB plus ~130 bytes a network; with
+    waits (≤1 s) until the first is acknowledged. Pages: status ~2.5 KB, setup ~2.2 KB plus ~130 bytes a network; with
     names that are all escapes it shows fewer networks until it fits.
   - Host tests: `firmware/tests/test_web_text.c` (escaping, request and form parsing, token,
     password rules, that both pages escape what they show and fit).

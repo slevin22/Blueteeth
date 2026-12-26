@@ -80,6 +80,30 @@ USB-drive updates can't brick a board (BOOTSEL is in ROM), so they're the safe c
 Pico W is on hand to test the bootloader approach. The signature check and anti-rollback apply
 only to updates over the link; a USB-drive flash needs the board in hand, as on the RP2350.
 
+## Giving a node away, or losing one
+
+A node keeps the Wi-Fi password, its keys for the servers and every pairing in its flash, not
+encrypted. Anyone holding the board can read them, over USB in boot mode or by asking as a server would.
+Encrypting the flash would need permanent changes to the chip, which Blueteeth doesn't make.
+
+**Before giving a node away:**
+
+1. Remove it in the window (**Nodes → Remove node…**), unplugged.
+2. Plug it into a PC where Blueteeth isn't running (a server would set it up again at once), and open its
+   serial console (115200 baud).
+3. Type `erase everything`, then `erase everything yes`. The node restarts as if new: unplug it.
+
+This erases the whole store from flash and leaves the firmware. `forget all`, `wifi forget` and **Forget
+network** aren't enough: they mark a record as gone, and its bytes stay in flash for a while. On an ESP32,
+`esptool erase_flash` does it too, and takes the firmware with it.
+
+**If a node is lost or stolen:** remove it in the window, which ends its key, change your Wi-Fi password,
+and pair your keyboards again: somebody with the old pairing could listen in on one, or pretend to be it.
+
+**Why a node hands its pairings over by USB without proof** (`BONDS_GET`). It is how a node plugged into
+another of your PCs, or into one just reinstalled, brings its pairings along. A check there would break
+that and protect nothing: the same bytes can be read from the flash.
+
 ## Limits and what's untested
 
 - **No Pico W or Pico 2 W has run this firmware.** Both build and link without warnings; nothing
