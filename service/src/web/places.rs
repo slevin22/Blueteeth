@@ -1,9 +1,10 @@
-//! Rooms: places that hold nodes, servers, clients and devices
+//! Rooms: places that hold nodes, servers, clients, devices and other rooms
 //! (docs/rooms.md). Choosing the node a device connects through is
 //! `super::rooms`.
 //!
 //! - `POST /api/v1/rooms` `{"name"}` adds one (answers `{"id"}`), `PATCH` and
-//!   `DELETE /api/v1/rooms/<id>` change (`name`, `pc`) and remove it, and
+//!   `DELETE /api/v1/rooms/<id>` change (`name`, `pc`, `inside`: the room it is
+//!   in, or null) and remove it, and
 //!   `POST /api/v1/rooms/order` `{"rooms": [id, ...]}` puts them in order.
 //! - `POST /api/v1/rooms/place` `{"server": id, "room": id or null}` puts a
 //!   server or client in a room. A node's room is among its settings
@@ -32,6 +33,8 @@ use super::Shared;
 
 /// The most rooms.
 pub const MAX_ROOMS: usize = 64;
+/// The most rooms one in the other, such as House, Upstairs and Bedroom.
+const MAX_LEVELS: usize = 3;
 /// The longest name, in characters.
 const MAX_NAME: usize = 64;
 /// Rooms are made from the nodes' names this long after the service starts:
@@ -95,13 +98,93 @@ fn next_order(config: &Config) -> u16 {
 }
 
 impl Config {
-    /// The rooms in order, with their ids.
+    /// The rooms in order, with their ids: each before those in it.
     #[must_use]
     pub fn rooms_in_order(&self) -> Vec<(&str, &Room)> {
         let mut rooms: Vec<(&str, &Room)> =
             self.rooms.iter().map(|(id, r)| (id.as_str(), r)).collect();
         rooms.sort_by_key(|(id, r)| (r.order, r.name.to_lowercase(), *id));
-        rooms
+        let mut out = Vec::with_capacity(rooms.len());
+        // Those still to do, the next one last.
+        let within = |outer: Option<&str>| {
+            let there = rooms.iter().rev().copied();
+            there
+                .filter(|(id, _)| self.room_around(id) == outer)
+                .collect::<Vec<_>>()
+        };
+        let mut next = within(None);
+        while let Some(room) = next.pop() {
+            out.push(room);
+            next.extend(within(Some(room.0)));
+        }
+        out
+    }
+
+    /// The room that room `id` is in.
+    #[must_use]
+    pub fn room_around(&self, id: &str) -> Option<&str> {
+        let around = |id: &str| {
+            let outer = self.rooms.get(id)?.inside.as_str();
+            self.rooms.contains_key(outer).then_some(outer)
+        };
+        let outer = around(id)?;
+        // Two servers that each put one in the other at the same moment make
+        // a ring: the first by id is the outermost then, on every server.
+        let (mut at, mut first) = (outer, outer);
+        for _ in 0..self.rooms.len() {
+            if at == id {
+                return (first < id).then_some(outer);
+            }
+            first = first.min(at);
+            let Some(next) = around(at) else { break };
+            at = next;
+        }
+        Some(outer)
+    }
+
+    /// Room `id` and those around it, outwards.
+    #[must_use]
+    pub fn rooms_around<'a>(&'a self, id: &'a str) -> Vec<&'a str> {
+        std::iter::successors(Some(id), |id| self.room_around(id)).collect()
+    }
+
+    /// Whether room `id` is `outer` or somewhere in it.
+    #[must_use]
+    pub fn room_within(&self, id: &str, outer: &str) -> bool {
+        self.rooms_around(id).contains(&outer)
+    }
+
+    /// The room `body` puts room `id` (`None`: a new one) in, `inside`.
+    ///
+    /// # Errors
+    /// [`Refused`]: 404 if there's no such room, 409 if it's that room or in
+    /// it, or there would be more than [`MAX_LEVELS`].
+    fn checked_inside(&self, id: Option<&str>, inside: &Value) -> Result<String, Refused> {
+        let outer = match inside {
+            Value::Null => return Ok(String::new()),
+            Value::String(outer) if outer.is_empty() => return Ok(String::new()),
+            Value::String(outer) => outer,
+            _ => return Err(refused(400, "inside must be a room's id, or null")),
+        };
+        if !self.rooms.contains_key(outer) {
+            return Err(unknown());
+        }
+        let mut levels = 1;
+        if let Some(id) = id {
+            if self.room_within(outer, id) {
+                return Err(refused(409, "A room can't be inside itself"));
+            }
+            let depth = |room: &str| self.rooms_around(room).len();
+            let there = self.rooms.keys().filter(|r| self.room_within(r, id));
+            levels = there.map(|r| depth(r) + 1 - depth(id)).max().unwrap_or(1);
+        }
+        if self.rooms_around(outer).len() + levels > MAX_LEVELS {
+            return Err(refused(
+                409,
+                format!("Rooms can be inside each other {MAX_LEVELS} deep"),
+            ));
+        }
+        Ok(outer.clone())
     }
 
     /// `room` if there is such a room.
@@ -122,38 +205,55 @@ impl Config {
     }
 
     /// The room's PC: the one chosen, while it's in the room, else the only
-    /// one there. `None` with several and none chosen.
+    /// one there. `None` with several and none chosen. With no PC in it, the
+    /// one of the room around it; never one of a room in it.
     #[must_use]
     pub fn room_pc(&self, room: &str) -> Option<&str> {
-        let chosen = self.rooms.get(room)?.pc.as_str();
-        let mut there = self
-            .server_rooms
-            .iter()
-            .filter(|(_, r)| r.as_str() == room)
-            .map(|(id, _)| id.as_str());
-        if !chosen.is_empty() && self.server_room(chosen) == Some(room) {
-            return Some(chosen);
+        for room in self.rooms_around(room) {
+            let chosen = self.rooms.get(room)?.pc.as_str();
+            if !chosen.is_empty() && self.server_room(chosen) == Some(room) {
+                return Some(chosen);
+            }
+            let there = self.server_rooms.iter();
+            let mut there = there.filter(|(_, r)| r.as_str() == room);
+            if let Some((pc, _)) = there.next() {
+                return there.next().is_none().then_some(pc.as_str());
+            }
         }
-        there.next().filter(|_| there.next().is_none())
+        None
     }
 
-    /// Removes a room; what was in it is in none then.
+    /// Removes a room. What was in it, rooms too, is in the room around it
+    /// then, or in none.
     fn drop_room(&mut self, id: &str) -> bool {
+        let outer = self.room_around(id).map(str::to_owned);
         if self.rooms.remove(id).is_none() {
             return false;
+        }
+        for room in self.rooms.values_mut().filter(|r| r.inside == id) {
+            room.inside = outer.clone().unwrap_or_default();
         }
         let serials: Vec<String> = self.nodes.keys().cloned().collect();
         for serial in serials {
             if self.nodes[&serial].room.as_deref() == Some(id) {
-                self.set_node_room(&serial, None);
+                self.set_node_room(&serial, outer.as_deref());
             }
         }
         for device in self.devices.values_mut().chain(self.forgotten.values_mut()) {
             if device.room.as_deref() == Some(id) {
-                device.room = None;
+                device.room.clone_from(&outer);
             }
         }
-        self.server_rooms.retain(|_, room| room != id);
+        self.server_rooms.retain(|_, room| {
+            if room == id {
+                outer.as_ref().is_some_and(|o| {
+                    room.clone_from(o);
+                    true
+                })
+            } else {
+                true
+            }
+        });
         true
     }
 
@@ -179,7 +279,7 @@ impl Config {
                 let room = Room {
                     name,
                     order,
-                    pc: String::new(),
+                    ..Room::default()
                 };
                 self.rooms.insert(id.clone(), room);
             }
@@ -202,7 +302,10 @@ pub fn add_rooms(state: &mut Value, config: &Config) {
         .rooms_in_order()
         .into_iter()
         .map(|(id, room)| {
-            json!({ "id": id, "name": room.name, "pc": config.room_pc(id), "pc_chosen": room.pc })
+            json!({
+                "id": id, "name": room.name, "inside": config.room_around(id),
+                "pc": config.room_pc(id), "pc_chosen": room.pc,
+            })
         })
         .collect();
     let put = |entry: &mut Value, room: Option<&str>| {
@@ -275,26 +378,26 @@ impl Shared {
         true
     }
 
-    /// `POST /api/v1/rooms`.
+    /// `POST /api/v1/rooms`: `name`, and `inside` if it's in another.
     ///
     /// # Errors
     /// [`Refused`]: 400 for the name, 409 if it's taken or there are
-    /// [`MAX_ROOMS`], 500 if it can't be saved.
+    /// [`MAX_ROOMS`], as `Config::checked_inside`, or 500 if it can't be saved.
     pub fn add_room(&self, body: &Value) -> Result<Value, Refused> {
-        let (name, order) = {
+        let room = {
             let config = self.config();
             if config.rooms.len() >= MAX_ROOMS {
                 return Err(refused(409, format!("There can be {MAX_ROOMS} rooms")));
             }
             let name = body["name"].as_str().unwrap_or_default();
-            (checked_name(&config, None, name)?, next_order(&config))
+            Room {
+                name: checked_name(&config, None, name)?,
+                order: next_order(&config),
+                inside: config.checked_inside(None, &body["inside"])?,
+                pc: String::new(),
+            }
         };
         let id = super::quick::new_id()?;
-        let room = Room {
-            name,
-            order,
-            pc: String::new(),
-        };
         self.edit_settings(|c| {
             c.rooms.insert(id.clone(), room);
             Ok(())
@@ -304,8 +407,8 @@ impl Shared {
         Ok(json!({ "id": id }))
     }
 
-    /// `PATCH /api/v1/rooms/<id>`: `name`, and `pc` (a server or client in
-    /// it, or empty).
+    /// `PATCH /api/v1/rooms/<id>`: `name`, `pc` (a server or client in it, or
+    /// empty) and `inside` (the room it's in, or null).
     ///
     /// # Errors
     /// [`Refused`]: 404, 409 for a PC that isn't in it, or as
@@ -322,6 +425,9 @@ impl Shared {
                     return Err(refused(409, "That PC isn't in this room"));
                 }
                 pc.clone_into(&mut room.pc);
+            }
+            if let Some(inside) = body.get("inside") {
+                room.inside = config.checked_inside(Some(id), inside)?;
             }
             room
         };
@@ -498,6 +604,73 @@ mod tests {
         assert_eq!(c.room_pc(&den), Some(DESK), "the chosen one left");
         assert!(c.drop_room(&den));
         assert_eq!((c.node_room("N3"), c.server_room(DESK)), (None, None));
+    }
+
+    /// House (a) holds Upstairs (b), which holds Bedroom (c) and Office (d).
+    fn house() -> Config {
+        let mut c = Config::default();
+        for (id, name, inside) in [
+            ("d", "Office", "b"),
+            ("a", "House", ""),
+            ("c", "Bedroom", "b"),
+            ("b", "Upstairs", "a"),
+            ("e", "Garage", "gone"),
+        ] {
+            let room = Room {
+                name: name.into(),
+                inside: inside.into(),
+                ..Room::default()
+            };
+            c.rooms.insert(id.into(), room);
+        }
+        c
+    }
+
+    #[test]
+    fn rooms_hold_rooms() {
+        let mut c = house();
+        let order = |c: &Config| -> String {
+            let rooms = c.rooms_in_order();
+            rooms.into_iter().map(|(id, _)| id).collect()
+        };
+        assert_eq!(order(&c), "eabcd", "each before those in it");
+        assert_eq!(c.rooms_around("c"), ["c", "b", "a"]);
+        assert!(c.room_within("c", "a") && !c.room_within("a", "c"));
+        // A PC around counts, one in a room beside it doesn't.
+        c.server_rooms.insert(DESK.into(), "d".into());
+        assert_eq!((c.room_pc("c"), c.room_pc("a")), (None, None));
+        c.server_rooms.insert(DEN.into(), "a".into());
+        assert_eq!((c.room_pc("c"), c.room_pc("d")), (Some(DEN), Some(DESK)));
+        // What a removed room held goes to the one around it.
+        c.set_node_room("N1", Some("b"));
+        c.server_rooms.insert(DESK.into(), "b".into());
+        assert!(c.drop_room("b"));
+        assert_eq!(
+            (c.room_around("c"), c.node_room("N1")),
+            (Some("a"), Some("a"))
+        );
+        assert_eq!(c.server_room(DESK), Some("a"));
+        // Two servers put a in c and c in a at once.
+        if let Some(room) = c.rooms.get_mut("a") {
+            room.inside = "c".into();
+        }
+        assert_eq!((c.room_around("a"), c.room_around("c")), (None, Some("a")));
+        assert_eq!(order(&c).len(), c.rooms.len(), "none is lost");
+    }
+
+    #[test]
+    fn a_room_goes_in_another_but_not_in_itself_or_too_deep() {
+        let c = house();
+        let put =
+            |id: Option<&str>, inside: Value| c.checked_inside(id, &inside).map_err(|e| e.status);
+        assert_eq!(put(Some("d"), json!("e")), Ok("e".into()));
+        assert_eq!(put(Some("b"), Value::Null), Ok(String::new()));
+        assert_eq!(put(Some("a"), json!("a")), Err(409));
+        assert_eq!(put(Some("a"), json!("c")), Err(409), "in what it holds");
+        assert_eq!(put(Some("a"), json!("e")), Err(409), "four deep");
+        assert_eq!(put(None, json!("c")), Err(409));
+        assert_eq!(put(None, json!("b")), Ok("b".into()));
+        assert_eq!(put(None, json!("nowhere")), Err(404));
     }
 
     #[test]

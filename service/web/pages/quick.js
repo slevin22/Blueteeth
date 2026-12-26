@@ -1,7 +1,7 @@
 // Quick switching (docs/quick-switching.md): buttons or keys that move a device, or a group, to the next computer.
 // The Play page's Quick switches tab.
 import { store, emit, patchSettings, saveQuick, removeQuick, runQuick, listenQuick, stopQuick, isAdmin, ONLY_ADMIN } from '../api.js';
-import { spent, h, group, choose, notice, savedBadge, saveFailed, devLabel, visibleDevices, isPlayer, idleServers, confirmBox, errorLine } from '../dom.js';
+import { roomsAround, roomWithin, roomChoices, spent, h, group, choose, notice, savedBadge, saveFailed, devLabel, visibleDevices, isPlayer, idleServers, confirmBox, errorLine } from '../dom.js';
 
 const MAX = 16;
 export const HOLDS = [[0, 'At once'], [500, '½ s'], [1000, '1 s'], [2000, '2 s']];
@@ -109,7 +109,13 @@ function movesText(st, q) {
 }
 const roomOf = (st, id) => (st.rooms || []).find((r) => r.id === id);
 // The PCs of a room that can be played on.
-const roomPcs = (st, id) => members(st).filter((m) => m.room_id === id && m.plays_devices !== false);
+// With none in it, those of the nearest room around it that has one (service/src/web/quick.rs).
+function roomPcs(st, id) {
+  const all = members(st).filter((m) => m.room_id && m.plays_devices !== false);
+  const own = all.filter((m) => roomWithin(st, m.room_id, id));
+  if (own.length) return own;
+  return roomsAround(st, id).map((r) => all.filter((m) => m.room_id === r.id)).find((there) => there.length) || [];
+}
 function toText(st, q) {
   if (q.room === 'here') return 'the next PC in the room it’s in';
   if (q.room) return roomOf(st, q.room) ? 'the next PC in ' + roomOf(st, q.room).name : 'a room that was removed';
@@ -266,8 +272,8 @@ function form(st, f) {
       h('fieldset', { class: 'colc qsset' }, h('legend', { class: 'lbl' }, 'To the next of'),
         group({ label: 'To the next of', value: f.to, options: [['all', 'Every PC'], ['room', 'PCs in a room'], ['list', 'These, in order']], onPick: (v) => { f.to = v; if (v === 'list' && !f.computers.length) f.computers = pcs.filter((m) => !isIdle(m)).map((m) => m.id); emit(); } }),
         f.to === 'room' ? [choose({ id: 'qs-room', label: 'Which room', value: f.room, onPick: (v) => { f.room = v; emit(); },
-          options: [['here', 'The room the device is in']].concat((st.rooms || []).map((r) => [r.id, r.name]), f.room !== 'here' && !roomOf(st, f.room) ? [[f.room, 'A room that was removed']] : []) }),
-        h('p', { class: 'note' }, f.room === 'here' ? 'The room of the node it’s connected through.' : !roomOf(st, f.room) ? null : roomPcs(st, f.room).length ? 'Now: ' + roomPcs(st, f.room).map((m) => m.name).join(', ') + '.' : 'No PC is in that room yet. Put one there on Home.')] : null,
+          options: [['here', 'The room the device is in']].concat(roomChoices(st), f.room !== 'here' && !roomOf(st, f.room) ? [[f.room, 'A room that was removed']] : []) }),
+        h('p', { class: 'note' }, f.room === 'here' ? 'The room of the node it’s connected through.' : !roomOf(st, f.room) ? null : roomPcs(st, f.room).length ? 'Now: ' + roomPcs(st, f.room).map((m) => m.name).join(', ') + '.' : 'No PC is in that room or around it yet. Put one there on Home.')] : null,
         f.to === 'list' ? pcs.filter((m) => !isIdle(m)).map((m) => m.id).concat(f.computers.filter((id) => !isPc(st, id) || pcs.some((m) => m.id === id && isIdle(m)))).map((id) => check(pcName(st, id), f.computers.includes(id), () => { f.computers = toggled(f.computers, id); emit(); },
           f.computers.includes(id) ? h('span', { class: 'sm muted' }, String(f.computers.indexOf(id) + 1)) : null)) : null,
         h('p', { class: 'note' }, 'PCs that are offline' + (idle.length ? ' or play no devices' : '') + ' are skipped, and after the last comes the first again.' + (f.to === 'list' ? ' The order is the one you tick them in.' : '')))),

@@ -57,7 +57,7 @@ export function createBackend() {
       { at: new Date(Date.now() - 9 * 60000).toISOString(), automation: '0c0c0c02', name: 'Couch mode', why: 'DualSense connected', outcome: 'done', text: 'Play DualSense on GAMING-PC.' },
       { at: new Date(Date.now() - 41 * 60000).toISOString(), automation: '0c0c0c02', name: 'Couch mode', why: 'Xbox Wireless Controller connected', outcome: 'conditions', text: 'Not done: it needs that it is between 18:00 and 23:30.' }],
     button_profiles: fresh ? [] : [{ id: '0b0b0b01', name: 'Swapped triggers', buttons: { LB: 'LT', LT: 'LB', RB: 'RT', RT: 'RB' } }],
-    rooms: fresh ? [] : [{ id: '0a0a0a01', name: 'Living room', pc: null, pc_chosen: '' }, { id: '0a0a0a02', name: 'Bedroom', pc: null, pc_chosen: '' }, { id: '0a0a0a03', name: 'Office', pc: null, pc_chosen: '' }],
+    rooms: fresh ? [] : [{ id: '0a0a0a01', name: 'Living room', inside: null, pc: null, pc_chosen: '' }, { id: '0a0a0a04', name: 'Upstairs', inside: null, pc: null, pc_chosen: '' }, { id: '0a0a0a02', name: 'Bedroom', inside: '0a0a0a04', pc: null, pc_chosen: '' }, { id: '0a0a0a03', name: 'Office', inside: '0a0a0a04', pc: null, pc_chosen: '' }],
     quick_switches: [{ id: '3f0c9a12', name: 'Desk set', device: 'E4:17:D8:30:5B:02', devices: ['E4:17:D8:30:5B:02', 'D3:55:6E:0A:C2:77'], buttons: ['key:E0', 'key:45'], hold_ms: 0, computers: [] },
       { id: '7be21d04', name: 'Any PlayStation pad', device: '', device_match: 'console:playstation', device_except: [], devices: [], buttons: ['pad:Guide', 'pad:Up'], hold_ms: 500, computers: [] }],
     // Upgrading Blueteeth from the window: ?demo&upgradefails shows it failing.
@@ -274,9 +274,12 @@ export function createBackend() {
     for (const m of state.computers.cluster?.members || []) { put(m, serverRooms[m.id]); m.can_wake = true; m.sees_programs = m.id !== COUCH; }
     for (const n of state.nodes) put(n, n.room_wanted);
     for (const d of state.devices) put(d, d.connected ? state.nodes.find((n) => n.serial === d.node)?.room_id : d.settings.room);
+    // Each before those in it, as rooms_in_order.
+    const below = (id) => state.rooms.filter((r) => r.inside === id).flatMap((r) => [r, ...below(r.id)]);
+    state.rooms = below(null);
     for (const r of state.rooms) {
       const there = Object.keys(serverRooms).filter((id) => serverRooms[id] === r.id);
-      r.pc = there.includes(r.pc_chosen) ? r.pc_chosen : there.length === 1 ? there[0] : null;
+      r.pc = there.includes(r.pc_chosen) ? r.pc_chosen : there.length === 1 ? there[0] : there.length ? null : real(r.inside)?.pc || null;
     }
   }
   // The cluster as the service shows it (service/src/computers/cluster.rs cluster_json).
@@ -872,10 +875,15 @@ export function createBackend() {
           const name = String(body.name || '').trim();
           if (!name) throw err(400, 'A room’s name has 1 to 64 characters');
           if (state.rooms.some((x) => x.name.toLowerCase() === name.toLowerCase())) throw err(409, 'There’s already a room called ' + name);
-          state.rooms.push({ id: Math.floor(Math.random() * 2 ** 32).toString(16).padStart(8, '0'), name, pc: null, pc_chosen: '' });
+          state.rooms.push({ id: Math.floor(Math.random() * 2 ** 32).toString(16).padStart(8, '0'), name, inside: null, pc: null, pc_chosen: '' });
         } else if (!r) throw err(404, "There's no such room");
-        else if (method === 'DELETE') state.rooms = state.rooms.filter((x) => x !== r);
-        else { if (body.name) r.name = body.name; if ('pc' in body) r.pc_chosen = body.pc; }
+        else if (method === 'DELETE') {
+          for (const x of state.rooms) if (x.inside === r.id) x.inside = r.inside;
+          for (const n of state.nodes) if (n.room_wanted === r.id) n.room_wanted = r.inside;
+          for (const d of state.devices) if (d.settings.room === r.id) d.settings.room = r.inside;
+          for (const id of Object.keys(serverRooms)) if (serverRooms[id] === r.id) { if (r.inside) serverRooms[id] = r.inside; else delete serverRooms[id]; }
+          state.rooms = state.rooms.filter((x) => x !== r);
+        } else { if (body.name) r.name = body.name; if ('inside' in body) r.inside = body.inside || null; if ('pc' in body) r.pc_chosen = body.pc; }
         inRooms();
         return {};
       }

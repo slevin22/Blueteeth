@@ -1,8 +1,8 @@
 # Rooms
 
-Status: built 2026-12-24 (0.9.0). Before that, a "room" was a node's name.
+Status: built 2026-12-24 (0.9.0); rooms in rooms 2026-12-25. Before 0.9.0, a "room" was a node's name.
 
-A **room** is a place that holds nodes, PCs (servers and clients) and devices. It has a name of its own.
+A **room** is a place that holds nodes, PCs (servers and clients), devices and other rooms. It has a name of its own.
 
 ## What is in a room
 
@@ -14,8 +14,30 @@ A **room** is a place that holds nodes, PCs (servers and clients) and devices. I
 | Devices, asleep | Their **home room**, if one is chosen; else no room |
 
 - A node or PC is in one room or in none ("No room").
-- Deleting a room empties it. What was in it stays set up, in no room.
+- Deleting a room empties it. What was in it, rooms too, stays set up: in the room around it, or in no room.
 - A PC's own adapter used as a node is in that PC's room, unless a room is chosen for it.
+
+## Rooms in rooms
+
+A room can be in another, three deep at most: Bedroom in Upstairs in House. On Home, under **Edit rooms**,
+drag a room by its handle onto another (or beside the cards to take it out), or choose it under **Inside**.
+Names stay unique. A room can't go into itself or a room it holds.
+
+An outer room counts everything in the rooms it holds:
+
+| | With rooms in it |
+|---|---|
+| Home | Its card holds theirs, counts their devices, and can be folded away (on that screen only) |
+| Devices | Filtering by it, or searching for its name, finds theirs too |
+| Automations | "A device connects in", "first device in", "empty" and "is in" go by all of them. Going from one of its rooms to another isn't coming to it. "Any room" means the room itself, once, not those around it |
+| Quick switches | Go through the PCs of all of them |
+
+- **The room's PC** is its own; with no PC in it, that of the room around it. Never one of a room it holds.
+- A quick switch for a room with no PC in it goes by the nearest room around it that has one.
+- Choosing a node goes by signal, and a node's area in Home Assistant is the room it's in, as before.
+- If two servers put two rooms in each other at the same moment, the first by id becomes the outer one everywhere.
+
+`PATCH /api/v1/rooms/<id>` `{"inside": id or null}`, also in `POST /api/v1/rooms` (`service/src/web/places.rs`).
 
 ## What it changes
 

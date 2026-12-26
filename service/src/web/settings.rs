@@ -586,8 +586,8 @@ pub struct NodeSettings {
     pub room: Option<String>,
 }
 
-/// A room: a place that holds nodes, servers, clients and devices
-/// (docs/rooms.md). What is in it says so itself ([`NodeSettings::room`],
+/// A room: a place that holds nodes, servers, clients, devices and other
+/// rooms (docs/rooms.md). What is in it says so itself ([`NodeSettings::room`],
 /// [`DeviceSettings::room`], [`Config::server_rooms`]).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -596,6 +596,10 @@ pub struct Room {
     pub name: String,
     /// Where it is in lists: lowest first, then by name.
     pub order: u16,
+    /// The id of the room it is in, or empty. Go by [`Config::room_around`]:
+    /// that room may be gone.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub inside: String,
     /// The room's PC: the id of a server or client in it, or empty for the
     /// only one there.
     #[serde(skip_serializing_if = "String::is_empty")]

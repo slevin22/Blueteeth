@@ -38,7 +38,7 @@ use serde_json::{json, Value};
 
 use super::pairing::{refused, Refused};
 use super::plays;
-use super::settings::{QuickSwitch, MAX_BUTTONS, MAX_QUICK_SWITCHES, ROOM_HERE};
+use super::settings::{Config, QuickSwitch, MAX_BUTTONS, MAX_QUICK_SWITCHES, ROOM_HERE};
 use super::Shared;
 use crate::quick_switch::{next_computer, Combination, Held};
 use crate::traits::Traits;
@@ -137,11 +137,11 @@ fn traits_of(devices: &[Value], address: &str) -> Option<Traits> {
 
 /// The computers a quick switch goes through and those online, by id, from
 /// the state's cluster `members`. Without its own list: all, by name. Never
-/// one that plays no devices. With `room`: only those in it.
+/// one that plays no devices. With `rooms`: only those in them.
 fn computers(
     switch: &QuickSwitch,
     members: &[Value],
-    room: Option<&str>,
+    rooms: Option<&BTreeSet<String>>,
 ) -> (Vec<String>, BTreeSet<String>) {
     let id = |m: &Value| m["id"].as_str().map(str::to_owned);
     let members = || members.iter().filter(|m| m["plays_devices"] != false);
@@ -153,11 +153,29 @@ fn computers(
         return (switch.computers.clone(), online);
     }
     let mut named: Vec<(String, String)> = members()
-        .filter(|m| room.is_none() || m["room_id"].as_str() == room)
+        .filter(|m| rooms.is_none_or(|r| m["room_id"].as_str().is_some_and(|m| r.contains(m))))
         .filter_map(|m| Some((m["name"].as_str()?.to_lowercase(), id(m)?)))
         .collect();
     named.sort();
     (named.into_iter().map(|(_, id)| id).collect(), online)
+}
+
+/// The rooms whose PCs count for room `id`: it and those in it, or while no
+/// PC there plays devices, the nearest one around it that has one.
+fn rooms_with_pcs(config: &Config, id: &str, members: &[Value]) -> BTreeSet<String> {
+    let all = config.rooms.keys();
+    let own: BTreeSet<String> = all.filter(|r| config.room_within(r, id)).cloned().collect();
+    let played = |rooms: &BTreeSet<String>| {
+        members.iter().any(|m| {
+            m["plays_devices"] != false && m["room_id"].as_str().is_some_and(|r| rooms.contains(r))
+        })
+    };
+    if played(&own) {
+        return own;
+    }
+    let around = config.rooms_around(id).into_iter().skip(1);
+    let mut around = around.map(|r| BTreeSet::from([r.to_owned()]));
+    around.find(|r| played(r)).unwrap_or(own)
 }
 
 // =============================================================================
@@ -418,9 +436,10 @@ impl Shared {
         let devices = self.quick_moved(&switch, pressed, &state)?;
         let first = pressed.or_else(|| devices.first().map(String::as_str));
         let room = self.quick_room(&switch, first.unwrap_or_default(), &state)?;
-        let (order, online) = computers(&switch, members, room.as_deref());
+        let rooms = room.map(|room| rooms_with_pcs(&self.config(), &room, members));
+        let (order, online) = computers(&switch, members, rooms.as_ref());
         if order.is_empty() {
-            let why = if room.is_some() {
+            let why = if rooms.is_some() {
                 "No PC that plays devices is in that room"
             } else {
                 "No PC plays devices now"
@@ -727,7 +746,25 @@ mod tests {
             room: ROOM_HERE.into(),
             ..QuickSwitch::default()
         };
-        let (order, online) = computers(&switch, &members, Some("0000000a"));
+        let mut config = Config::default();
+        for (id, inside) in [
+            ("0000000a", "0000000c"),
+            ("0000000b", "0000000c"),
+            ("0000000c", ""),
+        ] {
+            let room = crate::web::settings::Room {
+                inside: inside.into(),
+                ..Default::default()
+            };
+            config.rooms.insert(id.into(), room);
+        }
+        let rooms = |room: &str| rooms_with_pcs(&config, room, &members);
+        assert_eq!(rooms("0000000c").len(), 3, "with the rooms in it");
+        let near = [json!({"id": "RC00000000000004", "room_id": "0000000c"})];
+        let around = rooms_with_pcs(&config, "0000000b", &near);
+        assert_eq!(around, ["0000000c".to_owned()].into(), "none in its own");
+        assert_eq!(rooms("0000000b").len(), 1, "never one beside it");
+        let (order, online) = computers(&switch, &members, Some(&rooms("0000000a")));
         assert_eq!(order, ["RC00000000000003", "RC00000000000001"]);
         // From outside the room, the first in it.
         assert_eq!(

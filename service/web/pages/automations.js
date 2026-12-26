@@ -1,7 +1,7 @@
 // Play → Automations (docs/automations.md): when something happens, only if conditions hold, do things. The parts and
 // what they need are the service's (service/src/automation.rs); it checks them again.
 import { store, emit, saveAutomation, removeAutomation, tryAutomation, listPrograms, listenQuick, stopQuick, LAN, ONLY_HERE } from '../api.js';
-import { h, group, choose, notice, savedBadge, saveFailed, devLabel, visibleDevices, realNodes, hhmm, nodeLabel, confirmBox } from '../dom.js';
+import { roomWithin, roomChoices, h, group, choose, notice, savedBadge, saveFailed, devLabel, visibleDevices, realNodes, hhmm, nodeLabel, confirmBox } from '../dom.js';
 import { combo, ruleChoices, ruleName, inRule, HOLDS } from './quick.js';
 import { profiles } from './buttons.js';
 
@@ -214,7 +214,7 @@ function field(st, f, what, p, need, id) {
   const set = (k, v) => { if (v === '' || v == null) delete p[k]; else p[k] = v; f.tried = null; emit(); };
   const sel = (label, value, options, pick, gone) => h('label', { class: 'autofld' }, h('span', { class: 'sm muted' }, label),
     choose({ label, value: value ?? '', options: gone ? withChosen(options, value, gone) : options, onPick: pick }));
-  const rooms = (st.rooms || []).map((r) => [r.id, r.name]);
+  const rooms = roomChoices(st);
   const here = what !== 'when';
   switch (need) {
     case 'program':
@@ -328,7 +328,7 @@ function hints(st, f) {
   if (cant.length) out.push(cant.map((m) => m.name).join(', ') + ' has to be on once more before Blueteeth can wake it.');
   // Only the rooms it can happen in: every one, unless each trigger names its own.
   const about = f.when.every((p) => p.room) ? f.when.map((p) => p.room) : null;
-  const roomless = (st.rooms || []).filter((r) => !r.pc && (!about || about.includes(r.id)));
+  const roomless = (st.rooms || []).filter((r) => !r.pc && (!about || about.some((a) => roomWithin(st, r.id, a))));
   if (f.do.some((p) => p.pc === 'room:here') && roomless.length) out.push('No PC is in ' + roomless.map((r) => r.name).join(', ') + ' yet, so nothing happens there.');
   return out.map((t) => notice(t, 'info'));
 }

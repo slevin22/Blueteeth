@@ -382,6 +382,17 @@ export function num(v, unit, digits = 1) { return v == null ? '—' : (Number.is
 
 // ---------- data helpers ----------
 export function devLabel(d) { return d.label || d.settings?.name || d.name || d.address; }
+// ---------- rooms in rooms (docs/rooms.md) ----------
+export const roomById = (st, id) => (st.rooms || []).find((r) => r.id === id) || null;
+// A room and those around it, outwards. The service never sends a ring.
+export function roomsAround(st, id) {
+  const out = [];
+  for (let r = roomById(st, id); r && !out.includes(r); r = roomById(st, r.inside)) out.push(r);
+  return out;
+}
+export const roomWithin = (st, id, outer) => id === outer || roomsAround(st, id).some((r) => r.id === outer);
+// The rooms to choose from, [id, name]: each below the one it's in, and set in from it.
+export const roomChoices = (st) => (st.rooms || []).map((r) => [r.id, '\u2003'.repeat(roomsAround(st, r.id).length - 1) + r.name]);
 export function nodeBySerial(st, serial) { return st.nodes.find((n) => n.serial === serial); }
 // The nodes, without the links of main Blueteeth computers that use this PC (they're no boards: no node actions).
 export function realNodes(st) { return st.nodes.filter((n) => !n.computer); }

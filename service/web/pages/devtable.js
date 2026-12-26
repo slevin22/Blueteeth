@@ -1,7 +1,7 @@
 // The Devices page's table (docs/gui-plan.md): every device a row, with search, filters and sorting by column. A row
 // opens the device's details beside it; the table then keeps its first three columns.
 import { store, emit } from '../api.js';
-import { h, group, choose, mark, icon, dbm, devLabel, nodeName, nodeOf, playsAt, slotOf, weakPct, batteries, batteryMark, weakest } from '../dom.js';
+import { roomsAround, roomWithin, roomChoices, h, group, choose, mark, icon, dbm, devLabel, nodeName, nodeOf, playsAt, slotOf, weakPct, batteries, batteryMark, weakest } from '../dom.js';
 import { deviceIcon } from '../icons.js';
 import { choices, asSetting, playOn, wishLine } from '../places.js';
 
@@ -61,17 +61,18 @@ function row(st, d, weakDbm) {
   const rssi = d.connected ? weakest(st, d)?.rssi ?? null : null;
   const weak = rssi != null && rssi <= weakDbm;
   const status = !d.connected ? 'Asleep' : d.waiting ? 'Waiting for ' + (d.plays_on_name || 'its PC') : 'Connected';
-  return { d, pc, room, node, server, rssi, weak, status, name: devLabel(d), battery: lowest(st, d), slot: slotOf(st, d) };
+  const around = room ? roomsAround(st, room.id).map((r) => r.name).join(' ') : '';
+  return { d, pc, room, around, node, server, rssi, weak, status, name: devLabel(d), battery: lowest(st, d), slot: slotOf(st, d) };
 }
 
 // ---------- filters ----------
-const words = (r) => [r.name, r.d.name, r.d.settings?.name, r.d.family, r.status, r.node, r.room?.name, r.server, r.pc?.name, r.slot ? 'Player ' + r.slot : '', r.d.address]
+const words = (r) => [r.name, r.d.name, r.d.settings?.name, r.d.family, r.status, r.node, r.around, r.server, r.pc?.name, r.slot ? 'Player ' + r.slot : '', r.d.address]
   .filter(Boolean).join(' ').toLowerCase();
 
 function shows(r, f) {
   if (f.show !== 'all' && (f.show === 'conn') !== !!r.d.connected) return false;
   if (f.type && typeOf(r.d) !== f.type) return false;
-  if (f.room && r.room?.id !== f.room) return false;
+  if (f.room && !(r.room && roomWithin(f.st, r.room.id, f.room))) return false;
   if (f.pc && r.pc?.id !== f.pc) return false;
   if (f.low && !(r.battery != null && r.battery <= LOW)) return false;
   const said = words(r);
@@ -160,7 +161,7 @@ function tools(st, rows, f, any) {
     h('button', { type: 'button', class: 'act dmore', 'data-view': '', 'aria-expanded': view.open ? 'true' : 'false', onclick: () => { view.open = !view.open; emit(); } }, 'Filters' + (finer ? ' (' + finer + ')' : '')),
     h('div', { class: 'dfine' + (view.open ? ' open' : '') },
       types.length > 1 ? pick('Type', 'type', 'Any type', types) : null,
-      (st.rooms || []).length ? pick('Room', 'room', 'Any room', st.rooms.map((r) => [r.id, r.name])) : null,
+      (st.rooms || []).length ? pick('Room', 'room', 'Any room', roomChoices(st)) : null,
       pcs.length > 1 ? pick('Plays on', 'pc', 'Any PC', pcs.map((m) => [m.id, m.this ? 'This PC' : m.name])) : null,
       h('button', { type: 'button', class: 'act dlow', 'data-view': '', 'aria-pressed': f.low ? 'true' : 'false', title: LOW + ' % or less, or was when last known', onclick: () => set({ low: !f.low }) }, 'Low battery'),
       any ? h('button', { type: 'button', class: 'link', 'data-view': '', onclick: clear }, 'Clear') : null));
@@ -171,7 +172,7 @@ export function deviceTable(st, devs, cur, weakDbm) {
   if (!devs.length) return h('p', { class: 'muted' }, 'No paired devices yet.');
   const pcs = choices(st);
   // A room or PC that's gone since filters nothing.
-  const f = { ...view, search: view.search.trim(), room: (st.rooms || []).some((r) => r.id === view.room) ? view.room : '', pc: pcs.length > 1 && pcs.some((m) => m.id === view.pc) ? view.pc : '' };
+  const f = { ...view, st, search: view.search.trim(), room: (st.rooms || []).some((r) => r.id === view.room) ? view.room : '', pc: pcs.length > 1 && pcs.some((m) => m.id === view.pc) ? view.pc : '' };
   const any = !!(f.type || f.room || f.pc || f.low || f.search);
   const all = devs.map((d) => row(st, d, weakDbm));
   const shown = sorted(all).filter((r) => shows(r, f));

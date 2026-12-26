@@ -1,6 +1,6 @@
 import { store, emit, patchSettings, setNodeWifi, forgetNodeWifi, scanNodeWifi, showSetupNetwork, updateNode, setNodeBluetooth, setNodeSettings, nodeAction, useSharedIdentity, isLimited, isAdmin, LAN, wantAdapters, useAdapter, removeAdapter, adapterRun } from '../api.js';
 import { removeNode, borrowNode } from '../api.js';
-import { spent, h, mark, notice, num, triIcon, group, choose, field, slider, dbm, savedBadge, nodeOf, realNodes, badInput, inputNote, confirmBox, errorLine, saveFailed, refusal, nodeLabel, andList, progressBar, visibleDevices } from '../dom.js';
+import { roomChoices, spent, h, mark, notice, num, triIcon, group, choose, field, slider, dbm, savedBadge, nodeOf, realNodes, badInput, inputNote, confirmBox, errorLine, saveFailed, refusal, nodeLabel, andList, progressBar, visibleDevices } from '../dom.js';
 import { wifiInfo, linkName, offlineText, isSoftware, seenLine, seenShort, typicalMs, delayTitle, recentStutter, stutterShort, stutterParagraphs } from '../wifi.js';
 
 export function newestFirmware(st) {
@@ -588,7 +588,7 @@ function settingsSection(st, n, f) {
           onCommit: (v) => { const t = v.trim(); if (t !== (n.name || '')) save({ name: t || null }); } })),
       st.rooms ? h('div', null, h('label', { for: 'nroom', class: 'lbl block' }, 'Room'),
         h('select', { id: 'nroom', class: 'fld', onchange: (e) => save({ room: e.target.value || null }) },
-          h('option', { value: '', selected: !n.room_id }, 'No room'), st.rooms.map((r) => h('option', { value: r.id, selected: r.id === n.room_id }, r.name))),
+          h('option', { value: '', selected: !n.room_id }, 'No room'), roomChoices(st).map(([id, name]) => h('option', { value: id, selected: id === n.room_id }, name))),
         h('p', { class: 'note' }, 'A room can hold several nodes. Add rooms on Home, under Edit rooms.')) : null,
       f.wifi_setup ? null : h('div', null, h('p', { class: 'lbl' }, 'Connected to the PC by'),
         h('div', { class: 'grp' }, h('button', { type: 'button', 'aria-pressed': true }, 'USB'), h('a', { class: 'grpa', href: '#/wifi' }, 'Wi-Fi…'))),

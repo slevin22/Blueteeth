@@ -292,8 +292,10 @@ pub struct Pc {
 pub struct Room {
     /// Its name.
     pub name: String,
-    /// The PC, by id.
+    /// The PC, by id: of the room around it, if it has none.
     pub pc: Option<String>,
+    /// The room it is in, by id.
+    pub inside: Option<String>,
 }
 
 /// Everything automations go by, at one moment.
@@ -332,6 +334,11 @@ pub struct Event {
     pub pc: Option<String>,
     /// The room, by id.
     pub room: Option<String>,
+    /// For `device_changes_room`: the room it came from.
+    pub left: Option<String>,
+    /// For `room_first` and `room_empty`: the devices are in rooms in it, so
+    /// "any room" means one of those.
+    pub outer: bool,
     /// The program.
     pub program: Option<String>,
     /// The minute, for `time`; the battery, for `battery_low`.
@@ -432,6 +439,8 @@ pub struct Tracker {
     devices: BTreeMap<String, SeenDevice>,
     pcs: BTreeMap<String, SeenPc>,
     occupied: BTreeSet<String>,
+    /// Those of them that hold a device themselves, not only in a room in them.
+    direct: BTreeSet<String>,
     minute: Option<u16>,
 }
 
@@ -594,6 +603,23 @@ impl World {
         }
     }
 
+    /// Room `id` and those around it, outwards.
+    fn around<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a str> {
+        let outer = |id: &&str| self.rooms.get(*id)?.inside.as_deref();
+        std::iter::successors(Some(id), outer).take(self.rooms.len().max(1))
+    }
+
+    /// Whether `room` is `outer` or somewhere in it.
+    fn within(&self, room: Option<&str>, outer: &str) -> bool {
+        room.is_some_and(|room| self.around(room).any(|r| r == outer))
+    }
+
+    /// `rooms` and those around them.
+    fn with_outer(&self, rooms: &BTreeSet<String>) -> BTreeSet<String> {
+        let all = rooms.iter().flat_map(|r| self.around(r));
+        all.map(str::to_owned).collect()
+    }
+
     /// The PC a part means, by id.
     fn pc(&self, said: &str, event: &Event) -> Option<String> {
         if let Some(room) = said.strip_prefix(ROOM) {
@@ -618,7 +644,7 @@ impl World {
                 it == Some(address) || (it.is_some() && device.mate.as_deref() == it)
             } else if let Some(room) = s.strip_prefix(ROOM) {
                 let room = self.room(room, event);
-                device.connected && room.is_some() && device.room.as_deref() == room
+                device.connected && room.is_some_and(|r| self.within(device.room.as_deref(), r))
             } else if let Ok(rule) = s.parse::<Rule>() {
                 device.connected && rule.matches(&device.traits)
             } else {
@@ -646,12 +672,10 @@ impl World {
             .collect()
     }
 
-    fn occupied(&self) -> BTreeSet<String> {
-        self.devices
-            .values()
-            .filter(|d| d.connected)
-            .filter_map(|d| d.room.clone())
-            .collect()
+    /// Whether a device is connected in `room` or a room in it.
+    fn occupied(&self, room: &str) -> bool {
+        let mut devices = self.devices.values().filter(|d| d.connected);
+        devices.any(|d| self.within(d.room.as_deref(), room))
     }
 }
 
@@ -702,7 +726,10 @@ impl Tracker {
                 seen.present = true;
                 events.push(event("device_connects"));
             } else if device.room.is_some() && seen.room.is_some() && device.room != seen.room {
-                events.push(event("device_changes_room"));
+                events.push(Event {
+                    left: seen.room.clone(),
+                    ..event("device_changes_room")
+                });
             }
             if device.room.is_some() {
                 seen.room.clone_from(&device.room);
@@ -727,34 +754,37 @@ impl Tracker {
 
     fn rooms(&mut self, world: &World, events: &mut Vec<Event>) {
         // One gone for a moment is still there.
-        let occupied: BTreeSet<String> = self
+        let direct: BTreeSet<String> = self
             .devices
             .values()
             .filter(|d| d.present)
             .filter_map(|d| d.room.clone())
             .collect();
-        let event = |kind, room: &String| Event {
+        let occupied = world.with_outer(&direct);
+        let event = |kind, room: &String, of: &BTreeSet<String>| Event {
             kind,
             room: Some(room.clone()),
+            outer: !of.contains(room),
             pc: world.rooms.get(room).and_then(|r| r.pc.clone()),
             device: world
                 .devices
                 .iter()
-                .find(|(_, d)| d.connected && d.room.as_ref() == Some(room))
+                .find(|(_, d)| d.connected && world.within(d.room.as_deref(), room))
                 .map(|(a, _)| a.clone()),
             ..Event::default()
         };
         events.extend(
             occupied
                 .difference(&self.occupied)
-                .map(|r| event("room_first", r)),
+                .map(|r| event("room_first", r, &direct)),
         );
         events.extend(
             self.occupied
                 .difference(&occupied)
-                .map(|r| event("room_empty", r)),
+                .map(|r| event("room_empty", r, &self.direct)),
         );
         self.occupied = occupied;
+        self.direct = direct;
     }
 
     fn pcs(&mut self, world: &World, now: Instant, events: &mut Vec<Event>) {
@@ -888,6 +918,16 @@ impl Part {
             "buttons" => event.pressed.as_deref() == Some(id),
             _ => true,
         };
+        // A room counts what is in its rooms; going from one of those to
+        // another isn't coming to it.
+        let room = match event.kind {
+            _ if self.room.is_empty() => !event.outer,
+            "room_first" | "room_empty" => same(&self.room, &event.room),
+            _ => {
+                world.within(event.room.as_deref(), &self.room)
+                    && !world.within(event.left.as_deref(), &self.room)
+            }
+        };
         // A room's PC is one PC.
         let pc = if self.pc.starts_with(ROOM) {
             world
@@ -896,7 +936,7 @@ impl Part {
         } else {
             same(&self.pc, &event.pc)
         };
-        pc && same(&self.room, &event.room) && program && device && at
+        pc && room && program && device && at
     }
 
     /// Whether the condition holds; one that can't be told doesn't, either
@@ -914,7 +954,7 @@ impl Part {
                 .filter(|d| d.connected)
         };
         Some(match self.kind.as_str() {
-            "room_has_devices" => world.occupied().contains(world.room(&self.room, event)?),
+            "room_has_devices" => world.occupied(world.room(&self.room, event)?),
             "pc_on" => world.pcs.get(&world.pc(&self.pc, event)?)?.on,
             "program_runs" => {
                 let pc = world.pcs.get(&world.pc(&self.pc, event)?)?;
@@ -925,7 +965,7 @@ impl Part {
             }
             "device_in_room" => {
                 let room = world.room(&self.room, event)?;
-                devices().any(|d| d.room.as_deref() == Some(room))
+                devices().any(|d| world.within(d.room.as_deref(), room))
             }
             "device_plays_on" => {
                 let pc = world.pc(&self.pc, event)?;
@@ -1365,7 +1405,9 @@ impl Automation {
         if about_device {
             let fits = |(address, d): &(&String, &Device)| {
                 (when.devices.is_empty() || world.is_about(&when.devices, address, &event))
-                    && (event.room.is_none() || d.room == event.room || !d.connected)
+                    && (when.room.is_empty()
+                        || world.within(d.room.as_deref(), &when.room)
+                        || !d.connected)
             };
             // One that's connected first.
             let mut all: Vec<_> = world.devices.iter().filter(fits).collect();
@@ -1619,6 +1661,7 @@ mod tests {
         let room = |name: &str, pc: &str| Room {
             name: name.into(),
             pc: Some(pc.into()),
+            inside: None,
         };
         World {
             devices: BTreeMap::from([
@@ -1851,6 +1894,60 @@ mod tests {
         pad(&mut world, true, "office");
         let events = tracker.look(&world, now + Duration::from_secs(21));
         assert_eq!(kinds(events), ["device_connects", "room_first"]);
+    }
+
+    #[test]
+    fn a_room_counts_the_devices_in_its_rooms() {
+        let (mut world, mut tracker) = (world(), Tracker::default());
+        let now = Instant::now();
+        world.devices.remove(KEYS);
+        let flat = Room {
+            name: "Flat".into(),
+            ..Room::default()
+        };
+        world.rooms.insert("flat".into(), flat);
+        for room in ["office", "living"] {
+            world.rooms.get_mut(room).unwrap().inside = Some("flat".into());
+        }
+        let fires = |events: &[Event], world: &World, kind: &str, room: &str| {
+            let when = Part {
+                room: room.into(),
+                ..part(kind)
+            };
+            events.iter().filter(|e| when.is(e, "1", world)).count()
+        };
+        world.devices.get_mut(PAD).unwrap().connected = false;
+        tracker.look(&world, now);
+        world.devices.get_mut(PAD).unwrap().connected = true;
+        let events = tracker.look(&world, now);
+        assert_eq!(fires(&events, &world, "device_connects", "flat"), 1);
+        assert_eq!(fires(&events, &world, "room_first", "flat"), 1);
+        assert_eq!(fires(&events, &world, "room_first", ""), 1, "not twice");
+        // From one of its rooms to the other: not news to the flat.
+        world.devices.get_mut(PAD).unwrap().room = Some("living".into());
+        let events = tracker.look(&world, now);
+        for (kind, room, times) in [
+            ("device_changes_room", "living", 1),
+            ("device_changes_room", "flat", 0),
+            ("room_empty", "office", 1),
+            ("room_empty", "flat", 0),
+        ] {
+            assert_eq!(fires(&events, &world, kind, room), times, "{kind} {room}");
+        }
+        let here = Event::default();
+        let has = |kind: &str| Part {
+            room: "flat".into(),
+            devices: vec!["room:flat".into()],
+            ..part(kind)
+        };
+        assert!(has("room_has_devices").holds(&here, &world));
+        assert!(has("device_in_room").holds(&here, &world));
+        world.devices.get_mut(PAD).unwrap().connected = false;
+        tracker.look(&world, now);
+        let events = tracker.look(&world, now + ASLEEP_AFTER);
+        assert_eq!(fires(&events, &world, "room_empty", "flat"), 1);
+        assert_eq!(fires(&events, &world, "room_empty", ""), 1, "not twice");
+        assert!(!has("room_has_devices").holds(&here, &world));
     }
 
     #[test]

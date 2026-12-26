@@ -1011,6 +1011,7 @@ impl Shared {
             let room = Room {
                 name: room.name.clone(),
                 pc: config.room_pc(id).map(str::to_owned),
+                inside: config.room_around(id).map(str::to_owned),
             };
             world.rooms.insert(id.clone(), room);
         }
@@ -1211,7 +1212,10 @@ impl Shared {
                 let nodes = plays::list(&state["nodes"]).iter();
                 let mut nodes = nodes.filter(|n| n["serial"] == node.as_str());
                 if let Some(room) = nodes.next().and_then(|n| n["room_id"].as_str()) {
-                    quiet(&format!("room:{room}"), QUIET);
+                    let config = self.config().clone();
+                    for room in config.rooms_around(room) {
+                        quiet(&format!("room:{room}"), QUIET);
+                    }
                 }
                 for d in plays::list(&state["devices"]) {
                     let through = d["via"]["node"].as_str().or(d["node"].as_str());

@@ -5,7 +5,7 @@ import { profiles, mapText } from './buttons.js';
 import { KIND, ROOM } from '../rooms.js';
 import { throughPick, wishLine } from '../places.js';
 import { deviceTable, closeButton } from './devtable.js';
-import { spent, batteryText, batteryMark, ownChoicePcs, playerOn, nodeOf, playsAt, playsElsewhere, h, s, group, choose, notice, savedBadge, mark, icon, dbm, pct, num, devLabel, nodeName, visibleDevices, slotOf, isJoyCon, weakPct, idleServers, weakLevel, realNodes, confirmBox, errorLine } from '../dom.js';
+import { roomChoices, spent, batteryText, batteryMark, ownChoicePcs, playerOn, nodeOf, playsAt, playsElsewhere, h, s, group, choose, notice, savedBadge, mark, icon, dbm, pct, num, devLabel, nodeName, visibleDevices, slotOf, isJoyCon, weakPct, idleServers, weakLevel, realNodes, confirmBox, errorLine } from '../dom.js';
 
 // In a cluster: which server the device connects through (its node's), when it isn't this one.
 function viaServer(st, d) {
@@ -435,7 +435,7 @@ function detail(st, d, features, weakDbm) {
       features.computers && st.computers && st.computers.joined.length ? computerBox(st, d, set) : null,
       (st.rooms || []).length ? h('div', { class: 'colc' }, h('label', { for: 'hroom', class: 'lbl block' }, 'Home room'),
         h('select', { id: 'hroom', class: 'fld', onchange: (e) => patchDevice(d.address, { room: e.target.value || null }) },
-          h('option', { value: '', selected: !set.room }, 'None'), st.rooms.map((r) => h('option', { value: r.id, selected: r.id === set.room }, r.name))),
+          h('option', { value: '', selected: !set.room }, 'None'), roomChoices(st).map(([id, name]) => h('option', { value: id, selected: id === set.room }, name))),
         h('p', { class: 'note' }, 'Where Home shows it while it’s asleep. Connected, it’s in the room of the node it’s connected to.')) : null),
     h('div', { class: 'cols' },
       h('div', { class: 'colc' },
