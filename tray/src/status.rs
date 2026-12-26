@@ -113,6 +113,10 @@ pub struct Status {
     /// has it (`client`, …; none from a service that doesn't say).
     #[serde(default)]
     pub role: Option<String>,
+    /// Whether this account only sees and moves devices, as it isn't an
+    /// administrator's (never from a service up to 0.9.4).
+    #[serde(default)]
+    pub limited: bool,
     /// Whether devices play here (none from a service up to 0.8.0).
     #[serde(default)]
     pub playing: Option<Playing>,
@@ -216,6 +220,7 @@ impl Status {
                 device("TH80 keyboard", None, None),
             ],
             role: None,
+            limited: false,
             quick: Vec::new(),
             watch: None,
             asks: Vec::new(),
