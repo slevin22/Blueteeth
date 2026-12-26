@@ -41,74 +41,81 @@ set(BLUETEETH_VERSION "${BLUETEETH_VERSION_MAJOR}.${BLUETEETH_VERSION_MINOR}.${B
 set(PROJECT_VER "${BLUETEETH_VERSION}")
 
 # -----------------------------------------------------------------------------
-# BTstack: the Pico SDK's copy (the version the other nodes run), made into an
-# ESP-IDF component in the build folder, as BTstack's own
-# port/esp32/integrate_btstack.py does, without writing into ESP-IDF. Two
-# changes: Blueteeth's btstack_config.h, and the run loop takes lwIP's core lock
-# while it works (main/big_lock.c), so BTstack and lwIP never run at once:
+# BTstack and lwIP, at the versions every node has (../libs.cmake).
+#
+# BTstack is the component components/btstack, built from the checked folder;
+# only its run loop is a changed copy in the build folder: it takes lwIP's core
+# lock while it works (main/big_lock.c), so BTstack and lwIP never run at once:
 # the single loop the shared code was written for on the Pico.
+#
+# lwIP is ESP-IDF's own, which has Espressif's changes in it, with the same
+# later fixes from upstream the other nodes get: its component is copied into
+# the build folder and changed there. ESP-IDF takes a project's component
+# before its own of the same name; the installed ESP-IDF isn't touched.
 # -----------------------------------------------------------------------------
-if(DEFINED ENV{PICO_SDK_PATH})
-    file(TO_CMAKE_PATH "$ENV{PICO_SDK_PATH}/lib/btstack" BLUETEETH_BTSTACK)
-elseif(DEFINED ENV{USERPROFILE})
-    file(TO_CMAKE_PATH "$ENV{USERPROFILE}/.pico-sdk/sdk/2.2.0/lib/btstack" BLUETEETH_BTSTACK)
-else()
-    set(BLUETEETH_BTSTACK "$ENV{HOME}/.pico-sdk/sdk/2.2.0/lib/btstack")
-endif()
-if(NOT EXISTS "${BLUETEETH_BTSTACK}/port/esp32/components/btstack/CMakeLists.txt")
-    message(FATAL_ERROR "BTstack's ESP32 port not found at ${BLUETEETH_BTSTACK}: set PICO_SDK_PATH")
-endif()
+include("${CMAKE_CURRENT_LIST_DIR}/../libs.cmake")
+blueteeth_library(BTSTACK BLUETEETH_BTSTACK)
+blueteeth_library(LWIP BLUETEETH_LWIP)
+set(BLUETEETH_BTSTACK "${BLUETEETH_BTSTACK}" CACHE INTERNAL "") # components/btstack reads it
 
-set(BLUETEETH_BTSTACK_COMPONENT "${CMAKE_BINARY_DIR}/components/btstack")
-if(NOT EXISTS "${BLUETEETH_BTSTACK_COMPONENT}/src/btstack.h")
-    message(STATUS "Copying BTstack from ${BLUETEETH_BTSTACK}")
-    file(COPY "${BLUETEETH_BTSTACK}/port/esp32/components/btstack/"
-         DESTINATION "${BLUETEETH_BTSTACK_COMPONENT}")
-    foreach(dir src 3rd-party/bluedroid 3rd-party/hxcmod-player 3rd-party/lwip/dhcp-server
-                3rd-party/lc3-google 3rd-party/md5 3rd-party/micro-ecc 3rd-party/yxml
-                3rd-party/rijndael platform/freertos platform/lwip)
-        file(COPY "${BLUETEETH_BTSTACK}/${dir}/" DESTINATION "${BLUETEETH_BTSTACK_COMPONENT}/${dir}")
-    endforeach()
-    foreach(name hal_time_ms.h hal_uart_dma.h hci_dump_embedded_stdout.h
-                 hci_dump_embedded_stdout.c)
-        file(COPY "${BLUETEETH_BTSTACK}/platform/embedded/${name}"
-             DESTINATION "${BLUETEETH_BTSTACK_COMPONENT}/platform/embedded")
-    endforeach()
+# The big lock around each pass of the run loop.
+file(READ "${BLUETEETH_BTSTACK}/platform/freertos/btstack_run_loop_freertos.c" text)
+# (One call per change: the C text holds ";", which would split a list.)
+function(blueteeth_patch old new)
+    string(FIND "${text}" "${old}" at)
+    if(at EQUAL -1)
+        message(FATAL_ERROR "BTstack's run loop changed; can't add the lock at: ${old}")
+    endif()
+    string(REPLACE "${old}" "${new}" text "${text}")
+    set(text "${text}" PARENT_SCOPE)
+endfunction()
+blueteeth_patch("static void btstack_run_loop_freertos_execute(void) {"
+    "void blueteeth_big_lock(void);\nvoid blueteeth_big_unlock(void);\n\nstatic void btstack_run_loop_freertos_execute(void) {")
+blueteeth_patch("    while (true) {\n\n        // process data sources"
+    "    while (true) {\n        blueteeth_big_lock(); // Blueteeth: lwIP's core lock while working\n\n        // process data sources")
+blueteeth_patch("        // wait for timeout or event group/task notification"
+    "        blueteeth_big_unlock(); // Blueteeth: lwIP may run while we wait\n\n        // wait for timeout or event group/task notification")
+blueteeth_patch("        if (run_loop_exit_requested) break;"
+    "        if (run_loop_exit_requested) { blueteeth_big_unlock(); break; }")
+file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/generated/btstack_run_loop_freertos.c" CONTENT "@text@" @ONLY)
 
-    # The big lock around each pass of the run loop.
-    set(loop "${BLUETEETH_BTSTACK_COMPONENT}/platform/freertos/btstack_run_loop_freertos.c")
-    file(READ "${loop}" text)
-    # (One call per change: the C text holds ";", which would split a list.)
-    function(blueteeth_patch old new)
-        string(FIND "${text}" "${old}" at)
-        if(at EQUAL -1)
-            message(FATAL_ERROR "BTstack's run loop changed; can't add the lock at: ${old}")
+# lwIP's fixes. The stamp names both sides, so another ESP-IDF or another list
+# of fixes makes a new copy.
+file(TO_CMAKE_PATH "$ENV{IDF_PATH}" BLUETEETH_IDF)
+file(READ "${BLUETEETH_IDF}/components/lwip/lwip/src/core/tcp_in.c" text)
+string(SHA256 text "${text}")
+set(BLUETEETH_LWIP_STAMP "${BLUETEETH_IDF} ${text} ${BLUETEETH_LWIP_TREE}")
+set(BLUETEETH_LWIP_COMPONENT "${CMAKE_BINARY_DIR}/idf-components/lwip")
+set(stamp "")
+if(EXISTS "${BLUETEETH_LWIP_COMPONENT}/blueteeth.stamp")
+    file(READ "${BLUETEETH_LWIP_COMPONENT}/blueteeth.stamp" stamp)
+endif()
+if(NOT stamp STREQUAL BLUETEETH_LWIP_STAMP)
+    message(STATUS "Copying ESP-IDF's lwIP and adding the later fixes")
+    file(REMOVE_RECURSE "${BLUETEETH_LWIP_COMPONENT}")
+    file(COPY "${BLUETEETH_IDF}/components/lwip/" DESTINATION "${BLUETEETH_LWIP_COMPONENT}"
+         PATTERN ".git" EXCLUDE PATTERN "test_apps" EXCLUDE)
+    foreach(fix IN LISTS BLUETEETH_LWIP_FIXES)
+        set(patch "${CMAKE_BINARY_DIR}/idf-components/${fix}.patch")
+        blueteeth_library_fix("${BLUETEETH_LWIP}" ${fix} "${patch}")
+        # ESP-IDF's files may have Windows line endings: whitespace is ignored
+        # when matching. The ceiling: the build folder may be in someone's repository.
+        set(apply ${CMAKE_COMMAND} -E env "GIT_CEILING_DIRECTORIES=${CMAKE_BINARY_DIR}/idf-components"
+            "${BLUETEETH_GIT}" apply --ignore-whitespace --whitespace=nowarn)
+        execute_process(COMMAND ${apply} "${patch}" WORKING_DIRECTORY "${BLUETEETH_LWIP_COMPONENT}/lwip"
+            RESULT_VARIABLE result ERROR_VARIABLE error)
+        if(NOT result EQUAL 0)
+            # A later ESP-IDF may have this one already.
+            execute_process(COMMAND ${apply} --check --reverse "${patch}"
+                WORKING_DIRECTORY "${BLUETEETH_LWIP_COMPONENT}/lwip" RESULT_VARIABLE result ERROR_QUIET)
+            if(NOT result EQUAL 0)
+                message(FATAL_ERROR "The lwIP fix ${fix} doesn't fit this ESP-IDF's lwIP:\n${error}")
+            endif()
         endif()
-        string(REPLACE "${old}" "${new}" text "${text}")
-        set(text "${text}" PARENT_SCOPE)
-    endfunction()
-    blueteeth_patch("static void btstack_run_loop_freertos_execute(void) {"
-        "void blueteeth_big_lock(void);\nvoid blueteeth_big_unlock(void);\n\nstatic void btstack_run_loop_freertos_execute(void) {")
-    blueteeth_patch("    while (true) {\n\n        // process data sources"
-        "    while (true) {\n        blueteeth_big_lock(); // Blueteeth: lwIP's core lock while working\n\n        // process data sources")
-    blueteeth_patch("        // wait for timeout or event group/task notification"
-        "        blueteeth_big_unlock(); // Blueteeth: lwIP may run while we wait\n\n        // wait for timeout or event group/task notification")
-    blueteeth_patch("        if (run_loop_exit_requested) break;"
-        "        if (run_loop_exit_requested) { blueteeth_big_unlock(); break; }")
-    file(WRITE "${loop}" "${text}")
+    endforeach()
+    file(WRITE "${BLUETEETH_LWIP_COMPONENT}/blueteeth.stamp" "${BLUETEETH_LWIP_STAMP}")
 endif()
-# The node has its own console input and printouts (main/serial_link.c).
-file(REMOVE "${BLUETEETH_BTSTACK_COMPONENT}/btstack_stdio_esp32.c")
-# The component builds every file in src/mesh; the node has no Mesh (and its
-# configuration none of Mesh's settings). The folder stays, empty.
-file(GLOB BLUETEETH_MESH_FILES "${BLUETEETH_BTSTACK_COMPONENT}/src/mesh/*")
-if(BLUETEETH_MESH_FILES)
-    file(REMOVE_RECURSE ${BLUETEETH_MESH_FILES})
-endif()
-# Blueteeth's configuration, every configure (it may change).
-configure_file("${CMAKE_CURRENT_LIST_DIR}/config/btstack_config.h"
-               "${BLUETEETH_BTSTACK_COMPONENT}/include/btstack_config.h" COPYONLY)
-set(EXTRA_COMPONENT_DIRS "${CMAKE_BINARY_DIR}/components")
+set(EXTRA_COMPONENT_DIRS "${CMAKE_BINARY_DIR}/idf-components")
 
 # -----------------------------------------------------------------------------
 # The public key updates must be signed with (docs/ota.md §9), as the Pico

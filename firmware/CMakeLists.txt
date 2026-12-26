@@ -20,6 +20,11 @@ if(NOT PICO_BOARD IN_LIST BLUETEETH_SUPPORTED_BOARDS)
     message(FATAL_ERROR "PICO_BOARD must be one of: ${BLUETEETH_SUPPORTED_BOARDS}")
 endif()
 
+# BTstack and lwIP at Blueteeth's versions, not the SDK's own copies (libs.cmake).
+include(libs.cmake)
+blueteeth_library(BTSTACK PICO_BTSTACK_PATH)
+blueteeth_library(LWIP PICO_LWIP_PATH)
+
 # Must come before project(): it sets up the cross toolchain.
 include(pico_sdk_import.cmake)
 
@@ -30,6 +35,14 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS ON)   # gnu11: the Pico SDK needs GNU extensions
 
 pico_sdk_init()
+
+# SDK 2.2.0 lists a file BTstack has renamed since, and lacks one it has added
+# (later SDKs list them this way).
+get_target_property(BLUETEETH_BLE_SOURCES pico_btstack_ble INTERFACE_SOURCES)
+list(TRANSFORM BLUETEETH_BLE_SOURCES REPLACE "/hids_client\\.c$" "/hids_host.c")
+list(APPEND BLUETEETH_BLE_SOURCES ${PICO_BTSTACK_PATH}/src/ble/gatt_service_client.c)
+list(REMOVE_DUPLICATES BLUETEETH_BLE_SOURCES)
+set_property(TARGET pico_btstack_ble PROPERTY INTERFACE_SOURCES ${BLUETEETH_BLE_SOURCES})
 
 
 # =============================================================================

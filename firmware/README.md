@@ -27,6 +27,7 @@ images are built only when asked for by name.
 |---|---|
 | `CMakeLists.txt` | Build definition; `PICO_BOARD` selects the board |
 | `CMakePresets.json` | One preset per board and OS, with tool paths and the build folder |
+| `libs.cmake` | The versions of BTstack and lwIP every node is built with; fetches and checks them |
 | `pico_sdk_import.cmake` | Copied unchanged from the SDK's `external/` |
 | `config/btstack_config.h` | BTstack features and buffer sizes |
 | `src/m0_main.c` | M0 bring-up image |
@@ -129,8 +130,8 @@ Otherwise hold
 
 The board appears as a USB serial (COM) port. Logs come at any baud rate.
 Lines starting `[...]` come from our code. In a debug build, the rest is
-BTstack's HCI dump, which BTstack's `tool/create_packet_log.py` (in the SDK's
-`lib/btstack`) converts into a PacketLogger file that Wireshark opens.
+BTstack's HCI dump, which BTstack's `tool/create_packet_log.py` (in
+`~/.cache/blueteeth/libs/btstack-…`) converts into a PacketLogger file that Wireshark opens.
 
 ## Format check
 

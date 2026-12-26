@@ -240,11 +240,10 @@ else()
 endif()
 
 # The Bluetooth modules together, on a stand-in for BTstack (fake_btstack.c)
-# with BTstack's own headers and bond tables: the Pico SDK's copy.
-if(NOT BLUETEETH_BTSTACK_PATH AND DEFINED ENV{PICO_SDK_PATH})
-    set(BLUETEETH_BTSTACK_PATH $ENV{PICO_SDK_PATH}/lib/btstack)
-endif()
-if(BLUETEETH_BTSTACK_PATH AND EXISTS ${BLUETEETH_BTSTACK_PATH}/src/btstack.h AND NOT MSVC)
+# with BTstack's own headers and bond tables: the nodes' copy (../libs.cmake).
+if(NOT MSVC)
+    include(${CMAKE_CURRENT_LIST_DIR}/../libs.cmake)
+    blueteeth_library(BTSTACK BLUETEETH_BTSTACK_PATH)
     set(BTSTACK_PARTS # someone else's code: no warnings
         ${BLUETEETH_BTSTACK_PATH}/src/ad_parser.c
         ${BLUETEETH_BTSTACK_PATH}/src/btstack_linked_list.c
@@ -340,6 +339,5 @@ if(BLUETEETH_BTSTACK_PATH AND EXISTS ${BLUETEETH_BTSTACK_PATH}/src/btstack.h AND
         endforeach()
     endif()
 else()
-    message(WARNING "No BTstack found (set BLUETEETH_BTSTACK_PATH or PICO_SDK_PATH), or MSVC: the "
-        "bluetooth and pc_address tests are skipped")
+    message(WARNING "MSVC: the tests on BTstack's code are skipped")
 endif()

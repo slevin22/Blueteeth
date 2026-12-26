@@ -250,8 +250,8 @@ static const uint8_t *tunnel_node_descriptor(const tunnel_node_device_t *device,
     if (switch2_is_id(device->id)) {
         return switch2_descriptor(length);
     }
-    *length = hids_client_descriptor_storage_get_descriptor_len(device->id, 0);
-    return hids_client_descriptor_storage_get_descriptor_data(device->id, 0);
+    *length = hids_host_descriptor_storage_get_descriptor_len(device->id, 0);
+    return hids_host_descriptor_storage_get_descriptor_data(device->id, 0);
 }
 
 // How many bytes of `name` fit in a DEV_CONNECTED name: at most

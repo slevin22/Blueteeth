@@ -5,17 +5,17 @@ adapter (RTL8761B; the USB IDs are in `pc_adapter.h` and `docs/software-node.md`
 
 ## Build
 
-Outside the synced folder. BTstack is the Pico SDK 2.2.0 version (commit 501e6d2b), unmodified.
+Outside the synced folder. BTstack is the version every node is built with: the build fetches and checks it (`../libs.cmake`; needs git).
 
 ```
-cmake -S firmware/pc -B <build folder> -G "Visual Studio 17 2022" -A x64 -DBTSTACK_ROOT=<BTstack folder> [-DBLUETEETH_PC_TUNNEL=ON]
+cmake -S firmware/pc -B <build folder> -G "Visual Studio 17 2022" -A x64 [-DBLUETEETH_PC_TUNNEL=ON]
 cmake --build <build folder> --config Release
 ```
 
 Linux needs a C compiler, CMake, pkg-config and libusb-1.0's development files:
 
 ```
-cmake -S firmware/pc -B <build folder> -DCMAKE_BUILD_TYPE=Release -DBTSTACK_ROOT=<BTstack folder> [-DBLUETEETH_PC_TUNNEL=ON]
+cmake -S firmware/pc -B <build folder> -DCMAKE_BUILD_TYPE=Release [-DBLUETEETH_PC_TUNNEL=ON]
 cmake --build <build folder>
 ```
 

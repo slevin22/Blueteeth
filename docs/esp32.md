@@ -142,8 +142,9 @@ ESP32 nodes keep both (the owner's decision, 2026-12-16).
 
 ### BTstack's licence
 
-Blueteeth uses BTstack (BlueKitchen) for Bluetooth. On the Pico boards it comes with the Pico SDK,
-under Raspberry Pi's licence for their chips. On an ESP32, BTstack is free for **non-commercial
+Blueteeth uses BTstack (BlueKitchen) for Bluetooth, from BlueKitchen's own repository
+(`firmware/libs.cmake`). On the Pico boards it's used under Raspberry Pi's licence for their chips,
+which comes with the Pico SDK and names BTstack without a version. On an ESP32, BTstack is free for **non-commercial
 use only**; anything commercial needs a licence from BlueKitchen. Personal use at home is fine.
 
 ## Finding and flashing
@@ -192,8 +193,10 @@ restarts first, the old slot comes back by itself.
    `flasher_args.json` and the files it names, for flashing). A release puts the same files
    in `firmware\esp32_atom_u\` beside the service.
 3. The version is the Pico firmware's (`firmware/CMakeLists.txt`); changing it there
-   reconfigures this build. BTstack comes from the Pico SDK (`PICO_SDK_PATH`), copied into
-   the build folder with a few patches (`firmware/esp32/CMakeLists.txt`).
+   reconfigures this build. BTstack is the version every node has, fetched and
+   checked by `firmware/libs.cmake` (needs git); its run loop is a changed copy in the build
+   folder. So is ESP-IDF's lwIP, with the later security fixes from upstream
+   (`firmware/esp32/CMakeLists.txt`). The installed ESP-IDF isn't changed.
 4. After changing `sdkconfig.defaults`, delete `firmware/esp32/sdkconfig` and build again.
 
 ### How the firmware is shared

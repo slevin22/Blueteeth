@@ -7,16 +7,14 @@
 #
 # BUILD_DIR is kept for the next run; without it the build is a temporary one.
 # BTstack and Realtek's files aren't in the repository: they are fetched at
-# pinned versions (BTstack by commit, Realtek's files by SHA-256 from
+# pinned versions (BTstack by firmware/libs.cmake, as for every other node,
+# Realtek's files by SHA-256 from
 # packaging/windows/realtek-firmware.lock) and kept in $BLUETEETH_SOURCES.
 set -euo pipefail
 
 repo=$1
 out=$2
 build=${3:-}
-# The version the Pico SDK 2.2.0 carries, as the Windows build uses.
-btstack_commit=501e6d2b86e6c92bfb9c390bcf55709938e25ac1
-btstack_url=https://github.com/bluekitchen/btstack.git
 sources=${BLUETEETH_SOURCES:-$(mktemp -d)}
 lock="$repo/packaging/windows/realtek-firmware.lock"
 rules="$repo/packaging/linux/70-blueteeth.rules"
@@ -37,17 +35,10 @@ rm "$out/.models" "$out/.rules"
 # Builds that run at once share the folder: one fetches, the others wait.
 exec 9>"$sources/.lock"
 flock 9
-btstack="$sources/btstack-$btstack_commit"
-if [[ ! -f $btstack/LICENSE ]]; then
-    echo "== software node: fetching BTstack $btstack_commit"
-    rm -rf "$btstack.part"
-    git init -q "$btstack.part"
-    git -C "$btstack.part" fetch -q --depth 1 "$btstack_url" "$btstack_commit"
-    git -C "$btstack.part" -c advice.detachedHead=false checkout -q FETCH_HEAD
-    rm -rf "$btstack"
-    mv "$btstack.part" "$btstack"
-fi
-[[ $(git -c safe.directory='*' -C "$btstack" rev-parse HEAD) == "$btstack_commit" ]] || { echo "BTstack isn't at $btstack_commit" >&2; exit 1; }
+echo "== software node: BTstack, fetched if it isn't here yet, and checked"
+export BLUETEETH_LIBS_DIR="$sources/libs"
+btstack=$(cmake -P "$repo/firmware/libs.cmake" | sed -n 's/^-- BTSTACK=//p')
+[[ -f $btstack/LICENSE ]] || { echo "BTstack couldn't be fetched or checked" >&2; exit 1; }
 
 locked() { tr -d '\r' < "$lock" | sed -n "s/^$1=//p"; }
 # realtek KEY FILE: the file the lock names, checked, as FILE.
@@ -80,7 +71,7 @@ tools=$(cc --version | head -n 1; cmake --version | head -n 1; ldd --version | h
 mkdir -p "$build"
 echo "$tools" > "$build/.tools"
 cmake -S "$repo/firmware/pc" -B "$build" -DCMAKE_BUILD_TYPE=Release \
-    -DBTSTACK_ROOT="$btstack" -DBLUETEETH_PC_TUNNEL=ON > "$build/configure.log" || { cat "$build/configure.log"; exit 1; }
+    -DBLUETEETH_PC_TUNNEL=ON > "$build/configure.log" || { cat "$build/configure.log"; exit 1; }
 cmake --build "$build" -j "$(nproc)" --target blueteeth-pc > "$build/build.log" 2>&1 || { tail -n 40 "$build/build.log"; exit 1; }
 strip -o "$out/blueteeth-pc" "$build/blueteeth-pc"
 [[ -z $temporary ]] || rm -rf "$build"

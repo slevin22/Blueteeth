@@ -76,10 +76,10 @@ enum {
     HID_LE_MAX_GET     = 512,
 };
 
-// GET_REPORT steps. BTstack's hids_client has a GET_REPORT, but its answer
+// GET_REPORT steps. BTstack's hids_host has a GET_REPORT, but its answer
 // looks like a notification, and an ATT error leaves the client stuck so it
 // never sends output reports again; so the node reads the characteristic
-// itself. The report handles aren't exposed by hids_client, so the first
+// itself. The report handles aren't exposed by hids_host, so the first
 // request finds them: Report characteristics, then their Report Reference
 // descriptors (HOGP 1.0, 4.8; HIDS 1.0, 3.4.1).
 typedef enum {
@@ -155,7 +155,7 @@ static btstack_packet_callback_registration_t hid_le_hci_registration;
 static btstack_packet_callback_registration_t hid_le_sm_registration;
 
 // The link whose HID client is starting, or HCI_CON_HANDLE_INVALID. Only one
-// at a time: BTstack's hids_client gives each starting client the storage
+// at a time: BTstack's hids_host gives each starting client the storage
 // after the descriptors read so far, so two reading at once are given the
 // same place and overwrite each other's descriptors (seen on hardware when
 // two devices reconnected together, 2026-12-15).
@@ -589,9 +589,9 @@ static void hid_le_on_disconnection(const uint8_t *packet)
 static void hid_le_on_gatt_event(uint8_t packet_type, uint16_t channel, uint8_t *packet,
                                  uint16_t size)
 {
-    // packet_type is not checked: hids_client sends status events as
+    // packet_type is not checked: hids_host sends status events as
     // HCI_EVENT_PACKET but input reports as HCI_EVENT_GATTSERVICE_META
-    // (handle_notification_event in BTstack hids_client.c).
+    // (handle_notification_event in BTstack hids_host.c).
     (void)packet_type;
     (void)channel;
     (void)size;
@@ -630,8 +630,8 @@ static void hid_le_on_gatt_event(uint8_t packet_type, uint16_t channel, uint8_t 
             // than one are rare and handled later if needed.
             tunnel_node_device_up(TUNNEL_TRANSPORT_LE, cid, link->address_type, link->address,
                                   &link->ids, link->name,
-                                  hids_client_descriptor_storage_get_descriptor_data(cid, 0),
-                                  hids_client_descriptor_storage_get_descriptor_len(cid, 0));
+                                  hids_host_descriptor_storage_get_descriptor_data(cid, 0),
+                                  hids_host_descriptor_storage_get_descriptor_len(cid, 0));
         }
         break;
 
@@ -658,7 +658,7 @@ static void hid_le_on_gatt_event(uint8_t packet_type, uint16_t channel, uint8_t 
 
 static void hid_le_connect_hids(hid_le_link_t *link)
 {
-    uint8_t status = hids_client_connect(link->handle, &hid_le_on_gatt_event,
+    uint8_t status = hids_host_connect(link->handle, &hid_le_on_gatt_event,
                                          HID_PROTOCOL_MODE_REPORT, &link->hids_cid);
     if (status != ERROR_CODE_SUCCESS) {
         printf("[le] %s: can't start the HID client (status 0x%02x)\n",
@@ -1053,12 +1053,18 @@ static void hid_le_on_hci_event(uint8_t packet_type, uint16_t channel, uint8_t *
 
 void hid_le_init(void)
 {
+    // Since 1.8.3 BTstack's defaults are Secure Connections only, with 16-byte
+    // keys. Many mice, keyboards and controllers pair the older way, and those
+    // paired already did: they must keep working. Secure Connections is still
+    // used with every device that has it (sm_set_authentication_requirements).
+    sm_set_secure_connections_only_mode(false);
+    sm_set_encryption_key_size_range(7, 16);
 #if BLUETEETH_ESP32
     // BTstack's defaults, but a 2 s supervision timeout instead of 720 ms:
     // the ESP32 shares its radio with Wi-Fi and can go quiet for longer.
     gap_set_connection_parameters(0x0060, 0x0030, 0x0008, 0x0018, 4, 200, 0, 0);
 #endif
-    hids_client_init(hid_le_descriptors, sizeof hid_le_descriptors);
+    hids_host_init(hid_le_descriptors, sizeof hid_le_descriptors);
     device_information_service_client_init();
     hid_trace_init();
 
@@ -1170,7 +1176,7 @@ bool hid_le_send_report(uint16_t hids_cid, uint8_t report_type, int report_id,
     // Devices without report IDs have ID 0 in their Report Reference.
     uint8_t id = report_id < 0 ? 0 : (uint8_t)report_id;
     uint8_t status =
-        hids_client_send_write_report(hids_cid, id, (hid_report_type_t)report_type, report, length);
+        hids_host_send_write_report(hids_cid, id, (hid_report_type_t)report_type, report, length);
     return status == ERROR_CODE_SUCCESS;
 }
 

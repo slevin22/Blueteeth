@@ -23,6 +23,13 @@ Presets: `pimoroni`, `pico2_w`, `pico_w`, plus `linux-*` versions. Builds go to
 `~/.cache/blueteeth/firmware/<preset>/`. The firmware embeds the update-signing public key from
 `firmware/signing/`.
 
+BTstack and lwIP aren't the SDK's copies. `firmware/libs.cmake` names their versions: a release
+each, plus later fixes from upstream. The first build fetches them into
+`~/.cache/blueteeth/libs/` (needs git and the internet), and every build checks them by hash. All
+node kinds use them; the ESP32 has ESP-IDF's lwIP with the same fixes added. They read what
+strangers in radio range and on the network send, so look for newer releases before each Blueteeth
+release.
+
 **Tests:**
 - Service and tray: `cargo test` and `cargo clippy --all-targets -- -D warnings`.
 - Firmware logic on the PC: `firmware/tests`, preset `host`, then `ctest --preset host`.
