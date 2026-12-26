@@ -1,4 +1,4 @@
-import { store, patchSettings, emit, LAN, ONLY_HERE, loadAccounts, saveAccount, removeAccount } from '../api.js';
+import { store, patchSettings, emit, isAdmin, LAN, ONLY_HERE, loadAccounts, saveAccount, removeAccount } from '../api.js';
 import { scopePicker, scoped } from '../scope.js';
 import { h, group, choose, slider, field, row, savedBadge, notice, folderNotice, badInput, inputNote, numberField, confirmBox, hhmm } from '../dom.js';
 import { pairingsRow, diagnosticsRow, resetRow } from '../tools.js';
@@ -271,13 +271,16 @@ function sectionBody(sec, set) {
 
 export default function settings({ chip, route }) {
   const set = store.settings;
+  // The service gives the last three to an admin only.
+  const sections = SECTIONS.filter(([id]) => isAdmin() || !['mqtt', 'access', 'advanced'].includes(id));
   // Each section has its own address (#/settings/general); plain #/settings stays on the last one.
-  if (SECTIONS.some(([id]) => id === route.arg)) store.ui.settingsSec = route.arg;
-  const sec = store.ui.settingsSec;
+  if (sections.some(([id]) => id === route.arg)) store.ui.settingsSec = route.arg;
+  const sec = sections.some(([id]) => id === store.ui.settingsSec) ? store.ui.settingsSec : 'general';
   const title = Object.fromEntries(SECTIONS)[sec];
   const navp = h('nav', { class: 'panel snav', 'aria-label': 'Settings sections', 'data-view': '' },
     h('div', { class: 'between' }, h('h1', { class: 'h1 tight2' }, 'Settings'), chip()),
-    h('div', { class: 'stabs' }, SECTIONS.map(([id, l]) => h('a', { class: 'sbtn', href: '#/settings/' + id, 'aria-current': id === sec ? 'true' : null }, l))),
+    h('div', { class: 'stabs' }, sections.map(([id, l]) => h('a', { class: 'sbtn', href: '#/settings/' + id, 'aria-current': id === sec ? 'true' : null }, l))),
+    isAdmin() ? null : h('p', { class: 'sm muted pad10' }, 'Only an admin sees Home Assistant, Sign-in and Advanced.'),
     h('p', { class: 'sm muted pad10' }, 'Each device can override the controller defaults on its own page. Players live on the Players page; each node’s signal correction on the Nodes page.'));
   const body = h('section', { class: 'panel c-tr grow2', 'aria-label': title },
     h('div', { class: 'between' }, h('h2', { class: 'h2' }, title), savedBadge(store, 'settings')),

@@ -114,9 +114,23 @@ pub fn settings(settings: Value) -> Value {
     }
 }
 
-/// The state without the nodes' Wi-Fi networks and addresses, for a browser
-/// signed in as less than an admin.
+/// The state without networks and addresses, and without what each server
+/// has of the settings [`settings`] leaves out, for a browser signed in as
+/// less than an admin.
 pub fn without_networks(state: &mut Value) {
+    for computer in ["this", "join"] {
+        if let Some(computer) = state.pointer_mut(&format!("/computers/{computer}")) {
+            without_address(computer);
+        }
+    }
+    for list in ["joined", "used_by", "cluster/members"] {
+        let all = state.pointer_mut(&format!("/computers/{list}"));
+        let all = all.and_then(Value::as_array_mut);
+        all.into_iter().flatten().for_each(without_address);
+    }
+    if let Some(own) = state.pointer_mut("/computers/cluster/per_server") {
+        only_shared(own);
+    }
     for node in state["nodes"].as_array_mut().into_iter().flatten() {
         if let Some(node) = node.as_object_mut() {
             node.remove("wifi_scan");
@@ -190,6 +204,39 @@ pub fn state(state: &Value) -> Value {
 // Helpers
 // =============================================================================
 
+/// The settings each server has of its own, of the sections in
+/// [`SETTINGS`]: `{fields: [path], defaults: {path: value}, servers: {id:
+/// {path: value}}}`.
+fn only_shared(own: &mut Value) {
+    let shared = |field: &str| {
+        let section = field.split('/').next().unwrap_or_default();
+        SETTINGS.contains(&section)
+    };
+    let keep = |values: &mut Value| {
+        if let Some(values) = values.as_object_mut() {
+            values.retain(|field, _| shared(field));
+        }
+    };
+    if let Some(fields) = own.get_mut("fields").and_then(Value::as_array_mut) {
+        fields.retain(|field| field.as_str().is_some_and(shared));
+    }
+    if let Some(defaults) = own.get_mut("defaults") {
+        keep(defaults);
+    }
+    let servers = own.get_mut("servers").and_then(Value::as_object_mut);
+    servers
+        .into_iter()
+        .flat_map(|all| all.values_mut())
+        .for_each(keep);
+}
+
+fn without_address(computer: &mut Value) {
+    if let Some(computer) = computer.as_object_mut() {
+        computer.remove("address");
+        computer.remove("host");
+    }
+}
+
 fn picked(all: &Map<String, Value>, keys: &[&str]) -> Map<String, Value> {
     keys.iter()
         .filter_map(|key| Some(((*key).to_owned(), all.get(*key)?.clone())))
@@ -238,6 +285,35 @@ mod tests {
         assert_eq!(shown["computers"]["cluster"]["members"][0]["name"], "tv");
         assert_eq!(shown["lan"]["role"], "limited");
         assert!(!shown.to_string().contains("secret"), "{shown}");
+    }
+
+    #[test]
+    fn those_signed_in_as_less_than_an_admin_get_no_addresses() {
+        let mut state = json!({
+            "nodes": [{ "serial": "A1", "wifi": { "ssid": "secret", "ip": "secret", "rssi": -60 },
+                "via": { "server": "tv", "where": "secret" }, "wifi_scan": ["secret"] }],
+            "computers": {
+                "this": { "name": "den", "address": "secret" },
+                "joined": [{ "name": "tv", "host": "secret" }],
+                "cluster": {
+                    "members": [{ "name": "tv", "address": "secret", "host": "secret" }],
+                    "per_server": {
+                        "fields": ["general/theme", "advanced/update_url"],
+                        "defaults": { "general/theme": "dark", "advanced/update_url": "secret" },
+                        "servers": { "RC2": { "general/theme": "light", "network/port": "secret" } },
+                    },
+                },
+            },
+        });
+        without_networks(&mut state);
+        assert!(!state.to_string().contains("secret"), "{state}");
+        assert_eq!(state["nodes"][0]["wifi"]["rssi"], -60);
+        let own = &state["computers"]["cluster"]["per_server"];
+        assert_eq!(own["fields"], json!(["general/theme"]));
+        assert_eq!(own["servers"]["RC2"]["general/theme"], "light");
+        let mut alone = json!({ "computers": { "cluster": { "per_server": null } } });
+        without_networks(&mut alone);
+        assert!(alone["computers"]["cluster"]["per_server"].is_null());
     }
 
     #[test]

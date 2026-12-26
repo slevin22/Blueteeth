@@ -1,5 +1,5 @@
 // Network → Servers: the cluster (docs/clustering.md).
-import { store, patchSettings, emit, addComputer, removeComputer, openJoinCode, cancelJoinCode, pauseServer, setServerPlays, bringBack, leaveCluster, lostServer, newKeys, setServerAddress, setServerName, LAN, ONLY_HERE } from '../api.js';
+import { store, patchSettings, emit, addComputer, removeComputer, openJoinCode, cancelJoinCode, pauseServer, setServerPlays, bringBack, leaveCluster, lostServer, newKeys, setServerAddress, setServerName, isAdmin, LAN, ONLY_HERE } from '../api.js';
 import { scopePicker, scoped } from '../scope.js';
 import { h, mark, group, badInput, inputNote, numberField, savedBadge, notice, num, mmss, confirmBox, errorLine, realNodes } from '../dom.js';
 
@@ -29,13 +29,13 @@ export default function network({ chip }) {
   const head = h('header', { class: 'panel head' }, h('h1', { class: 'h1' }, 'Servers'), chip(),
     h('span', { class: 'muted' }, 'The PCs that share your nodes and controllers.'));
   return h('main', { class: 'main' }, head, st.features?.computers && st.computers ? computers(st, store.settings) : null,
-    netSettings(st, store.settings));
+    isAdmin() ? netSettings(st, store.settings) : null);
 }
 
 // How a server listens for nodes and the other servers. Per server where the cluster has a value for each (scope.js).
 function netSettings(st, set) {
   const n = set?.network;
-  const dis = !set;
+  const dis = !n;
   const S = (key) => scoped('network/' + key, n?.[key], (v) => patchSettings({ network: { [key]: v } }, 'network'));
   const wifiNodes = S('wifi_nodes'), discovery = S('discovery'), port = S('port'), quietWifi = S('quiet_wifi');
   return h('section', { class: 'panel', 'aria-labelledby': 'net-h' },
@@ -44,11 +44,11 @@ function netSettings(st, set) {
     scopePicker('network'),
     h('div', { class: 'cols gapabove' },
       h('div', { class: 'colc stackg' },
-        h('div', null, h('p', { class: 'lbl' }, 'Allow nodes over Wi-Fi'), group({ label: 'Allow nodes over Wi-Fi', disabled: !set, value: wifiNodes.value, onPick: wifiNodes.onPick, options: [[false, 'Off'], [true, 'On']] }), wifiNodes.tag, h('p', { class: 'note' }, 'Off by default. When off, no node can connect over the network. This PC still listens on the network while it is in a cluster, a join code is showing, or \u201cOpen this window from phones and tablets\u201d is on.')),
+        h('div', null, h('p', { class: 'lbl' }, 'Allow nodes over Wi-Fi'), group({ label: 'Allow nodes over Wi-Fi', disabled: dis, value: wifiNodes.value, onPick: wifiNodes.onPick, options: [[false, 'Off'], [true, 'On']] }), wifiNodes.tag, h('p', { class: 'note' }, 'Off by default. When off, no node can connect over the network. This PC still listens on the network while it is in a cluster, a join code is showing, or \u201cOpen this window from phones and tablets\u201d is on.')),
         h('div', null, h('label', { for: 'port', class: 'lbl block' }, 'Port nodes and servers connect to'), numberField(store.ui.portErr, 'port', 1024, 65535, port.onPick, { id: 'port', value: port.value, label: 'Port nodes and servers connect to', width: 110, disabled: dis, redraw: emit }), port.tag)),
       h('div', { class: 'colc stackg' },
         h('div', null, h('p', { class: 'lbl' }, 'Find nodes by'), group({ label: 'Find nodes by', disabled: dis, value: discovery.value, onPick: discovery.onPick, options: [['mdns', 'Automatically'], ['manual', 'Fixed addresses']] }), discovery.tag, h('p', { class: 'note' }, 'Automatically: this PC sends a signed beacon on the network, so nodes on firmware 0.11.11 or later find it again if its address changes. A node only follows it while it can’t reach this PC. Fixed addresses: nodes keep the address they were given by USB.')),
-        st.features?.quiet_wifi ? h('div', null, h('p', { class: 'lbl' }, 'Hold off Wi-Fi scans while playing'), group({ label: 'Hold off Wi-Fi scans while playing', disabled: !set, value: quietWifi.value, onPick: quietWifi.onPick, options: [[false, 'Off'], [true, 'On']] }), quietWifi.tag,
+        st.features?.quiet_wifi ? h('div', null, h('p', { class: 'lbl' }, 'Hold off Wi-Fi scans while playing'), group({ label: 'Hold off Wi-Fi scans while playing', disabled: dis, value: quietWifi.value, onPick: quietWifi.onPick, options: [[false, 'Off'], [true, 'On']] }), quietWifi.tag,
           h('p', { class: 'note' }, 'For a PC on Wi-Fi. Every few minutes it looks for a better access point, and input stutters for about ten seconds. On: it leaves that out while a controller, mouse or keyboard is used over the network, and goes back to normal after. It stays connected, but won’t change access points by itself meanwhile. Opening this PC’s list of Wi-Fi networks still scans.'),
           quietNote(st.wifi_quiet)) : null)));
 }

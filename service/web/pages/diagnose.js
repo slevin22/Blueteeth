@@ -1,6 +1,6 @@
 // Diagnose → What happened (docs/rooms.md, Pages): what's wrong now with advice, and one timeline of connections, weak
 // links, moves and stutters, told from the service's log.
-import { store, emit } from '../api.js';
+import { store, emit, isAdmin } from '../api.js';
 import { h, triIcon, checkIcon, mark, group, hhmmss, dbm, devLabel, batteryOf, halves, sideOf, weakest, nodeName, nodeLabel, nodeOf, realNodes, visibleDevices, weakLevel } from '../dom.js';
 import { offlineText, recentStutter, stutterParagraphs, typicalMs } from '../wifi.js';
 import { bluetoothInfo } from './nodes.js';
@@ -96,7 +96,8 @@ export default function diagnose({ chip }) {
         h('div', null, h('p', { class: 'strong nomar' }, f.title), f.steps ? h('ol', { class: 'sm muted nomar' }, f.steps.map((t) => h('li', null, t))) : h('p', { class: 'sm muted nomar' }, f.advice)),
         h('a', { class: 'link nomar', href: f.link[0] }, f.link[1]))))
         : h('p', { class: 'inl nomar' }, checkIcon(), about ? 'Nothing wrong with ' + devLabel(about) + ' right now.' : 'Nothing wrong right now.')),
-    h('section', { class: 'panel c-br grow2', 'aria-labelledby': 'tl-h' },
+    // Told from the log, which is an admin's.
+    !isAdmin() ? h('p', { class: 'sm muted' }, 'An admin also sees a timeline of what happened here.') : h('section', { class: 'panel c-br grow2', 'aria-labelledby': 'tl-h' },
       h('div', { class: 'phead wrap' }, h('h2', { id: 'tl-h', class: 'h2' }, 'Timeline'), group({ label: 'How far back', view: true, value: span, options: SPANS, onPick: (v) => { ui.diagSpan = v; emit(); } })),
       lines.length ? h('ol', { class: 'tl' }, lines.map(({ l, say }) => h('li', { 'data-key': 'l' + l.seq },
         h('span', { class: 'mono sm muted' }, hhmmss(l.time)), mark(say.kind),

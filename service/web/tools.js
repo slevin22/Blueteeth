@@ -214,10 +214,9 @@ function download(name, text) {
   setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 
-// Allowed for every role (service: web/lan.rs role_allows).
 // which: a server's id, 'all', or nothing for this PC.
 export function diagnosticsButton(label, which) {
-  return h('button', { type: 'button', class: 'act', 'data-anyrole': '', disabled: ui.diagBusy, onclick: () => saveDiagnostics(which) }, ui.diagBusy ? 'Saving…' : label);
+  return h('button', { type: 'button', class: 'act', disabled: ui.diagBusy, onclick: () => saveDiagnostics(which) }, ui.diagBusy ? 'Saving…' : label);
 }
 
 // The "Downloaded …" line (null until a file is saved).
