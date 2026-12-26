@@ -64,8 +64,8 @@ joined, or two systems on one PC that never run together, left servers without a
 
 - **Slot 7 is every server's.** Servers claim slots 0 to 6; a server already in slot 7 keeps it, and
   that cluster has no shared slot until it moves.
-- **One secret for the cluster**, the secret item `secret/shared_slot` of the shared table, so a server
-  has it from the moment it has joined. A node's link key for the slot is HMAC-SHA256(secret,
+- **One secret for the cluster's servers**, the secret item `secret/shared_slot` of the shared table, so
+  a server has it from the moment it has joined. A node's link key for the slot is HMAC-SHA256(secret,
   `blueteeth shared slot ` ‖ serial): every server can make it for every node, and a key read out of one
   node opens no other.
 - A server that holds a node fills the slot itself; no other has to be online. **A node needs to be
@@ -76,6 +76,10 @@ joined, or two systems on one PC that never run together, left servers without a
   that was off meanwhile is still reached. Until it has the new key, the removed server could reach it
   too, as with its own disabled slot. For a server **lost or compromised** the old secret isn't kept:
   a node that was off is reached by the other servers' own keys, or set up again over USB.
+- **Clients don't have the secret** (up to 0.9.4 they did). A client that holds a node gets
+  that node's link key for the slot from any server linked to it, and no other node's. A client that
+  knew the secret (one of 0.9.4 or earlier, or a PC in the moments before it says it's a client) counts
+  as a server that left: a new secret is made, once every server is new enough not to hand it on.
 - The slot signs no firmware: its signing key's private half is thrown away when it's made.
 - Servers up to 0.5.0 leave the slot alone; it is filled when a newer one holds the node.
 - What it costs: any one server's files now open a link to every node, not only by its own slot. A
@@ -281,7 +285,10 @@ counter, then server id, so every server picks the same winner).
 - A server that applies a change it didn't already have passes it on once to the others, so a
   change still spreads when one link is down. Duplicates are recognised by their stamp and
   dropped.
-- Clients receive changes but never send them; a server refuses changes from a client.
+- A client is sent only what it may read, and a server takes only a few changes from it
+  ([Clients](#clients)). Between a server and a client the digest and index cover only what a client
+  may read, so the two compare equal. With one of 0.9.4 or earlier at the other end the digests can
+  stay different; the indexes then show there's nothing to fetch, once per digest.
 
 **Catching up.**
 
@@ -369,7 +376,8 @@ away longer still finds the marker when it's back, and doesn't revive the item. 
   (`Computers::mqtt_elsewhere`). The others stand by (the window says which server connects) and
   take over when it goes offline; when it's back it takes over again. A server stepping down
   disconnects without saying `offline`, and the connected server answers a late `offline` on
-  `<base>/status` (an old connection's last will) with `online`. It publishes every node and
+  `<base>/status` (an old connection's last will) with `online`. Clients are given neither the password
+  nor the id key and never connect. It publishes every node and
   device of the cluster, and passes Home Assistant's node commands (Bluetooth, restart,
   identify) and device Bluetooth reconnects to the server holding them, as the window does.
 - **Known nodes:** each server records the nodes it sees under `nodes/<serial>`, so every
@@ -554,8 +562,8 @@ A client is a PC that plays devices and can hold nodes, without managing anythin
   joined to, connected or not, its nodes, and which devices are playing on it; plus joining and
   leaving.
 - **Joins a server** with a code, the same steps as a server joining (Network → "Join a
-  cluster" on the client). It gets the whole shared state, and servers take from it only
-  what running its own nodes needs (below).
+  cluster" on the client). It gets the shared state without the secrets it has no use for, and
+  servers take from it only what running its own nodes needs (below).
 - Servers manage the client's nodes and devices from their windows like any other; requests for
   the client's nodes are forwarded to it as to a server.
 - **Decided (defaults the owner was told, 2026-12-17; each can be changed):** a client takes a
@@ -572,21 +580,74 @@ A client is a PC that plays devices and can hold nodes, without managing anythin
   restart the service.
 - **The member item** says `"role": "client"`, so every server knows.
 - **What servers take from a client** (`share::client_may_write`): its own member item, still a
-  client (it becomes a server again only by joining with a new code); a key slot that is free,
-  disabled or already its own; a node the cluster doesn't know yet; a pairing made on one of its
+  client (it becomes a server again only by leaving and joining with a new code, and the server that
+  showed the code writes that); a key slot that is free, disabled or its own and no other member's; a node the cluster doesn't know yet; a pairing made on one of its
   nodes (added or updated, never deleted). Anything else is refused and counted, never applied
   or passed on, and nothing else is asked of a client when catching up.
+- **What a client is given** (`share::client_may_read`): everything in the shared table but the
+  secrets, and of those only the pairings and the shared Bluetooth identity, which its nodes need to
+  connect the devices. Never the sign-in accounts, the MQTT password and id key, the shared slot's
+  secret, or a secret item the server doesn't know. This holds for changes sent at once, the index and
+  `SHARE_FETCH` alike. A server made a client drops its copies once it knows of a server in the
+  cluster; with none, it keeps what is its own.
+- **What a client can ask of a server** (`Window::forwarded_by_client`): to identify a device, to answer
+  an automation's question, and for a device's signal and diagnosis, without the keys held on it.
+  Everything else is refused (403). It can't introduce another PC, open a code for one, ask for new
+  keys or show a pop-up. It gets the keys of its own slot, and of the shared slot for a node only it
+  holds.
 - **The window** (`?demo&client` shows it): Home, Devices, Test, Signal, Network, Log and
   Guide, under a note that the PC is a client; controls are greyed except joining and leaving
   on Network. The service refuses every other change from the window (`client_may_ask`:
   looking, joining, leaving, signing out, identifying a device, and what its tray sends for
   automations: the programs running and the answers to questions), from this PC or another device.
-- **Home Assistant:** a client connects to the broker only while no server is online.
+- **Home Assistant:** a client doesn't connect to the broker, also while no server is online.
+- **Signing in** with a user name and password doesn't work in a client's own window over the network:
+  it doesn't have the accounts.
 - **Upgrading Blueteeth on it** is asked for from a server's window ("Upgrading every server"): its
   own window has no button and refuses the request, as every change. It stays a client.
-- **Trust:** the role is the client's own word. It keeps a well-behaved client from changing
-  the cluster by mistake; it is no defence against a PC that was let join and then lies (only
-  the join code is). A removed client is refused like a removed server.
+- **Trust.** Whether a joining PC is a client is its own word: a code lets in either, so a PC that
+  lies gets all a server gets. Give a code only to a PC you would trust with that. Until it has said
+  it's a client, in its first moments in the cluster, it is treated as a server too.
+  Once it is a client, the servers hold it to that, whatever program runs there:
+  - It **can't** read the secrets above, change settings, accounts or other members, make itself a
+    server, have a server do more than listed above, or have a keyboard or mouse nobody approved play
+    on another PC unasked ([Devices a node announces](#devices-a-node-announces)).
+  - It **can** read every pairing, the shared Bluetooth identity and the settings: enough to pose as a
+    paired device, or as a node to one. It can add or replace a pairing, claim a free key slot, learn
+    the keys of nodes it holds, and say it holds a node that no server has at the moment. After
+    losing one, use Lost or compromised and pair the devices that matter again.
+  - A removed client is refused like a removed server.
+
+## Devices a node announces
+
+A node says what is connected to it, and nothing proves it: whoever has a node's link key could announce
+a keyboard and type on the PCs. So a device that would be passed through as it is (keyboards, mice,
+remotes, and controllers set to "as is") becomes a device of a PC only once somebody has approved it
+(`service/src/web/approvals.rs`).
+
+- **What approves it:** pairing it from a window or by MQTT; Allow, when the window asks; being in a
+  pairings file that is imported. A pairing the node reports by itself does not, so a device paired with
+  the BOOTSEL button or in a node's console is asked about once.
+- **Until then it's held:** connected to its node, but no device of any PC. Every server's window asks,
+  for as long as it is connected. Allow lets it play; nothing is paired again. Refuse drops it, and it
+  stays held, without a question, until the service restarts or it is paired.
+- **For what it can do:** the shared item `approved/<address>` says whether the device could type or
+  point when it was first seen after the approval (`hid_kind::abilities`, which counts anything unclear
+  as both). One that later can do more is asked about again: something else may be using its address.
+- **Nobody is asked about what they had.** The first server to run this approves every device the cluster
+  knows, once (`approved/since`). A server that joins brings its own approvals. Forgetting a device
+  removes its approval.
+- **Not asked about:** a device shown as a controller by its profile, which can't type whatever it says
+  of itself; one on a node that is plugged into this PC by its own USB, or on this PC's adapter, playing
+  on this PC, since such a node could be a keyboard without us (not a board on a USB-serial chip); and
+  one that another server passes on, which that server has asked about. A client's word isn't enough:
+  the server its device plays on asks.
+- **If the only keyboard is the one held:** a mouse is enough to press Allow. With neither, plug the node
+  into the PC by USB, or answer from another server's window or a phone that may sign in. A client's window
+  doesn't show the question; a server's does.
+- **What it doesn't stop:** a node's keys also open the way to the pairings it is sent, so whoever holds
+  them can pose as a keyboard that *is* approved. Something could also take the place of a device while
+  it is being paired. Servers of 0.9.4 or earlier ask about nothing, and devices they pass on play.
 
 ## Moving from the main/joined model
 
@@ -620,17 +681,19 @@ A read of the whole (links, slots, sharing, joining, passed-on requests). Fixed:
 - Passed-on requests: only the node, device and adapter actions a window passes on, and upgrading (403 otherwise), at
   most 4 at once. Those about a server's own adapters (`/api/v1/adapters`, asked for as
   `/api/v1/computers/<id>/adapters`, from 0.6.1) only from a server of the cluster, never a client:
-  using one can install a driver. `/api/v1/upgrade` likewise, as it replaces the program. Phones can't ask for them on any server. `rotate` from another server at most once per 10 minutes.
+  using one can install a driver. `/api/v1/upgrade` likewise, as it replaces the program. (Since
+  then a client's requests are held to a short list: [Clients](#clients).) Phones can't ask for them on any server. `rotate` from another server at most once per 10 minutes.
 - Never shared: `advanced/firmware_file` and `mqtt/ca_file` (paths another server could
   point at its own image or certificate authority). A node's home must be a current member.
 
 Known and kept:
 
-- Every member can get every slot's link key for a node it holds (`check`), and holds the
+- Every member can get every slot's link key for a node it holds (`check`; a client only its own
+  and the shared slot's), and holds the
   pairings and the shared Bluetooth identity. A lost or compromised server therefore makes
   every member make new keys, and the window says to pair controllers again if it was stolen.
 - Members are trusted with each other's per-server settings (update address) and with the
-  cluster's MQTT setup, password included; updates are still signature-checked.
+  cluster's MQTT setup, its password included (servers only); updates are still signature-checked.
 - Wrong join codes from anyone on the network can trip the overall lockout, blocking joins
   and introductions for its duration.
 
