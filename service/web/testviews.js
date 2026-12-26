@@ -100,7 +100,9 @@ export function paintTouch(root, touches) {
 }
 
 // ---------- movement ----------
-const TURN = [['Tilt forward and back', 'pitch'], ['Turn left and right', 'yaw'], ['Roll', 'roll']];
+const TURN = [['Tilt forward and back', 'pitch'], ['Turn left and right', 'yaw'], ['Roll left and right', 'roll']];
+// A bar goes right for back and for right; the gyro counts back and left up.
+const SHOWN = [1, -1, -1];
 const FULL = 500; // degrees a second at a bar's end
 // title: which half of a Joy-Con pair it is; without one, the whole controller.
 export function motionView(title) {
@@ -114,7 +116,8 @@ export function motionView(title) {
 // m: { gyro: [pitch, yaw, roll] in degrees a second, accel: [right, up, back] in g }.
 export function paintMotion(root, m) {
   if (!m) return;
-  m.gyro.forEach((v, i) => {
+  m.gyro.forEach((turning, i) => {
+    const v = turning * SHOWN[i];
     const bar = root.querySelector('[data-gyro="' + i + '"]');
     if (!bar) return;
     const w = Math.min(50, Math.abs(v) / FULL * 50);
@@ -125,11 +128,13 @@ export function paintMotion(root, m) {
   const slab = root.querySelector('[data-slab]');
   if (!slab) return;
   const [x, y, z] = m.accel;
-  const pitch = Math.atan2(z, Math.hypot(x, y)), roll = Math.atan2(x, y || 0.001);
+  // Which way is up, as the controller has it: with its front raised, up is towards its front (z below 0);
+  // with its right side lowered, towards its left (x below 0). Both angles are above 0 then.
+  const pitch = Math.atan2(-z, Math.hypot(x, y)), roll = Math.atan2(-x, y || 0.001);
   // Seen from behind and a little above; tilting shortens or lengthens the slab's depth.
   const depth = (px, py) => {
-    const cx = px * Math.cos(roll) - 0 * Math.sin(roll), up = px * Math.sin(roll) + py * Math.sin(pitch + 0.6);
-    return [cx * (1 + py / 260), up];
+    const cx = px * Math.cos(roll), down = px * Math.sin(roll) + py * Math.sin(pitch + 0.6);
+    return [cx * (1 + py / 260), down];
   };
   slab.setAttribute('points', [[-50, -26], [50, -26], [50, 26], [-50, 26]].map(([a, b]) => depth(a, b).map((v) => v.toFixed(1)).join(',')).join(' '));
   const nose = root.querySelector('[data-nose]'), [nx, ny] = depth(0, -26);

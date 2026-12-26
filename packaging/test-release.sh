@@ -96,7 +96,7 @@ echo "== copying the source ($repo)"
 src="$work/src"
 mkdir -p "$src"
 parts=(service tray packaging protocol docs/brand docs/packaging.md firmware/signing
-    firmware/pc firmware/src firmware/CMakeLists.txt
+    firmware/pc firmware/src firmware/CMakeLists.txt firmware/libs.cmake
     LICENSE LICENSE-EXCEPTION.txt)
 if command -v git >/dev/null && git -C "$repo" -c safe.directory='*' rev-parse >/dev/null 2>&1; then
     # Tracked and new files, as git sees them (nothing ignored).

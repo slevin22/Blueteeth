@@ -409,8 +409,8 @@ window is open, the node's entry says so (`newer_here`: the version this PC has,
 can't come over, if it can't) and offers **Take it to update…** (`service/src/web/node_loans.rs`):
 
 - `POST /api/v1/nodes/<serial>/borrow` (admins) makes this server the node's home server, so the
-  other lets it go (docs/clustering.md "Where a node lives"; from the first version with home
-  servers, nothing new is needed there). It is updated here, its home is the lender until it's
+  other lets it go (docs/clustering.md "Where a node lives"). The other needs 0.9.5 or later: before,
+  it took the node back each time it called, so the node never looked for another server. It is updated here, its home is the lender until it's
   back, and then what the owner had set. `borrow` in the node's state says how that goes.
 - Each move has 60 s and the update 15 minutes; then it goes back, updated or not. If it can't go
   back it stays here, and the window says so.
