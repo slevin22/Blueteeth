@@ -71,15 +71,15 @@ pub fn is_product(vendor_id: u16, product_id: u16) -> bool {
 
 /// Tunnel report IDs (firmware `switch2.h`).
 const IN_STATE: u8 = 0x05;
-const IN_RESPONSE: u8 = 0x06;
+pub(super) const IN_RESPONSE: u8 = 0x06;
 const OUT_VIBRATION: u8 = 0x01;
-const OUT_COMMAND: u8 = 0x02;
+pub(super) const OUT_COMMAND: u8 = 0x02;
 
 /// Command header bytes.
-const REQUEST: u8 = 0x91;
-const RESPONSE: u8 = 0x01;
-const BLUETOOTH: u8 = 0x01;
-const HEADER_LEN: usize = 8;
+pub(super) const REQUEST: u8 = 0x91;
+pub(super) const RESPONSE: u8 = 0x01;
+pub(super) const BLUETOOTH: u8 = 0x01;
+pub(super) const HEADER_LEN: usize = 8;
 
 /// Commands (research §9.3).
 const CMD_FLASH: u8 = 0x02;

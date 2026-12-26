@@ -96,6 +96,7 @@ use blueteeth::latency::{ClockSync, LatencyStats, Summary};
 use blueteeth::linux_attach;
 use blueteeth::ota::{self, Updater};
 use blueteeth::plugging::Plugs;
+use blueteeth::profile::switch::gen2_host::HostPairing;
 use blueteeth::profile::switch::partners::{Member, Partners};
 use blueteeth::profile::switch::Role;
 use blueteeth::profile::tuning::Activity;
@@ -1939,6 +1940,8 @@ fn run_session(
     // Idle timers, and devices rumbling for Identify until when.
     let mut idle = Idle::default();
     let mut identifying: HashMap<u8, Instant> = HashMap::new();
+    // Switch 2 controllers just paired, storing this node's address.
+    let mut remembering: HashMap<u8, ([u8; 6], HostPairing)> = HashMap::new();
     let mut quick = Quick::default();
     let mut testers = Testers::default();
     // A serial port's chip can't be a keyboard, whatever the node behind it is.
@@ -2208,6 +2211,25 @@ fn run_session(
         if let Some(until) = identifying.values().min() {
             wait = wait.min((*until).max(now));
         }
+        // Switch 2 controllers just paired store their node, wherever they
+        // play.
+        remembering.retain(|dev, (address, pairing)| match pairing.pump(now) {
+            Ok(report) => {
+                if let Some(report) = report {
+                    let _ = outputs.send(Message::OutputReport {
+                        dev: *dev,
+                        report_type: 2,
+                        report,
+                    });
+                }
+                wait = wait.min(pairing.wake_at().max(now));
+                true
+            }
+            Err(outcome) => {
+                options.shared.switch2_host_ended(node, address, outcome);
+                false
+            }
+        });
         quick.follow(options, &presenting, now);
         if let Some(due) = quick.watch.due_at() {
             wait = wait.min(due.max(now));
@@ -2248,6 +2270,15 @@ fn run_session(
         if let (Ok(message), Some(updater)) = (&message, update.as_mut()) {
             let actions = updater.on_message(message, Instant::now());
             apply_update(node, &mut update, actions, &outputs, &options.shared);
+        }
+        if let Ok(Message::InputReport { dev, report }) = &message {
+            let ended = remembering.get_mut(dev).and_then(|(address, pairing)| {
+                Some((*address, pairing.input(report, Instant::now())?))
+            });
+            if let Some((address, outcome)) = ended {
+                remembering.remove(dev);
+                options.shared.switch2_host_ended(node, &address, outcome);
+            }
         }
         // Pairing, bonds and node settings (protocol/tunnel.md §12-13); not
         // for a main computer.
@@ -2373,6 +2404,7 @@ fn run_session(
                 // each had reported DEV_DISCONNECTED (a node may not, and a
                 // device left "connected" is never chosen a room again).
                 if !enabled {
+                    remembering.clear();
                     waiting.clear();
                     allowed.clear();
                     let mut held: Vec<u8> = presenting
@@ -2434,6 +2466,7 @@ fn run_session(
                 shown_players.lights.remove(&dev.dev);
                 idle.forget(dev.dev);
                 identifying.remove(&dev.dev);
+                remembering.remove(&dev.dev);
                 players_epoch = None;
                 presenting.release(server, options, node, dev.dev); // announced again
                 presenting.announced.remove(&dev.dev);
@@ -2448,6 +2481,12 @@ fn run_session(
                         continue;
                     }
                     options.shared.switch2_taken(&dev.address);
+                    let now = Instant::now();
+                    if let Some(pairing) =
+                        options.shared.switch2_host_pairing(node, &dev.address, now)
+                    {
+                        remembering.insert(dev.dev, (dev.address, pairing));
+                    }
                 }
                 if !computer && options.shared.wished_elsewhere(node, &dev.address) {
                     let _ = outputs.send(Message::DevDrop {
@@ -2515,6 +2554,7 @@ fn run_session(
                 }
             }
             Ok(Message::DevDisconnected { dev, reason }) => {
+                remembering.remove(&dev);
                 allowed.retain(|d| d.dev != dev);
                 if waiting.remove(&dev).is_some() {
                     info!("node {node} dev {dev}: disconnected while held (reason 0x{reason:02x})");
@@ -6794,6 +6834,94 @@ mod tests {
         wait_until("the next question", || asks()[0]["held"] == true);
         node.give(Message::DevDisconnected { dev: 4, reason: 8 });
         wait_until("no question", || asks() == json!([]));
+        drop(node);
+        main.close();
+    }
+
+    #[test]
+    fn a_joycon_2_paired_from_the_window_stores_its_node_once() {
+        let main = Computer::new("gen2-host", true);
+        let key = main.keys.key_or_new(NODE_SERIAL).unwrap();
+        let node = FakeNode::connect(main.listener.local_addr(), &key);
+        wait_until("the node", || {
+            let model = main.shared().model();
+            let link = model.node_link(NODE_SERIAL);
+            link.is_some_and(|(_, firmware)| firmware.is_some())
+        });
+        let host = [0x02, 0x11, 0x22, 0x33, 0x44, 0x55];
+        node.give(Message::Identity(
+            blueteeth::tunnel::message::NodeIdentity {
+                active: host,
+                factory: host,
+                flags: 2,
+                bonds: 0,
+            },
+        ));
+        let joycon = DevConnected {
+            transport: Transport::Le,
+            ..pad(1, 0x2066, "Joy-Con 2 (R)")
+        };
+        main.shared().start_scan(None, None).unwrap();
+        node.give(Message::ScanResult(
+            blueteeth::tunnel::message::ScanResult {
+                transport: Transport::Le,
+                address_type: 0,
+                address: joycon.address,
+                rssi: -50,
+                class_of_device: 0,
+                appearance: 0,
+                flags: 2,
+                name: joycon.name.clone(),
+            },
+        ));
+        wait_until("the Joy-Con found", || {
+            main.shared().start_pair(joycon.address, None).is_ok()
+        });
+        node.give(Message::DevConnected(joycon.clone()));
+        node.give(Message::PairResult {
+            address: joycon.address,
+            status: 0,
+        });
+        // The controller answers every command; the pairing ones are kept.
+        let steps = std::cell::RefCell::new(Vec::new());
+        let answer = || {
+            for message in node.got.try_iter() {
+                let Message::OutputReport { dev: 1, report, .. } = message else {
+                    continue;
+                };
+                if report[0] != 0x02 {
+                    continue;
+                }
+                let (command, sub) = (report[1], report[4]);
+                if command == 0x15 {
+                    steps.borrow_mut().push((sub, report[9..].to_vec()));
+                }
+                let mut reply = vec![0x06, command, 0x01, 0x01, sub, 0x10, 0x78, 0, 0, 0x01];
+                reply.extend_from_slice(&[0; 16]);
+                node.give(Message::InputReport {
+                    dev: 1,
+                    report: reply,
+                });
+            }
+        };
+        wait_until("the node stored in the controller", || {
+            answer();
+            main.shared().pairing_json()["pair"]["remembers"] == true
+        });
+        let done = std::mem::take(&mut *steps.borrow_mut());
+        let subs: Vec<u8> = done.iter().map(|(sub, _)| *sub).collect();
+        assert_eq!(subs, [0x01, 0x04, 0x02, 0x03]);
+        assert_eq!(done[0].1[2..8], [0x55, 0x44, 0x33, 0x22, 0x11, 0x02]);
+
+        // Back by itself: nothing is stored again.
+        node.give(Message::DevDisconnected { dev: 1, reason: 8 });
+        node.give(Message::DevConnected(joycon.clone()));
+        let until = Instant::now() + Duration::from_millis(2500);
+        while Instant::now() < until {
+            answer();
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(steps.borrow().is_empty());
         drop(node);
         main.close();
     }

@@ -236,6 +236,12 @@ impl IdentityBook {
         self.shared.as_ref().map(SharedIdentity::address)
     }
 
+    /// The Bluetooth address `node` uses, once it has said so.
+    #[must_use]
+    pub fn active_address(&self, node: &str) -> Option<Address> {
+        Some(self.nodes.get(node)?.report?.active)
+    }
+
     /// A node sent `IDENTITY`.
     pub fn report(&mut self, node: &str, report: NodeIdentity, now: Instant) -> Outcome {
         self.first_report.get_or_insert(now);

@@ -157,6 +157,9 @@ struct PairJob {
     /// What the device is approved for once paired ([`super::approvals`]):
     /// `None`, whatever it shows first.
     can: Option<u8>,
+    /// Whether a Switch 2 controller stored the node's address
+    /// ([`crate::profile::switch::gen2_host`]); `None` until that ended.
+    host_stored: Option<bool>,
 }
 
 /// An unknown device that nodes ask the owner about (§17), merged per
@@ -769,6 +772,7 @@ impl Radio {
             started: now,
             limit_from: now,
             step: 0,
+            host_stored: None,
             prompt: None,
             result: None,
             bond: None,
@@ -839,6 +843,25 @@ impl Radio {
         self.pair
             .as_ref()
             .is_some_and(|job| job.address == *address && (job.result.is_none() || job.step == 4))
+    }
+
+    /// Whether the Switch 2 controller at `address`, just connected through
+    /// `serial`, was paired from the window and hasn't stored its node yet.
+    #[must_use]
+    pub fn wants_host(&self, serial: &str, address: &Address) -> bool {
+        self.pairing_or_paired(address)
+            && self
+                .pair
+                .as_ref()
+                .is_some_and(|job| job.node == serial && job.host_stored.is_none())
+    }
+
+    /// The controller stored its node's address, or didn't: not tried again
+    /// until it's paired again.
+    pub fn host_ended(&mut self, address: &Address, stored: bool) {
+        if let Some(job) = self.pair.as_mut().filter(|j| j.address == *address) {
+            job.host_stored = Some(stored);
+        }
     }
 
     /// The owner's answer to the prompt: the `PAIR_INPUT` and its node.
@@ -1182,6 +1205,7 @@ impl Radio {
             started: now,
             limit_from: now,
             step: 0,
+            host_stored: None,
             prompt: None,
             result: None,
             bond: None,
@@ -1390,6 +1414,7 @@ impl Radio {
                 "device": address_text(&bonded),
                 // Switch 2 controllers don't bond: they work on every node already.
                 "no_bond": never_bonds(&job.name),
+                "remembers": job.host_stored,
                 "name": job.name,
                 "kind": job.kind,
                 "node": job.node,

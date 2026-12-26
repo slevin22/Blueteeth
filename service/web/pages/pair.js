@@ -5,7 +5,7 @@ const HINTS = [
   ['PlayStation', 'Hold Create (Share) and PS until the light flashes'],
   ['Xbox', 'Hold the pair button on top until the logo flashes fast'],
   ['Joy-Con', 'Hold the small sync button on the rail'],
-  ['Switch 2', 'Hold the sync button; then choose it below'],
+  ['Switch 2', 'Hold the sync button; then choose it below. This replaces its pairing with a Switch 2'],
   ['Wii U Pro', 'Press the red sync button by the charging port'],
   ['Keyboard, mouse', 'See its manual; often a long press on a Bluetooth key'],
 ];
@@ -157,8 +157,11 @@ function pairPanel(st, job) {
   const via = nodeName(st, job.node);
   if (job.result === 'paired') {
     let copies;
-    if (job.no_bond) copies = 'Switch 2 controllers work on every node already: nothing to copy.';
-    else if (job.copying) copies = 'Copying it to the other nodes…';
+    if (job.no_bond) {
+      copies = job.remembers === true ? 'It works with all your nodes. Press any button on it to reconnect.'
+        : job.remembers === false ? 'It works now, but didn’t save your nodes: only its sync button reconnects it. Pair it again to retry.'
+          : 'Saving your nodes in the controller… Keep it on for a few seconds.';
+    } else if (job.copying) copies = 'Copying it to the other nodes…';
     else if (job.copied_to > 0) copies = 'Copied to ' + job.copied_to + ' other ' + (job.copied_to === 1 ? 'node' : 'nodes') + ', so it works with all of them.';
     else if (job.nodes_total > 1) copies = 'The other nodes get it when they next connect.';
     else copies = 'Nodes you add later get it when they join.';

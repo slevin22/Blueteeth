@@ -41,9 +41,12 @@ node prints between `connected` and `ready`.
 
 ## Known limits
 
-- Without Nintendo's own pairing (command 0x15, not done yet), a controller
-  is connected again only while the node remembers it (until it restarts);
-  after a restart, `pair` it again with sync held.
+- A controller calls the nodes when a button is pressed only once it has done
+  Nintendo's own pairing (command 0x15, `gen2_host.rs`), which pairing from
+  the window runs. It replaces the controller's Switch 2. One paired before
+  that, or with a node's console or button, needs its sync button, near the
+  node that paired it. **Not tried on hardware yet**; whether it also needs an
+  encrypted link to wake (bluepad32 says so, deskpuck not) is to be seen.
 - Rumble uses fixed frequencies: amplitude only.
 - The C button (Joy-Con 2 R), GL/GR (Pro 2) and the GameCube analog
   triggers are dropped; the mouse sensor is off.

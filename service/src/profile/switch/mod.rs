@@ -17,11 +17,13 @@
 //! logged if it differs ([`Pair::join_as`]).
 //!
 //! [`link`] runs each Switch 1 controller's Bluetooth side (init,
-//! subcommands, rumble), [`gen2`] each Switch 2 controller's; [`pro`] is
+//! subcommands, rumble), [`gen2`] each Switch 2 controller's
+//! ([`gen2_host`] has one remember the nodes); [`pro`] is
 //! the virtual wired Pro Controller; [`rumble`] makes HD rumble from Xbox
 //! 360 motor speeds.
 
 pub mod gen2;
+pub mod gen2_host;
 pub mod link;
 pub mod partners;
 pub mod pro;

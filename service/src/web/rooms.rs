@@ -56,6 +56,7 @@ use super::through::{Came, Wish};
 use super::Shared;
 use crate::hid_kind::{self, Choice as MoveChoice, Kind};
 use crate::profile::switch::gen2;
+use crate::profile::switch::gen2_host::{HostPairing, Outcome};
 use crate::tunnel::bonds::Address;
 use crate::tunnel::message::{
     setting, HandoffOverride, Message, NodeSetting, Transport, MAX_HANDOFF_OVERRIDES,
@@ -1995,6 +1996,51 @@ impl Shared {
             };
             self.apply_bonds(&book, outcome);
         }
+    }
+
+    /// The pairing that has a Switch 2 controller remember node `serial`, if
+    /// it was just paired from the window (it replaces the controller's
+    /// console, so never for one that only came back).
+    #[must_use]
+    pub fn switch2_host_pairing(
+        &self,
+        serial: &str,
+        address: &Address,
+        now: Instant,
+    ) -> Option<HostPairing> {
+        if !self.radio().wants_host(serial, address) {
+            return None;
+        }
+        let Some(host) = self.identity().active_address(serial) else {
+            warn!(
+                "node {serial}: its Bluetooth address isn't known, so {} can't remember it",
+                address_text(address)
+            );
+            self.radio().host_ended(address, false);
+            return None;
+        };
+        let (mut key, mut challenge) = ([0; 16], [0; 16]);
+        if let Err(e) = getrandom::fill(&mut key).and_then(|()| getrandom::fill(&mut challenge)) {
+            warn!("no random numbers for {}: {e}", address_text(address));
+            self.radio().host_ended(address, false);
+            return None;
+        }
+        Some(HostPairing::new(host, key, challenge, now))
+    }
+
+    /// How that pairing ended.
+    pub fn switch2_host_ended(&self, serial: &str, address: &Address, outcome: Outcome) {
+        let text = address_text(address);
+        match outcome {
+            Outcome::Stored => {
+                info!("node {serial}: {text} remembers the nodes; a button press brings it back");
+            }
+            Outcome::Failed(step) => warn!(
+                "node {serial}: {text} doesn't remember the nodes (15/{step:02x} not taken); \
+                 only its sync button brings it back"
+            ),
+        }
+        self.radio().host_ended(address, outcome == Outcome::Stored);
     }
 
     /// Refuses a Switch 2 controller: its node forgets it. Says so once for
