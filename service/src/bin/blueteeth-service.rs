@@ -6961,6 +6961,143 @@ mod tests {
     }
 
     #[test]
+    fn joycon_2s_paired_on_two_servers_leave_no_old_pairing_on_the_page() {
+        let main = Computer::new("pairs-main", true);
+        let desk = Computer::new("pairs-desk", true);
+        let (code, _) = desk.shared().computers().open_code().unwrap();
+        main.shared()
+            .computers()
+            .add(desk.listener.local_addr(), &code)
+            .unwrap();
+        let window = http::Window::new(main.options.shared.clone(), "t".repeat(32), 47_800);
+        // Answers what main passes on.
+        let _desk_window = http::Window::new(desk.options.shared.clone(), "t".repeat(32), 47_800);
+        let shown = || window.state_json()["pairing"]["pair"].clone();
+        // A node on each, which pairs what it's told to, and answers.
+        let serials = [NODE_SERIAL, "E6614C311B5C5C22"];
+        let nodes: Vec<FakeNode> = [&main, &desk]
+            .into_iter()
+            .zip(serials)
+            .map(|(computer, serial)| {
+                let key = computer.keys.key_or_new(serial).unwrap();
+                let node = FakeNode::connect_as(computer.listener.local_addr(), serial, &key);
+                wait_until("the node", || {
+                    let link = computer.shared().model().node_link(serial);
+                    link.is_some_and(|(_, firmware)| firmware.is_some())
+                });
+                node.give(Message::Identity(
+                    blueteeth::tunnel::message::NodeIdentity {
+                        active: [0x02, 0x11, 0x22, 0x33, 0x44, 0x55],
+                        factory: [0x02, 0x11, 0x22, 0x33, 0x44, 0x55],
+                        flags: 2,
+                        bonds: 0,
+                    },
+                ));
+                node
+            })
+            .collect();
+        let play = |joycons: &[DevConnected]| {
+            for (node, joycon) in nodes.iter().zip(joycons) {
+                for message in node.got.try_iter() {
+                    match message {
+                        Message::Pair { address, .. } => {
+                            node.give(Message::DevConnected(joycon.clone()));
+                            node.give(Message::PairResult { address, status: 0 });
+                        }
+                        Message::OutputReport { dev, report, .. } if report[0] == 0x02 => {
+                            let mut reply =
+                                vec![0x06, report[1], 1, 1, report[4], 0x10, 0x78, 0, 0, 1];
+                            reply.extend_from_slice(&[0; 16]);
+                            node.give(Message::InputReport { dev, report: reply });
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        };
+        let joycons = [
+            DevConnected {
+                transport: Transport::Le,
+                ..pad(1, 0x2066, "Joy-Con 2 (R)")
+            },
+            DevConnected {
+                transport: Transport::Le,
+                ..pad(2, 0x2067, "Joy-Con 2 (L)")
+            },
+        ];
+        // What a running service does about once a second.
+        let tick = || {
+            for computer in [&main, &desk] {
+                computer.shared().pairing_tick(Instant::now());
+            }
+        };
+        wait_until("both nodes on main's page", || {
+            tick();
+            play(&joycons);
+            let state = window.state_json();
+            let list = state["nodes"].as_array().cloned().unwrap_or_default();
+            serials.iter().all(|serial| {
+                list.iter()
+                    .any(|n| n["serial"] == *serial && n["pairing"] == true)
+            })
+        });
+        main.shared().scan_everywhere(None, None).unwrap();
+        for ((node, joycon), serial) in nodes.iter().zip(&joycons).zip(serials) {
+            node.give(Message::ScanResult(
+                blueteeth::tunnel::message::ScanResult {
+                    transport: Transport::Le,
+                    address_type: 0,
+                    address: joycon.address,
+                    rssi: -50,
+                    class_of_device: 0,
+                    appearance: 0,
+                    flags: 2,
+                    name: joycon.name.clone(),
+                },
+            ));
+            wait_until("the pairing started", || {
+                play(&joycons);
+                main.shared()
+                    .pair_everywhere(joycon.address, Some(serial))
+                    .is_ok()
+            });
+            // The first one's record doesn't stand in for the second.
+            wait_until("this one saved", || {
+                play(&joycons);
+                let pair = shown();
+                pair["address"] == address(&joycon.address).as_str() && pair["remembers"] == true
+            });
+        }
+        // "Pair another": nothing left, here or there.
+        main.shared().dismiss_pair_everywhere().unwrap();
+        assert!(desk.shared().pairing_json()["pair"].is_null());
+        wait_until("an empty page", || shown().is_null());
+        // Forgotten on main: the desk's node is told too, though neither
+        // has been heard since, and nothing is kept of it on either.
+        let text = address(&joycons[1].address);
+        main.shared().forget_whole(joycons[1].address, true);
+        let mut told = [false; 2];
+        wait_until("both nodes told to forget it", || {
+            tick();
+            for (node, told) in nodes.iter().zip(&mut told) {
+                *told |= node.got.try_iter().any(|m| {
+                    matches!(m, Message::BondDelete { address } if address == joycons[1].address)
+                });
+            }
+            told == [true; 2]
+        });
+        wait_until("its name gone on both", || {
+            tick();
+            [&main, &desk]
+                .iter()
+                .all(|c| !c.shared().model().remembered.contains_key(&text))
+        });
+        drop(nodes);
+        main.close();
+        desk.close();
+    }
+
+    #[test]
     fn main_going_away_keeps_its_devices_for_the_grace_period() {
         let main = Computer::new("grace-main", false);
         let desk = Computer::new("grace-desk", false);

@@ -62,6 +62,8 @@ pub(super) struct Approvals {
     /// Refused in the window: not asked about again until the service stops
     /// or they are paired.
     refused: BTreeSet<Address>,
+    /// The forgets taken from the shared table: when each was made (Unix ms).
+    forgets: BTreeMap<Address, u64>,
 }
 
 /// What is known of a device's approval.
@@ -193,6 +195,74 @@ impl Shared {
         self.approvals().own.remove(&text);
         if !crate::role::is_client() {
             self.publish_approval(&key(&text), None);
+        }
+    }
+
+    /// Forgets here what was forgotten on another server, or while this one
+    /// was off. A device with a bond goes with its bond; one without (a
+    /// Switch 2 controller) has only its approval to say so. This server's
+    /// nodes are told, those that are off when they're back, and the name it
+    /// gave itself goes unless its settings are kept. About once a second.
+    pub(super) fn take_forgets(&self) {
+        let deleted: BTreeMap<Address, u64> = self
+            .computers()
+            .sharing()
+            .deleted_under(APPROVED)
+            .into_iter()
+            .filter_map(|(text, at)| Some((crate::hex::address(&text)?, at)))
+            .collect();
+        let (new, back) = {
+            let mut approvals = self.approvals();
+            let back: Vec<Address> = approvals
+                .forgets
+                .keys()
+                .filter(|a| !deleted.contains_key(*a))
+                .copied()
+                .collect();
+            approvals.forgets.retain(|a, _| deleted.contains_key(a));
+            let new: Vec<(Address, u64)> = deleted
+                .into_iter()
+                .filter(|(a, at)| approvals.forgets.get(a) != Some(at))
+                .collect();
+            (new, back)
+        };
+        // Paired again: nodes not told yet aren't any more.
+        for address in back {
+            if self.approved(&address_text(&address)) == Some(true) {
+                self.switch2_taken(&address);
+            }
+        }
+        for (address, at) in new {
+            let text = address_text(&address);
+            if self.approved(&text) != Some(false) {
+                continue; // approved by this client itself, or not known yet
+            }
+            // A finished pairing of it is what was forgotten; a running one
+            // pairs it again.
+            self.radio().forgotten(&address);
+            if self.radio().pairing_or_paired(&address) {
+                continue;
+            }
+            {
+                let mut book = self.bonds();
+                if book.entry(&address).is_some() {
+                    continue; // its bond's own forget is on its way
+                }
+                if !book.forgetting(&address) {
+                    let outcome = book.forget(address).0;
+                    self.apply_bonds(&book, outcome);
+                }
+            }
+            self.approvals().forgets.insert(address, at);
+            let kept = {
+                let config = self.config();
+                config.forgotten.contains_key(&text) || config.devices.contains_key(&text)
+            };
+            if !kept {
+                self.forget_device_name(&text);
+            }
+            self.drop_forgotten(&address);
+            self.state_changed();
         }
     }
 
@@ -408,6 +478,36 @@ mod tests {
         assert!(shared.bonds().forgetting(&OLD) && told());
         shared.approve(OLD, None);
         shared.switch2_taken(&OLD);
+        assert!(!shared.bonds().forgetting(&OLD));
+    }
+
+    #[test]
+    fn a_forget_on_another_server_reaches_nodes_that_are_off_too() {
+        let shared = server();
+        let (tx, rx) = std::sync::mpsc::channel();
+        shared.node_attached(NODE, tx);
+        let _ = shared.bonds().node_connected(NODE);
+        let _ = shared.bonds().node_connected("OFF");
+        shared.bonds().node_gone("OFF");
+        let told = || {
+            rx.try_iter()
+                .any(|m| matches!(m, Message::BondDelete { address } if address == OLD))
+        };
+        shared.approve_known();
+        shared.take_forgets();
+        assert!(!told());
+        // The other server's forget: only the approval goes.
+        shared.disapprove(&OLD);
+        shared.take_forgets();
+        assert!(told() && shared.bonds().forgetting(&OLD));
+        assert!(!shared.model().remembered.contains_key(&address_text(&OLD)));
+        shared.bonds().deleted(NODE, OLD);
+        shared.take_forgets();
+        assert!(!told(), "once");
+        assert!(shared.bonds().forgetting(&OLD), "the one that's off");
+        // Paired again on the other server: that one isn't told any more.
+        shared.approve(OLD, None);
+        shared.take_forgets();
         assert!(!shared.bonds().forgetting(&OLD));
     }
 

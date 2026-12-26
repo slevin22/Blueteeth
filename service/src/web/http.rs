@@ -2434,18 +2434,14 @@ impl Window {
         )
     }
 
-    /// `DELETE /api/v1/pair`: here, or on the server whose pairing the
-    /// window shows.
+    /// `DELETE /api/v1/pair`: on every server, unless another passed it on.
     fn dismiss_pair(&self, passed_on: bool) -> Answer {
-        if !passed_on && !self.shared.radio().has_pair_job() {
-            if let Some(id) = self.shared.pairing_elsewhere() {
-                let answer = self
-                    .shared
-                    .ask_server(&id, "DELETE", "/api/v1/pair", &Value::Null);
-                return refusable(answer, 200);
-            }
-        }
-        refusable(self.shared.dismiss_pair(), 200)
+        let answer = if passed_on {
+            self.shared.dismiss_pair()
+        } else {
+            self.shared.dismiss_pair_everywhere()
+        };
+        refusable(answer, 200)
     }
 
     fn pair_input(&self, body: &[u8], passed_on: bool) -> Answer {
@@ -2478,8 +2474,6 @@ impl Window {
                             })
                     })
                     .flatten()
-            } else if self.shared.radio().has_pair_job() {
-                None
             } else {
                 self.shared.pairing_elsewhere()
             };

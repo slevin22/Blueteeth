@@ -636,7 +636,8 @@ remotes, and controllers set to "as is") becomes a device of a PC only once some
   as both). One that later can do more is asked about again: something else may be using its address.
 - **Nobody is asked about what they had.** The first server to run this approves every device the cluster
   knows, once (`approved/since`). A server that joins brings its own approvals. Forgetting a device
-  removes its approval.
+  removes its approval; every server takes that as the forget for a device without a bond (a Switch 2
+  controller), and tells its own nodes.
 - **Not asked about:** a device shown as a controller by its profile, which can't type whatever it says
   of itself; one on a node that is plugged into this PC by its own USB, or on this PC's adapter, playing
   on this PC, since such a node could be a keyboard without us (not a board on a USB-serial chip); and

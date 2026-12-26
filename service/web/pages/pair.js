@@ -158,7 +158,8 @@ function pairPanel(st, job) {
   if (job.result === 'paired') {
     let copies;
     if (job.no_bond) {
-      copies = job.remembers === true ? 'It works with all your nodes. Press any button on it to reconnect.'
+      copies = job.remembers === undefined ? 'It works now, but ' + (job.server || 'the server') + ', which paired it, needs a newer Blueteeth to save your nodes in it. Until then only its sync button reconnects it.'
+        : job.remembers === true ? 'It works with all your nodes. Press any button on it to reconnect.'
         : job.remembers === false ? 'It works now, but didn’t save your nodes: only its sync button reconnects it. Pair it again to retry.'
           : job.left_early ? 'It switched off before it saved your nodes. Hold its sync button again near ' + via + ': the rest happens by itself.'
             : 'Saving your nodes in the controller…';
@@ -210,7 +211,8 @@ export default function pair({ chip }) {
   const p = st.pairing || { scan: null, pair: null };
   // A search without its lists (never sent now; from a server on another version) counts as none.
   const scan = p.scan && Array.isArray(p.scan.results) && Array.isArray(p.scan.nodes) ? p.scan : null;
-  const job = p.pair;
+  // Just cleared: another server's word that it is comes up to a few seconds later.
+  const job = p.pair && p.pair.result && Date.now() < (ui.pairGoneUntil || 0) ? null : p.pair;
   // Every node of the cluster, whichever server holds it (each server starts its own nodes' search);
   // another server linked in as a node isn't one.
   const live = st.nodes.filter((n) => n.plugged_in && !n.computer);

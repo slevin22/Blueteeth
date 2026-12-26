@@ -371,8 +371,6 @@ function detail(st, d, features, weakDbm) {
   const canForget = features.forget;
   const askForget = store.ui.confirmForget === d.address;
   const busy = store.saved[key]?.state === 'saving'; // also while it's being forgotten
-  const nNodes = d.paired ? d.paired.of : st.nodes.length;
-  const where = nNodes === 1 ? 'the node' : nNodes > 1 ? 'all ' + nNodes + ' nodes' : 'every node';
 
   // Keyed by the device: a name typed for one is never saved to the next one shown.
   return h('section', { class: 'panel c-tr detail', 'aria-labelledby': 'det-h', 'data-key': 'dev-' + d.address },
@@ -461,7 +459,7 @@ function detail(st, d, features, weakDbm) {
         onclick: () => deviceAction(d.address, 'disconnect-bluetooth') }, 'Disconnect Bluetooth'),
       askForget
         ? h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Forget ' + devLabel(d) + '?', 'aria-describedby': 'fg-why' },
-          h('span', { id: 'fg-why' }, h('b', null, 'Forget ' + devLabel(d) + '? '), 'It will need pairing mode to connect again. Removed from ' + where + '. Forget keeps its name, icon and settings, so it comes back as it was if you pair it again; Forget completely removes them too.'),
+          h('span', { id: 'fg-why' }, h('b', null, 'Forget ' + devLabel(d) + '? '), 'It will need pairing mode to connect again. Removed from every node on every server; one that’s off now is told when it’s back. Forget keeps its name, icon and settings, so it comes back as it was if you pair it again; Forget completely removes them too.'),
           h('button', { type: 'button', class: 'act danger', disabled: busy, onclick: async () => { const r = await forgetDevice(d.address); store.ui.confirmForget = null; if (r) location.hash = '#/devices'; else emit(); } }, 'Forget'),
           h('button', { type: 'button', class: 'act danger', disabled: busy, onclick: async () => { const r = await forgetDevice(d.address, true); store.ui.confirmForget = null; if (r) location.hash = '#/devices'; else emit(); } }, 'Forget completely'),
           h('button', { type: 'button', class: 'act', onclick: () => { store.ui.confirmForget = null; emit(); } }, 'Cancel'))

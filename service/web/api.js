@@ -1002,6 +1002,7 @@ export async function pairDevice(address, node) {
   emit();
   try {
     await backend.send('POST', '/pair', { address, node });
+    store.ui.pairGoneUntil = 0;
     await refreshState();
     return true;
   } catch (e) {
@@ -1030,7 +1031,7 @@ export async function pairInput(answer, passkey) {
 // Clears a finished pairing (Pair another), or rejects one waiting on a prompt.
 export async function dismissPair() {
   store.ui.pairError = null;
-  try { await backend.send('DELETE', '/pair'); await refreshState(); return true; } catch (e) { store.ui.pairError = failed(e); emit(); return false; }
+  try { await backend.send('DELETE', '/pair'); store.ui.pairGoneUntil = Date.now() + 5000; await refreshState(); return true; } catch (e) { store.ui.pairError = failed(e); emit(); return false; }
 }
 
 // completely: its name and settings go too; otherwise they're kept for if it's paired again.

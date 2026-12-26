@@ -1104,7 +1104,8 @@ impl computers::sharing::SettingsIo for SharedSettings {
 /// window of the cluster shows one search. A device heard on several
 /// servers is one result with all its signals; `best` is its strongest
 /// signal after each node's correction (`offsets`). A pairing elsewhere
-/// is shown when none runs here, with `server`, its name.
+/// is shown when none runs here, with `server`, its name: a running one
+/// before one that ended.
 pub fn merge_pairing(
     pairing: &mut Value,
     remote: &[(String, String, Value)],
@@ -1175,8 +1176,9 @@ pub fn merge_pairing(
                 *ours = scan.clone();
             }
         }
-        if pairing["pair"].is_null() {
-            if let Some(pair) = theirs.get("pair").filter(|p| p.is_object()) {
+        if let Some(pair) = theirs.get("pair").filter(|p| p.is_object()) {
+            let ended = pairing["pair"]["result"].is_string();
+            if pairing["pair"].is_null() || (ended && pair["result"].is_null()) {
                 let mut pair = pair.clone();
                 pair["server"] = json!(name);
                 pair["server_id"] = json!(id);

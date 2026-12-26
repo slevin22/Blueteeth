@@ -8,6 +8,7 @@
 // =============================================================================
 
 use std::collections::BTreeMap;
+use std::time::Instant;
 
 use serde_json::{json, Value};
 
@@ -147,12 +148,50 @@ impl Shared {
             .collect()
     }
 
-    /// The other server whose pairing this window shows (none runs here).
+    /// The other server whose pairing this window shows, as [`merge_pairing`]
+    /// picks it: a running one before a finished one, this server's first.
     pub(super) fn pairing_elsewhere(&self) -> Option<String> {
-        self.remote_pairing()
-            .into_iter()
-            .find(|(_, _, p)| p["pair"].is_object())
-            .map(|(id, _, _)| id)
+        let (running, any) = {
+            let radio = self.radio();
+            (radio.pairing(Instant::now()), radio.has_pair_job())
+        };
+        if running {
+            return None;
+        }
+        let mut theirs = self.remote_pairing();
+        theirs.retain(|(_, _, p)| p["pair"].is_object());
+        let at = theirs
+            .iter()
+            .position(|(_, _, p)| p["pair"]["result"].is_null())
+            .or((!any && !theirs.is_empty()).then_some(0))?;
+        Some(theirs.swap_remove(at).0)
+    }
+
+    /// Drops the finished pairings the other servers still show, but
+    /// `except`'s: one left behind would show up in place of the one just
+    /// cleared.
+    fn clear_remote_pairs(&self, except: Option<&str>) {
+        for (id, _, pairing) in self.remote_pairing() {
+            if pairing["pair"]["result"].is_string() && Some(id.as_str()) != except {
+                let _ = self.ask_server(&id, "DELETE", "/api/v1/pair", &Value::Null);
+            }
+        }
+    }
+
+    /// Clears a finished pairing on every server, or cancels the one this
+    /// window shows running.
+    ///
+    /// # Errors
+    /// [`Refused`] for one that can't be stopped now.
+    pub fn dismiss_pair_everywhere(&self) -> Result<Value, Refused> {
+        let shown = self.pairing_elsewhere();
+        let answer = match &shown {
+            Some(id) => self.ask_server(id, "DELETE", "/api/v1/pair", &Value::Null),
+            None => self.dismiss_pair(),
+        };
+        self.radio().clear_finished_pair();
+        self.clear_remote_pairs(shown.as_deref());
+        answer
     }
 
     /// The other servers' nodes that can pair, by server.
@@ -338,8 +377,10 @@ impl Shared {
             // That one may be a client, or too old to say so itself.
             self.approve(address, controller.then_some(0));
             self.stop_scan();
+            self.radio().clear_finished_pair();
         }
         self.stop_remote_scans(target.as_deref());
+        self.clear_remote_pairs(target.as_deref());
         Ok(answer)
     }
 }

@@ -653,7 +653,9 @@ says "Needs node firmware 0.10 — update it from the Firmware page".
   nodes".
 - **Forget.** `BOND_DELETE` to every connected node; the record leaves the master copy, and the
   address goes on a pending list so offline nodes get the delete when they reconnect (and their
-  `BONDS_GET` doesn't bring it back). The device's own settings are dropped too.
+  `BONDS_GET` doesn't bring it back). The device's own settings are dropped too. In a cluster every
+  server does the same for its own nodes, for a device without a bond (a Switch 2 controller) too,
+  and one that was off does it when it's back.
 - **Node settings** (Nodes page, selected node): from the node's `NODE_SETTINGS`; only listed keys
   show. Room name and Signal correction are service-side (config.toml `[nodes.<serial>]`).
   Signal correction is used when choosing the node that pairs; nothing else picks nodes by signal

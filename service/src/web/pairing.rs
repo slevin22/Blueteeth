@@ -77,6 +77,8 @@ const PAIR_TIMEOUT: Duration = Duration::from_secs(75);
 /// button again is enough. What the node still takes fits [`PAIR_TIMEOUT`].
 const PAIR_AGAIN_FOR: Duration = Duration::from_secs(40);
 const PAIR_AGAIN_AFTER: Duration = Duration::from_secs(1);
+/// A paired Switch 2 controller has stored its node within this, or failed to.
+const HOST_STORED_WITHIN: Duration = Duration::from_secs(10);
 
 /// `PAIR_RESULT` status: paired.
 const PAIRED: u8 = 0;
@@ -868,12 +870,19 @@ impl Radio {
 
     /// `PAIR_RESULT`. Returns the device's name if it paired and has one (not
     /// the address that stands in for it).
-    pub fn pair_result(&mut self, serial: &str, address: &Address, status: u8) -> Option<String> {
+    pub fn pair_result(
+        &mut self,
+        serial: &str,
+        address: &Address,
+        status: u8,
+        now: Instant,
+    ) -> Option<String> {
         let job = self.job_for(serial, address)?;
         job.result = Some(pair_result_text(status));
         job.prompt = None;
         if status == 0 {
             job.step = 4;
+            job.limit_from = now;
         }
         (status == 0 && job.name != address_text(&job.address)).then(|| job.name.clone())
     }
@@ -1330,6 +1339,11 @@ impl Radio {
         self.pair.is_some()
     }
 
+    /// Drops a pairing that ended; a running one stays.
+    pub fn clear_finished_pair(&mut self) {
+        self.pair.take_if(|job| job.result.is_some());
+    }
+
     /// Whether this server is asking about an unknown device: by `id`, or
     /// by its `address`.
     #[must_use]
@@ -1478,6 +1492,11 @@ impl Radio {
         });
         let pair = self.pair.as_ref().map(|job| {
             let timed_out = job.result.is_none() && !job.running(now);
+            // Nothing came of it, and it isn't known to have gone (its node
+            // may have): not waited for on the page.
+            let unheard = job.step == 4
+                && !job.host_left
+                && now.saturating_duration_since(job.limit_from) > HOST_STORED_WITHIN;
             let bonded = job.bond.unwrap_or(job.address);
             let entry = book.entry(&bonded);
             let on = entry.map_or(0, |e| e.on.len());
@@ -1487,7 +1506,7 @@ impl Radio {
                 "device": address_text(&bonded),
                 // Switch 2 controllers don't bond: they work on every node already.
                 "no_bond": never_bonds(&job.name),
-                "remembers": job.host_stored,
+                "remembers": job.host_stored.or(unheard.then_some(false)),
                 "left_early": job.host_left,
                 "again": job.repeats > 0,
                 "name": job.name,
@@ -1737,7 +1756,7 @@ impl Shared {
                     self.approve(address, can);
                 }
                 // Out of the `if let`, or the radio would stay locked in it.
-                let name = self.radio().pair_result(serial, &address, status);
+                let name = self.radio().pair_result(serial, &address, status, now);
                 if let Some(name) = name {
                     self.bond_name(address, &name);
                 }
@@ -1918,6 +1937,7 @@ impl Shared {
             self.give_bond_back(&node, address);
         }
         self.approve_known();
+        self.take_forgets();
         self.drop_forgotten_switch2();
         let mut book = self.bonds();
         let outcome = book.push_put_off(now);
@@ -2777,6 +2797,18 @@ mod tests {
             !radio.pair_again("A", &PAD, 1, start),
             "others fail as before"
         );
+
+        // Paired, but nothing said about storing the nodes: not waited for.
+        let (mut radio, _) = pairing("Joy-Con 2 (R)");
+        radio.pair_result("A", &PAD, 0, start);
+        let told = |radio: &Radio, at| {
+            radio.json(&BondBook::default(), &|_| 0, at)["pair"]["remembers"].clone()
+        };
+        assert_eq!(told(&radio, start), Value::Null);
+        let late = start + HOST_STORED_WITHIN + Duration::from_secs(1);
+        assert_eq!(told(&radio, late), false);
+        radio.host_ended(&PAD, true);
+        assert_eq!(told(&radio, late), true);
     }
 
     #[test]
@@ -2861,10 +2893,10 @@ mod tests {
             "cancel at any time"
         );
 
-        radio.pair_result("B", &PAD, 0); // another node: ignored
+        radio.pair_result("B", &PAD, 0, now); // another node: ignored
         assert!(radio.pairing(now));
         assert_eq!(
-            radio.pair_result("A", &PAD, 0).as_deref(),
+            radio.pair_result("A", &PAD, 0, now).as_deref(),
             Some("Keyboard K3")
         );
         let json = radio.json(&book, &none, now);
@@ -2909,7 +2941,7 @@ mod tests {
             .start_pair(PAD, None, &|_| 0, &|_| true, at(70))
             .unwrap();
         assert!(!radio.expire_scan(at(100)), "being paired");
-        radio.pair_result("A", &PAD, 1);
+        radio.pair_result("A", &PAD, 1, Instant::now());
         assert!(!radio.expire_scan(at(110)));
         assert!(!radio.expire_scan(at(169)), "kept to try again");
         assert!(radio.expire_scan(at(170)));
@@ -3089,7 +3121,7 @@ mod tests {
         assert_eq!(radio.asks_json(now), json!([]));
         // It shows as a pairing, which the node's PAIR_RESULT ends.
         assert!(radio.pairing(now + Duration::from_secs(2)));
-        assert_eq!(radio.pair_result("B", &PAD, 0), Some("Pad".to_owned()));
+        assert_eq!(radio.pair_result("B", &PAD, 0, now), Some("Pad".to_owned()));
         // A second device while one pairs waits its turn.
         radio.unknown_device("A", &unknown("Pad"), now);
         radio.pair = None;
@@ -3251,7 +3283,7 @@ mod tests {
         let identity = [0xC0, 0x11, 0x22, 0x33, 0x44, 0x55];
         assert_eq!(radio.bonded("B", identity), None, "not the pairing node");
         radio.bonded("A", identity);
-        radio.pair_result("A", &PAD, 0);
+        radio.pair_result("A", &PAD, 0, now);
         let json = radio.json(&BondBook::default(), &|_| 0, now);
         assert_eq!(json["pair"]["device"], "C0:11:22:33:44:55");
         assert_eq!(json["pair"]["address"], "98:B6:E9:01:02:7C");
