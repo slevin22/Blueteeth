@@ -81,9 +81,13 @@ enum {
     NET_INPUT_ID_SIZE     = 8,
     NET_INPUT_HEADER_SIZE = NET_INPUT_ID_SIZE + 8,
     NET_INPUT_CONFIRM_SIZE = 4,
+#if BLUETEETH_CONSOLE_USB
     // What a console's players hold also comes this way (§23.1): 4 slots and
     // 16 button changes take 150 bytes; room for fields added later.
     NET_INPUT_PLAIN_MAX  = 256,
+#else
+    NET_INPUT_PLAIN_MAX  = NET_INPUT_CONFIRM_SIZE, // the ATOM U has no memory to spare
+#endif
     NET_INPUT_ANSWER_MAX = NET_INPUT_HEADER_SIZE + NET_INPUT_PLAIN_MAX + NET_TAG_SIZE,
     // With this many segments not acknowledged the link has stalled: what
     // is queued behind them would only be old when it arrives. A good link
