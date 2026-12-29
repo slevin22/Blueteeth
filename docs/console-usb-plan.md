@@ -1,7 +1,7 @@
 # Playing on a Nintendo Switch over USB: plan
 
-Status: step 1, the controller emulation on a Pimoroni, is built (2026-12-29) and waits for its test on the owner's
-Switch 2 ([docs/tests/console-usb.md](tests/console-usb.md)). Steps 2 to 7 are action items for afterwards.
+Status: step 1, the controller emulation on a Pimoroni, works: all four joined on the owner's Switch 2
+(2026-12-29, [docs/tests/console-usb.md](tests/console-usb.md)). Steps 2 to 7 are action items for afterwards.
 
 ## 1. Goal
 
@@ -138,7 +138,7 @@ Names and wording are settled with the owner before they're built.
 
 ## 4. Steps
 
-Each ends with a commit. Step 1 is built and waits for its test; the rest are action items, taken up after it (owner, 2026-12-29).
+Each ends with a commit. Step 1's four controllers joined (2026-12-29); the rest are action items.
 
 | | Step | Passes when |
 |---|---|---|

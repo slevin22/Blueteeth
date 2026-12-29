@@ -56,4 +56,5 @@ Put the node's firmware back with **Flash Blueteeth** on the Firmware page, with
 
 ## Results
 
-Not run yet.
+2026-12-29, the owner's Switch 2: **all four joined.** Not noted yet: whether the Switch shows controllers before they
+press anything, whether they come back after sleep, and the log.
