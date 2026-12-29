@@ -3,6 +3,10 @@
 Status: step 1, the controller emulation on a Pimoroni, works: all four joined on the owner's Switch 2
 (2026-12-29, [docs/tests/console-usb.md](tests/console-usb.md)). Steps 2 to 7 are action items for afterwards.
 
+What the test settles for step 2: unused slots can stay plugged in, as the Switch doesn't show them; the player lights
+tell which slots have a player; and USB must be up before Wi-Fi, since the node most likely restarts each time the
+Switch sleeps or wakes.
+
 ## 1. Goal
 
 A node plugged into a Switch's dock is up to four wired Pro Controllers. Any controller Blueteeth knows,

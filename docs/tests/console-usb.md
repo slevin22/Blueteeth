@@ -56,5 +56,21 @@ Put the node's firmware back with **Flash Blueteeth** on the Firmware page, with
 
 ## Results
 
-2026-12-29, the owner's Switch 2: **all four joined.** Not noted yet: whether the Switch shows controllers before they
-press anything, whether they come back after sleep, and the log.
+2026-12-29, the owner's Switch 2: **all four joined.** The Switch showed none of them before they pressed
+anything. After sleep they joined again only at the next press of L and R.
+
+From the log, the same at both starts in the dock:
+
+- **Fast:** all four are set up within about 1.1 seconds of the board's start.
+- **Every question is asked once,** except input mode (0x03), asked twice on purpose, so no answer was refused.
+- **USB commands:** only `80 02` and `80 04`, two bytes long. It never asks `80 01`, `03` or `05`; a PC does.
+  Subcommands come as 49 bytes.
+- **At plug-in, in order** (once 0x48 00 came first): 0x03 30, 0x02, 0x08, flash 0x6000 (16 bytes) and 0x6050 (13),
+  0x01, 0x03 30, 0x04, flash 0x6080 (24), 0x6098 (18), 0x8010 (24), 0x603D (25) and 0x6020 (24), 0x40 01, 0x30 00.
+- **At joining:** 0x21, then 0x30 with the player's lights (01, 03, 07, 0F for players 1 to 4), 0x48 01, 0x01.
+  Lights 00 mean connected but no player.
+- **Motion** is asked for in the ordinary form (0x40 01) from the start.
+- **0x01 carries the console's Bluetooth address.** The answer (nothing to pair) satisfies it. Keep the address out of
+  logs that are shared, and of this file.
+- **Sleep and wake:** the board started afresh between the two presses and never saw USB suspend, so the dock's port most
+  likely lost power.
