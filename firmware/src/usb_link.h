@@ -22,7 +22,8 @@
 // =============================================================================
 
 // Starts USB. Call first in main(), before stdio_init_all(), which expects
-// TinyUSB to be running already.
+// TinyUSB to be running already. On a console's node (console_node.h), call it
+// just before usb_link_start(): the console expects answers at once.
 void usb_link_init(void);
 
 // Services USB until the serial console is open or timeout_ms passes, so the

@@ -58,6 +58,9 @@ enum { NODE_SETTINGS_ROOM_LEN = 5 };
 // "Roam Rest After" (§13 key 0x11): u16 LE, present once changed.
 #define NODE_SETTINGS_REST_TAG                                                                     \
     (((uint32_t)'R' << 24) | ((uint32_t)'R' << 16) | ((uint32_t)'A' << 8) | 'S')
+// "Roam Usb PoRt" (§13 key 0x12): present once changed.
+#define NODE_SETTINGS_USB_PORT_TAG                                                                 \
+    (((uint32_t)'R' << 24) | ((uint32_t)'U' << 16) | ((uint32_t)'P' << 8) | 'R')
 // "Roam TX Power" (§13 key 0x03): present once changed.
 #define NODE_SETTINGS_TX_POWER_TAG                                                                 \
     (((uint32_t)'R' << 24) | ((uint32_t)'T' << 16) | ((uint32_t)'X' << 8) | 'P')
@@ -81,8 +84,11 @@ static light_fitted_t node_settings_fitted = {
     LIGHT_KIND_BOARD, {LIGHT_NO_PIN, LIGHT_NO_PIN, LIGHT_NO_PIN}, 0};
 static uint8_t node_settings_level = LIGHT_LEVEL_DEFAULT;
 #endif
-static uint32_t node_settings_identify_until_ms;
-static bool     node_settings_identify_on;
+#if BLUETEETH_CONSOLE_USB
+static uint8_t node_settings_port = TUNNEL_USB_PORT_COMPUTER;
+#endif
+static uint32_t             node_settings_identify_until_ms;
+static bool                 node_settings_identify_on;
 static node_settings_room_t node_settings_room_limits = {
     .weak_below    = NODE_SETTINGS_DEFAULT_WEAK_BELOW,
     .refuse_s      = NODE_SETTINGS_DEFAULT_REFUSE_S,
@@ -174,6 +180,12 @@ static void node_settings_load(void)
     }
     if (storage_get(NODE_SETTINGS_LEVEL_TAG, &value, 1) == 1 && light_level_valid(value)) {
         node_settings_level = value;
+    }
+#endif
+#if BLUETEETH_CONSOLE_USB
+    if (storage_get(NODE_SETTINGS_USB_PORT_TAG, &value, 1) == 1 &&
+        value <= TUNNEL_USB_PORT_CONSOLE) {
+        node_settings_port = value;
     }
 #endif
     if (storage_get(NODE_SETTINGS_TX_POWER_TAG, &value, 1) == 1) {
@@ -318,6 +330,29 @@ bool node_settings_set_light(uint8_t mode)
     }
     return true;
 }
+
+#if BLUETEETH_CONSOLE_USB
+uint8_t node_settings_usb_port(void)
+{
+    node_settings_load();
+    return node_settings_port;
+}
+
+bool node_settings_set_usb_port(uint8_t port)
+{
+    if (port > TUNNEL_USB_PORT_CONSOLE) {
+        return false;
+    }
+    node_settings_load();
+    if (port != node_settings_port) {
+        node_settings_port = port;
+        node_settings_store(NODE_SETTINGS_USB_PORT_TAG, port);
+        printf("[settings] USB port: %s, from the next start\n",
+               port == TUNNEL_USB_PORT_CONSOLE ? "a game console" : "a computer");
+    }
+    return true;
+}
+#endif
 
 int8_t node_settings_tx_power(void)
 {

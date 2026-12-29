@@ -119,8 +119,8 @@ TU_VERIFY_STATIC(sizeof CONSOLE_USB_CONFIGURATION == CONSOLE_USB_CONFIG, "config
 // State
 // =============================================================================
 
-static pro_pad_t              console_usb_pads[CONSOLE_USB_PADS];
-static console_usb_listener_t console_usb_listener;
+static pro_pad_t                   console_usb_pads[CONSOLE_USB_PADS];
+static const console_usb_events_t *console_usb_events;
 
 // =============================================================================
 // Helpers
@@ -153,42 +153,10 @@ static void console_usb_address(uint8_t pad, uint8_t address[PRO_PAD_ADDRESS_LEN
 // TinyUSB callbacks (run from tud_task(); must not block)
 // =============================================================================
 
-const uint8_t *tud_descriptor_device_cb(void)
-{
-    return (const uint8_t *)&CONSOLE_USB_DEVICE;
-}
-
-const uint8_t *tud_descriptor_configuration_cb(uint8_t index)
-{
-    (void)index;
-    return CONSOLE_USB_CONFIGURATION;
-}
-
 const uint8_t *tud_hid_descriptor_report_cb(uint8_t instance)
 {
     (void)instance;
     return CONSOLE_USB_REPORTS;
-}
-
-const uint16_t *tud_descriptor_string_cb(uint8_t index, uint16_t language)
-{
-    (void)language;
-    static uint16_t descriptor[1 + CONSOLE_USB_MAX_STRING];
-    size_t          length = 0;
-    if (index == 0) {
-        descriptor[1] = 0x0409; // US English
-        length        = 1;
-    } else if (index <= TU_ARRAY_SIZE(CONSOLE_USB_STRINGS)) {
-        const char *text = CONSOLE_USB_STRINGS[index - 1];
-        while (length < CONSOLE_USB_MAX_STRING && text[length] != '\0') {
-            descriptor[1 + length] = (uint8_t)text[length];
-            length++;
-        }
-    } else {
-        return NULL;
-    }
-    descriptor[0] = (uint16_t)((TUSB_DESC_STRING << 8) | (2 * length + 2));
-    return descriptor;
 }
 
 uint16_t tud_hid_get_report_cb(uint8_t instance, uint8_t id, hid_report_type_t type,
@@ -215,10 +183,19 @@ void tud_hid_set_report_cb(uint8_t instance, uint8_t id, hid_report_type_t type,
     }
     report[0] = id;
     memcpy(&report[start], buffer, length);
-    if (console_usb_listener != NULL) {
-        console_usb_listener(instance, report, start + length);
+    if (console_usb_events->on_report != NULL) {
+        console_usb_events->on_report(instance, report, start + length);
     }
     pro_pad_on_output(&console_usb_pads[instance], report, start + length);
+}
+
+void tud_hid_report_complete_cb(uint8_t instance, const uint8_t *report, uint16_t length)
+{
+    (void)report;
+    (void)length;
+    if (instance < CONSOLE_USB_PADS && console_usb_events->on_sent != NULL) {
+        console_usb_events->on_sent(instance);
+    }
 }
 
 // Each controller says what it is once, unasked: the adapters known to work
@@ -241,15 +218,14 @@ void tud_umount_cb(void)
 // Public API
 // =============================================================================
 
-void console_usb_init(console_usb_listener_t listener)
+void console_usb_init(const console_usb_events_t *events)
 {
-    console_usb_listener = listener;
+    console_usb_events = events;
     for (uint8_t i = 0; i < CONSOLE_USB_PADS; i++) {
         uint8_t address[PRO_PAD_ADDRESS_LEN];
         console_usb_address(i, address);
         pro_pad_init(&console_usb_pads[i], address, CONSOLE_USB_COLOURS[i]);
     }
-    tusb_init();
 }
 
 void console_usb_task(void)
@@ -258,7 +234,15 @@ void console_usb_task(void)
     uint32_t now_ms = to_ms_since_boot(get_absolute_time());
     for (uint8_t i = 0; i < CONSOLE_USB_PADS; i++) {
         uint8_t report[PRO_PAD_REPORT_SIZE];
-        if (tud_hid_n_ready(i) && pro_pad_next_report(&console_usb_pads[i], now_ms, report)) {
+        if (!tud_hid_n_ready(i)) {
+            continue;
+        }
+        // An answer carries the controls as they were last loaded, so a press
+        // isn't used up on one.
+        if (console_usb_events->on_load != NULL && console_usb_pads[i].reply_count == 0) {
+            console_usb_events->on_load(i, &console_usb_pads[i].state);
+        }
+        if (pro_pad_next_report(&console_usb_pads[i], now_ms, report)) {
             tud_hid_n_report(i, 0, report, sizeof report); // the ID is its first byte
         }
     }
@@ -274,4 +258,34 @@ void console_usb_set_state(uint8_t pad, const pro_pad_state_t *state)
 bool console_usb_in_use(uint8_t pad)
 {
     return pad < CONSOLE_USB_PADS && console_usb_pads[pad].streaming;
+}
+
+const uint8_t *console_usb_device_descriptor(void)
+{
+    return (const uint8_t *)&CONSOLE_USB_DEVICE;
+}
+
+const uint8_t *console_usb_configuration(void)
+{
+    return CONSOLE_USB_CONFIGURATION;
+}
+
+const uint16_t *console_usb_string(uint8_t index)
+{
+    static uint16_t descriptor[1 + CONSOLE_USB_MAX_STRING];
+    size_t          length = 0;
+    if (index == 0) {
+        descriptor[1] = 0x0409; // US English
+        length        = 1;
+    } else if (index <= TU_ARRAY_SIZE(CONSOLE_USB_STRINGS)) {
+        const char *text = CONSOLE_USB_STRINGS[index - 1];
+        while (length < CONSOLE_USB_MAX_STRING && text[length] != '\0') {
+            descriptor[1 + length] = (uint8_t)text[length];
+            length++;
+        }
+    } else {
+        return NULL;
+    }
+    descriptor[0] = (uint16_t)((TUSB_DESC_STRING << 8) | (2 * length + 2));
+    return descriptor;
 }

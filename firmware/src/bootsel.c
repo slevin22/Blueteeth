@@ -13,6 +13,9 @@
 #include <stdio.h>
 
 #include "btstack.h"
+#if BLUETEETH_CONSOLE_USB
+#include "console_node.h"
+#endif
 #include "pairing.h"
 #if BLUETEETH_WIFI
 #include "node_page.h"
@@ -23,9 +26,10 @@
 // =============================================================================
 
 enum {
-    BOOTSEL_POLL_MS  = 100,  // at most this often: on the Pico each read pauses flash access
-    BOOTSEL_LONG_MS  = 2000, // held this long: cancel
-    BOOTSEL_SETUP_MS = 5000, // held this long: Wi-Fi setup (node_page.h), if it's needed
+    BOOTSEL_POLL_MS  = 100,   // at most this often: on the Pico each read pauses flash access
+    BOOTSEL_LONG_MS  = 2000,  // held this long: cancel
+    BOOTSEL_SETUP_MS = 5000,  // held this long: Wi-Fi setup (node_page.h), if it's needed
+    BOOTSEL_LEAVE_MS = 10000, // held this long: a console's USB port is a computer's again
 };
 
 // =============================================================================
@@ -36,7 +40,10 @@ static btstack_timer_source_t bootsel_timer;
 static bool                   bootsel_down;      // pressed at the last read
 static bool                   bootsel_long_done; // this press already cancelled
 static bool                   bootsel_setup_done; // ...and asked for Wi-Fi setup
-static uint32_t               bootsel_down_ms;   // when this press began
+#if BLUETEETH_CONSOLE_USB
+static bool bootsel_leave_done; // ...and left the console
+#endif
+static uint32_t bootsel_down_ms; // when this press began
 
 // =============================================================================
 // Helpers
@@ -51,7 +58,10 @@ static void bootsel_on_timer(btstack_timer_source_t *timer)
             bootsel_down       = true;
             bootsel_long_done  = false;
             bootsel_setup_done = false;
-            bootsel_down_ms    = now;
+#if BLUETEETH_CONSOLE_USB
+            bootsel_leave_done = false;
+#endif
+            bootsel_down_ms = now;
         } else if (pressed && !bootsel_long_done && now - bootsel_down_ms >= BOOTSEL_LONG_MS) {
             // Acts while still held, so the light shows it at once.
             bootsel_long_done = true;
@@ -62,6 +72,11 @@ static void bootsel_on_timer(btstack_timer_source_t *timer)
         } else if (pressed && !bootsel_setup_done && now - bootsel_down_ms >= BOOTSEL_SETUP_MS) {
             bootsel_setup_done = true;
             node_page_setup_start(false);
+#endif
+#if BLUETEETH_CONSOLE_USB
+        } else if (pressed && !bootsel_leave_done && now - bootsel_down_ms >= BOOTSEL_LEAVE_MS) {
+            bootsel_leave_done = true;
+            console_node_leave();
 #endif
         } else if (!pressed && bootsel_down) {
             bootsel_down = false;

@@ -13,6 +13,9 @@
 #include <stdio.h>
 #include <string.h>
 
+#if BLUETEETH_CONSOLE_USB
+#include "console_node.h"
+#endif
 #include "hardware/irq.h"
 #include "link_room.h"
 #include "pico/async_context.h"
@@ -122,6 +125,12 @@ static void usb_link_receive(void)
 // TinyUSB callback: printing runs TinyUSB too, and it isn't re-entrant.
 static void usb_link_service(void)
 {
+#if BLUETEETH_CONSOLE_USB
+    if (console_node_on()) {
+        console_node_task(); // no serial console and no tunnel here
+        return;
+    }
+#endif
     tud_task();
     if (tud_cdc_available() > 0) {
         stdio_usb_call_chars_available_callback(); // wakes the console

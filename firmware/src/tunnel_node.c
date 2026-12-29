@@ -14,6 +14,9 @@
 
 #include "bonds.h"
 #include "link_room.h"
+#if BLUETEETH_CONSOLE_USB
+#include "console_node.h"
+#endif
 #include "btstack.h"
 #include "hid_classic.h"
 #include "hardware/watchdog.h"
@@ -173,6 +176,13 @@ static void tunnel_node_send_log(uint8_t level, const char *text)
     tunnel_node_send(TUNNEL_TYPE_LOG, length, time_us_32());
 }
 
+#if BLUETEETH_CONSOLE_USB
+void tunnel_node_log(uint8_t level, const char *text)
+{
+    tunnel_node_send_log(level, text);
+}
+#endif
+
 #if BLUETEETH_PC
 void tunnel_node_log_info(const char *text)
 {
@@ -229,6 +239,9 @@ static void tunnel_node_send_board(void)
     if (OTA_SUPPORTED) {
         features |= TUNNEL_BOARD_UPDATES;
     }
+#endif
+#if BLUETEETH_CONSOLE_USB
+    features |= TUNNEL_BOARD_CONSOLE;
 #endif
     // The serial number too: a node on a USB-serial chip (ESP32) can't give
     // it in its USB descriptor, so the service learns it here.
@@ -598,6 +611,9 @@ static void tunnel_node_send_settings(void)
 #if BLUETEETH_TX_POWER
         {TUNNEL_SETTING_TX_POWER, (uint8_t)node_settings_tx_power()},
 #endif
+#if BLUETEETH_CONSOLE_USB
+        {TUNNEL_SETTING_USB_PORT, node_settings_usb_port()},
+#endif
     };
     size_t used = 0;
     for (size_t i = 0; i < sizeof values / sizeof values[0]; i++) {
@@ -634,6 +650,37 @@ static void tunnel_node_on_restart(btstack_timer_source_t *timer)
 #endif
     watchdog_reboot(0, 0, 0);
 }
+
+static void tunnel_node_restart_later(void)
+{
+    btstack_run_loop_remove_timer(&tunnel_node_restart_timer); // asked twice
+    btstack_run_loop_set_timer_handler(&tunnel_node_restart_timer, &tunnel_node_on_restart);
+    btstack_run_loop_set_timer(&tunnel_node_restart_timer, TUNNEL_NODE_RESTART_MS);
+    btstack_run_loop_add_timer(&tunnel_node_restart_timer);
+}
+
+#if BLUETEETH_CONSOLE_USB
+void tunnel_node_restart_soon(void)
+{
+    tunnel_node_restart_later();
+}
+
+// The USB port for a computer or a console. Returns whether to restart: only
+// if that changed. A console's node is reached over Wi-Fi alone, so it isn't
+// made one unless that works right now (docs/console-usb-plan.md §3.1).
+static bool tunnel_node_set_usb_port(uint8_t port)
+{
+    if (port == node_settings_usb_port()) {
+        return false;
+    }
+    if (port == TUNNEL_USB_PORT_CONSOLE && !net_link_frame_from_wifi()) {
+        tunnel_node_send_log(TUNNEL_LOG_WARNING,
+                             "the USB port stays a computer's: connect this node over Wi-Fi first");
+        return false;
+    }
+    return node_settings_set_usb_port(port);
+}
+#endif
 
 // Applies the entries it knows (values out of range are skipped, like
 // unknown keys), then answers with the full list.
@@ -732,6 +779,13 @@ static void tunnel_node_on_settings(const tunnel_frame_t *frame)
             }
             break;
 #endif
+#if BLUETEETH_CONSOLE_USB
+        case TUNNEL_SETTING_USB_PORT:
+            if (length == 1) {
+                restart = tunnel_node_set_usb_port(value[0]) || restart;
+            }
+            break;
+#endif
         case TUNNEL_ACTION_IDENTIFY:
             if (length == 1 && value[0] >= 1) {
                 node_settings_identify(value[0]);
@@ -756,10 +810,7 @@ static void tunnel_node_on_settings(const tunnel_frame_t *frame)
     if (restart) {
         // After the answer has had time to leave.
         printf("[tunnel] restarting (Nodes page)\n");
-        btstack_run_loop_remove_timer(&tunnel_node_restart_timer); // a second Restart
-        btstack_run_loop_set_timer_handler(&tunnel_node_restart_timer, &tunnel_node_on_restart);
-        btstack_run_loop_set_timer(&tunnel_node_restart_timer, TUNNEL_NODE_RESTART_MS);
-        btstack_run_loop_add_timer(&tunnel_node_restart_timer);
+        tunnel_node_restart_later();
     }
 }
 
@@ -991,6 +1042,9 @@ static void tunnel_node_on_sync(void)
     tunnel_node_send_slots();
 #endif
     tunnel_node_send_storage_report();
+#if BLUETEETH_CONSOLE_USB
+    console_node_on_sync();
+#endif
 #if BLUETEETH_WIFI
     char net_report[200];
     if (net_link_take_report(net_report, sizeof net_report)) {
@@ -1411,6 +1465,13 @@ void tunnel_node_on_frame(const tunnel_frame_t *frame)
     case TUNNEL_TYPE_IDENTITY_PUSH:
         tunnel_node_on_identity_push(frame);
         break;
+#if BLUETEETH_CONSOLE_USB
+    case TUNNEL_TYPE_CONSOLE_INPUT:
+        if (!console_node_on_input(frame->payload, frame->length)) {
+            tunnel_node_send_error(TUNNEL_ERROR_TOO_SHORT, frame);
+        }
+        break;
+#endif
     case TUNNEL_TYPE_PONG:
     case TUNNEL_TYPE_ERROR:
         break; // the node doesn't ping, and has nothing to retry

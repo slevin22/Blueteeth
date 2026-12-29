@@ -144,6 +144,10 @@ than its layout is an error.
 | `0x70`–`0x7F` | maintenance (reboot to bootloader) | | reserved |
 | `0x90`–`0x94` | key slots | | §20 (firmware 0.12.0) |
 | `0xA0`–`0xA3` | sharing between servers | | §21 (servers only; nodes never see them) |
+| `0xB0` | `CONSOLE_INPUT` | service → node | 1 (firmware 0.17.0, §23) |
+| `0xB1` | `CONSOLE_INPUT_ACK` | node → service | 1 (firmware 0.17.0, §23) |
+| `0xB2` | rumble and lights (console output) | | reserved (§23) |
+| `0xB3` | `CONSOLE_STATUS` | node → service | 1 (firmware 0.17.0, §23) |
 
 In the layouts, `dev` is the node's index for a connected Bluetooth device,
 0 to 254. It's valid from that device's `DEV_CONNECTED` until its
@@ -169,6 +173,8 @@ do. Sent after every `HELLO`.
 
 ```text
 0  1  features      bit 0: takes firmware updates over the tunnel (§9)
+                    bit 1: its USB port can be controllers for a console (§23,
+                    firmware 0.17.0)
 1  1  name_len      at most 64
 2  …  name          the Pico SDK's board name (PICO_BOARD), ASCII:
                     pimoroni_pico_plus2_w_rp2350, pico2_w or pico_w; on an ESP32
@@ -723,6 +729,7 @@ says the node needs firmware 0.10.
 | `0x0F` | Light fitted | 5 bytes: kind u8 (0 the board's own LED, 1 one LED on a GPIO, 2 red/green/blue LEDs on three GPIOs, 3 a WS2812/SK6812 on one GPIO), GPIO u8 ×3 (in order red, green, blue for kind 2; unused `0xFF`), flags u8 (bit 0: lit when low, kinds 1–2; bit 1: red-green-blue byte order, kind 3; else green-red-blue). Default kind 0. Pico firmware 0.13.0 (ESP32 nodes don't list it). Skipped if this board can't use it: a pin the board uses (the console's GPIO 0–1, the radio chip's 23, 24, 25, 29; the Pimoroni's PSRAM 47), a pin past the chip's last, the same pin twice, two colours on one PWM output (GPIO n and n+16 below 32; on the RP2350B 32–47 share slices 8–11 in pairs), or no PIO state machine free. Applies at once. A fitted light shows the ATOM U's states (`firmware/src/light_plan.h`): a slow blue pulse standing by, flashing blue pairing (white for Identify), dim green connected, three amber flashes with Bluetooth off; Quiet as key `0x02`. Firmware: `light.c` (PWM at 2 kHz; WS2812 by a PIO program built with the SDK's encoders). |
 | `0x10` | Brightness of a fitted light | u8 %, 5–100 (default 100). Pico firmware 0.13.0. Scales the levels above, which are already dim at 100 % (the ATOM U's). |
 | `0x11` | Bluetooth off without a server | u16 LE seconds, 5–3600 (default 30); 0 never. Firmware 0.14.0, Wi-Fi nodes. When no server has been linked, over USB or Wi-Fi, for this long (from start-up too), the node turns its Bluetooth off, so its devices connect in another room, and on again as soon as a server is (at its `SYNC`). It isn't the switch of §10: `BLUETOOTH_STATE` stays as it is, and flash isn't written. Pairing from the BOOTSEL button needs a server then. |
+| `0x12` | USB port | u8: 0 a computer (default), 1 a game console (four wired Pro Controllers, §23). Firmware 0.17.0; listed only by boards with feature bit 1 (§4.1). Counts from the next start: when it changes, the node restarts 300 ms after answering. A console's node has no tunnel or serial console on USB, so 1 is refused (`LOG` warning, value unchanged) unless the setting came over Wi-Fi. Other values are skipped. |
 | `0x80` | Identify | u8 seconds (1–30): blink the light fast |
 | `0x81` | Restart | — : restart in 300 ms (after the answer is sent) |
 
@@ -960,7 +967,9 @@ range is skipped like an unknown key):
   button started (`PAIR_RESULT` 6); it leaves a `PAIR` from the window alone. Held 5 s (firmware
   0.11.15, Wi-Fi nodes) it also opens the Wi-Fi setup network, if no network is stored or the
   stored one hasn't been joined for 3 minutes (docs/gui-plan.md, "Small setup and status page on
-  each node"); that part doesn't depend on key `0x09`. The light blinks fast
+  each node"); that part doesn't depend on key `0x09`. Held 10 s (firmware 0.17.0) on a node
+  whose USB port is a console's (§13 key `0x12`), it makes it a computer's again, and the node
+  restarts; the shorter holds still happen on the way. The light blinks fast
   while it looks and pairs, even when the status light is off. A press does nothing with key
   `0x09` off, with Bluetooth off, at the device limit, or while a pairing runs. A scan the service
   started stops (`SCAN_DONE` 1), and a `PAIR` arriving while the button looks stops the looking
@@ -1487,7 +1496,8 @@ then for each report:
 
 The nonce is the count (u64 LE) and four zero bytes; bytes 0–15 are the associated data. The plaintext
 is a batch from the node, and from the service a **confirmation**: u32, the number up to which it has
-taken every report or knows it isn't coming. The keys are made from the link's two session keys (§20.2),
+taken every report or knows it isn't coming. (A longer plaintext from the service is a message for a
+console's node: §23.1.) The keys are made from the link's two session keys (§20.2),
 so they are new for every connection and never shared with the link's records:
 
 - node to service: HMAC-SHA256(n2s key, `blueteeth v3 input n2s`)
@@ -1534,3 +1544,75 @@ From firmware 0.14.6, while input flows (10 reports a second or more, and 5 s af
 20 ms of every second, unless a device is being looked for or paired (`docs/wifi-latency.md` §5).
 
 Vectors: `protocol/input-vectors.txt`, checked by the service's and the firmware's tests.
+
+## 23. Playing on a game console (firmware 0.17.0)
+
+A node whose USB port is a console's (§13 key `0x12`) shows the console four wired Pro Controllers,
+and has only Wi-Fi to reach the service (`docs/console-usb-plan.md` §3.1). The service says what each
+controller holds; the four are its slots, 0 to 3.
+
+### 23.1 `CONSOLE_INPUT`
+
+Service → node: what every slot holds now, and the button changes not yet confirmed.
+
+```text
+0   4  number      from 1, one more for each new state, wrapping, never 0
+4   1  used        bit per slot, bit 0 slot 0; other bits are refused
+then for each used slot, in ascending order:
+0   1  length      at least 11; what follows the 11 bytes is skipped, so fields can be added
+1   3  buttons     u24, the button bits of firmware/src/pro_pad.h
+4   2  left x      u16, 12 bits, centre 0x800; up and right the larger
+6   2  left y
+8   2  right x
+10  2  right y
+then, until the end, each button change not yet confirmed, oldest first:
+0   2  behind      how far the number of the state that made it is behind `number`
+2   1  slot
+3   3  buttons     u24, the slot's buttons from that change on
+```
+
+A payload that isn't laid out like this is refused as a whole (on the link: `ERROR` 2), as is one
+sent to a node whose USB port is a computer's.
+
+**At the node:**
+
+- Each button change is shown to the console for one USB report at least, in turn, so a press and its
+  release that arrive together are both seen. At most 16 wait per slot; the oldest go first.
+- Of the sticks only the latest counts.
+- A number at or below the last one taken (across the wrap) is only a sign of life.
+- With nothing from the service for 500 ms, every slot lets go of everything.
+- A slot that is no longer used lets go at once.
+- `SYNC` starts over: nothing is held, and the numbers start again.
+
+**The service** sends it when something changes (packets at least 4 ms apart), sends changes that
+aren't confirmed again after 15 ms, backing off to 100 ms, and sends the state every 100 ms while a
+slot is used. A change older than 500 ms is dropped, and a packet holds at most 16.
+
+**By UDP.** It travels on the road of §22: a datagram from the service to the node, with the
+service-to-node key, the id, and the same datagram count as the confirmations (one count for both).
+A plaintext of exactly 4 bytes is a confirmation; any other starts with the message type, `0xB0`,
+followed by its payload. Until the service knows the node's UDP address, and whenever nothing has
+been confirmed for 150 ms, it goes as a frame on the link too. Both roads are safe because of the
+numbers.
+
+### 23.2 `CONSOLE_INPUT_ACK`
+
+Node → service, on the link.
+
+```text
+0  4  number     the last state taken
+4  4  shown      the newest state the console has taken in a USB report; 0 none
+8  4  shown_at   when it did, µs on the node's clock (§2.2)
+```
+
+Sent at most every 10 ms when a packet carried button changes, else every 100 ms when something
+advanced.
+
+### 23.3 `CONSOLE_STATUS`
+
+Node → service, after `SYNC` and when it changes.
+
+```text
+0  1  flags   bit 0: a console or computer has taken the controllers; bit 1: asleep (suspended)
+1  1  asked   the controllers the console has asked for input, bit 0 the first
+```

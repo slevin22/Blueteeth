@@ -51,6 +51,12 @@
 #include "pico/unique_id.h"
 #if BLUETEETH_USB_LINK
 #include "bootsel.h"
+#if BLUETEETH_CONSOLE_USB
+#include "console_node.h"
+#if LIB_PICO_STDIO_UART
+#include "pico/stdio_uart.h"
+#endif
+#endif
 #include "pairing.h"
 #include "usb_link.h"
 #if BLUETEETH_OTA
@@ -256,13 +262,23 @@ int main(void)
 #if BLUETEETH_OTA
     resets_init(); // first: why the last boot ended (docs/ota.md, "extra resets")
 #endif
-#if BLUETEETH_USB_LINK
-    usb_link_init(); // before stdio, which expects TinyUSB running
+    bool as_console = false; // the USB port is a game console's (console_node.h)
+#if BLUETEETH_CONSOLE_USB
+    as_console = console_node_init();
 #endif
-    stdio_init_all();
-#if BLUETEETH_USB_LINK
-    usb_link_wait_for_console(M1_CONSOLE_WAIT_MS);
+    if (as_console) {
+#if LIB_PICO_STDIO_UART
+        stdio_uart_init(); // no serial console on USB
 #endif
+    } else {
+#if BLUETEETH_USB_LINK
+        usb_link_init(); // before stdio, which expects TinyUSB running
+#endif
+        stdio_init_all();
+#if BLUETEETH_USB_LINK
+        usb_link_wait_for_console(M1_CONSOLE_WAIT_MS);
+#endif
+    }
 
     char board_id[2 * PICO_UNIQUE_BOARD_ID_SIZE_BYTES + 1];
     pico_get_unique_board_id_string(board_id, sizeof board_id);
@@ -276,6 +292,14 @@ int main(void)
         printf("[m1] CYW43 init failed; halting\n");
         return 1;
     }
+#if BLUETEETH_CONSOLE_USB
+    if (as_console) {
+        // Before the radio and Wi-Fi: a console that wakes looks for its
+        // controllers. No frames come this way, so nothing races (see below).
+        usb_link_init();
+        usb_link_start();
+    }
+#endif
 
 #if BLUETEETH_DEBUG_HCI_DUMP
     printf("[m1] DEBUG BUILD: the HCI dump below contains keys; don't share it\n");
@@ -327,8 +351,10 @@ int main(void)
     // CYW43 background async context) as soon as this runs, and nothing above
     // may race with them. A SYNC that came in before ota_init() started the
     // watchdog twice and corrupted the timer list (docs/ota.md, "extra resets").
-    usb_link_start();
-    printf("[m1] USB tunnel on; waiting for the service\n");
+    if (!as_console) {
+        usb_link_start();
+        printf("[m1] USB tunnel on; waiting for the service\n");
+    }
 #endif
     btstack_run_loop_execute();
     return 0;

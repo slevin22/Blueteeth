@@ -123,6 +123,14 @@ uint8_t node_settings_light_level(void);
 bool    node_settings_set_light_level(uint8_t level);
 #endif
 
+#if BLUETEETH_CONSOLE_USB
+// What the USB port is for (key 0x12, TUNNEL_USB_PORT_*; a computer until
+// set). It counts from the next start (console_node.h).
+uint8_t node_settings_usb_port(void);
+// False (nothing changed) for another value.
+bool node_settings_set_usb_port(uint8_t port);
+#endif
+
 // Blinks the light fast for `seconds` (1–30), even if it's off.
 void node_settings_identify(uint8_t seconds);
 bool node_settings_identifying(void);

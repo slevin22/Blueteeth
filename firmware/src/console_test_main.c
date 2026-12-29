@@ -168,6 +168,27 @@ static void test_show_light(uint32_t now_ms)
 }
 
 // =============================================================================
+// TinyUSB callbacks
+// =============================================================================
+
+const uint8_t *tud_descriptor_device_cb(void)
+{
+    return console_usb_device_descriptor();
+}
+
+const uint8_t *tud_descriptor_configuration_cb(uint8_t index)
+{
+    (void)index;
+    return console_usb_configuration();
+}
+
+const uint16_t *tud_descriptor_string_cb(uint8_t index, uint16_t language)
+{
+    (void)language;
+    return console_usb_string(index);
+}
+
+// =============================================================================
 // Entry point
 // =============================================================================
 
@@ -176,7 +197,9 @@ int main(void)
     console_log_init();
     bool light = cyw43_arch_init() == 0; // the test works without its LED too
     console_log_line("light %s", light ? "ready" : "failed");
-    console_usb_init(&test_on_report);
+    static const console_usb_events_t EVENTS = {.on_report = &test_on_report};
+    console_usb_init(&EVENTS);
+    tusb_init();
 
     while (true) {
         uint32_t now_ms = to_ms_since_boot(get_absolute_time());

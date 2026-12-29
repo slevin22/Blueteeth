@@ -31,4 +31,11 @@
 #define CFG_TUD_VENDOR_RX_BUFSIZE 512
 #define CFG_TUD_VENDOR_TX_BUFSIZE 512
 
+// Four controllers for a game console, in place of the rest: the board's node
+// setting chooses (src/console_node.h).
+#if BLUETEETH_CONSOLE_USB
+#define CFG_TUD_HID            4 // CONSOLE_USB_PADS
+#define CFG_TUD_HID_EP_BUFSIZE 64
+#endif
+
 #endif

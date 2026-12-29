@@ -13,6 +13,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#if BLUETEETH_CONSOLE_USB
+#include "console_node.h"
+#include "console_usb.h"
+#endif
 #include "pico/unique_id.h"
 #include "pico/usb_reset_interface.h"
 #include "tusb.h"
@@ -458,23 +462,43 @@ static uint16_t usb_string_buffer[1 + MAX_STRING_CHARS]; // header + UTF-16 code
 
 const uint8_t *tud_descriptor_device_cb(void)
 {
+#if BLUETEETH_CONSOLE_USB
+    if (console_node_on()) {
+        return console_usb_device_descriptor();
+    }
+#endif
     return (const uint8_t *)&DEVICE_DESCRIPTOR;
 }
 
 const uint8_t *tud_descriptor_configuration_cb(uint8_t index)
 {
     (void)index;
+#if BLUETEETH_CONSOLE_USB
+    if (console_node_on()) {
+        return console_usb_configuration();
+    }
+#endif
     return CONFIG_DESCRIPTOR;
 }
 
 const uint8_t *tud_descriptor_bos_cb(void)
 {
+#if BLUETEETH_CONSOLE_USB
+    if (console_node_on()) {
+        return NULL;
+    }
+#endif
     return BOS_DESCRIPTOR;
 }
 
 const uint16_t *tud_descriptor_string_cb(uint8_t index, uint16_t langid)
 {
     (void)langid;
+#if BLUETEETH_CONSOLE_USB
+    if (console_node_on()) {
+        return console_usb_string(index);
+    }
+#endif
     char        serial[2 * PICO_UNIQUE_BOARD_ID_SIZE_BYTES + 1];
     const char *text;
     size_t      length = 0;
@@ -510,6 +534,11 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
     if (stage != CONTROL_STAGE_SETUP) {
         return true;
     }
+#if BLUETEETH_CONSOLE_USB
+    if (console_node_on()) {
+        return false;
+    }
+#endif
     if (request->bmRequestType_bit.type == TUSB_REQ_TYPE_VENDOR &&
         request->bRequest == MS_OS_20_VENDOR_CODE && request->wIndex == MS_OS_20_INDEX) {
         return tud_control_xfer(rhport, request, (void *)(uintptr_t)MS_OS_20_DESCRIPTOR,

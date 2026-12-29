@@ -135,6 +135,14 @@ typedef struct {
 // Fills `out` with up to `max` connected devices; returns how many.
 int tunnel_node_device_list(tunnel_node_device_info_t *out, int max);
 
+#if BLUETEETH_CONSOLE_USB
+// A line for the service's log (TUNNEL_LOG_*), if it's there to hear it.
+void tunnel_node_log(uint8_t level, const char *text);
+
+// Restarts the node once what was just sent has left.
+void tunnel_node_restart_soon(void);
+#endif
+
 #if BLUETEETH_PC
 // A line for the service's log (the PC node's own, pc_main.c).
 void tunnel_node_log_info(const char *text);

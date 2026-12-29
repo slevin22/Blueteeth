@@ -3,7 +3,7 @@
  * Switch (docs/console-usb-plan.md). pro_pad.c is each controller; this gives
  * them their descriptors and moves their reports.
  *
- * Everything runs from console_usb_task(), in the main loop.
+ * Everything runs from console_usb_task().
  */
 
 #ifndef CONSOLE_USB_H
@@ -17,20 +17,33 @@
 
 enum { CONSOLE_USB_PADS = 4 };
 
-// Called for every report the console sends to controller `pad`, before it's
-// answered.
-typedef void (*console_usb_listener_t)(uint8_t pad, const uint8_t *report, size_t length);
+// What the image does about each controller; any may be NULL.
+typedef struct {
+    // Every report the console sends it, before it's answered.
+    void (*on_report)(uint8_t pad, const uint8_t *report, size_t length);
+    // Fills in what the player holds, for the report about to be made.
+    void (*on_load)(uint8_t pad, pro_pad_state_t *state);
+    // The console has taken a report.
+    void (*on_sent)(uint8_t pad);
+} console_usb_events_t;
 
-// Starts USB. `listener` may be NULL.
-void console_usb_init(console_usb_listener_t listener);
+// Gets the controllers ready; the caller starts TinyUSB after it. `events`
+// must stay.
+void console_usb_init(const console_usb_events_t *events);
 
 // Services USB. Call as often as possible, and never less than every few ms.
 void console_usb_task(void);
 
-// What the player of `pad` (0 to 3) holds from now on.
+// What the player of `pad` (0 to 3) holds from now on, without on_load.
 void console_usb_set_state(uint8_t pad, const pro_pad_state_t *state);
 
 // Whether the console has asked `pad` for its input.
 bool console_usb_in_use(uint8_t pad);
+
+// The descriptors, for the image's TinyUSB callbacks. An unknown string is
+// NULL.
+const uint8_t  *console_usb_device_descriptor(void);
+const uint8_t  *console_usb_configuration(void);
+const uint16_t *console_usb_string(uint8_t index);
 
 #endif

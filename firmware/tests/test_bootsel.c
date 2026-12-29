@@ -1,6 +1,6 @@
 /*
- * Unit tests for bootsel, the button's short press, long press and Wi-Fi
- * setup (protocol/tunnel.md §17), with the test as the button, the timer and
+ * Unit tests for bootsel, the button's short press, long press, Wi-Fi setup
+ * and leaving a console (protocol/tunnel.md §17), with the test as the button, the timer and
  * the modules it acts on.
  */
 
@@ -8,6 +8,7 @@
 
 #include "bootsel.h"
 #include "btstack_run_loop.h"
+#include "console_node.h"
 #include "node_page.h"
 #include "pairing.h"
 #include "test_harness.h"
@@ -25,6 +26,7 @@ static int                     test_reads;
 static int                     test_starts;
 static int                     test_cancels;
 static int                     test_setups;
+static int                     test_leaves;
 
 void btstack_run_loop_set_timer_handler(btstack_timer_source_t *timer,
                                         void (*process)(btstack_timer_source_t *timer))
@@ -75,6 +77,11 @@ bool node_page_setup_start(bool forced)
     return true;
 }
 
+void console_node_leave(void)
+{
+    test_leaves++;
+}
+
 // =============================================================================
 // Helpers
 // =============================================================================
@@ -92,12 +99,14 @@ static void hold(bool pressed, uint32_t ms)
     }
 }
 
-static bool acted(int starts, int cancels, int setups)
+static bool acted(int starts, int cancels, int setups, int leaves)
 {
-    bool as_expected = test_starts == starts && test_cancels == cancels && test_setups == setups;
+    bool as_expected = test_starts == starts && test_cancels == cancels && test_setups == setups &&
+                       test_leaves == leaves;
     test_starts      = 0;
     test_cancels     = 0;
     test_setups      = 0;
+    test_leaves      = 0;
     return as_expected;
 }
 
@@ -108,39 +117,51 @@ static bool acted(int starts, int cancels, int setups)
 static void a_short_press_pairs_once_let_go(void)
 {
     hold(false, 1000);
-    CHECK(acted(0, 0, 0));
+    CHECK(acted(0, 0, 0, 0));
     CHECK(test_reads == 10); // every 100 ms
     hold(true, 300);
-    CHECK(acted(0, 0, 0));
+    CHECK(acted(0, 0, 0, 0));
     hold(false, 100);
-    CHECK(acted(1, 0, 0));
+    CHECK(acted(1, 0, 0, 0));
     hold(true, 1900);
     hold(false, 500);
-    CHECK(acted(1, 0, 0));
+    CHECK(acted(1, 0, 0, 0));
 }
 
 static void a_long_press_cancels_while_held(void)
 {
     hold(true, 2000);
-    CHECK(acted(0, 0, 0));
+    CHECK(acted(0, 0, 0, 0));
     hold(true, 100);
-    CHECK(acted(0, 1, 0));
+    CHECK(acted(0, 1, 0, 0));
     hold(true, 2000);
-    CHECK(acted(0, 0, 0)); // once
+    CHECK(acted(0, 0, 0, 0)); // once
     hold(false, 500);
-    CHECK(acted(0, 0, 0)); // and doesn't pair when let go
+    CHECK(acted(0, 0, 0, 0)); // and doesn't pair when let go
 }
 
 static void held_longer_it_asks_for_wifi_setup(void)
 {
     hold(true, 5000);
-    CHECK(acted(0, 1, 0));
+    CHECK(acted(0, 1, 0, 0));
     hold(true, 100);
-    CHECK(acted(0, 0, 1));
+    CHECK(acted(0, 0, 1, 0));
     hold(true, 10000);
-    CHECK(acted(0, 0, 0));
+    CHECK(acted(0, 0, 0, 1)); // held past 10 s
     hold(false, 500);
-    CHECK(acted(0, 0, 0));
+    CHECK(acted(0, 0, 0, 0));
+}
+
+static void held_ten_seconds_it_leaves_the_console_once(void)
+{
+    hold(true, 10000); // seen down 100 ms in: 9.9 s so far
+    CHECK(acted(0, 1, 1, 0));
+    hold(true, 100);
+    CHECK(acted(0, 0, 0, 1));
+    hold(true, 15000);
+    CHECK(acted(0, 0, 0, 0));
+    hold(false, 500);
+    CHECK(acted(0, 0, 0, 0));
 }
 
 static void nothing_changes_while_it_cannot_be_read(void)
@@ -149,10 +170,10 @@ static void nothing_changes_while_it_cannot_be_read(void)
     test_readable = false;
     hold(true, 5000);
     hold(false, 5000);
-    CHECK(acted(0, 0, 0));
+    CHECK(acted(0, 0, 0, 0));
     test_readable = true;
     hold(false, 100);
-    CHECK(acted(1, 0, 0)); // let go as far as it can tell: a short press
+    CHECK(acted(1, 0, 0, 0)); // let go as far as it can tell: a short press
 }
 
 int main(void)
@@ -161,6 +182,7 @@ int main(void)
     RUN_TEST(a_short_press_pairs_once_let_go);
     RUN_TEST(a_long_press_cancels_while_held);
     RUN_TEST(held_longer_it_asks_for_wifi_setup);
+    RUN_TEST(held_ten_seconds_it_leaves_the_console_once);
     RUN_TEST(nothing_changes_while_it_cannot_be_read);
     return test_harness_summary();
 }

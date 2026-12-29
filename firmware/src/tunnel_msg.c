@@ -647,3 +647,14 @@ size_t tunnel_handoff_overrides_encode(const tunnel_handoff_override_t *entries,
     }
     return size;
 }
+
+size_t tunnel_console_status_encode(const tunnel_console_status_t *status, uint8_t *out,
+                                    size_t size)
+{
+    if (size < TUNNEL_CONSOLE_STATUS_SIZE) {
+        return 0;
+    }
+    out[0] = (uint8_t)((status->attached ? 1 : 0) | (status->asleep ? 2 : 0));
+    out[1] = status->asked;
+    return TUNNEL_CONSOLE_STATUS_SIZE;
+}

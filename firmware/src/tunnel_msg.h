@@ -124,6 +124,11 @@ enum {
     TUNNEL_TYPE_SLOT_DISABLE = 0x93, // service → node: slot
     TUNNEL_TYPE_SLOT_RESULT  = 0x94, // node → service: slot, status, counter u32
 
+    // Playing on a game console (protocol/tunnel.md §23, firmware 0.17.0).
+    TUNNEL_TYPE_CONSOLE_INPUT     = 0xB0, // service → node: console_slots.h
+    TUNNEL_TYPE_CONSOLE_INPUT_ACK = 0xB1, // node → service: taken u32, shown u32, when u32
+    TUNNEL_TYPE_CONSOLE_STATUS    = 0xB3, // node → service: tunnel_console_status_t
+
     TUNNEL_TRANSPORT_CLASSIC = 1,
     TUNNEL_TRANSPORT_LE      = 2,
 
@@ -305,21 +310,42 @@ enum {
     TUNNEL_SETTING_LIGHT_LEVEL  = 0x10,
     // Bluetooth off after this long without a server (§13, firmware 0.14.0):
     // u16 LE seconds, 5-3600; 0 never.
-    TUNNEL_SETTING_REST_AFTER  = 0x11,
-    TUNNEL_MAX_ROOM_NAME       = 32,
-    TUNNEL_ACTION_FIRST        = 0x80, // keys from here on are actions, not stored
-    TUNNEL_ACTION_IDENTIFY     = 0x80, // u8 seconds, 1–30
-    TUNNEL_ACTION_RESTART      = 0x81, // no value
+    TUNNEL_SETTING_REST_AFTER = 0x11,
+    // What the USB port is for (§13, firmware 0.17.0): TUNNEL_USB_PORT_*.
+    TUNNEL_SETTING_USB_PORT = 0x12,
+    TUNNEL_MAX_ROOM_NAME    = 32,
+    TUNNEL_ACTION_FIRST     = 0x80, // keys from here on are actions, not stored
+    TUNNEL_ACTION_IDENTIFY  = 0x80, // u8 seconds, 1–30
+    TUNNEL_ACTION_RESTART   = 0x81, // no value
 };
 
 // NODE_BOARD features (protocol/tunnel.md §4.1).
 enum {
     TUNNEL_BOARD_UPDATES = 0x01, // takes firmware updates over the tunnel (§9)
+    TUNNEL_BOARD_CONSOLE = 0x02, // its USB port can be controllers for a console (§23)
+};
+
+// Setting 0x12.
+enum {
+    TUNNEL_USB_PORT_COMPUTER = 0, // the default
+    TUNNEL_USB_PORT_CONSOLE  = 1,
+};
+
+enum {
+    TUNNEL_CONSOLE_ACK_SIZE    = 12,
+    TUNNEL_CONSOLE_STATUS_SIZE = 2,
 };
 
 // =============================================================================
 // Types
 // =============================================================================
+
+// CONSOLE_STATUS (§23.3).
+typedef struct {
+    bool    attached; // a console (or computer) has taken the controllers
+    bool    asleep;   // ...and suspended the port
+    uint8_t asked;    // the controllers it asks for input, bit 0 the first
+} tunnel_console_status_t;
 
 typedef struct {
     uint16_t protocol_version;
@@ -487,6 +513,9 @@ typedef struct {
 // =============================================================================
 
 size_t tunnel_hello_encode(const tunnel_hello_t *hello, uint8_t *out, size_t out_size);
+size_t tunnel_console_status_encode(const tunnel_console_status_t *status, uint8_t *out,
+                                    size_t size);
+
 // NODE_BOARD: features (TUNNEL_BOARD_*), then the SDK's board name
 // (PICO_BOARD) as name_len u8 + name, then (firmware 0.11.26) the node's
 // serial number as serial_len u8 + serial, unless `serial` is NULL. 0 if it

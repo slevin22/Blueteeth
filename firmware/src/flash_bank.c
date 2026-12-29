@@ -19,6 +19,10 @@
 #include "pico/btstack_flash_bank.h"
 #include "pico/flash.h"
 #include "storage.h"
+#if BLUETEETH_CONSOLE_USB
+#include "btstack_tlv.h"
+#include "btstack_tlv_flash_bank.h"
+#endif
 
 #define FLASH_BANK_SIZE (PICO_FLASH_BANK_TOTAL_SIZE / 2)
 
@@ -169,3 +173,13 @@ const hal_flash_bank_t *__wrap_pico_flash_bank_instance(void)
 {
     return &flash_bank;
 }
+
+#if BLUETEETH_CONSOLE_USB
+// As the SDK's setup_tlv() (btstack_cyw43.c) does later, with its own context.
+void storage_open_early(void)
+{
+    static btstack_tlv_flash_bank_t context;
+    btstack_tlv_set_instance(btstack_tlv_flash_bank_init_instance(&context, &flash_bank, NULL),
+                             &context);
+}
+#endif

@@ -297,7 +297,7 @@ target_include_directories(blueteeth_m4 PRIVATE config/usb src config
 # milestone M4), and kept in the image's binary info (picotool info), where
 # the service reads it before sending the image as an update (docs/ota.md §5).
 set(BLUETEETH_VERSION_MAJOR 0)
-set(BLUETEETH_VERSION_MINOR 16)
+set(BLUETEETH_VERSION_MINOR 17)
 set(BLUETEETH_VERSION_PATCH 0)
 pico_set_program_version(blueteeth_m4
     "${BLUETEETH_VERSION_MAJOR}.${BLUETEETH_VERSION_MINOR}.${BLUETEETH_VERSION_PATCH}")
@@ -324,6 +324,16 @@ target_compile_definitions(blueteeth_m4 PRIVATE
 # updated by its USB drive only (docs/boards.md).
 if(PICO_RP2350)
     target_compile_definitions(blueteeth_m4 PRIVATE PICO_CRT0_IMAGE_TYPE_TBYB=1)
+endif()
+
+# Four Pro Controllers on USB for a game console, when the node's setting says
+# so (docs/console-usb-plan.md). Not on the Pico W: too little memory, and no
+# updates over Wi-Fi, which is all that reaches such a node.
+if(PICO_RP2350)
+    set(CONSOLE_SOURCES src/console_node.c src/console_slots.c src/console_usb.c src/pro_pad.c)
+    set_source_files_properties(${CONSOLE_SOURCES} PROPERTIES COMPILE_OPTIONS "${BLUETEETH_WARNINGS}")
+    target_sources(blueteeth_m4 PRIVATE ${CONSOLE_SOURCES})
+    target_compile_definitions(blueteeth_m4 PRIVATE BLUETEETH_CONSOLE_USB=1)
 endif()
 
 target_link_libraries(blueteeth_m4

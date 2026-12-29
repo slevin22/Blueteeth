@@ -1,0 +1,228 @@
+/*
+ * A node plugged into a game console. See console_node.h.
+ */
+
+// =============================================================================
+// Includes
+// =============================================================================
+
+#include "console_node.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include "console_slots.h"
+#include "console_usb.h"
+#include "le.h"
+#include "node_settings.h"
+#include "pico/time.h"
+#include "storage.h"
+#include "tunnel_msg.h"
+#include "tunnel_node.h"
+#include "tusb.h"
+
+// =============================================================================
+// Constants
+// =============================================================================
+
+enum {
+    // A button change is confirmed soon, so the service stops repeating it;
+    // the rest now and then, for the delay it works out.
+    CONSOLE_ACK_SOON_MS = 10,
+    CONSOLE_ACK_REST_MS = 50,
+};
+_Static_assert((int)CONSOLE_USB_PADS == (int)CONSOLE_SLOTS, "one controller per slot");
+
+// =============================================================================
+// State
+// =============================================================================
+
+static bool            console_on;
+static console_slots_t console_slots;
+static uint32_t        console_loaded[CONSOLE_USB_PADS]; // state in the report being sent
+static uint32_t        console_sent[CONSOLE_USB_PADS];   // ...and in the last one the console took
+
+// For CONSOLE_INPUT_ACK: the newest state shown, and when the console took it.
+static uint32_t console_shown;
+static uint32_t console_shown_us;
+static uint32_t console_acked; // the number last confirmed
+static uint32_t console_acked_shown;
+static uint32_t console_acked_ms;
+static bool     console_ack_soon;
+
+static tunnel_console_status_t console_said; // as the service last heard
+static bool                    console_was_lost;
+static uint32_t                console_usb_up_ms; // when the console first took the controllers
+
+// =============================================================================
+// Helpers
+// =============================================================================
+
+static uint32_t console_now_ms(void)
+{
+    return to_ms_since_boot(get_absolute_time());
+}
+
+static void console_on_load(uint8_t pad, pro_pad_state_t *state)
+{
+    console_loaded[pad] = console_slots_show(&console_slots, pad, console_now_ms(), state);
+}
+
+static void console_on_sent(uint8_t pad)
+{
+    uint32_t number = console_loaded[pad];
+    if (number != 0 && number != console_sent[pad]) {
+        console_shown    = number;
+        console_shown_us = time_us_32();
+    }
+    console_sent[pad] = number;
+}
+
+static tunnel_console_status_t console_status(void)
+{
+    tunnel_console_status_t status = {
+        .attached = tud_mounted(),
+        .asleep   = tud_suspended(),
+    };
+    for (uint8_t i = 0; i < CONSOLE_USB_PADS; i++) {
+        status.asked |= (uint8_t)(console_usb_in_use(i) ? 1u << i : 0);
+    }
+    return status;
+}
+
+static void console_send_status(void)
+{
+    uint8_t payload[TUNNEL_CONSOLE_STATUS_SIZE];
+    size_t  length = tunnel_console_status_encode(&console_said, payload, sizeof payload);
+    tunnel_node_send_message(TUNNEL_TYPE_CONSOLE_STATUS, payload, length);
+}
+
+static void console_log_status(void)
+{
+    char text[96];
+    if (!console_said.attached) {
+        snprintf(text, sizeof text, "console: nothing on the USB port");
+    } else {
+        snprintf(
+            text, sizeof text,
+            "console: on the USB port%s (first %lu ms after start), controllers asked for 0x%x",
+            console_said.asleep ? ", asleep" : "", (unsigned long)console_usb_up_ms,
+            console_said.asked);
+    }
+    tunnel_node_log(TUNNEL_LOG_INFO, text);
+}
+
+static void console_note_changes(uint32_t now_ms)
+{
+    tunnel_console_status_t now = console_status();
+    if (now.attached != console_said.attached || now.asleep != console_said.asleep ||
+        now.asked != console_said.asked) {
+        if (now.attached && console_usb_up_ms == 0) {
+            console_usb_up_ms = now_ms;
+        }
+        console_said = now;
+        console_send_status();
+        console_log_status();
+    }
+    bool lost = console_slots_lost(&console_slots, now_ms);
+    if (lost != console_was_lost) {
+        console_was_lost = lost;
+        // While the link is down this goes nowhere; the link says why itself.
+        tunnel_node_log(TUNNEL_LOG_WARNING,
+                        lost ? "console: no word from the server for 0.5 s; let go of everything"
+                             : "console: the server is back");
+    }
+}
+
+static void console_send_ack(uint32_t now_ms)
+{
+    if (console_slots.number == console_acked && console_shown == console_acked_shown) {
+        return;
+    }
+    if (now_ms - console_acked_ms <
+        (console_ack_soon ? CONSOLE_ACK_SOON_MS : CONSOLE_ACK_REST_MS)) {
+        return;
+    }
+    uint8_t payload[TUNNEL_CONSOLE_ACK_SIZE];
+    le_wr32(payload, console_slots.number);
+    le_wr32(&payload[4], console_shown);
+    le_wr32(&payload[8], console_shown_us);
+    console_acked       = console_slots.number;
+    console_acked_shown = console_shown;
+    console_acked_ms    = now_ms;
+    console_ack_soon    = false;
+    tunnel_node_send_message(TUNNEL_TYPE_CONSOLE_INPUT_ACK, payload, sizeof payload);
+}
+
+// =============================================================================
+// Public API
+// =============================================================================
+
+bool console_node_init(void)
+{
+    storage_open_early();
+    console_on = node_settings_usb_port() == TUNNEL_USB_PORT_CONSOLE;
+    if (console_on) {
+        static const console_usb_events_t EVENTS = {
+            .on_load = &console_on_load,
+            .on_sent = &console_on_sent,
+        };
+        console_slots_init(&console_slots);
+        console_usb_init(&EVENTS);
+    }
+    return console_on;
+}
+
+bool console_node_on(void)
+{
+    return console_on;
+}
+
+void console_node_task(void)
+{
+    console_usb_task();
+    uint32_t now_ms = console_now_ms();
+    console_note_changes(now_ms);
+    console_send_ack(now_ms);
+}
+
+bool console_node_on_input(const uint8_t *payload, size_t length)
+{
+    if (!console_on || !console_slots_take(&console_slots, payload, length, console_now_ms())) {
+        return false;
+    }
+    // Repeated ones too: the service hasn't had the last confirmation.
+    console_ack_soon = console_ack_soon || console_slots_has_changes(payload, length);
+    if (console_ack_soon) {
+        console_acked = 0;
+    }
+    return true;
+}
+
+void console_node_on_sync(void)
+{
+    if (!console_on) {
+        return;
+    }
+    console_slots_init(&console_slots);
+    memset(console_sent, 0, sizeof console_sent);
+    memset(console_loaded, 0, sizeof console_loaded);
+    console_shown       = 0;
+    console_acked       = 0;
+    console_acked_shown = 0;
+    console_ack_soon    = false;
+    console_was_lost    = false;
+    console_send_status();
+    console_log_status();
+}
+
+void console_node_leave(void)
+{
+    if (!console_on) {
+        return;
+    }
+    node_settings_set_usb_port(TUNNEL_USB_PORT_COMPUTER);
+    tunnel_node_log(TUNNEL_LOG_WARNING,
+                    "console: the button was held; the USB port is a computer's again");
+    tunnel_node_restart_soon();
+}
