@@ -1,5 +1,7 @@
 # Bluetooth pass-through: research, 2026-12-18
 
+**Set aside 2026-12-29:** the owner chose USB for the Switch ([console-usb-plan.md](console-usb-plan.md)).
+
 The owner asked whether a node could pass a Bluetooth device straight on to another Bluetooth
 receiver: for example, Joy-Cons paired to Blueteeth, and Blueteeth paired to a Nintendo Switch as a
 controller; or a remote to a Google TV. **Report only; nothing is built.**

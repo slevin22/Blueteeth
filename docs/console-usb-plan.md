@@ -1,0 +1,203 @@
+# Playing on a Nintendo Switch over USB: plan
+
+Status: step 1, the controller emulation on a Pimoroni, approved by the owner 2026-12-29 and being built. Steps 2 to 7
+are action items for afterwards.
+
+## 1. Goal
+
+A node plugged into a Switch's dock is up to four wired Pro Controllers. Any controller Blueteeth knows,
+connected through any node, can play there: the Switch is one more choice under **Plays on**.
+
+**Done when** two controllers of different makes play a game on the owner's Switch through one node for an
+evening, with rumble, and moving one to a PC and back works from the window and with a quick switch.
+
+**USB only** (owner, 2026-12-29). Bluetooth to the Switch (`docs/bt-passthrough.md`) is set aside: the Switch
+tells controllers apart by Bluetooth address and a node's radio has one, so it would take a node per player.
+
+**Not in this plan:** PS5 and Xbox (they ask a controller to prove itself), keyboards and mice on the Switch,
+NFC, audio, the Switch 2's own controller protocol (C, GL and GR buttons, mouse), waking the console, and
+other USB hosts such as a TV box. The last is a later addition to the same design.
+
+## 2. What is known, and what isn't
+
+| | Source |
+|---|---|
+| A Pico can be four Pro Controllers on one USB device: four HID interfaces, `057E:2009`, each polled every 8 ms | [switch-pico](https://github.com/jyapayne/switch-pico) (MIT): its README and descriptors, read 2026-12-29. Not tried here |
+| The Switch needs **System Settings → Controllers and Sensors → Pro Controller Wired Communication** on | Same README |
+| A Switch 2 can cut USB power for a moment when it goes to sleep or wakes, which restarts the node | Same README, "hardware testing" |
+| The service already answers the wired Pro Controller's handshake and commands, for a PC | `service/src/profile/switch/pro.rs` |
+| Wi-Fi from a Pico node to the PC: about 8 ms typically, up to 0.7–2 gaps over 40 ms a second, worst 98–168 ms | `docs/wifi-latency.md` §1, §3, §5 |
+
+**Open, and settled by step 1:** whether the owner's Switch takes all four, whether an unused one shows up
+as a player, and what the Switch asks that a PC doesn't.
+
+## 3. How it works
+
+```text
+controller → any node → server → Wi-Fi → node in the dock → USB → Switch
+             (Bluetooth)          ←  rumble, player lights  ←
+```
+
+The server the console's node is linked to does the converting. A controller on another server's node goes
+there the way it goes to another PC today, then on to the console.
+
+**The node answers the Switch by itself.** The handshake, device info, calibration reads and "OK" replies come
+from the node, not the server: they are the same every time, and a Wi-Fi gap must not make the Switch drop
+a controller. The server sends only what the controls are doing.
+
+**Fixed calibration.** The node reports one ideal stick and motion calibration for every slot. The server
+scales each controller to it, as it already does for a sideways Joy-Con.
+
+### 3.1 The node
+
+- **A setting for the USB port:** *Computer* (as today) or *Console*. New key `0x12` in `NODE_SETTINGS`, kept in
+  flash, applied by a restart. `NODE_BOARD` features bit 1 says a node can do it.
+- **As a console's node it shows only the Pro Controllers on USB.** The tunnel, serial console and picotool
+  reset interfaces are gone, so it talks to the server over Wi-Fi only. Firmware updates still work that
+  way. Its printed log would be lost: a Pico node sends none over Wi-Fi today, so step 2 adds the few lines that
+  matter (`LOG`, which ESP32 nodes already send over their serial link).
+- **It goes on being a node:** controllers can connect to it too.
+- **Four slots.** Each keeps the last state it was given and repeats it whenever the Switch asks.
+- **Nothing sticks.** A slot with no word from the server for 500 ms lets go of everything and stops its
+  rumble. The server repeats an active slot's state every 100 ms, so 500 ms means the link is lost, and is
+  well past the worst gap measured (168 ms).
+- **Start-up:** the setting has to be read before USB starts, and today flash storage opens after it
+  (`m1_main.c`). In console mode, USB starts later, and the 3 s wait for a terminal is skipped.
+
+**Getting back to normal.** This matters most, since a node in console mode can't be reached by USB:
+
+1. The window, over Wi-Fi.
+2. BOOTSEL held for 10 s. Today 2 s cancels pairing and 5 s asks for Wi-Fi setup; both stay.
+3. BOOTSEL held while plugging it in, then the USB drive, as ever.
+
+The node refuses the change to *Console* unless it is linked over Wi-Fi at that moment.
+
+**Boards:** the Pimoroni Pico Plus 2 W, and the Pico 2 W untested. Not the Pico W at first: it has little memory
+left and takes no updates over Wi-Fi. Not the ATOM U: its USB port is a serial chip and can't be a controller.
+Not a PC's adapter.
+
+### 3.2 Between server and node
+
+New messages in `protocol/tunnel.md`, in the free range `0xB0`–`0xB3`:
+
+| Type | Direction | What |
+|---|---|---|
+| `CONSOLE_INPUT` | server → node | Per slot: in use or not, buttons, sticks, battery, motion |
+| `CONSOLE_INPUT_ACK` | node → server | How far it has taken them |
+| `CONSOLE_OUTPUT` | node → server | Per slot: rumble, player lights |
+| `CONSOLE_STATUS` | node → server | Whether the Switch is there, and which slots it uses |
+
+- **All four slots go in one packet**, so four controllers don't mean four times the packets.
+- **By UDP, as input comes today** (§22), so one lost packet doesn't hold up the rest. That road runs only
+  from node to server now; this adds the other direction, with keys of its own from the same session.
+- **Sticks: only the latest counts. Buttons: no press may be lost.** After a Wi-Fi gap, a press and its
+  release can arrive together. Button changes are numbered and repeated until the node confirms them, and
+  the node shows each one to the Switch for at least one report.
+- Rumble goes back on the ordinary link, latest only, and a stop is never dropped.
+
+### 3.3 The server
+
+- **Where a device plays:** the `computer` setting also takes `node:<serial>`. It resolves to the server that has
+  that node now, and that server presents the device on the console instead of plugging it in.
+- **Slots:** first free, 1 to 4. A Joy-Con pair takes one. A fifth controller waits, and the window says why.
+  The Switch decides player numbers; its lights come back and set the controller's, as a PC's do today.
+- **Converting:**
+
+  | Controller | How |
+  |---|---|
+  | Switch, Joy-Con (single or pair) | The state `pro.rs` already builds, scaled to the fixed calibration |
+  | Xbox, PlayStation, Steam, Wii U, generic | The common Xbox-style state (`Converter::controls`) to Switch buttons and sticks; triggers press ZL and ZR from half way |
+
+- **Face buttons** (owner, 2026-12-29) follow Blueteeth's settings. Today's `nintendo_layout` (by label or by
+  position, for every controller) covers Nintendo controllers shown as Xbox ones. A second option beside it
+  covers the other way round, **other controllers on a Nintendo console**:
+
+  | | Xbox A, PlayStation Cross (bottom) | Xbox B, PlayStation Circle (right) |
+  |---|---|---|
+  | By label | A | B |
+  | By position | B | A |
+
+  X and Y (Square and Triangle) go the same way. It starts out as `nintendo_layout` is set, until it's changed.
+  Nintendo controllers on the console are always as they are. A device's button profile applies as on a PC.
+- **When the console's node is away,** `computers.when_away` decides, as for a server.
+- **Rumble** to a Switch controller goes on as it is. For the others, the Switch's rumble becomes two motor
+  speeds: a new conversion, the reverse of `rumble::frame`.
+- **Quick switches, automations, button profiles and Home Assistant** go by the same setting, so the console can
+  be a stop in them. A device that leaves lets go of everything on the console first.
+- **Older servers** don't know `node:<serial>` and would play the device themselves. The window offers a
+  console only when every server and client is new enough.
+
+### 3.4 The window
+
+- **Nodes:** "USB port: Computer / Console", with a warning about losing USB access and how to get back.
+- **Plays on:** the console, by its node's name, beside the PCs.
+- **Home:** the console in its room, with who plays there and whether the Switch is on.
+- **Guide:** the Switch's own setting, and which port to use.
+
+Names and wording are settled with the owner before they're built.
+
+## 4. Steps
+
+Each ends with a commit. Step 1 is being built; the rest are action items, taken up after it (owner, 2026-12-29).
+
+| | Step | Passes when |
+|---|---|---|
+| 1 | **Test firmware**, on its own: four Pro Controllers, no Wi-Fi, no server (§5) | The Switch takes them (§5) |
+| 2 | **Console mode in the node firmware:** the USB setting, handshake, slots, log lines, the three ways back | Tests for the handshake and the slots; the node changes over and back on real hardware |
+| 3 | **Messages and the server's side:** input, one controller to one slot | An Xbox controller plays on the Switch |
+| 4 | **Everything else a player needs:** four slots, every family, Joy-Con pairs, rumble, lights, moving between PC and console | Two makes of controller at once, moved there and back |
+| 5 | **Window, Guide, docs** | The owner sets it up from the window alone |
+| 6 | **Motion** for controllers that have it | Gyro aiming feels right in a game |
+| 7 | **Only if the delay is felt:** controllers connected to the console's own node skip the server | Measured before and after |
+
+**Delay** is measured in step 3: from a report's arrival at its node to the console node's next USB report.
+A first guess is 20–30 ms: Wi-Fi twice at about 8 ms, and up to 8 ms for the Switch to ask. If the typical
+figure is over 40 ms, step 7 comes before step 4.
+
+## 5. Step 1: the test
+
+A separate image (`blueteeth_console_test`, built by name like `blueteeth_m0`), with the radio off. It goes on
+a spare Pimoroni, and the node's normal firmware goes back on by the USB drive afterwards.
+
+It presses nothing until BOOTSEL is pressed. Then, for one slot after another: L and R together (how a
+controller joins), then the D-pad once each way. No A or Home, so it can't start or buy anything.
+
+**What the owner does,** about 10 minutes, on the Switch 2's Change Grip/Order screen:
+
+1. Turn on Pro Controller Wired Communication, and plug the node into the dock.
+2. Before pressing anything: how many controllers does the Switch show?
+3. Press BOOTSEL, and count the players that join.
+4. Put the Switch to sleep and wake it: do they come back?
+
+| Result | Then |
+|---|---|
+| Four join, unused ones don't show | As planned |
+| Unused ones show as players | Leave a slot silent until a controller has it; if the Switch still shows it, make the number of players a setting |
+| Only one joins | One player per node; the rest of the plan stands |
+| None | Stop, and compare with switch-pico's firmware on the same board |
+
+The test keeps the first few hundred commands the Switch sends in flash, to be read back on the PC, so step 2
+answers what this Switch really asks.
+
+## 6. Risks
+
+| Risk | What we do |
+|---|---|
+| **Delay and gaps:** input crosses Wi-Fi twice, and a gap holds up all four players | One packet for all slots, UDP, step 7. A server on a network cable takes one crossing's trouble away |
+| **The node's own Bluetooth** shares its antenna with Wi-Fi and makes gaps worse | Suggest turning Bluetooth off on the console's node when another node is near |
+| **A node nobody can reach:** console mode with the Wi-Fi password changed | The three ways back (§3.1) |
+| **Power cuts when a Switch 2 sleeps** | The node starts again with every slot let go and rejoins by itself; how long that takes is measured in step 2 |
+| **Nintendo changes what it accepts** | Can't be prevented. The Guide says so |
+| **Nintendo's USB ID on the board:** nothing else is accepted as a Pro Controller | Only in console mode, which is off by default. The service already uses the ID for its virtual controller on a PC |
+
+Our own code is written from `pro.rs` and `docs/research/controllers-nintendo.md`. If anything is taken from
+switch-pico, its MIT notice goes with it.
+
+## 7. Decisions
+
+| | |
+|---|---|
+| **Which console** | A Switch 2 (owner, 2026-12-29). Every test is on it; the first Switch should work and stays untested |
+| **Face buttons** | By Blueteeth's settings, with an option for Nintendo consoles (owner, 2026-12-29; §3.3) |
+| **When the console's node is away** | The existing setting for a server that's offline decides (owner, 2026-12-29) |
+| **Share or Create button** | *Suggested:* Capture, where the controller reports one. The common state has no place for it and drops it today, so step 4 adds one |
