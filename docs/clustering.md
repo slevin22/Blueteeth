@@ -1,7 +1,7 @@
 # Blueteeth clusters — design (2026-12-17), draft for the owner
 
 **Status: design, rewritten 2026-12-17 around key slots at the owner's request; 8 slots and
-single-server slot changes approved; nothing built.** Replaces the main/joined model of `docs/multi-server.md` (built
+single-server slot changes approved. Built and released in 0.3.0; what was built is noted in each section.** Replaces the main/joined model of `docs/multi-server.md` (built
 2026-12-16) with true peers, as the owner chose on 2026-12-17: any server can hold nodes,
 every server's window manages everything, and when a server goes away the others carry on
 without it. Also in scope: clearer joining steps, and the bug where a joined server shows
