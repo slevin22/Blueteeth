@@ -4,7 +4,7 @@ C firmware for the nodes (plan §4.1): Pico SDK 2.2.0, BTstack, TinyUSB,
 CMake. Targets the Pimoroni Pico Plus 2 W. The `pico2_w` and `pico_w` builds
 are kept working but only built for releases.
 
-**Current state:** `blueteeth_m4` is the image that ships. The two bring-up
+**Current state:** `blueteeth_m4` is the image that ships. The other
 images are built only when asked for by name.
 - `blueteeth_m0`: bring-up. It blinks the LED and prints the board's factory
   Bluetooth address every 10 seconds.
@@ -12,6 +12,9 @@ images are built only when asked for by name.
   host with a serial console (`help` lists commands) for pairing devices and
   copying the node identity and bonds between nodes. Test procedure:
   `../docs/tests/M1-address-cloning.md`.
+- `blueteeth_console_test`: a Pimoroni as four wired Pro Controllers for a
+  Nintendo Switch (`../docs/console-usb-plan.md`, step 1). Test procedure:
+  `../docs/tests/console-usb.md`.
 - `blueteeth_m4`: the M1 node plus the USB tunnel (plan §7 M4, in progress).
   The node is one composite USB device, `1209:0002` (a pid.codes test ID):
   serial console, picotool reset, and a vendor bulk interface that Windows
@@ -44,6 +47,9 @@ images are built only when asked for by name.
 | `src/usb_link.*` | M4: runs TinyUSB on the BTstack run loop; the tunnel interface's send queue and frame reader |
 | `src/net_link.*`, `src/beacon.*` | M4: the tunnel over Wi-Fi (`../protocol/tunnel.md` §8), and finding the service by its beacon when its address changes (§18) |
 | `src/tunnel_node.*` | M4: the node's end of the protocol: device table, `SYNC`/`PING`/`OUTPUT_REPORT` handling; `hid_classic` and `hid_le` feed it |
+| `src/pro_pad.*`, `src/console_usb.*` | Console test: a wired Pro Controller's protocol, and four of them on the USB port |
+| `src/console_log.*`, `src/console_test_main.c` | Console test: what the console asked, kept in flash; the image itself |
+| `config/usb-console/tusb_config.h` | TinyUSB settings for the console test |
 | `config/usb/tusb_config.h` | TinyUSB settings for the M4 image only |
 | `tests/` | Host unit tests for pure modules (own CMake project, preset `host`) |
 | `.clang-format` | C formatting (`docs/CODING_STANDARDS.md` §1.6) |

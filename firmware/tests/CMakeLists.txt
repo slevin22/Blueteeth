@@ -31,6 +31,12 @@ target_include_directories(test_bond_text PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURREN
 target_compile_options(test_bond_text PRIVATE ${TEST_WARNINGS})
 add_test(NAME bond_text COMMAND test_bond_text)
 
+# The wired Pro Controller a console sees.
+add_executable(test_pro_pad test_pro_pad.c ${FIRMWARE_SRC}/pro_pad.c)
+target_include_directories(test_pro_pad PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
+target_compile_options(test_pro_pad PRIVATE ${TEST_WARNINGS})
+add_test(NAME pro_pad COMMAND test_pro_pad)
+
 add_executable(test_light_plan test_light_plan.c ${FIRMWARE_SRC}/light_plan.c)
 target_include_directories(test_light_plan PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
 target_compile_options(test_light_plan PRIVATE ${TEST_WARNINGS})

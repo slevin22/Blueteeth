@@ -1,7 +1,7 @@
 # Playing on a Nintendo Switch over USB: plan
 
-Status: step 1, the controller emulation on a Pimoroni, approved by the owner 2026-12-29 and being built. Steps 2 to 7
-are action items for afterwards.
+Status: step 1, the controller emulation on a Pimoroni, is built (2026-12-29) and waits for its test on the owner's
+Switch 2 ([docs/tests/console-usb.md](tests/console-usb.md)). Steps 2 to 7 are action items for afterwards.
 
 ## 1. Goal
 
@@ -138,7 +138,7 @@ Names and wording are settled with the owner before they're built.
 
 ## 4. Steps
 
-Each ends with a commit. Step 1 is being built; the rest are action items, taken up after it (owner, 2026-12-29).
+Each ends with a commit. Step 1 is built and waits for its test; the rest are action items, taken up after it (owner, 2026-12-29).
 
 | | Step | Passes when |
 |---|---|---|
@@ -160,9 +160,10 @@ A separate image (`blueteeth_console_test`, built by name like `blueteeth_m0`), 
 a spare Pimoroni, and the node's normal firmware goes back on by the USB drive afterwards.
 
 It presses nothing until BOOTSEL is pressed. Then, for one slot after another: L and R together (how a
-controller joins), then the D-pad once each way. No A or Home, so it can't start or buy anything.
+controller joins), then the D-pad once each way: 10 seconds in all. No A or Home, so it can't start or buy
+anything.
 
-**What the owner does,** about 10 minutes, on the Switch 2's Change Grip/Order screen:
+**What the owner does** ([steps](tests/console-usb.md)), about 5 minutes, on the Switch 2's Change Grip/Order screen:
 
 1. Turn on Pro Controller Wired Communication, and plug the node into the dock.
 2. Before pressing anything: how many controllers does the Switch show?

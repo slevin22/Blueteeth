@@ -163,6 +163,42 @@ pico_enable_stdio_uart(blueteeth_m1 1)
 pico_add_extra_outputs(blueteeth_m1)
 
 # =============================================================================
+# Console test: four wired Pro Controllers for a Nintendo Switch
+# (docs/console-usb-plan.md, step 1; docs/tests/console-usb.md)
+# =============================================================================
+
+# Its log needs the Pimoroni's 16 MB of flash.
+if(PICO_BOARD STREQUAL pimoroni_pico_plus2_w_rp2350)
+    set(CONSOLE_TEST_SOURCES
+        src/console_test_main.c
+        src/console_usb.c
+        src/console_log.c
+        src/pro_pad.c
+        src/bootsel_pico.c
+    )
+
+    add_executable(blueteeth_console_test EXCLUDE_FROM_ALL ${CONSOLE_TEST_SOURCES}) # built by name, as M0
+    set_source_files_properties(${CONSOLE_TEST_SOURCES} PROPERTIES COMPILE_OPTIONS "${BLUETEETH_WARNINGS}")
+
+    target_include_directories(blueteeth_console_test PRIVATE config/usb-console src config)
+
+    target_link_libraries(blueteeth_console_test
+        pico_stdlib
+        pico_unique_id
+        hardware_flash
+        pico_cyw43_arch_none # for the LED only
+        tinyusb_device
+    )
+
+    # The USB port is the controllers', so nothing is printed.
+    pico_enable_stdio_usb(blueteeth_console_test 0)
+    pico_enable_stdio_uart(blueteeth_console_test 0)
+
+    pico_add_extra_outputs(blueteeth_console_test)
+endif()
+
+
+# =============================================================================
 # M4: the M1 node plus the USB tunnel (composite device: console, picotool
 # reset, tunnel). TinyUSB runs on the BTstack run loop (src/usb_link.c), so
 # the SDK's background USB task, descriptors and connect wait are off.
