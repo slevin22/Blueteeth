@@ -52,6 +52,7 @@
 pub mod attach_driver;
 pub mod automation;
 pub mod computers;
+pub mod console;
 pub mod demo_devices;
 pub mod descriptors;
 pub mod device;

@@ -14,6 +14,9 @@
 
 #include "beacon.h"
 #include "btstack.h"
+#if BLUETEETH_CONSOLE_USB
+#include "console_node.h"
+#endif
 #include "fw_signing_key.h"
 #include "input_queue.h"
 #include "key_slots.h"
@@ -77,7 +80,11 @@ enum {
     // count, then a sealed batch, or the number the service confirms.
     NET_INPUT_ID_SIZE     = 8,
     NET_INPUT_HEADER_SIZE = NET_INPUT_ID_SIZE + 8,
-    NET_INPUT_ANSWER_SIZE = NET_INPUT_HEADER_SIZE + 4 + NET_TAG_SIZE,
+    NET_INPUT_CONFIRM_SIZE = 4,
+    // What a console's players hold also comes this way (§23.1): 4 slots and
+    // 16 button changes take 150 bytes; room for fields added later.
+    NET_INPUT_PLAIN_MAX  = 256,
+    NET_INPUT_ANSWER_MAX = NET_INPUT_HEADER_SIZE + NET_INPUT_PLAIN_MAX + NET_TAG_SIZE,
     // With this many segments not acknowledged the link has stalled: what
     // is queued behind them would only be old when it arrives. A good link
     // with several busy controllers has fewer.
@@ -724,8 +731,9 @@ static void net_input_on_timer(btstack_timer_source_t *timer)
     net_input_pump();
 }
 
-// A confirmation from the service. Anyone can send a datagram: one that isn't
-// its, or is older than the last, is dropped.
+// A confirmation from the service, or a message for a console's node. Anyone
+// can send a datagram: one that isn't its, or is older than the last, is
+// dropped.
 static void net_input_on_answer(void *arg, struct udp_pcb *pcb, struct pbuf *p,
                                 const ip_addr_t *from, u16_t from_port)
 {
@@ -733,10 +741,12 @@ static void net_input_on_answer(void *arg, struct udp_pcb *pcb, struct pbuf *p,
     (void)pcb;
     (void)from;
     (void)from_port;
-    uint8_t data[NET_INPUT_ANSWER_SIZE];
-    bool    right = p->tot_len == sizeof data;
+    static uint8_t data[NET_INPUT_ANSWER_MAX];
+    static uint8_t plain[NET_INPUT_PLAIN_MAX];
+    const size_t   length = p->tot_len;
+    bool           right  = length > NET_INPUT_HEADER_SIZE + NET_TAG_SIZE && length <= sizeof data;
     if (right) {
-        pbuf_copy_partial(p, data, sizeof data, 0);
+        pbuf_copy_partial(p, data, (u16_t)length, 0);
     }
     pbuf_free(p);
     if (!right || net_input == NULL || memcmp(data, net_input->id, NET_INPUT_ID_SIZE) != 0) {
@@ -744,19 +754,27 @@ static void net_input_on_answer(void *arg, struct udp_pcb *pcb, struct pbuf *p,
     }
     uint64_t counter = le_rd64(&data[NET_INPUT_ID_SIZE]);
     uint8_t  nonce[12];
-    uint8_t  number[4];
+    size_t   plain_length = length - NET_INPUT_HEADER_SIZE - NET_TAG_SIZE;
     net_nonce(counter, nonce);
     if (counter < net_input->rx_counter ||
-        mbedtls_chachapoly_auth_decrypt(&net_input->rx, sizeof number, nonce, data,
+        mbedtls_chachapoly_auth_decrypt(&net_input->rx, plain_length, nonce, data,
                                         NET_INPUT_HEADER_SIZE,
-                                        &data[NET_INPUT_HEADER_SIZE + sizeof number],
-                                        &data[NET_INPUT_HEADER_SIZE], number) != 0) {
+                                        &data[NET_INPUT_HEADER_SIZE + plain_length],
+                                        &data[NET_INPUT_HEADER_SIZE], plain) != 0) {
         return;
     }
     net_input->rx_counter = counter + 1;
     net_record_ms         = net_now_ms(); // the service is there, though the link may wait
+    if (plain_length != NET_INPUT_CONFIRM_SIZE) {
+#if BLUETEETH_CONSOLE_USB
+        if (plain[0] == TUNNEL_TYPE_CONSOLE_INPUT) {
+            console_node_on_input(&plain[1], plain_length - 1);
+        }
+#endif
+        return;
+    }
     input_road_t before   = net_input->queue.road;
-    input_queue_confirmed(&net_input->queue, le_rd32(number), net_now_ms());
+    input_queue_confirmed(&net_input->queue, le_rd32(plain), net_now_ms());
     if (before != INPUT_ROAD_UDP && net_input->queue.road == INPUT_ROAD_UDP) {
         printf("[net] input goes by UDP\n");
     }

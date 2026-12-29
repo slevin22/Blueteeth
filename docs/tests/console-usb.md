@@ -74,3 +74,19 @@ From the log, the same at both starts in the dock:
   logs that are shared, and of this file.
 - **Sleep and wake:** the board started afresh between the two presses and never saw USB suspend, so the dock's port most
   likely lost power.
+
+## Step 3: one controller, through the server
+
+Needs a server and a node with firmware 0.17.0 or later, the node on Wi-Fi, and one controller that is paired already.
+
+Settings, until the window has them (step 5), as `POST` and `PATCH` to the server's API: the node's settings
+`{"usb_port": "console"}`, and the device's `{"computer": "node:<the node's serial>"}`.
+
+1. With the node on a charger or a PC and shown on **Wi-Fi**, make both settings. It restarts.
+2. Plug it into the Switch 2's dock, and open Change Grip/Order.
+3. With the controller, for about 10 seconds: hold L and R until it joins, then the D-pad each way, both sticks
+   round once, and A.
+4. Hold BOOTSEL for 10 seconds: it is a computer's node again.
+
+Passes when the controller joins, each press shows once and nothing stays held. The server's log then has the delay:
+"from a controller's node to the console: typically … ms". Over 40 ms, step 7 comes before step 4.

@@ -52,6 +52,7 @@ static bool     console_ack_soon;
 
 static tunnel_console_status_t console_said; // as the service last heard
 static bool                    console_was_lost;
+static bool                    console_malformed; // a message was, and that isn't logged yet
 static uint32_t                console_usb_up_ms; // when the console first took the controllers
 
 // =============================================================================
@@ -124,6 +125,10 @@ static void console_note_changes(uint32_t now_ms)
         console_send_status();
         console_log_status();
     }
+    if (console_malformed) {
+        console_malformed = false;
+        tunnel_node_log(TUNNEL_LOG_WARNING, "console: a malformed CONSOLE_INPUT; dropped");
+    }
     bool lost = console_slots_lost(&console_slots, now_ms);
     if (lost != console_was_lost) {
         console_was_lost = lost;
@@ -188,7 +193,11 @@ void console_node_task(void)
 
 bool console_node_on_input(const uint8_t *payload, size_t length)
 {
-    if (!console_on || !console_slots_take(&console_slots, payload, length, console_now_ms())) {
+    if (!console_on) {
+        return false;
+    }
+    if (!console_slots_take(&console_slots, payload, length, console_now_ms())) {
+        console_malformed = true; // logged by the task: nothing may be sent from here
         return false;
     }
     // Repeated ones too: the service hasn't had the last confirmation.

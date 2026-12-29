@@ -13,6 +13,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::{ErrorKind, Read, Write};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use log::warn;
@@ -21,7 +22,7 @@ use nusb::MaybeFuture;
 use thiserror::Error;
 
 use super::frame::{Frame, FrameError, Reader};
-use super::input::Merged;
+use super::input::{Merged, Road};
 use super::message::{Message, MessageError};
 
 // =============================================================================
@@ -494,6 +495,15 @@ impl LinkReader {
         match &self.source {
             Source::Stream(_) => None,
             Source::Merged(merged) => Some(merged.port()),
+        }
+    }
+
+    /// The way to the node by UDP ([`Road`]), on a link that has one.
+    #[must_use]
+    pub fn road(&self) -> Option<Arc<Road>> {
+        match &self.source {
+            Source::Stream(_) => None,
+            Source::Merged(merged) => merged.road(),
         }
     }
 

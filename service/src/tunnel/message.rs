@@ -112,6 +112,9 @@ pub mod kind {
     pub const SHARE_CHANGES: u8 = 0xA3;
     pub const CLUSTER: u8 = 0xA4;
     pub const NODE_SETTINGS: u8 = 0x7F;
+    pub const CONSOLE_INPUT: u8 = 0xB0;
+    pub const CONSOLE_INPUT_ACK: u8 = 0xB1;
+    pub const CONSOLE_STATUS: u8 = 0xB3;
 }
 
 /// `NODE_SETTINGS` keys (`protocol/tunnel.md` §13). `0x80` and up are
@@ -155,8 +158,18 @@ pub mod setting {
     /// Bluetooth off after this long without a server: u16 LE seconds, 5 to
     /// 3600 (default 30); 0 never (firmware 0.14.0).
     pub const REST_AFTER: u8 = 0x11;
+    /// What its USB port is for: [`super::usb_port`] (firmware 0.17.0).
+    pub const USB_PORT: u8 = 0x12;
     pub const IDENTIFY: u8 = 0x80;
     pub const RESTART: u8 = 0x81;
+}
+
+/// USB port values (`setting::USB_PORT`, §13).
+#[allow(missing_docs)] // the names are the documentation
+pub mod usb_port {
+    pub const COMPUTER: u8 = 0;
+    /// Four wired Pro Controllers (§23), from the node's next start.
+    pub const CONSOLE: u8 = 1;
 }
 
 /// Status light values (`setting::STATUS_LIGHT`, §13).
@@ -182,6 +195,11 @@ pub const MAX_WIFI_PASSWORD: usize = 63;
 pub const MAX_SCAN_NETWORKS: usize = 24;
 /// `NODE_BOARD` feature: the node takes firmware updates over the tunnel.
 pub const NODE_BOARD_UPDATES: u8 = 0x01;
+
+/// How many controllers a console's node is (§23).
+pub const CONSOLE_SLOTS: usize = 4;
+/// A slot in a `CONSOLE_INPUT`: buttons u24, four sticks u16.
+const CONSOLE_SLOT: usize = 11;
 
 /// `LINK_QUALITY` rssi meaning the node has no reading (§11).
 pub const RSSI_NOT_AVAILABLE: i8 = 127;
@@ -492,6 +510,43 @@ pub struct HandoffOverride {
     pub address: [u8; 6],
     /// 1 always, 2 never.
     pub choice: u8,
+}
+
+/// What a player of a console holds, as a Pro Controller has it (§23.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PadState {
+    /// `crate::console::pro_button` bits.
+    pub buttons: u32,
+    /// Sticks: 12 bits, 0x800 the centre, right and up the larger.
+    pub left_x: u16,
+    /// Left stick, up the larger.
+    pub left_y: u16,
+    /// Right stick, right the larger.
+    pub right_x: u16,
+    /// Right stick, up the larger.
+    pub right_y: u16,
+}
+
+/// A button change in a [`ConsoleInput`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConsoleChange {
+    /// How far the state it came with is behind the message's.
+    pub behind: u16,
+    /// Whose, 0 to 3.
+    pub slot: u8,
+    /// The slot's buttons from then on.
+    pub buttons: u32,
+}
+
+/// `CONSOLE_INPUT` (§23.1).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConsoleInput {
+    /// From 1, one more for each new state.
+    pub number: u32,
+    /// What each slot holds; `None`: nobody plays there.
+    pub slots: [Option<PadState>; CONSOLE_SLOTS],
+    /// The button changes the node hasn't confirmed, oldest first.
+    pub changes: Vec<ConsoleChange>,
 }
 
 /// One entry of a `NODE_SETTINGS` (§13): a key and its value bytes.
@@ -945,6 +1000,27 @@ pub enum Message {
     /// has with its value; service → node, the settings to change and
     /// actions to do.
     NodeSettings(Vec<NodeSetting>),
+    /// Service → node: what the players of its console hold (firmware
+    /// 0.17.0, §23.1).
+    ConsoleInput(ConsoleInput),
+    /// Node → service: what of that it has (§23.2).
+    ConsoleInputAck {
+        /// The last state taken.
+        number: u32,
+        /// The newest state the console was shown; 0: none.
+        shown: u32,
+        /// When it was, µs on the node's clock.
+        shown_at: u32,
+    },
+    /// Node → service: its console (§23.3).
+    ConsoleStatus {
+        /// Something has taken the controllers.
+        attached: bool,
+        /// It's asleep.
+        asleep: bool,
+        /// The controllers it asks for input, bit 0 the first.
+        asked: u8,
+    },
     /// Node → service: its identity, bond count and whether its keys are
     /// ready (firmware 0.10.1, §15).
     Identity(NodeIdentity),
@@ -1490,6 +1566,63 @@ impl Transport {
     }
 }
 
+impl ConsoleInput {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.number.to_le_bytes());
+        let used = (0..CONSOLE_SLOTS).filter(|&i| self.slots[i].is_some());
+        out.push(used.fold(0, |all, i| all | 1 << i));
+        for pad in self.slots.iter().flatten() {
+            out.push(u8::try_from(CONSOLE_SLOT).unwrap_or(u8::MAX));
+            out.extend_from_slice(&pad.buttons.to_le_bytes()[..3]);
+            for stick in [pad.left_x, pad.left_y, pad.right_x, pad.right_y] {
+                out.extend_from_slice(&stick.to_le_bytes());
+            }
+        }
+        for change in &self.changes {
+            out.extend_from_slice(&change.behind.to_le_bytes());
+            out.push(change.slot);
+            out.extend_from_slice(&change.buttons.to_le_bytes()[..3]);
+        }
+    }
+
+    fn decode(c: &mut Cursor<'_>) -> Result<Self, MessageError> {
+        let wide = |b: [u8; 3]| u32::from_le_bytes([b[0], b[1], b[2], 0]);
+        let mut input = Self {
+            number: c.u32()?,
+            ..Self::default()
+        };
+        let used = c.u8()?;
+        if used >> CONSOLE_SLOTS != 0 {
+            return Err(invalid(kind::CONSOLE_INPUT, "more than 4 slots"));
+        }
+        for (i, slot) in input.slots.iter_mut().enumerate() {
+            if used >> i & 1 == 0 {
+                continue;
+            }
+            let length = usize::from(c.u8()?);
+            if length < CONSOLE_SLOT {
+                return Err(invalid(kind::CONSOLE_INPUT, "a slot cut short"));
+            }
+            *slot = Some(PadState {
+                buttons: wide(c.array()?),
+                left_x: c.u16()?,
+                left_y: c.u16()?,
+                right_x: c.u16()?,
+                right_y: c.u16()?,
+            });
+            c.take(length - CONSOLE_SLOT)?;
+        }
+        while !c.bytes.is_empty() {
+            input.changes.push(ConsoleChange {
+                behind: c.u16()?,
+                slot: c.u8()?,
+                buttons: wide(c.array()?),
+            });
+        }
+        Ok(input)
+    }
+}
+
 impl NodeSetting {
     /// A setting with a one-byte value.
     #[must_use]
@@ -1576,6 +1709,9 @@ impl Message {
             Self::BondPush(_) => kind::BOND_PUSH,
             Self::BondPushed { .. } => kind::BOND_PUSHED,
             Self::NodeSettings(_) => kind::NODE_SETTINGS,
+            Self::ConsoleInput(_) => kind::CONSOLE_INPUT,
+            Self::ConsoleInputAck { .. } => kind::CONSOLE_INPUT_ACK,
+            Self::ConsoleStatus { .. } => kind::CONSOLE_STATUS,
             Self::Arbitration { .. } => kind::ARBITRATION,
             Self::AdvSeen { .. } => kind::ADV_SEEN,
             Self::Connect { .. } => kind::CONNECT,
@@ -1931,6 +2067,20 @@ impl Message {
                     settings.push(NodeSetting { key, value });
                 }
                 Self::NodeSettings(settings)
+            }
+            kind::CONSOLE_INPUT => Self::ConsoleInput(ConsoleInput::decode(&mut c)?),
+            kind::CONSOLE_INPUT_ACK => Self::ConsoleInputAck {
+                number: c.u32()?,
+                shown: c.u32()?,
+                shown_at: c.u32()?,
+            },
+            kind::CONSOLE_STATUS => {
+                let flags = c.u8()?;
+                Self::ConsoleStatus {
+                    attached: flags & 1 != 0,
+                    asleep: flags & 2 != 0,
+                    asked: c.u8()?,
+                }
             }
             kind::ARBITRATION => Self::Arbitration { mode: c.u8()? },
             kind::ADV_SEEN => Self::AdvSeen {
@@ -2430,6 +2580,21 @@ impl Message {
                     out.extend_from_slice(&setting.value);
                 }
             }
+            Self::ConsoleInput(input) => input.encode(&mut out),
+            Self::ConsoleInputAck {
+                number,
+                shown,
+                shown_at,
+            } => {
+                for value in [number, shown, shown_at] {
+                    out.extend_from_slice(&value.to_le_bytes());
+                }
+            }
+            Self::ConsoleStatus {
+                attached,
+                asleep,
+                asked,
+            } => out.extend_from_slice(&[u8::from(*attached) | u8::from(*asleep) << 1, *asked]),
             Self::Arbitration { mode } => out.push(*mode),
             Self::InputOffer { port } => out.extend_from_slice(&port.to_le_bytes()),
             Self::HandoffOverrides(entries) => {
@@ -2575,6 +2740,53 @@ impl Message {
 #[allow(clippy::unwrap_used)] // tests fail loudly by design
 mod tests {
     use super::*;
+
+    #[test]
+    fn console_messages_survive_the_wire() {
+        let pad = PadState {
+            buttons: 0x80_0008,
+            left_x: 0x200,
+            left_y: 0xE00,
+            right_x: 0x800,
+            right_y: 0x801,
+        };
+        let input = Message::ConsoleInput(ConsoleInput {
+            number: 0x0102,
+            slots: [None, Some(pad), None, None],
+            changes: vec![ConsoleChange {
+                behind: 3,
+                slot: 1,
+                buttons: 8,
+            }],
+        });
+        let bytes = input.encode().unwrap();
+        // As firmware/src/console_slots.c reads it.
+        let expected = [
+            2, 1, 0, 0, 2, 11, 8, 0, 0x80, 0, 2, 0, 0x0E, 0, 8, 1, 8, 3, 0, 1, 8, 0, 0,
+        ];
+        assert_eq!(bytes, expected);
+        assert_eq!(Message::decode(kind::CONSOLE_INPUT, &bytes).unwrap(), input);
+        for cut in (0..bytes.len()).filter(|cut| *cut != 17) {
+            assert!(Message::decode(kind::CONSOLE_INPUT, &bytes[..cut]).is_err());
+        }
+        let ack = [1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0];
+        assert_eq!(
+            Message::decode(kind::CONSOLE_INPUT_ACK, &ack).unwrap(),
+            Message::ConsoleInputAck {
+                number: 1,
+                shown: 2,
+                shown_at: 3
+            }
+        );
+        assert_eq!(
+            Message::decode(kind::CONSOLE_STATUS, &[1, 0x0F]).unwrap(),
+            Message::ConsoleStatus {
+                attached: true,
+                asleep: false,
+                asked: 0x0F
+            }
+        );
+    }
 
     #[test]
     fn network_messages_round_trip_and_hide_secrets() {

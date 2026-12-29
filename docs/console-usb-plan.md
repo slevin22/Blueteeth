@@ -1,9 +1,11 @@
 # Playing on a Nintendo Switch over USB: plan
 
 Status: step 1, the controller emulation on a Pimoroni, works: all four joined on the owner's Switch 2
-(2026-12-29, [docs/tests/console-usb.md](tests/console-usb.md)). Steps 2 to 7 are action items for afterwards.
+(2026-12-29, [docs/tests/console-usb.md](tests/console-usb.md)). Steps 2 and 3 are built (firmware 0.17.0) and pass
+their tests on the PC, but **haven't been played on a Switch yet**: the short test in that file is next, and gives the
+delay. Steps 4 to 8 are action items for afterwards.
 
-What the test settles for step 2: unused slots can stay plugged in, as the Switch doesn't show them; the player lights
+What step 1's test settled: unused slots can stay plugged in, as the Switch doesn't show them; the player lights
 tell which slots have a player; and USB must be up before Wi-Fi, since the node most likely restarts each time the
 Switch sleeps or wakes.
 
@@ -153,6 +155,27 @@ Each ends with a commit. Step 1's four controllers joined (2026-12-29); the rest
 | 5 | **Window, Guide, docs** | The owner sets it up from the window alone |
 | 6 | **Motion** for controllers that have it | Gyro aiming feels right in a game |
 | 7 | **Only if the delay is felt:** controllers connected to the console's own node skip the server | Measured before and after |
+| 8 | **Console presets** (§4.1), after step 5 | A preset is changed, copied and put back from the window |
+
+**Left for step 4 from step 3:** a controller set to a console whose node is away or on another server is read, but
+plays nowhere (`computers.when_away` doesn't count yet), and there's no rumble. Until step 5 the two settings are
+made through the API: `usb_port` of a node, and `computer` of a device.
+
+### 4.1 Console presets
+
+Asked for by the owner (2026-12-29). A preset is what a console's node pretends to be. There is one for each console
+set up so far, for now **Switch 2**. Presets can be changed, added, and put back to their defaults.
+
+| Option | |
+|---|---|
+| **What the controllers show up as** | The main one. Only kinds the firmware can be: today the wired Pro Controller. Each new kind is firmware work first |
+| *Suggested:* how many controllers | 1 to 4 |
+| *Suggested:* face buttons | By label or by position (§3.3) |
+| *Suggested:* rumble | On or off, and its strength |
+| *Suggested:* motion | On or off |
+| *Suggested:* triggers | How far they go before ZL and ZR are pressed (half way today) |
+| *Suggested:* grip colours | One per slot, as the console shows them |
+| *Suggested:* when the link drops | How long buttons stay held (0.5 s today) |
 
 **Delay** is measured in step 3: from a report's arrival at its node to the console node's next USB report.
 A first guess is 20–30 ms: Wi-Fi twice at about 8 ms, and up to 8 ms for the Switch to ask. If the typical

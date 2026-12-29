@@ -1858,7 +1858,9 @@ impl DeviceSettings {
         if let Some(idle) = self.idle_minutes {
             within("idle_minutes", idle, 0, 120)?;
         }
-        if self.computer != crate::computers::THIS {
+        if self.computer != crate::computers::THIS
+            && crate::console::node_of(&self.computer).is_none()
+        {
             computer_choice("computer", &self.computer, crate::computers::DEFAULT)?;
         }
         one_of("handoff", &self.handoff, &["default", "always", "never"])?;

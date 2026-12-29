@@ -1592,7 +1592,7 @@ slot is used. A change older than 500 ms is dropped, and a packet holds at most 
 service-to-node key, the id, and the same datagram count as the confirmations (one count for both).
 A plaintext of exactly 4 bytes is a confirmation; any other starts with the message type, `0xB0`,
 followed by its payload. Until the service knows the node's UDP address, and whenever nothing has
-been confirmed for 150 ms, it goes as a frame on the link too. Both roads are safe because of the
+been confirmed for 150 ms, it goes as a frame on the link too (then every 50 ms at most). Both roads are safe because of the
 numbers.
 
 ### 23.2 `CONSOLE_INPUT_ACK`
@@ -1605,7 +1605,7 @@ Node → service, on the link.
 8  4  shown_at   when it did, µs on the node's clock (§2.2)
 ```
 
-Sent at most every 10 ms when a packet carried button changes, else every 100 ms when something
+Sent at most every 10 ms when a packet carried button changes, else every 50 ms when something
 advanced.
 
 ### 23.3 `CONSOLE_STATUS`

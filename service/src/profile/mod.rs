@@ -108,6 +108,9 @@ pub struct Choices {
     /// Its dead zone, rumble strength, face buttons and idle time, shared
     /// with its virtual device and changed in place ([`tuning`]).
     pub tuning: TuningCell,
+    /// The node whose console this device plays on ([`crate::console`]), by
+    /// serial, instead of a computer.
+    pub console: Option<String>,
 }
 
 /// What the Xbox 360 presentation means for a device.
@@ -612,6 +615,9 @@ pub fn same_presentation(dev: &DevConnected, before: &Choices, after: &Choices) 
     let option = xbox360_option(dev);
     if option == Xbox360Option::NotApplicable {
         return true; // passed through whatever the choices
+    }
+    if before.console != after.console {
+        return false;
     }
     let through = chosen_passthrough(dev, before);
     if through != chosen_passthrough(dev, after) {

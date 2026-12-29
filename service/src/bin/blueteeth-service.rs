@@ -88,6 +88,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use blueteeth::computers::{self, Route, Target};
+use blueteeth::console::{pad_state, Connection, Playing};
 use blueteeth::grace::{self, GraceBook, Relay};
 use blueteeth::hex::{address_text as address, encode as hex};
 use blueteeth::hid_kind::{self, Kind};
@@ -115,7 +116,7 @@ use blueteeth::tunnel::input::INPUT_FIRMWARE;
 use blueteeth::tunnel::keys::KeyStore;
 use blueteeth::tunnel::link::{self, LinkReader, LinkWriter};
 use blueteeth::tunnel::message::{
-    kind, DevConnected, Message, NetSetupSlot, ReplyStatus, SlotInfo, SLOT_USB,
+    kind, DevConnected, Message, NetSetupSlot, PadState, ReplyStatus, SlotInfo, SLOT_USB,
 };
 use blueteeth::tunnel::net::{self, Incoming, Listener, NodeKey};
 use blueteeth::web::devtools::IDENTIFY_FOR;
@@ -569,7 +570,10 @@ fn add_device(
         dev.dev,
         hex(&dev.descriptor)
     );
-    attach.start(handle.busid());
+    // On a console it stays unplugged here: only its controls are read.
+    if choices.console.is_none() {
+        attach.start(handle.busid());
+    }
     Ok((handle, presented.converter))
 }
 
@@ -843,9 +847,44 @@ struct Presenting {
     /// What each presented device announced, and the choices it was
     /// presented with: to build it again, and to see when they change.
     announced: HashMap<u8, (DevConnected, Choices)>,
+    /// Those that play on a game console (`blueteeth::console`), once they
+    /// have sent something.
+    on_console: HashMap<u8, Playing>,
 }
 
 impl Presenting {
+    /// Has the devices that went, or play elsewhere now, let go on the
+    /// console they were on.
+    fn leave_consoles(&mut self) {
+        let (devices, announced) = (&self.devices, &self.announced);
+        self.on_console.retain(|dev, playing| {
+            let there = devices.get(dev).zip(announced.get(dev));
+            there.is_some_and(|((handle, _), (_, choices))| {
+                let console = choices.console.as_deref();
+                console.is_some_and(|serial| playing.is(serial, handle.busid()))
+            })
+        });
+    }
+
+    /// What `dev` holds goes to its console. A Joy-Con pair is one player:
+    /// it goes by the virtual device, which both halves have.
+    fn hold_on_console(
+        &mut self,
+        shared: &Shared,
+        dev: u8,
+        serial: &str,
+        pad: PadState,
+        arrived: Option<i64>,
+    ) {
+        let Some((handle, _)) = self.devices.get(&dev) else {
+            return;
+        };
+        self.on_console
+            .entry(dev)
+            .or_insert_with(|| shared.consoles().play(serial, handle.busid()))
+            .hold(pad, arrived);
+    }
+
     /// Presents a device that has just connected (and isn't back from its
     /// grace period): a Joy-Con in pair mode joins the pair device its
     /// partner is in, on any node (`blueteeth::profile::switch::partners`),
@@ -1945,12 +1984,15 @@ fn run_session(
     let mut remembering: HashMap<u8, (DevConnected, HostPairing)> = HashMap::new();
     let mut quick = Quick::default();
     let mut testers = Testers::default();
+    // This node is plugged into a game console, and has said so.
+    let mut console: Option<Connection> = None;
     // A serial port's chip can't be a keyboard, whatever the node behind it is.
     let cable = !wifi && !computer && !options.shared.on_serial_port(node);
     let mut waiting = Waiting::new();
     // Allowed now: handled as if they had just connected.
     let mut allowed: Vec<DevConnected> = Vec::new();
     let result = loop {
+        presenting.leave_consoles();
         if failed.load(Ordering::Relaxed) {
             break Err("can't write to the node".into());
         }
@@ -2603,6 +2645,26 @@ fn run_session(
                     .map(|at| i64::try_from(received).unwrap_or(i64::MAX) - at);
                 later.report(dev, Instant::now(), tunnel, None, None);
             }
+            Ok(Message::ConsoleStatus {
+                attached,
+                asleep,
+                asked,
+            }) if !computer => {
+                debug!("node {node}: console: attached {attached}, asleep {asleep}, asked for {asked:#x}");
+                console.get_or_insert_with(|| {
+                    let consoles = options.shared.consoles();
+                    consoles.connect(node, outputs.clone(), reader.road())
+                });
+            }
+            Ok(Message::ConsoleInputAck {
+                number,
+                shown,
+                shown_at,
+            }) => {
+                if let Some(console) = &console {
+                    console.acked(number, shown, lock_sync(&sync).to_host(shown_at));
+                }
+            }
             Ok(Message::InputReport { dev, report }) => match presenting.devices.get_mut(&dev) {
                 Some((handle, converter)) => {
                     let announced = presenting.announced.get(&dev);
@@ -2629,7 +2691,9 @@ fn run_session(
                                 options.shared.test_motion(address, motion, right, touches);
                             }
                         }
-                        if let Err(e) = handle.send_input(endpoint, report) {
+                        if announced.is_some_and(|(_, choices)| choices.console.is_some()) {
+                            // Nothing here is plugged in to send it to.
+                        } else if let Err(e) = handle.send_input(endpoint, report) {
                             error!("node {node} dev {dev}: {e}");
                         }
                     }
@@ -2657,6 +2721,14 @@ fn run_session(
                             .input(&controls, now);
                         (converter.remapped(&controls, &tuning), changed)
                     });
+                    let serial = presenting
+                        .announced
+                        .get(&dev)
+                        .and_then(|(_, choices)| choices.console.clone());
+                    if let (Some(serial), Some((held, _))) = (serial, &controls) {
+                        let pad = pad_state(held, tuning.by_label);
+                        presenting.hold_on_console(&options.shared, dev, &serial, pad, arrived);
+                    }
                     // After the report went to the PC, and never waiting for
                     // the window's state to be built.
                     later.report(dev, now, tunnel, battery, controls);
@@ -6854,6 +6926,63 @@ mod tests {
         wait_until("the next question", || asks()[0]["held"] == true);
         node.give(Message::DevDisconnected { dev: 4, reason: 8 });
         wait_until("no question", || asks() == json!([]));
+        drop(node);
+        main.close();
+    }
+
+    /// The pad's node and the console's are one here: what matters is the way
+    /// from a report to what the console's node is told, and back again.
+    #[test]
+    fn a_pad_set_to_a_console_plays_there_and_nowhere_else() {
+        let main = Computer::new("console", true);
+        let key = main.keys.key_or_new(NODE_SERIAL).unwrap();
+        let node = FakeNode::connect(main.listener.local_addr(), &key);
+        let controller = pad(2, 0x09CC, "Pad");
+        let plays_on = |computer: &str| {
+            let patch = json!({ "computer": computer });
+            let text = address(&controller.address);
+            let patched = main.shared().patch_device(&text, &patch, "test");
+            assert!(patched.is_ok());
+        };
+        plays_on(&format!("node:{NODE_SERIAL}"));
+        wait_until("the node", || {
+            let link = main.shared().model().node_link(NODE_SERIAL);
+            link.is_some_and(|(_, firmware)| firmware.is_some())
+        });
+        node.give(Message::DevConnected(controller.clone()));
+        node.give(Message::ConsoleStatus {
+            attached: true,
+            asleep: false,
+            asked: 1,
+        });
+        // A DS4's short report: sticks centred, Cross.
+        let report = |buttons: u8| Message::InputReport {
+            dev: 2,
+            report: vec![1, 0x80, 0x80, 0x80, 0x80, 8 | buttons, 0, 0, 0, 0],
+        };
+        let last = || {
+            let inputs = node.got.try_iter().filter_map(|message| match message {
+                Message::ConsoleInput(input) => Some(input),
+                _ => None,
+            });
+            inputs.last()
+        };
+        let held = |buttons: u32| {
+            last().is_some_and(|input| {
+                input.slots[0].is_some_and(|pad| pad.buttons == buttons)
+                    && input.slots[1..].iter().all(Option::is_none)
+            })
+        };
+        node.give(report(0x20));
+        wait_until("A on the console", || {
+            held(blueteeth::console::pro_button::A)
+        });
+        node.give(report(0));
+        wait_until("nothing held", || held(0));
+        plays_on("this");
+        wait_until("the slot free", || {
+            last().is_some_and(|input| input.slots == [None; 4])
+        });
         drop(node);
         main.close();
     }

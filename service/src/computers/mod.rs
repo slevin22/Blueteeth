@@ -944,6 +944,9 @@ impl Computers {
             .device(&crate::web::model::address_text(owner))
             .computer;
         let default = &config.settings.computers.default;
+        if crate::console::node_of(&own).is_some() {
+            return Target::Here; // read here, for that node's console
+        }
         let mut wanted = if own == DEFAULT { default.clone() } else { own };
         let idle = self.idle_servers();
         let own_id = self.own_id();

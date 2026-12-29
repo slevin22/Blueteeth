@@ -36,7 +36,7 @@ use log::{debug, warn};
 use zeroize::Zeroizing;
 
 use super::frame::Frame;
-use super::message::kind;
+use super::message::{kind, Message};
 use super::net::{derive_key, NetError, SessionKeys, KEY_LEN, TAG_LEN};
 
 // =============================================================================
@@ -438,17 +438,69 @@ fn deliver(sessions: &Sessions, datagram: &[u8], from: SocketAddr) {
 // One link's stream
 // =============================================================================
 
-/// Confirms a link's batches over UDP.
-struct Confirmer {
+/// The way to a link's node by UDP: for confirmations, and for what the
+/// players of a console hold ([`crate::console`]).
+pub struct Road {
     /// Not held: a session outlives a listener that restarts, and mustn't
     /// keep its port.
     socket: Weak<UdpSocket>,
-    sessions: Sessions,
     id: [u8; ID_LEN],
     cipher: ChaCha20Poly1305,
-    count: u64,
-    /// Where the node's last datagram came from; none until one has.
-    to: Option<SocketAddr>,
+    /// The next datagram's count, never used twice, and where the node's
+    /// last one came from; none until one has.
+    next: Mutex<(u64, Option<SocketAddr>)>,
+}
+
+impl fmt::Debug for Road {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Road").finish_non_exhaustive()
+    }
+}
+
+impl Road {
+    fn next(&self) -> MutexGuard<'_, (u64, Option<SocketAddr>)> {
+        self.next.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn is_known(&self) -> bool {
+        self.next().1.is_some()
+    }
+
+    /// Sends a message (§23.1): its type, then its payload. False if there
+    /// is no way yet, or it can't be sent.
+    pub fn send(&self, message: &Message) -> bool {
+        let Ok(payload) = message.encode() else {
+            return false;
+        };
+        let mut plain = vec![message.kind()];
+        plain.extend_from_slice(&payload);
+        self.send_plain(&plain)
+    }
+
+    fn send_plain(&self, plain: &[u8]) -> bool {
+        // Held while it's sent: the node takes no datagram whose count is
+        // below one it has had.
+        let mut next = self.next();
+        let (Some(to), Some(socket)) = (next.1, self.socket.upgrade()) else {
+            return false;
+        };
+        let datagram = seal(&self.cipher, &self.id, next.0, plain);
+        next.0 += 1;
+        let Ok(datagram) = datagram else {
+            return false;
+        };
+        if let Err(e) = socket.send_to(&datagram, to) {
+            debug!("node input: can't send to {to}: {e}");
+            return false;
+        }
+        true
+    }
+}
+
+/// Confirms a link's batches over UDP.
+struct Confirmer {
+    road: Arc<Road>,
+    sessions: Sessions,
     last: Option<Instant>,
     /// When the confirmation owed is due.
     due: Option<Instant>,
@@ -457,7 +509,7 @@ struct Confirmer {
 impl Confirmer {
     /// A batch came at `now`: when it should be confirmed.
     fn owe(&mut self, now: Instant) {
-        if self.to.is_some() && self.due.is_none() {
+        if self.road.is_known() && self.due.is_none() {
             self.due = Some(self.last.map_or(now, |last| (last + CONFIRM_GAP).max(now)));
         }
     }
@@ -469,22 +521,13 @@ impl Confirmer {
         }
         self.due = None;
         self.last = Some(now);
-        let (Some(to), Some(socket)) = (self.to, self.socket.upgrade()) else {
-            return;
-        };
-        let datagram = seal(&self.cipher, &self.id, self.count, &done.to_le_bytes());
-        self.count += 1;
-        if let Ok(datagram) = datagram {
-            if let Err(e) = socket.send_to(&datagram, to) {
-                debug!("node input: can't confirm to {to}: {e}");
-            }
-        }
+        self.road.send_plain(&done.to_le_bytes());
     }
 }
 
 impl Drop for Confirmer {
     fn drop(&mut self) {
-        lock(&self.sessions).remove(&self.id);
+        lock(&self.sessions).remove(&self.road.id);
     }
 }
 
@@ -532,12 +575,13 @@ impl Merged {
                 },
             );
             Confirmer {
-                socket: Arc::downgrade(&socket.socket),
+                road: Arc::new(Road {
+                    socket: Arc::downgrade(&socket.socket),
+                    id,
+                    cipher: to_node,
+                    next: Mutex::new((0, None)),
+                }),
                 sessions: socket.sessions.clone(),
-                id,
-                cipher: to_node,
-                count: 0,
-                to: None,
                 last: None,
                 due: None,
             }
@@ -579,6 +623,12 @@ impl Merged {
     #[must_use]
     pub fn port(&self) -> u16 {
         self.port
+    }
+
+    /// The way to the node by UDP, if there's a socket.
+    #[must_use]
+    pub fn road(&self) -> Option<Arc<Road>> {
+        self.confirmer.as_ref().map(|c| c.road.clone())
     }
 
     /// The next input report of the batches read.
@@ -635,7 +685,7 @@ impl Merged {
             Ok(Event::Bytes(bytes)) => Ok(Some(bytes)),
             Ok(Event::Datagram(batch, from)) => {
                 if let Some(confirmer) = &mut self.confirmer {
-                    confirmer.to = Some(from);
+                    confirmer.road.next().1 = Some(from);
                 }
                 self.batch(&batch, true);
                 Ok(None)
@@ -1031,6 +1081,29 @@ mod tests {
         // Gone with the link.
         drop((reader, writer));
         assert!(lock(&socket.sessions).is_empty());
+    }
+
+    #[test]
+    fn a_message_shares_the_way_and_the_count_with_confirmations() {
+        let socket = Arc::new(InputSocket::start((Ipv4Addr::LOCALHOST, 0).into()).unwrap());
+        let service = (Ipv4Addr::LOCALHOST, socket.port);
+        let (mut node, mut reader, _writer) = Node::link(Some(socket.clone()));
+        let road = reader.road().unwrap();
+        let message = Message::Ping { cookie: 7 };
+        assert!(!road.send(&message), "no way known yet");
+        let marker = node.datagram(&batch(1, &[]));
+        node.udp.send_to(&marker, service).unwrap();
+        assert!(nothing(&mut reader));
+        assert!(road.send(&message));
+        let mut buffer = [0; 64];
+        let mut counts = Vec::new();
+        for expected in [vec![1, 0, 0, 0], vec![kind::PING, 7, 0, 0, 0]] {
+            let length = node.udp.recv(&mut buffer).unwrap();
+            let (count, plain) = open(&node.keys.to_node, &buffer[..length]).unwrap();
+            assert_eq!(plain, expected);
+            counts.push(count);
+        }
+        assert_eq!(counts, [0, 1]);
     }
 
     #[test]

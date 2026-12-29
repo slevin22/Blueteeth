@@ -181,7 +181,10 @@ impl Shared {
     /// [`Refused`], 409, with its name.
     pub fn check_plays(&self, computer: &str) -> Result<(), Refused> {
         let computers = self.computers();
-        if computer == crate::computers::DEFAULT || computers.plays_devices(computer) {
+        if computer == crate::computers::DEFAULT
+            || crate::console::node_of(computer).is_some()
+            || computers.plays_devices(computer)
+        {
             return Ok(());
         }
         let own = computers.own_id();

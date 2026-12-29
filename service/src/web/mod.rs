@@ -258,6 +258,8 @@ pub struct Shared {
     device_tools: Mutex<devtools::DeviceTools>,
     /// The devices listened to for a quick switch's buttons.
     popups: popup::Popups,
+    /// The nodes plugged into game consoles.
+    consoles: crate::console::Consoles,
     quick: quick::QuickTools,
     /// The battery level each device last said.
     batteries: batteries::Batteries,
@@ -354,6 +356,7 @@ impl Shared {
             reconnects: Mutex::new(reconnect::Reconnects::default()),
             device_tools: Mutex::new(devtools::DeviceTools::default()),
             popups: popup::Popups::default(),
+            consoles: crate::console::Consoles::default(),
             quick: quick::QuickTools::default(),
             batteries: batteries::Batteries::default(),
             testing: testing::Testing::default(),
@@ -502,6 +505,12 @@ impl Shared {
         self.drop_node_here(serial);
         self.computers.forget_node(serial);
         log::info!("node {serial}: removed");
+    }
+
+    /// The nodes plugged into game consoles, and who plays there.
+    #[must_use]
+    pub fn consoles(&self) -> &crate::console::Consoles {
+        &self.consoles
     }
 
     /// Boards in boot mode and the flash, locked.
@@ -1039,6 +1048,14 @@ pub fn choices_for(config: &Config, cli: &Choices, dev: &DevConnected) -> Choice
     choices.xbox360 = settings.presentation == "xbox360";
     if settings.presentation == "passthrough" && !choices.passthrough.contains(&ids) {
         choices.passthrough.push(ids);
+    }
+    if crate::profile::xbox360_option(dev) != crate::profile::Xbox360Option::NotApplicable {
+        choices.console = crate::console::node_of(&settings.computer).map(str::to_owned);
+    }
+    if choices.console.is_some() {
+        // Only its controls count there: read, and all the same way.
+        choices.passthrough.clear();
+        choices.xbox360 = true;
     }
     choices
 }

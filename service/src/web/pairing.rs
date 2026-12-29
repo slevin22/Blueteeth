@@ -43,7 +43,8 @@ use crate::tunnel::bonds::{
     Address, BondBook, BondFileError, PUSHED_FULL, PUSHED_OK, PUSHED_PAIRING,
 };
 use crate::tunnel::message::{
-    kind, light, setting, DevConnected, Message, NodeSetting, ScanResult, Transport, UnknownDevice,
+    kind, light, setting, usb_port, DevConnected, Message, NodeSetting, ScanResult, Transport,
+    UnknownDevice,
 };
 
 // =============================================================================
@@ -262,6 +263,9 @@ pub struct NodeChange {
     /// Bluetooth off after this many seconds without a server; 0 never (sent
     /// to the node).
     pub rest_after_s: Option<u16>,
+    /// What its USB port is for: `"computer"` or `"console"` (sent to the
+    /// node, which restarts).
+    pub usb_port: Option<String>,
     /// Clusters: the server it goes back to (an id), or `null` for any
     /// server (kept by the service, shared).
     #[serde(default, deserialize_with = "double_option::deserialize")]
@@ -498,6 +502,10 @@ fn settings_json(node: Option<&NodeRadio>, firmware: Option<[u8; 3]>) -> Value {
             .iter()
             .find(|s| s.key == setting::REST_AFTER)
             .and_then(|s| Some(u16::from_le_bytes(s.value.as_slice().try_into().ok()?))),
+        "usb_port": setting_u8(list, setting::USB_PORT).map(|v| match v {
+            usb_port::CONSOLE => "console",
+            _ => "computer",
+        }),
     })
 }
 
@@ -2410,10 +2418,28 @@ impl Shared {
                 "Bluetooth goes off after 5 to 3600 seconds, or 0 for never",
             ));
         }
+        let port = match change.usb_port.as_deref() {
+            None => None,
+            Some("computer") => Some(usb_port::COMPUTER),
+            Some("console") => Some(usb_port::CONSOLE),
+            Some(_) => return Err(refused(400, "The USB port is for a computer or a console")),
+        };
         if !self.knows_node(serial) {
             return Err(refused(404, "There's no such node"));
         }
+        if port == Some(usb_port::CONSOLE) {
+            let link = self.model().node_link(serial).map(|(link, _)| link);
+            if link != Some(Link::Wifi) {
+                return Err(refused(
+                    409,
+                    "Connect this node over Wi-Fi first: on a console that's the only way to it",
+                ));
+            }
+        }
         let mut send = Vec::new();
+        if let Some(port) = port {
+            send.push(NodeSetting::byte(setting::USB_PORT, port));
+        }
         if let Some(v) = change.max_devices {
             send.push(NodeSetting::byte(setting::MAX_DEVICES, v));
         }

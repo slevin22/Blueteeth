@@ -47,7 +47,8 @@ images are built only when asked for by name.
 | `src/usb_link.*` | M4: runs TinyUSB on the BTstack run loop; the tunnel interface's send queue and frame reader |
 | `src/net_link.*`, `src/beacon.*` | M4: the tunnel over Wi-Fi (`../protocol/tunnel.md` §8), and finding the service by its beacon when its address changes (§18) |
 | `src/tunnel_node.*` | M4: the node's end of the protocol: device table, `SYNC`/`PING`/`OUTPUT_REPORT` handling; `hid_classic` and `hid_le` feed it |
-| `src/pro_pad.*`, `src/console_usb.*` | Console test: a wired Pro Controller's protocol, and four of them on the USB port |
+| `src/pro_pad.*`, `src/console_usb.*` | Game consoles: a wired Pro Controller's protocol, and four of them on the USB port |
+| `src/console_node.*`, `src/console_slots.*` | A node whose USB port is a console's (setting `0x12`; Pimoroni and Pico 2 W), and what its players hold |
 | `src/console_log.*`, `src/console_test_main.c` | Console test: what the console asked, kept in flash; the image itself |
 | `config/usb-console/tusb_config.h` | TinyUSB settings for the console test |
 | `config/usb/tusb_config.h` | TinyUSB settings for the M4 image only |
