@@ -288,7 +288,8 @@ const tasks=[
 ['wait','The 10 s hold is confirmed by three quick blinks (computer) or five (console): on the Pimoroni, to be checked by eye (firmware 0.17.4)'],
 ['wait','Set aside for later: a node unplugged for a minute can still go to another server instead of its home (docs/clustering.md)'],
 ['wait','RGB lights show the mode by colour, blue for a computer and purple for a console; dimmable ones by movement: built, no such light tried yet'],
-['wait','Switch: four players, rumble, the window, console presets'],
+['wait','Switch: four players, Joy-Con pairs, rumble, player lights, Capture, and moving between PC and console: built and tested on the PC, to be tried on the Switch (firmware 0.18.0)'],
+['wait','Switch: the window, motion, console presets'],
 ['wait','Bug: a node seems to fail to join Wi-Fi when the network’s name is typed in instead of picked from the search (seen 29 Dec, firmware 0.17.0)'],
 ['wait','Help a busy Bluetooth adapter hear devices sooner: planned, not started'],
 ['wait','Try 0.9.0 on real PCs: pop-ups over a full-screen game, automations, dragging to a node'],
@@ -347,6 +348,7 @@ const tests=[
 ['Classic GET_REPORT','Wake the TH80 keyboard and run with --read-reports (step 2)'],
 ['Generic pad / PlayStation / Xbox layouts W and A','Only if you get hold of one']];
 const commits=[
+['4f2e6e1','Consoles: rumble, player lights, four slots, and moving to and from a PC'],
 ['7de2bef','A controller plays on the console a node is plugged into'],
 ['f3464bd','Node firmware 0.17.0: the USB port can be four controllers for a console'],
 ['baf64e2','Joy-Con gyro stays on; both halves on the Test page and with the same player number'],
