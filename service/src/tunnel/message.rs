@@ -201,6 +201,8 @@ pub const NODE_BOARD_UPDATES: u8 = 0x01;
 pub const CONSOLE_SLOTS: usize = 4;
 /// A slot in a `CONSOLE_INPUT`: buttons u24, four sticks u16.
 const CONSOLE_SLOT: usize = 11;
+/// ...and with how it moves.
+const CONSOLE_SLOT_MOTION: usize = 23;
 /// A slot in a `CONSOLE_OUTPUT`: 8 bytes of rumble, the lights.
 const CONSOLE_OUTPUT_SLOT: usize = 9;
 
@@ -528,6 +530,18 @@ pub struct PadState {
     pub right_x: u16,
     /// Right stick, up the larger.
     pub right_y: u16,
+    /// How it moves, if it says.
+    pub motion: Option<PadMotion>,
+}
+
+/// How a controller moves, as a Pro Controller has it (§23.1): X to its top,
+/// Y to its left, Z up.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PadMotion {
+    /// 4096 is 1 g.
+    pub accel: [i16; 3],
+    /// 13371 / 936 is 1 °/s.
+    pub gyro: [i16; 3],
 }
 
 /// A button change in a [`ConsoleInput`].
@@ -1014,7 +1028,7 @@ pub enum Message {
     NodeSettings(Vec<NodeSetting>),
     /// Service → node: what the players of its console hold (firmware
     /// 0.17.0, §23.1).
-    ConsoleInput(ConsoleInput),
+    ConsoleInput(Box<ConsoleInput>),
     /// Node → service: what of that it has (§23.2).
     ConsoleInputAck {
         /// The last state taken.
@@ -1587,10 +1601,16 @@ impl ConsoleInput {
         let used = (0..CONSOLE_SLOTS).filter(|&i| self.slots[i].is_some());
         out.push(used.fold(0, |all, i| all | 1 << i));
         for pad in self.slots.iter().flatten() {
-            out.push(u8::try_from(CONSOLE_SLOT).unwrap_or(u8::MAX));
+            let length = pad.motion.map_or(CONSOLE_SLOT, |_| CONSOLE_SLOT_MOTION);
+            out.push(u8::try_from(length).unwrap_or(u8::MAX));
             out.extend_from_slice(&pad.buttons.to_le_bytes()[..3]);
             for stick in [pad.left_x, pad.left_y, pad.right_x, pad.right_y] {
                 out.extend_from_slice(&stick.to_le_bytes());
+            }
+            if let Some(motion) = pad.motion {
+                for value in motion.accel.iter().chain(&motion.gyro) {
+                    out.extend_from_slice(&value.to_le_bytes());
+                }
             }
         }
         for change in &self.changes {
@@ -1618,14 +1638,25 @@ impl ConsoleInput {
             if length < CONSOLE_SLOT {
                 return Err(invalid(kind::CONSOLE_INPUT, "a slot cut short"));
             }
-            *slot = Some(PadState {
+            let mut pad = PadState {
                 buttons: wide(c.array()?),
                 left_x: c.u16()?,
                 left_y: c.u16()?,
                 right_x: c.u16()?,
                 right_y: c.u16()?,
-            });
-            c.take(length - CONSOLE_SLOT)?;
+                motion: None,
+            };
+            let mut more = length - CONSOLE_SLOT;
+            if length >= CONSOLE_SLOT_MOTION {
+                let mut motion = PadMotion::default();
+                for value in motion.accel.iter_mut().chain(&mut motion.gyro) {
+                    *value = i16::from_le_bytes(c.array()?);
+                }
+                pad.motion = Some(motion);
+                more = length - CONSOLE_SLOT_MOTION;
+            }
+            c.take(more)?;
+            *slot = Some(pad);
         }
         while !c.bytes.is_empty() {
             input.changes.push(ConsoleChange {
@@ -2084,7 +2115,7 @@ impl Message {
                 }
                 Self::NodeSettings(settings)
             }
-            kind::CONSOLE_INPUT => Self::ConsoleInput(ConsoleInput::decode(&mut c)?),
+            kind::CONSOLE_INPUT => Self::ConsoleInput(Box::new(ConsoleInput::decode(&mut c)?)),
             kind::CONSOLE_INPUT_ACK => Self::ConsoleInputAck {
                 number: c.u32()?,
                 shown: c.u32()?,
@@ -2787,8 +2818,9 @@ mod tests {
             left_y: 0xE00,
             right_x: 0x800,
             right_y: 0x801,
+            motion: None,
         };
-        let input = Message::ConsoleInput(ConsoleInput {
+        let input = Message::ConsoleInput(Box::new(ConsoleInput {
             number: 0x0102,
             slots: [None, Some(pad), None, None],
             changes: vec![ConsoleChange {
@@ -2796,7 +2828,7 @@ mod tests {
                 slot: 1,
                 buttons: 8,
             }],
-        });
+        }));
         let bytes = input.encode().unwrap();
         // As firmware/src/console_slots.c reads it.
         let expected = [
@@ -2807,6 +2839,30 @@ mod tests {
         for cut in (0..bytes.len()).filter(|cut| *cut != 17) {
             assert!(Message::decode(kind::CONSOLE_INPUT, &bytes[..cut]).is_err());
         }
+        // With how it moves.
+        let moving = Message::ConsoleInput(Box::new(ConsoleInput {
+            number: 1,
+            slots: [
+                Some(PadState {
+                    motion: Some(PadMotion {
+                        accel: [1, -2, 3],
+                        gyro: [4, 5, i16::MIN],
+                    }),
+                    ..pad
+                }),
+                None,
+                None,
+                None,
+            ],
+            changes: Vec::new(),
+        }));
+        let bytes = moving.encode().unwrap();
+        assert_eq!(bytes[5], 23);
+        assert_eq!(bytes[17..], [1, 0, 0xFE, 0xFF, 3, 0, 4, 0, 5, 0, 0, 0x80]);
+        assert_eq!(
+            Message::decode(kind::CONSOLE_INPUT, &bytes).unwrap(),
+            moving
+        );
         let ack = [1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0];
         assert_eq!(
             Message::decode(kind::CONSOLE_INPUT_ACK, &ack).unwrap(),

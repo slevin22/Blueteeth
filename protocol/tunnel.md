@@ -1548,7 +1548,8 @@ leaves the mark off.
 **The antenna.** A Pico node scans for Bluetooth devices all the time, on the antenna it also has Wi-Fi
 on. While a device on it is connected over Wi-Fi it scans 30 ms of every 100, as an ESP32 always does.
 From firmware 0.14.6, while input flows (10 reports a second or more, and 5 s after) both scan only
-20 ms of every second, unless a device is being looked for or paired (`docs/wifi-latency.md` §5).
+20 ms of every second, unless a device is being looked for or paired (`docs/wifi-latency.md` §5). From
+firmware 0.19.0 a console's node does so too while anybody plays there, whichever node their controller is on.
 
 Vectors: `protocol/input-vectors.txt`, checked by the service's and the firmware's tests.
 
@@ -1572,12 +1573,14 @@ Service → node: what every slot holds now, and the button changes not yet conf
 0   4  number      from 1, one more for each new state, wrapping, never 0
 4   1  used        bit per slot, bit 0 slot 0; other bits are refused
 then for each used slot, in ascending order:
-0   1  length      at least 11; what follows the 11 bytes is skipped, so fields can be added
+0   1  length      at least 11, 23 with motion; what else follows is skipped, so fields can be added
 1   3  buttons     u24, the button bits of firmware/src/pro_pad.h
 4   2  left x      u16, 12 bits, centre 0x800; up and right the larger
 6   2  left y
 8   2  right x
 10  2  right y
+12  6  accel       X, Y, Z, i16; 1 g is 4096 (only if length is at least 23, from firmware 0.19.0)
+18  6  gyro        X, Y, Z, i16; 1 °/s is 13371 / 936
 then, until the end, each button change not yet confirmed, oldest first:
 0   2  behind      how far the number of the state that made it is behind `number`
 2   1  slot
@@ -1591,7 +1594,9 @@ sent to a node whose USB port is a computer's.
 
 - Each button change is shown to the console for one USB report at least, in turn, so a press and its
   release that arrive together are both seen. At most 16 wait per slot; the oldest go first.
-- Of the sticks only the latest counts.
+- Of the sticks and the motion only the latest counts.
+- Motion is a Pro Controller's: X to its top, Y to its left, Z up. A slot without it lies flat and still. When a
+  slot's motion hasn't changed for 100 ms its gyro is taken as zero, so a turn doesn't go on through a gap.
 - A number at or below the last one taken (across the wrap) is only a sign of life.
 - With nothing from the service for 500 ms, every slot lets go of everything.
 - A slot that is no longer used lets go at once.

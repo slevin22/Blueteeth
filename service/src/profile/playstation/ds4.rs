@@ -48,7 +48,7 @@ use crate::device::{DeviceHandler, ReportType, VirtualDevice};
 use crate::passthrough;
 use crate::profile::remap::PlayStationLayout;
 use crate::profile::tuning::TuningCell;
-use crate::tunnel::message::{DevConnected, IdSource, Message, ReplyStatus};
+use crate::tunnel::message::{DevConnected, IdSource, Message, PadMotion, ReplyStatus};
 use crate::xbox360::{self, Output};
 
 // =============================================================================
@@ -110,6 +110,8 @@ const DEFAULT_LIGHTBAR: [u8; 3] = [0x00, 0x00, 0x40];
 const STATUS_DISCONNECTED: u8 = 0x04;
 /// USB input offset of the battery and cable byte.
 const STATUS_AT: usize = 30;
+/// Where the USB report has its gyroscope, then its accelerometer.
+const MOTION_AT: usize = 13;
 /// USB input offsets of the tracking bytes of both touch points in each of
 /// the 3 touch frames.
 const TOUCH_POINTS_AT: [usize; 6] = [35, 39, 44, 48, 53, 57];
@@ -195,6 +197,8 @@ pub struct Converter {
     /// The battery and cable byte of the pad's last full report, for
     /// reports that don't carry it.
     status: u8,
+    /// How it moved in its last report, if that said.
+    motion: Option<PadMotion>,
     /// The pad has just come back: the host's output goes out again once
     /// the player number has been shown, so its light bar still wins.
     host_output_due: bool,
@@ -276,6 +280,7 @@ pub fn build(
         xbox360: false,
         lightbar: DEFAULT_LIGHTBAR,
         status: STATUS_UNKNOWN,
+        motion: None,
         host_output_due: false,
     };
     converter.switch_to_full_reports(Instant::now());
@@ -316,6 +321,7 @@ pub fn build_xbox360(
         xbox360: true,
         lightbar: DEFAULT_LIGHTBAR,
         status: STATUS_UNKNOWN,
+        motion: None,
         host_output_due: false,
     };
     converter.switch_to_full_reports(Instant::now());
@@ -336,6 +342,7 @@ impl Converter {
             xbox360: self.xbox360,
             lightbar: self.lightbar,
             status: self.status,
+            motion: None,
             host_output_due: true,
         };
         converter.switch_to_full_reports(Instant::now());
@@ -360,10 +367,14 @@ impl Converter {
             (&report::BT_FULL, len) if len >= report::BT_FULL_MIN_LEN => {
                 let usb = full_to_usb(bt)?;
                 self.status = usb[STATUS_AT];
+                let calibration = lock(&self.shared).calibration;
+                let calibration = calibration.as_ref().map(|c| &c[..]);
+                self.motion = super::pad_motion(&usb[MOTION_AT..], calibration);
                 usb
             }
             (&report::BT_REDUCED, len) if len >= report::BT_REDUCED_LEN => {
                 self.switch_to_full_reports(Instant::now());
+                self.motion = None;
                 reduced_to_usb(bt, self.status)
             }
             _ => return None,
@@ -382,6 +393,11 @@ impl Converter {
         (IN_ENDPOINT, reduced_to_usb(&NEUTRAL_BT, self.status))
     }
 
+    /// How the pad moves, for a console.
+    pub fn motion(&self) -> Option<PadMotion> {
+        self.motion
+    }
+
     /// Short name of the presentation, for logs.
     pub fn family(&self) -> &'static str {
         if self.xbox360 {
@@ -397,10 +413,10 @@ impl Converter {
     }
 
     /// Reports to read from the pad at connect: calibration and firmware
-    /// (none as an Xbox 360 controller).
+    /// (as an Xbox 360 controller only the calibration, for a console).
     pub fn wanted_reports(&self) -> Vec<(u8, u8)> {
         if self.xbox360 {
-            return Vec::new();
+            return vec![(3, report::BT_CALIBRATION)];
         }
         vec![(3, report::BT_CALIBRATION), (3, report::FIRMWARE)]
     }
@@ -932,7 +948,7 @@ mod tests {
         let exported = device.exported("1-1", 1, 1);
         assert_eq!((exported.vendor_id, exported.product_id), (0x045E, 0x028E));
         assert_eq!(converter.family(), "Xbox 360 controller, from DualShock 4");
-        assert!(converter.wanted_reports().is_empty());
+        assert_eq!(converter.wanted_reports(), vec![(3, 0x05)]);
         assert_eq!(sent(&rx).len(), 1); // the switch to full reports
 
         // Full report: left stick full left and up, cross + hat east,

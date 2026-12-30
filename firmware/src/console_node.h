@@ -27,6 +27,10 @@ bool console_node_on(void);
 // Whether the console is using the USB port: there, and awake.
 bool console_node_in_use(void);
 
+// Whether somebody plays on the console, whichever node their controller is
+// connected to.
+bool console_node_played(void);
+
 // Services USB, and tells the service what has changed. usb_link.c calls it
 // at every USB interrupt and every 10 ms at least.
 void console_node_task(void);

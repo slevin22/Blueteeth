@@ -74,7 +74,6 @@ enum {
     TIMER_STEP_MS    = 5,
     MOTION_SAMPLES   = 3,
     MOTION_SIZE      = 12,
-    MOTION_ONE_G     = 0x1000, // at the calibration below: at rest, face up
 };
 
 // Always set by a wired Pro Controller.
@@ -85,6 +84,7 @@ const pro_pad_state_t PRO_PAD_NEUTRAL = {
     .left_y  = PRO_PAD_STICK_CENTRE,
     .right_x = PRO_PAD_STICK_CENTRE,
     .right_y = PRO_PAD_STICK_CENTRE,
+    .accel   = {0, 0, PRO_PAD_ONE_G},
 };
 
 // The parts of a Pro Controller's flash a console reads (research §2.5). What
@@ -351,7 +351,12 @@ bool pro_pad_next_report(pro_pad_t *pad, uint32_t now_ms, uint8_t report[PRO_PAD
     pro_pad_put_state(pad, now_ms, report);
     if (pad->motion) {
         for (size_t i = 0; i < MOTION_SAMPLES; i++) {
-            le_wr16(&report[IN_MOTION + i * MOTION_SIZE + 4], MOTION_ONE_G); // Z
+            // The same three times: a newer one comes with the next report.
+            uint8_t *sample = &report[IN_MOTION + i * MOTION_SIZE];
+            for (size_t axis = 0; axis < 3; axis++) {
+                le_wr16(&sample[2 * axis], (uint16_t)pad->state.accel[axis]);
+                le_wr16(&sample[6 + 2 * axis], (uint16_t)pad->state.gyro[axis]);
+            }
         }
     }
     return true;

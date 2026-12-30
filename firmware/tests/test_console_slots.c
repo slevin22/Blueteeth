@@ -99,6 +99,7 @@ static void nothing_is_shown_before_the_first_message(void)
         CHECK(show(i, 0) == 0);
         CHECK(neutral());
     }
+    CHECK(!console_slots_used(&slots));
     CHECK(!console_slots_lost(&slots, 10000));
 }
 
@@ -131,8 +132,8 @@ static void a_repeated_or_older_message_presses_nothing_again(void)
 
 static void of_the_sticks_only_the_latest_counts(void)
 {
-    pro_pad_state_t first  = {0, 0, 1, 2, 3};
-    pro_pad_state_t second = {0, 0xFFF, 0x800, 0x123, 0x456};
+    pro_pad_state_t first  = {.left_y = 1, .right_x = 2, .right_y = 3};
+    pro_pad_state_t second = {.left_x = 0xFFF, .left_y = 0x800, .right_x = 0x123, .right_y = 0x456};
     console_slots_init(&slots);
     CHECK(console_slots_take(&slots, message, build(1, 1, &first, 11, NULL, 0), 0));
     CHECK(console_slots_take(&slots, message, build(2, 1, &second, 11, NULL, 0), 10));
@@ -255,6 +256,29 @@ static void numbers_wrap_and_carry_on(void)
     CHECK(show(0, 30) == 2 && shown.buttons == PRO_PAD_B);
 }
 
+static void motion_is_read_and_a_turn_ends_when_nothing_new_comes(void)
+{
+    pro_pad_state_t state = held(0);
+    console_slots_init(&slots);
+    size_t length = build(1, 1, &state, 23, NULL, 0);
+    for (size_t i = 0; i < 6; i++) {
+        put(5 + 12 + 2 * i, (uint32_t)(-1 - (int32_t)i), 2);
+    }
+    CHECK(console_slots_take(&slots, message, length, 0));
+    CHECK(show(0, 99) == 1);
+    CHECK(shown.accel[0] == -1 && shown.accel[2] == -3);
+    CHECK(shown.gyro[0] == -4 && shown.gyro[2] == -6);
+    // Another state with the same motion doesn't keep it turning.
+    put(0, 2, 4);
+    put(5 + 4, 0x900, 2);
+    CHECK(console_slots_take(&slots, message, length, 99));
+    CHECK(show(0, 100) == 2 && shown.left_x == 0x900);
+    CHECK(shown.accel[2] == -3 && shown.gyro[0] == 0 && shown.gyro[2] == 0);
+    // Without motion, as from an older service, it lies flat.
+    CHECK(take(3, 0, NULL, 0, 110));
+    CHECK(show(0, 110) == 3 && shown.accel[0] == 0 && shown.accel[2] == PRO_PAD_ONE_G);
+}
+
 int main(void)
 {
     RUN_TEST(nothing_is_shown_before_the_first_message);
@@ -266,5 +290,6 @@ int main(void)
     RUN_TEST(more_changes_than_can_wait_still_end_at_the_last_state);
     RUN_TEST(a_malformed_message_is_refused_and_changes_nothing);
     RUN_TEST(numbers_wrap_and_carry_on);
+    RUN_TEST(motion_is_read_and_a_turn_ends_when_nothing_new_comes);
     return test_harness_summary();
 }

@@ -100,6 +100,32 @@ static void test_controls(void)
     CHECK(report[6] == 0x12 && report[7] == 0x4E && report[8] == 0x23);
 }
 
+static void test_motion_goes_three_times_once_asked_for(void)
+{
+    static const uint8_t ON[1]      = {0x01};
+    static const uint8_t FLAT[12]   = {0, 0, 0, 0, 0x00, 0x10};
+    static const uint8_t MOVING[12] = {1, 0, 0xFE, 0xFF, 3, 0, 4, 0, 5, 0, 0x00, 0x80};
+    static const uint8_t NONE[36]   = {0};
+    pro_pad_init(&pad, ADDRESS, COLOUR);
+    usb_command(0x04);
+    CHECK(pro_pad_next_report(&pad, 0, report));
+    CHECK(memcmp(&report[13], NONE, sizeof NONE) == 0);
+    subcommand(0x40, ON, 1);
+    CHECK(pro_pad_next_report(&pad, 0, report) && report[0] == 0x21);
+    CHECK(pro_pad_next_report(&pad, 0, report));
+    CHECK(memcmp(&report[13], FLAT, sizeof FLAT) == 0);
+    pad.state.accel[0] = 1;
+    pad.state.accel[1] = -2;
+    pad.state.accel[2] = 3;
+    pad.state.gyro[0]  = 4;
+    pad.state.gyro[1]  = 5;
+    pad.state.gyro[2]  = INT16_MIN;
+    CHECK(pro_pad_next_report(&pad, 0, report));
+    for (size_t at = 13; at < 49; at += sizeof MOVING) {
+        CHECK(memcmp(&report[at], MOVING, sizeof MOVING) == 0);
+    }
+}
+
 static void test_rumble_comes_in_both_reports(void)
 {
     static const uint8_t FULL[8] = {0x00, 0xFF, 0x40, 0x40, 0x00, 0x01, 0x40, 0x40};
@@ -138,6 +164,7 @@ int main(void)
     RUN_TEST(test_plugging_in);
     RUN_TEST(test_subcommands);
     RUN_TEST(test_controls);
+    RUN_TEST(test_motion_goes_three_times_once_asked_for);
     RUN_TEST(test_rumble_comes_in_both_reports);
     RUN_TEST(test_malformed);
     return test_harness_summary();

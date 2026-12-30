@@ -45,9 +45,10 @@ use crate::console::ConsoleOutput;
 use crate::descriptors::{hid_device, DescriptorError, HidDeviceSpec};
 use crate::device::{DeviceHandler, ReportType, VirtualDevice};
 use crate::passthrough;
+use crate::profile::motion_step;
 use crate::profile::tuning::{self, Tuning, TuningCell};
 use crate::sync::lock;
-use crate::tunnel::message::DevConnected;
+use crate::tunnel::message::{DevConnected, PadMotion};
 use crate::xbox360;
 
 mod x360;
@@ -464,6 +465,24 @@ impl Pad {
         }
     }
 
+    /// How the controller moves, for a console: in a Pro Controller's axes,
+    /// by its own calibration. Of a pair it's the right half's, the hand
+    /// games aim with, or the left's while that's all there is.
+    pub fn pad_motion(&self) -> Option<PadMotion> {
+        let half = self.primary()?;
+        let motion = half.moves()?;
+        let turned = |[x, y, z]: [i16; 3]| match half.role {
+            // Held sideways, its rail is the top.
+            Role::Left if self.single => [y.saturating_neg(), x, z],
+            Role::Right if self.single => [y, x.saturating_neg(), z],
+            _ => [x, y, z],
+        };
+        Some(PadMotion {
+            accel: turned(motion.accel),
+            gyro: turned(motion.gyro),
+        })
+    }
+
     /// The right Joy-Con's latest report, where the host gets the left's
     /// motion instead: its motion turned to the left's axes.
     pub fn right_motion(&self) -> Option<[u8; FULL_LEN]> {
@@ -481,6 +500,80 @@ impl Pad {
             }
         }
         Some(full)
+    }
+}
+
+// =============================================================================
+// Helpers: motion
+// =============================================================================
+
+/// Motion calibration in flash, the factory's and after its two magic bytes
+/// the user's: the accelerometer's zero and coefficient, then the
+/// gyroscope's, X, Y, Z each (research §2.5).
+const MOTION_FACTORY: u32 = 0x6020;
+const MOTION_USER: u32 = 0x8026;
+const MOTION_USER_MAGIC: [u8; 2] = [0xB2, 0xA1];
+/// What an ideal controller's coefficients are, as the node tells consoles.
+const MOTION_IDEAL: [f32; 2] = [16384.0, 13371.0];
+
+impl Half {
+    /// The zero and the factor to an ideal controller's steps, per axis of
+    /// the accelerometer, then of the gyroscope. Its zero isn't taken off
+    /// the accelerometer: it's for a controller lying on its sticks.
+    fn motion_scales(&self) -> [(f32, f32); 6] {
+        let user = self
+            .link
+            .spi(MOTION_USER, 26)
+            .filter(|user| user[..2] == MOTION_USER_MAGIC)
+            .map(|user| user[2..].to_vec());
+        let flash = user.or_else(|| self.link.spi(MOTION_FACTORY, 24));
+        std::array::from_fn(|axis| {
+            let (sensor, axis) = (axis / 3, axis % 3);
+            let ideal = MOTION_IDEAL[sensor];
+            let word = |group: usize| {
+                let at = 2 * (3 * group + axis);
+                flash
+                    .as_ref()
+                    .map(|f| f32::from(i16::from_le_bytes([f[at], f[at + 1]])))
+            };
+            let (zero, full) = word(2 * sensor)
+                .zip(word(2 * sensor + 1))
+                .unwrap_or((0.0, ideal));
+            let factor = ideal / (full - zero);
+            // Far from any real one (erased flash too): not a calibration.
+            if !(0.5..=2.0).contains(&factor) {
+                return (0.0, 1.0);
+            }
+            (if sensor == 0 { 0.0 } else { zero }, factor)
+        })
+    }
+
+    /// How it moves by its latest report, in a Pro Controller's axes; `None`
+    /// without motion in it. The report's three samples are taken as one.
+    fn moves(&self) -> Option<PadMotion> {
+        let full = self.link.full()?;
+        let samples = &full[13..FULL_LEN];
+        if samples.iter().all(|b| *b == 0) {
+            return None;
+        }
+        // A Switch 1 right Joy-Con's y and z point the other way.
+        let turned = self.role == Role::Right && matches!(self.link, Backend::One(_));
+        let scales = self.motion_scales();
+        let mut values = [0i16; 6];
+        for (i, value) in values.iter_mut().enumerate() {
+            let sum: f32 = samples
+                .chunks_exact(12)
+                .map(|s| f32::from(i16::from_le_bytes([s[2 * i], s[2 * i + 1]])))
+                .sum();
+            let (zero, factor) = scales[i];
+            let way = if turned && i % 3 != 0 { -1.0 } else { 1.0 };
+            *value = motion_step((sum / 3.0 - zero) * factor * way);
+        }
+        let [ax, ay, az, gx, gy, gz] = values;
+        Some(PadMotion {
+            accel: [ax, ay, az],
+            gyro: [gx, gy, gz],
+        })
     }
 }
 
@@ -1445,6 +1538,81 @@ mod tests {
         let got =
             [0, 1, 2, 3, 4, 5].map(|i| i16::from_le_bytes([full[13 + i * 2], full[14 + i * 2]]));
         assert_eq!(got, [1, -2, i16::MAX, 4, -5, -6]);
+    }
+
+    /// A full report whose three samples are `samples`.
+    fn moving(samples: [[i16; 6]; 3]) -> Vec<u8> {
+        let mut bt = vec![0u8; FULL_LEN];
+        bt[0] = report::FULL;
+        for (i, v) in samples.iter().flatten().enumerate() {
+            bt[13 + i * 2..15 + i * 2].copy_from_slice(&v.to_le_bytes());
+        }
+        bt
+    }
+
+    /// Flash with a motion calibration at `at`: zeros and coefficients.
+    fn motion_flash(at: u32, words: [i16; 12]) -> impl Fn(u32) -> u8 {
+        move |a| match a {
+            0x8026 if at == 0x8028 => 0xB2,
+            0x8027 if at == 0x8028 => 0xA1,
+            _ if (at..at + 24).contains(&a) => {
+                words[((a - at) / 2) as usize].to_le_bytes()[((a - at) % 2) as usize]
+            }
+            _ => 0xFF,
+        }
+    }
+
+    #[test]
+    fn a_consoles_motion_goes_by_the_controllers_calibration() {
+        // The gyro is off by 100 and half as sensitive in x.
+        let own = [50, 0, 0, 16434, 16384, 16384, 100, 0, 0, 8915, 13371, 13371];
+        for at in [0x6020, 0x8028] {
+            let mut rig = whole(motion_flash(at, own));
+            rig.run();
+            assert_eq!(rig.pad.pad_motion(), None, "nothing said yet");
+            let still = [0, 0, 4096, 100, 0, 0];
+            let bt = moving([still, still, [0, 0, 4096, 700, 30, i16::MIN]]);
+            rig.pad.input(Role::Whole, &bt, rig.now);
+            let motion = rig.pad.pad_motion().unwrap();
+            assert_eq!(motion.accel, [0, 0, 4096]);
+            // A third of 600 × 13371 / 8815, of 30 and of the most there is.
+            assert_eq!(motion.gyro, [303, 10, -10923]);
+            // One that has no motion says nothing.
+            rig.pad.input(Role::Whole, &moving([[0; 6]; 3]), rig.now);
+            assert_eq!(rig.pad.pad_motion(), None);
+        }
+    }
+
+    #[test]
+    fn a_consoles_motion_is_the_right_joycons_or_turned_with_a_sideways_one() {
+        let bt = moving([[1, 2, 3, 4, 5, 6]; 3]);
+        let mut rig = Rig::new(true);
+        rig.add(Role::Left, 1, 0x01, |_| 0xFF);
+        rig.run();
+        rig.pad.input(Role::Left, &bt, rig.now);
+        let left = PadMotion {
+            accel: [1, 2, 3],
+            gyro: [4, 5, 6],
+        };
+        assert_eq!(rig.pad.pad_motion(), Some(left), "all there is");
+        rig.add(Role::Right, 2, 0x02, |_| 0xFF);
+        rig.run();
+        rig.pad.input(Role::Right, &bt, rig.now);
+        let right = PadMotion {
+            accel: [1, -2, -3],
+            gyro: [4, -5, -6],
+        };
+        assert_eq!(rig.pad.pad_motion(), Some(right));
+
+        // Held sideways: a left one's top points left, a right one's right.
+        for (role, accel) in [(Role::Left, [-2, 1, 3]), (Role::Right, [-2, -1, -3])] {
+            let mut rig = Rig::new(false);
+            rig.pad.single = true;
+            rig.add(role, 1, role as u8 + 1, |_| 0xFF);
+            rig.run();
+            rig.pad.input(role, &bt, rig.now);
+            assert_eq!(rig.pad.pad_motion().unwrap().accel, accel);
+        }
     }
 
     #[test]

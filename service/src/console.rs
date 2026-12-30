@@ -203,6 +203,7 @@ pub fn pad_state(controls: &State, by_label: bool) -> PadState {
         left_y: stick(controls.left_y),
         right_x: stick(controls.right_x),
         right_y: stick(controls.right_y),
+        motion: None,
     }
 }
 
@@ -722,7 +723,7 @@ fn run_sender(console: &Console, link: u64, outputs: &mpsc::Sender<Message>, roa
             continue;
         }
         let overdue = state.sender.overdue(now);
-        let message = Message::ConsoleInput(state.sender.next(now));
+        let message = Message::ConsoleInput(Box::new(state.sender.next(now)));
         drop(state);
         let by_udp = road.is_some_and(|road| road.send(&message));
         let link_free = by_link.is_none_or(|at| now.duration_since(at) >= LINK_GAP);

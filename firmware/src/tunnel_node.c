@@ -335,8 +335,9 @@ enum { TUNNEL_NODE_FLOW_REPORTS = 10, TUNNEL_NODE_FLOW_S = 5 };
 static uint32_t tunnel_node_flow_reports; // since the last look
 static uint8_t  tunnel_node_flow_left;    // seconds it still counts as flowing
 
-// Less Bluetooth scanning while a device here is used over Wi-Fi: the two
-// share an antenna. Least while input flows, but not while a device is
+// Less Bluetooth scanning while a device here is used over Wi-Fi, or this
+// node's console is played on through another node: the two share an antenna.
+// Least while input flows either way, but not while a device is
 // looked for or paired, which needs the scan.
 static void tunnel_node_share_antenna(void)
 {
@@ -344,9 +345,14 @@ static void tunnel_node_share_antenna(void)
     for (int i = 0; i < TUNNEL_NODE_MAX_DEVICES; i++) {
         any = any || tunnel_node_devices[i].used;
     }
-    bool playing = any && net_link_ready();
+#if BLUETEETH_CONSOLE_USB
+    bool console = console_node_played();
+#else
+    bool console = false;
+#endif
+    bool playing = (any || console) && net_link_ready();
     bool looking = discovery_active() || pairing_busy() || pairing_button_busy();
-    bool rare    = tunnel_node_flow_left > 0 && !looking;
+    bool rare    = (tunnel_node_flow_left > 0 || console) && !looking;
     hid_le_scan_at(!playing ? HID_LE_SCAN_FULL : rare ? HID_LE_SCAN_RARE : HID_LE_SCAN_LIGHT);
 #if BLUETEETH_ESP32
     wifi_timed_sharing(!playing);

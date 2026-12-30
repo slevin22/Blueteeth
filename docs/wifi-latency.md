@@ -84,6 +84,12 @@ second, and for 5 s after. The cost: another **LE** device waking near that node
 (PlayStation, Switch) connect by paging and aren't affected. Looking for a device or pairing one uses
 the normal scan.
 
+**A console's node** (firmware 0.19.0) scans as little while anybody plays there. Before, only a device of its own
+counted. On 2026-12-29 a Joy-Con pair played on a Switch 2 through another node, so the console's node (-43 dBm)
+scanned without a break: pings took 195 ms typically and up to 1.4 s, and it let go of everything 4 times in 15 s
+as it heard nothing for 0.5 s. With its Bluetooth off: 38 ms, 90 ms at worst, and never. The fix itself hasn't been
+measured yet.
+
 ## 6. Which access point a node joins
 
 Given only the network's name, both radios join any access point that has it, however weak. The same

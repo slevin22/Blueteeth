@@ -193,6 +193,16 @@ fifth controller waiting were checked in the window's demo or by tests only. Nam
   there: only the console's own server plays on it. A controller connected through another server's node can't be
   sent there, and the window says why.
 
+**Step 6 is built** (2026-12-29, firmware 0.19.0), not tried in a game yet:
+
+- The server turns each controller's motion into an ideal Pro Controller's, by the controller's own calibration. The
+  node puts it in all three samples of a report. An older node skips it.
+- **Who has it:** Switch 1 and 2 controllers, DualShock 4, DualSense. Xbox controllers have no motion sensor. A Steam
+  Controller's and a Wii Remote's isn't read.
+- **Joy-Con used as one:** the right one's, as that is the hand games aim with. One held sideways is turned.
+- **A gap:** a turn stops after 100 ms with nothing new, so aiming doesn't drift on.
+- The Test page shows what the console is told. The Joy-Con 2's gyro scale and directions are still unconfirmed.
+
 **Not there yet:** automations can't send a controller to a console, and a console whose node is on another server
 can't be played on.
 

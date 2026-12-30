@@ -19,7 +19,8 @@
 // CONSOLE_INPUT (protocol/tunnel.md §23.1).
 enum {
     INPUT_FIXED   = 5,  // number u32, slots used u8
-    INPUT_SLOT    = 11, // buttons u24, four sticks u16; more may follow
+    INPUT_SLOT    = 11, // buttons u24, four sticks u16; more may follow:
+    INPUT_MOTION  = 23, // ...accelerometer and gyroscope, X, Y, Z i16 each
     INPUT_CHANGE  = 6,  // behind u16, slot u8, buttons u24
     INPUT_STICK   = 3,  // where a slot's sticks start
     STICK_HIGHEST = 0xFFF,
@@ -40,9 +41,17 @@ static bool console_after(uint32_t a, uint32_t b)
     return (int32_t)(a - b) > 0;
 }
 
-// One slot's state. False if a stick is out of range.
-static bool console_read_state(const uint8_t *in, pro_pad_state_t *state)
+// One slot's state, `length` bytes of it, INPUT_SLOT at least; without motion
+// it lies flat. False if a stick is out of range.
+static bool console_read_state(const uint8_t *in, size_t length, pro_pad_state_t *state)
 {
+    *state = PRO_PAD_NEUTRAL;
+    if (length >= INPUT_MOTION) {
+        for (size_t axis = 0; axis < 3; axis++) {
+            state->accel[axis] = (int16_t)le_rd16(&in[INPUT_SLOT + 2 * axis]);
+            state->gyro[axis]  = (int16_t)le_rd16(&in[INPUT_SLOT + 6 + 2 * axis]);
+        }
+    }
     state->buttons = console_rd24(in);
     state->left_x  = le_rd16(&in[INPUT_STICK]);
     state->left_y  = le_rd16(&in[INPUT_STICK + 2]);
@@ -52,10 +61,16 @@ static bool console_read_state(const uint8_t *in, pro_pad_state_t *state)
            state->right_x <= STICK_HIGHEST && state->right_y <= STICK_HIGHEST;
 }
 
+static bool console_same_motion(const pro_pad_state_t *a, const pro_pad_state_t *b)
+{
+    return memcmp(a->accel, b->accel, sizeof a->accel) == 0 &&
+           memcmp(a->gyro, b->gyro, sizeof a->gyro) == 0;
+}
+
 static bool console_same_state(const pro_pad_state_t *a, const pro_pad_state_t *b)
 {
     return a->buttons == b->buttons && a->left_x == b->left_x && a->left_y == b->left_y &&
-           a->right_x == b->right_x && a->right_y == b->right_y;
+           a->right_x == b->right_x && a->right_y == b->right_y && console_same_motion(a, b);
 }
 
 static void console_add_change(console_slot_t *slot, uint32_t number, uint32_t buttons)
@@ -115,7 +130,7 @@ bool console_slots_take(console_slots_t *slots, const uint8_t *payload, size_t l
             continue;
         }
         if (at >= length || payload[at] < INPUT_SLOT || length - at - 1 < payload[at] ||
-            !console_read_state(&payload[at + 1], &state[i])) {
+            !console_read_state(&payload[at + 1], payload[at], &state[i])) {
             return false;
         }
         at += 1u + payload[at];
@@ -158,6 +173,9 @@ bool console_slots_take(console_slots_t *slots, const uint8_t *payload, size_t l
         if (console_last_buttons(slot) != state[i].buttons) { // its change was let go of
             console_add_change(slot, number, state[i].buttons);
         }
+        if (!console_same_motion(&slot->latest, &state[i])) {
+            slot->moved_ms = now_ms;
+        }
         if (!console_same_state(&slot->latest, &state[i])) {
             slot->latest = state[i];
             slot->number = number;
@@ -178,13 +196,18 @@ bool console_slots_has_changes(const uint8_t *payload, size_t length)
     return at < length;
 }
 
-bool console_slots_lost(const console_slots_t *slots, uint32_t now_ms)
+bool console_slots_used(const console_slots_t *slots)
 {
     bool used = false;
     for (size_t i = 0; i < CONSOLE_SLOTS; i++) {
         used = used || slots->slot[i].used;
     }
-    return used && console_silent(slots, now_ms);
+    return used;
+}
+
+bool console_slots_lost(const console_slots_t *slots, uint32_t now_ms)
+{
+    return console_slots_used(slots) && console_silent(slots, now_ms);
 }
 
 uint32_t console_slots_show(console_slots_t *slots, uint8_t index, uint32_t now_ms,
@@ -200,6 +223,9 @@ uint32_t console_slots_show(console_slots_t *slots, uint8_t index, uint32_t now_
         return 0;
     }
     *state = slot->latest;
+    if (now_ms - slot->moved_ms >= CONSOLE_SLOTS_TURN_MS) {
+        memset(state->gyro, 0, sizeof state->gyro);
+    }
     if (slot->count == 0) {
         return slot->number;
     }

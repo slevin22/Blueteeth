@@ -12,7 +12,7 @@
 use serde::Serialize;
 
 use crate::hid_report::{page, Field, InputMap};
-use crate::tunnel::message::DevConnected;
+use crate::tunnel::message::{DevConnected, PadMotion};
 
 // =============================================================================
 // Constants
@@ -133,6 +133,18 @@ pub fn of_switch(report: &[u8]) -> Option<Motion> {
         accel: turned(axes(report, 13, SWITCH_ACCEL)?),
         gyro: turned(axes(report, 19, SWITCH_GYRO)?),
     })
+}
+
+/// The movement a console is told of ([`PadMotion`]).
+#[must_use]
+pub fn of_pad(motion: &PadMotion) -> Motion {
+    let turned = |[x, y, z]: [i16; 3], per: f64| {
+        [-f64::from(y) / per, f64::from(z) / per, -f64::from(x) / per]
+    };
+    Motion {
+        gyro: turned(motion.gyro, SWITCH_GYRO),
+        accel: turned(motion.accel, SWITCH_ACCEL),
+    }
 }
 
 impl Mover {

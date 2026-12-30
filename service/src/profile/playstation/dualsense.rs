@@ -48,8 +48,8 @@ use std::time::{Duration, Instant};
 use log::{debug, info};
 
 use super::{
-    address_le, ideal_calibration, lock, put_crc, seed, xbox_state, NOT_TOUCHING, SONY_VENDOR_ID,
-    STATUS_UNKNOWN,
+    address_le, ideal_calibration, lock, pad_motion, put_crc, seed, xbox_state, NOT_TOUCHING,
+    SONY_VENDOR_ID, STATUS_UNKNOWN,
 };
 use crate::console::ConsoleOutput;
 use crate::descriptors::{hid_device, DescriptorError, HidDeviceSpec};
@@ -57,7 +57,7 @@ use crate::device::{DeviceHandler, ReportType, VirtualDevice};
 use crate::passthrough;
 use crate::profile::remap::PlayStationLayout;
 use crate::profile::tuning::TuningCell;
-use crate::tunnel::message::{DevConnected, IdSource, Message, ReplyStatus};
+use crate::tunnel::message::{DevConnected, IdSource, Message, PadMotion, ReplyStatus};
 use crate::xbox360::{self, Output};
 
 // =============================================================================
@@ -140,6 +140,8 @@ const SWITCH_RETRY: Duration = Duration::from_secs(1);
 const TOUCH_POINTS_AT: [usize; 2] = [33, 37];
 /// USB input offset of the battery and charging byte.
 const STATUS_AT: usize = 53;
+/// Where the USB report has its gyroscope, then its accelerometer.
+const MOTION_AT: usize = 16;
 /// Bluetooth CRC at the end of feature answers: cleared for USB.
 const CRC_LEN: usize = 4;
 
@@ -233,6 +235,8 @@ pub struct Converter {
     /// The battery and charging byte of the pad's last full report, for
     /// reports that don't carry it.
     status: u8,
+    /// How it moved in its last report, if that said.
+    motion: Option<PadMotion>,
 }
 
 /// The virtual Xbox 360 controller's rumble, for a DualSense presented as
@@ -352,6 +356,7 @@ impl Converter {
             last_switch: None,
             xbox360,
             status: STATUS_UNKNOWN,
+            motion: None,
         };
         converter.switch_to_full_reports(Instant::now());
         converter
@@ -399,10 +404,13 @@ impl Converter {
                 self.after_animation(now);
                 let usb = full_to_usb(bt);
                 self.status = usb[STATUS_AT];
+                self.motion =
+                    pad_motion(&usb[MOTION_AT..], lock(&self.shared).calibration.as_deref());
                 usb
             }
             (&report::BT_REDUCED, len) if len >= report::BT_REDUCED_LEN => {
                 self.switch_to_full_reports(now);
+                self.motion = None;
                 reduced_to_usb(bt, self.status)
             }
             _ => return None,
@@ -421,12 +429,13 @@ impl Converter {
         (IN_ENDPOINT, reduced_to_usb(&NEUTRAL_BT, self.status))
     }
 
-    /// Reports to read from the pad at connect: firmware, then calibration
-    /// (only the firmware as an Xbox 360 controller).
+    /// How the pad moves, for a console.
+    pub fn motion(&self) -> Option<PadMotion> {
+        self.motion
+    }
+
+    /// Reports to read from the pad at connect: firmware, then calibration.
     pub fn wanted_reports(&self) -> Vec<(u8, u8)> {
-        if self.xbox360 {
-            return vec![(3, report::FIRMWARE)];
-        }
         vec![(3, report::FIRMWARE), (3, report::CALIBRATION)]
     }
 
@@ -1010,7 +1019,7 @@ mod tests {
         let exported = device.exported("1-1", 1, 1);
         assert_eq!((exported.vendor_id, exported.product_id), (0x045E, 0x028E));
         assert_eq!(converter.family(), "Xbox 360 controller, from DualSense");
-        assert_eq!(converter.wanted_reports(), vec![(3, 0x20)]);
+        assert_eq!(converter.wanted_reports(), vec![(3, 0x20), (3, 0x05)]);
         assert_eq!(sent(&rx).len(), 1); // switch and fade
 
         // Right stick full right and down, R2, square + triangle, Create,

@@ -2723,6 +2723,9 @@ fn run_session(
                         converter.remap(&mut report, &tuning);
                         if let Some((address, announced)) = &testing {
                             let (motion, touches) = test_data::of_report(announced, &report);
+                            // What a console is told, for one playing there.
+                            let motion = motion
+                                .or_else(|| converter.motion().as_ref().map(test_data::of_pad));
                             if motion.is_some() || touches.is_some() {
                                 let right = converter
                                     .right_motion()
@@ -2771,7 +2774,10 @@ fn run_session(
                         .get(&dev)
                         .and_then(|(_, choices)| choices.console.clone());
                     if let (Some(serial), Some((held, _))) = (serial, &controls) {
-                        let pad = pad_state(held, by_label);
+                        let pad = PadState {
+                            motion: converter.motion(),
+                            ..pad_state(held, by_label)
+                        };
                         presenting.hold_on_console(&options.shared, dev, &serial, pad, arrived);
                     }
                     // After the report went to the PC, and never waiting for

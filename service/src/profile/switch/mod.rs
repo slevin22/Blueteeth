@@ -43,7 +43,7 @@ use crate::descriptors::DescriptorError;
 use crate::device::VirtualDevice;
 use crate::profile::tuning::{Tuning, TuningCell};
 use crate::sync::lock;
-use crate::tunnel::message::{DevConnected, IdSource, Message};
+use crate::tunnel::message::{DevConnected, IdSource, Message, PadMotion};
 use crate::xbox360;
 use link::{Event, Purpose, FULL_LEN};
 
@@ -351,6 +351,11 @@ impl Converter {
     pub fn rejoin(&self, dev: &DevConnected, outputs: Sender<Message>) -> Converter {
         lock(&self.pad).end_identify();
         Pair(self.pad.clone()).join(dev, self.role, outputs)
+    }
+
+    /// How it moves, for a console ([`pro::Pad::pad_motion`]).
+    pub fn motion(&self) -> Option<PadMotion> {
+        lock(&self.pad).pad_motion()
     }
 
     /// The right half's motion ([`pro::Pad::right_motion`]).

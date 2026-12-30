@@ -32,6 +32,9 @@ enum {
     PRO_PAD_STICK_CENTRE = 0x800,
     PRO_PAD_STICK_REACH  = 0x600,
 
+    // Motion, as the calibration the console reads says: an axis at 1 g.
+    PRO_PAD_ONE_G = 0x1000,
+
     PRO_PAD_REPLIES = 8, // answers waiting to be read; more are dropped
 };
 
@@ -60,13 +63,17 @@ enum {
 // Types
 // =============================================================================
 
-// What the player holds. Sticks are 12 bits, up and right the larger.
+// What the player holds, and how it moves. Sticks are 12 bits, up and right
+// the larger. Motion is as a Pro Controller has it: X to its top, Y to its
+// left, Z up; 1 g is PRO_PAD_ONE_G, 1 deg/s is 13371 / 936.
 typedef struct {
     uint32_t buttons;
     uint16_t left_x;
     uint16_t left_y;
     uint16_t right_x;
     uint16_t right_y;
+    int16_t  accel[3];
+    int16_t  gyro[3];
 } pro_pad_state_t;
 
 typedef struct {
@@ -86,7 +93,7 @@ typedef struct {
 // Public API
 // =============================================================================
 
-// Nothing held, sticks centred.
+// Nothing held, sticks centred, lying flat and still.
 extern const pro_pad_state_t PRO_PAD_NEUTRAL;
 
 void pro_pad_init(pro_pad_t *pad, const uint8_t address[PRO_PAD_ADDRESS_LEN],

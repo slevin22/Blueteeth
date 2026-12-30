@@ -52,7 +52,7 @@ use std::time::Instant;
 use crate::descriptors::DescriptorError;
 use crate::device::VirtualDevice;
 use crate::passthrough;
-use crate::tunnel::message::{DevConnected, IdSource, Message, ReplyStatus};
+use crate::tunnel::message::{DevConnected, IdSource, Message, PadMotion, ReplyStatus};
 use crate::xbox360;
 use tuning::{Tuning, TuningCell};
 
@@ -139,6 +139,16 @@ pub struct Presented {
 // =============================================================================
 // Public API
 // =============================================================================
+
+/// [`PadMotion`]'s steps in 1 °/s and in 1 g.
+pub(crate) const MOTION_DEGREE: f32 = 13371.0 / 936.0;
+pub(crate) const MOTION_G: f32 = 4096.0;
+
+/// A [`PadMotion`] value: the nearest there is.
+#[allow(clippy::cast_possible_truncation)] // `as` stops at the ends
+pub(crate) fn motion_step(value: f32) -> i16 {
+    value.round() as i16
+}
 
 impl Converter {
     /// The endpoint and report to send for an input report from the node,
@@ -256,6 +266,19 @@ impl Converter {
             }
             Self::Switch(c) => Some(c.controls()),
             Self::Xbox(_) | Self::Generic(_) | Self::Steam(_) | Self::Wii(_) => None,
+        }
+    }
+
+    /// How the controller moves, for a console, if it says: from its latest
+    /// report, in a Pro Controller's axes and units whatever it's presented
+    /// as. (A Steam Controller's and a Wii Remote's isn't read.)
+    #[must_use]
+    pub fn motion(&self) -> Option<PadMotion> {
+        match self {
+            Self::Ds4(converter) => converter.motion(),
+            Self::DualSense(converter) => converter.motion(),
+            Self::Switch(converter) => converter.motion(),
+            _ => None,
         }
     }
 

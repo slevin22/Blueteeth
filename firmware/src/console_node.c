@@ -224,6 +224,11 @@ bool console_node_in_use(void)
     return tud_mounted() && !tud_suspended();
 }
 
+bool console_node_played(void)
+{
+    return console_on && console_slots_used(&console_slots);
+}
+
 void console_node_task(void)
 {
     console_usb_task();

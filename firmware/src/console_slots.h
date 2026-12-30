@@ -6,7 +6,8 @@
  * Of the sticks only the latest counts. Buttons are different: after a gap on
  * the network a press and its release can come together, so each change waits
  * its turn and is shown for one report at least. With no word from the
- * service for CONSOLE_SLOTS_SILENCE_MS everything is let go of.
+ * service for CONSOLE_SLOTS_SILENCE_MS everything is let go of. A turn that
+ * nothing new is heard of stops much sooner: it would go on turning.
  *
  * Pure module: tested on the host.
  */
@@ -29,7 +30,10 @@ enum {
     // The service repeats itself every 100 ms, and the worst gap measured on
     // Wi-Fi is 168 ms (docs/wifi-latency.md): longer means the link is lost.
     CONSOLE_SLOTS_SILENCE_MS = 500,
-    CONSOLE_SLOTS_WAITING    = 16, // button changes per slot; the oldest go first
+    // Longer than the usual gaps; a real controller's motion is never the same
+    // for as long.
+    CONSOLE_SLOTS_TURN_MS = 100,
+    CONSOLE_SLOTS_WAITING = 16, // button changes per slot; the oldest go first
 };
 
 // =============================================================================
@@ -44,7 +48,8 @@ typedef struct {
 typedef struct {
     bool             used;
     pro_pad_state_t  latest;
-    uint32_t         number; // of the state that last changed this slot
+    uint32_t         number;   // of the state that last changed this slot
+    uint32_t         moved_ms; // when its motion last changed
     console_change_t waiting[CONSOLE_SLOTS_WAITING];
     uint8_t          first;
     uint8_t          count;
@@ -72,6 +77,9 @@ bool console_slots_take(console_slots_t *slots, const uint8_t *payload, size_t l
 // Whether a payload that was taken carries button changes: those the service
 // repeats until they're confirmed.
 bool console_slots_has_changes(const uint8_t *payload, size_t length);
+
+// Whether somebody plays.
+bool console_slots_used(const console_slots_t *slots);
 
 // Whether somebody plays, but the service has been silent for too long.
 bool console_slots_lost(const console_slots_t *slots, uint32_t now_ms);

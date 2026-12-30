@@ -26,7 +26,9 @@ pub mod dualsense;
 // =============================================================================
 
 use super::pad::dpad;
+use super::{motion_step, MOTION_DEGREE, MOTION_G};
 use crate::sync::lock;
+use crate::tunnel::message::PadMotion;
 use crate::xbox360::{button, State};
 
 // =============================================================================
@@ -140,6 +142,43 @@ pub fn ideal_calibration(id: u8, len: usize) -> Vec<u8> {
     report
 }
 
+/// How a PlayStation pad moves, for a console: `moved` is its gyroscope and
+/// accelerometer as its reports have them (pitch, yaw, roll; right, up,
+/// back), `calibration` as [`ideal_calibration`] lays it out.
+pub(crate) fn pad_motion(moved: &[u8], calibration: Option<&[u8]>) -> Option<PadMotion> {
+    let word = |bytes: &[u8], i: usize| {
+        let pair = bytes.get(2 * i..2 * i + 2)?;
+        Some(f32::from(i16::from_le_bytes([pair[0], pair[1]])))
+    };
+    // At word `at` what it reads one way and the other.
+    let own = |i: usize| calibration.and_then(|c| word(c.get(1..)?, i));
+    let ends = |at: usize| own(at).zip(own(at + 1)).filter(|(up, down)| up > down);
+    let mut gyro = [0.0; 3];
+    let mut accel = [0.0; 3];
+    for axis in 0..3 {
+        // Read at a known speed, each way.
+        let per_degree = ends(3 + 2 * axis)
+            .zip(own(9).zip(own(10)))
+            .map(|((up, down), (fast, back))| (up - down) / (fast + back))
+            .filter(|per| (8.0..=32.0).contains(per)); // else it's no calibration
+        let zero = per_degree.and_then(|_| own(axis)).unwrap_or(0.0);
+        gyro[axis] = (word(moved, axis)? - zero) / per_degree.unwrap_or(16.0);
+        // Read at 1 g, each way.
+        let (up, down) = ends(11 + 2 * axis)
+            .filter(|(up, down)| (8192.0..=32768.0).contains(&(up - down)))
+            .unwrap_or((8192.0, -8192.0));
+        accel[axis] = (2.0 * word(moved, 3 + axis)? - up - down) / (up - down);
+    }
+    // To a Pro Controller's axes: its top, its left, up.
+    let turned = |[right, up, back]: [f32; 3], per: f32| {
+        [-back, -right, up].map(|value| motion_step(value * per))
+    };
+    Some(PadMotion {
+        accel: turned(accel, MOTION_G),
+        gyro: turned(gyro, MOTION_DEGREE),
+    })
+}
+
 /// A PlayStation pad's controls, as read from its USB input report, as an
 /// Xbox 360 controller's. Face buttons go by position: cross is A, circle B,
 /// square X, triangle Y. Share (Create) and the touchpad click are both
@@ -210,6 +249,37 @@ mod tests {
         report[1] ^= 1;
         assert!(!crc_ok(seed::OUTPUT, &report));
         assert!(!crc_ok(seed::OUTPUT, &[1, 2, 3]));
+    }
+
+    #[test]
+    fn motion_goes_by_the_pads_calibration_into_a_pro_controllers_axes() {
+        let bytes =
+            |words: &[i16]| -> Vec<u8> { words.iter().flat_map(|w| w.to_le_bytes()).collect() };
+        // Tilting back at 10 °/s and leaning right at 20, lying flat.
+        let moved = bytes(&[160, 0, -320, 0, 8192, 0]);
+        let ideal = PadMotion {
+            accel: [0, 0, 4096],
+            gyro: [286, -143, 0],
+        };
+        assert_eq!(pad_motion(&moved, None), Some(ideal));
+        let calibration = ideal_calibration(0x05, 41);
+        assert_eq!(pad_motion(&moved, Some(&calibration)), Some(ideal));
+
+        // One that reads 100 at rest and half as much a degree in pitch, and
+        // is 192 out in up.
+        let mut own = calibration.clone();
+        own[1..3].copy_from_slice(&100i16.to_le_bytes());
+        own[7..11].copy_from_slice(&bytes(&[4420, -4220]));
+        own[27..31].copy_from_slice(&bytes(&[8384, -8000]));
+        let moved = bytes(&[180, 0, -320, 0, 8384, 0]);
+        assert_eq!(pad_motion(&moved, Some(&own)), Some(ideal));
+
+        // Nonsense isn't gone by, and a report cut short says nothing.
+        let moved = bytes(&[160, 0, -320, 0, 8192, 0]);
+        for nonsense in [vec![0; 41], vec![0xFF; 41], vec![5; 3]] {
+            assert_eq!(pad_motion(&moved, Some(&nonsense)), Some(ideal));
+        }
+        assert_eq!(pad_motion(&moved[..11], None), None);
     }
 
     #[test]
