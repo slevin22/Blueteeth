@@ -3,6 +3,7 @@ import { removeNode, borrowNode, setNodeSolo } from '../api.js';
 import { roomChoices, spent, h, mark, notice, num, triIcon, group, choose, field, slider, dbm, savedBadge, nodeOf, realNodes, badInput, inputNote, confirmBox, errorLine, saveFailed, refusal, nodeLabel, andList, progressBar, visibleDevices } from '../dom.js';
 import { consoleText } from '../places.js';
 import { presets, presetOf, presetText, presetLimit, shownBy, optionFields, optionsOf } from './consoles.js';
+import { changesOverWifi, changeOne } from '../node-wifi.js';
 import { wifiInfo, linkName, offlineText, isSoftware, seenLine, seenShort, typicalMs, delayTitle, recentStutter, stutterShort, stutterParagraphs } from '../wifi.js';
 
 export function newestFirmware(st) {
@@ -433,7 +434,10 @@ function wifiSection(st, n) {
     n.wifi && n.wifi.state === 'not_found' ? h('p', { class: 'sm muted' }, 'The node only sees 2.4 GHz networks. Scan to see which it can find.') : null,
     h('p', { class: 'sm muted' }, !n.plugged_in ? offlineText(n) + '.' : isSoftware(n) ? 'Runs on ' + (n.held_by ? n.held_by.name : 'this PC') + ', with its own Bluetooth adapter.' : 'Talking to this PC by ' + linkName(n) + '.'),
     allow,
-    onWifi ? notice('Set up and change Wi-Fi while the node is plugged in by USB.', 'info') : null,
+    onWifi && n.plugged_in && changesOverWifi(st, n) ? h('div', { class: 'notice info', role: 'note' },
+      h('span', null, 'It can change to another network without a cable, and goes back if that one doesn’t work.'),
+      h('button', { type: 'button', class: 'act solid', onclick: () => changeOne(n.serial) }, 'Change on the Wi-Fi page'))
+      : onWifi ? notice('Set up and change Wi-Fi while the node is plugged in by USB.', 'info') : null,
     !onWifi && !n.plugged_in ? notice('Plug the node in by USB to set up Wi-Fi.', 'info') : null,
     !onWifi && n.plugged_in && stale ? notice('This node has not reported Wi-Fi. Update its firmware to 0.8 or newer first.', 'info') : null,
     actions, form, msg, isSoftware(n) || !isAdmin() ? null : phoneSetup(n));

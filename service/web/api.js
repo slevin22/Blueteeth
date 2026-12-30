@@ -771,6 +771,21 @@ export async function forgetNodeWifi(serial) {
   }
 }
 
+// The saved Wi-Fi for new nodes, and a change to several nodes (docs/node-wifi.md). Each gives what went wrong, or null.
+async function wifiCall(method, path, body) {
+  try {
+    await backend.send(method, path, body);
+    await refreshState();
+    return null;
+  } catch (e) {
+    if (e.status === 401) store.unauthorized = true;
+    return e.message;
+  }
+}
+export const saveWifi = (ssid, password) => wifiCall('POST', '/wifi/saved', { ssid, password });
+export const forgetSavedWifi = () => wifiCall('DELETE', '/wifi/saved');
+export const changeWifi = (body) => wifiCall('POST', '/wifi/change', body);
+
 // ---------- upgrading Blueteeth itself ----------
 // Tells this server, or every server of the cluster, to look for a new version and install it (docs/releases.md).
 // How it goes is in the state's `update.upgrade`.

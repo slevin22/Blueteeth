@@ -1,6 +1,7 @@
 // Network → Wi-Fi: how each node reaches its server, and nodes over Wi-Fi.
 import { store, patchSettings } from '../api.js';
 import { h, mark, group, savedBadge, notice, folderNotice, num, dbm, realNodes, nodeLabel } from '../dom.js';
+import { savedWifi, changeNodes } from '../node-wifi.js';
 import { wifiInfo, linkName, offlineText, typicalMs } from '../wifi.js';
 
 export default function wifi({ chip }) {
@@ -48,6 +49,7 @@ export default function wifi({ chip }) {
       h('button', { type: 'button', class: 'act solid', onclick: () => P({ wifi_nodes: true }) }, 'Allow nodes over Wi-Fi'))
       : notice('A node set up for Wi-Fi connects over it once you unplug it from USB.', 'info'),
     links, table, move,
+    st.node_wifi && !st.node_wifi.client ? [savedWifi(st), changeNodes(st)] : null,
     h('p', { class: 'note' }, 'How servers listen for nodes is under ', h('a', { class: 'link', href: '#/network' }, 'Network → Servers → Network settings'), '.'));
 
   const right = h('section', { class: 'panel c-br col3 stackg', 'aria-labelledby': 'set-h' },

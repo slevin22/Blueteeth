@@ -407,7 +407,7 @@ function redirect() {
 
 // The questions asked before something is lost (store.ui): none is still open on the next page, or on coming back.
 const ASKS = ['roomAsk', 'confirmForget', 'dropAsk', 'serialAsk', 'confirmComputer', 'joinAsk', 'confirmAutomation', 'confirmButtons', 'confirmQuick', 'confirmLan', 'confirmAccount',
-  'adapterAsk', 'adapterBackAsk', 'backAsk', 'btAsk', 'soloAsk', 'updateAsk', 'updateAllAsk', 'identityAsk', 'removeNodeAsk', 'restartAsk', 'upgradeAsk', 'wifiForget', 'serverMenu'];
+  'adapterAsk', 'adapterBackAsk', 'backAsk', 'btAsk', 'soloAsk', 'updateAsk', 'updateAllAsk', 'identityAsk', 'removeNodeAsk', 'restartAsk', 'upgradeAsk', 'wifiForget', 'confirmSavedWifi', 'serverMenu'];
 function closeAsks() {
   for (const k of ASKS) store.ui[k] = null;
   store.ui.joinErr = {};
