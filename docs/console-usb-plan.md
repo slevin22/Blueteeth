@@ -200,7 +200,8 @@ fifth controller waiting were checked in the window's demo or by tests only. Nam
   Controller's and a Wii Remote's isn't read.
 - **Joy-Con used as one:** the right one's, as that is the hand games aim with. One held sideways is turned.
 - **A gap:** a turn stops after 100 ms with nothing new, so aiming doesn't drift on.
-- The Test page shows what the console is told. The Joy-Con 2's gyro scale and directions are still unconfirmed.
+- The Test page shows what the console is told. Of the Joy-Con 2, gravity and tipping
+  the front down go the right way (measured on a right one, 2026-12-29); turning and the gyro's scale are still unconfirmed.
 
 **From any server's node** (built 2026-12-29, not tried on hardware): a controller connected through one server plays on
 a console whose node another server holds. Its own server passes its reports on, as to a PC there, and the console's
