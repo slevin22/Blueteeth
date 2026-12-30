@@ -29,6 +29,12 @@ bool wifi_store_load(wifi_network_t *network);
 // False if the name or password has a length no network has, or flash refused.
 bool wifi_store_save(const char *ssid, const char *password);
 
+// Whether the lengths are ones a network can have.
+bool wifi_store_valid(const wifi_network_t *network);
+
+// Stores one that is valid. False if it isn't, or flash refused.
+bool wifi_store_put(const wifi_network_t *network);
+
 void wifi_store_forget(void);
 
 #endif

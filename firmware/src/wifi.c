@@ -16,10 +16,13 @@
 #include "btstack.h"
 #include "lwip/ip4_addr.h"
 #include "lwip/netif.h"
+#include "net_link.h"
 #include "node_page.h"
 #include "pico/cyw43_arch.h"
 #include "storage.h"
 #include "tunnel_node.h"
+#include "usb_link.h"
+#include "wifi_change.h"
 #include "wifi_store.h"
 
 // =============================================================================
@@ -144,7 +147,10 @@ static void wifi_mode_store(int index)
         return;
     }
     wifi_auth_first = index;
-    uint8_t mode    = (uint8_t)index;
+    if (wifi_change_trying()) {
+        return; // stored if the network is kept
+    }
+    uint8_t mode = (uint8_t)index;
     storage_set(WIFI_MODE_TAG, &mode, 1);
 }
 
@@ -181,7 +187,7 @@ static void wifi_point_forget(void)
 static bool wifi_point_take(void)
 {
     uint8_t kept[WIFI_POINT_SIZE];
-    if (wifi_point_tries >= WIFI_KEPT_TRIES ||
+    if (wifi_change_trying() || wifi_point_tries >= WIFI_KEPT_TRIES ||
         storage_get(WIFI_POINT_TAG, kept, sizeof kept) != WIFI_POINT_SIZE ||
         (wifi_avoid_set && memcmp(kept, wifi_avoid, sizeof wifi_avoid) == 0)) {
         return false;
@@ -201,7 +207,7 @@ static void wifi_point_keep(void)
     uint8_t now[WIFI_POINT_SIZE];
     uint8_t kept[WIFI_POINT_SIZE];
     int32_t rssi = 0;
-    if (!wifi_ap_set || cyw43_wifi_get_rssi(&cyw43_state, &rssi) != 0) {
+    if (wifi_change_trying() || !wifi_ap_set || cyw43_wifi_get_rssi(&cyw43_state, &rssi) != 0) {
         return; // joined by name: which one isn't known
     }
     if (rssi < WIFI_KEEP_DBM) {
@@ -250,7 +256,7 @@ static int wifi_on_scan_result(void *env, const cyw43_ev_scan_result_t *result);
 static void wifi_join_now(void)
 {
     wifi_network_t network;
-    if (!wifi_store_load(&network)) {
+    if (!wifi_change_network(&network)) {
         wifi_configured = false;
         return;
     }
@@ -298,7 +304,7 @@ static void wifi_join_now(void)
 static void wifi_join(void)
 {
     wifi_network_t network;
-    if (!wifi_store_load(&network)) {
+    if (!wifi_change_network(&network)) {
         wifi_configured = false;
         return;
     }
@@ -331,6 +337,59 @@ static void wifi_join(void)
     }
     wifi_finding         = true;
     wifi_join_started_ms = btstack_run_loop_get_time_ms();
+}
+
+// Leaves, and joins wifi_change_network() from scratch once the radio has
+// left. What is remembered of the stored network isn't used for one on trial.
+static void wifi_start_over(void)
+{
+    net_link_restart("changing the Wi-Fi network");
+    cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA);
+    // The old network's address would read as "connected" on the new one.
+    netif_set_ipaddr(&cyw43_state.netif[CYW43_ITF_STA], IP4_ADDR_ANY4);
+    wifi_auth_first  = 0;
+    wifi_auth_known  = false;
+    wifi_auth_loaded = wifi_change_trying();
+    wifi_auth_try    = 0;
+    wifi_tries       = 0;
+    wifi_point_tries = 0;
+    wifi_finding     = false;
+    wifi_by_name     = false;
+    wifi_ap_set      = false;
+    wifi_avoid_set   = false;
+    wifi_last_status = CYW43_LINK_DOWN;
+    wifi_configured  = true; // until the join finds none
+    wifi_leaving     = true;
+    wifi_left_ms     = btstack_run_loop_get_time_ms();
+}
+
+// A change of network asked for from the window (wifi_change.h).
+static void wifi_look_at_change(void)
+{
+    int status = wifi_leaving || wifi_finding ? CYW43_LINK_JOIN
+                                              : cyw43_tcpip_link_status(&cyw43_state, CYW43_ITF_STA);
+    switch (wifi_change_next(btstack_run_loop_get_time_ms(), status,
+                             usb_link_service_present() || !net_link_configured())) {
+    case WIFI_CHANGE_NOTHING:
+        return;
+    case WIFI_CHANGE_JOIN:
+        wifi_mode_forget();
+        wifi_point_forget();
+        wifi_start_over();
+        break;
+    case WIFI_CHANGE_TRY:
+    case WIFI_CHANGE_GO_BACK:
+        wifi_start_over();
+        break;
+    case WIFI_CHANGE_KEEP: {
+        uint8_t mode = (uint8_t)wifi_auth_first;
+        storage_set(WIFI_MODE_TAG, &mode, 1);
+        wifi_point_forget(); // the old network's
+        wifi_point_keep();
+        break;
+    }
+    }
+    tunnel_node_send_wifi_change();
 }
 
 // Sorts the scan results, strongest first (few entries: insertion sort).
@@ -404,6 +463,9 @@ static void wifi_on_timer(btstack_timer_source_t *timer)
         node_page_scan_done(true);
         wifi_retry_at_ms = btstack_run_loop_get_time_ms(); // resume joining
     }
+    if (!wifi_scanning && !wifi_paused) {
+        wifi_look_at_change();
+    }
     if (wifi_finding &&
         (!cyw43_wifi_scan_active(&cyw43_state) ||
          btstack_run_loop_get_time_ms() - wifi_join_started_ms >= WIFI_FIND_TIMEOUT_MS)) {
@@ -426,6 +488,10 @@ static void wifi_on_timer(btstack_timer_source_t *timer)
                 wifi_leaving     = false;
                 wifi_last_status = CYW43_LINK_DOWN;
                 wifi_join();
+                if (!wifi_configured) { // back to none
+                    wifi_ssid[0] = '\0';
+                    tunnel_node_wifi_changed();
+                }
             }
             goto done;
         }
@@ -531,6 +597,7 @@ void wifi_init(void)
     cyw43_arch_enable_sta_mode();
     // Power saving adds tens of ms of latency (gui-plan §5.6: off).
     cyw43_wifi_pm(&cyw43_state, CYW43_NONE_PM);
+    wifi_change_init();
     wifi_join();
 
     btstack_run_loop_set_timer_handler(&wifi_timer, &wifi_on_timer);
@@ -543,6 +610,7 @@ bool wifi_set(const char *ssid, const char *password)
     if (!wifi_store_save(ssid, password)) {
         return false;
     }
+    wifi_change_cancel();
     cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA);
     wifi_last_status = CYW43_LINK_DOWN;
     wifi_auth_try    = 0;
@@ -580,6 +648,7 @@ void wifi_debug_rejoin(void)
 
 void wifi_forget(void)
 {
+    wifi_change_cancel();
     wifi_store_forget();
     wifi_mode_forget();
     wifi_point_forget();

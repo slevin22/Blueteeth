@@ -43,6 +43,7 @@
 #include "node_page.h"
 #include "setup_password.h"
 #include "wifi.h"
+#include "wifi_change.h"
 #endif
 #if BLUETEETH_OTA
 #include "ota.h"
@@ -451,6 +452,23 @@ static bool tunnel_node_on_wifi_setup(const tunnel_frame_t *frame)
     bool ok = memchr(ssid, '\0', p[0]) == NULL && wifi_set(ssid, password);
     memset(password, 0, sizeof password);
     return ok;
+}
+
+void tunnel_node_send_wifi_change(void)
+{
+    if (wifi_change_report(tunnel_node_payload)) {
+        tunnel_node_send(TUNNEL_TYPE_WIFI_CHANGE_STATE, WIFI_CHANGE_REPORT, time_us_32());
+    }
+}
+
+static void tunnel_node_on_wifi_change(const tunnel_frame_t *frame)
+{
+    bool busy = node_page_setup_active();
+#if BLUETEETH_OTA
+    busy = busy || ota_busy();
+#endif
+    wifi_change_request(frame->payload, frame->length, busy, btstack_run_loop_get_time_ms());
+    tunnel_node_send_wifi_change();
 }
 
 void tunnel_node_wifi_changed(void)
@@ -1106,6 +1124,10 @@ static void tunnel_node_on_sync(void)
 #endif
 #if BLUETEETH_WIFI
     tunnel_node_send_wifi_status();
+    if (net_link_frame_from_wifi()) {
+        wifi_change_service_reached();
+    }
+    tunnel_node_send_wifi_change();
 #endif
     for (int i = 0; i < TUNNEL_NODE_MAX_DEVICES; i++) {
         if (tunnel_node_devices[i].used) {
@@ -1423,6 +1445,9 @@ void tunnel_node_on_frame(const tunnel_frame_t *frame)
         if (!wifi_scan_start()) {
             tunnel_node_wifi_scan_done(false);
         }
+        break;
+    case TUNNEL_TYPE_WIFI_CHANGE:
+        tunnel_node_on_wifi_change(frame);
         break;
     case TUNNEL_TYPE_WIFI_SETUP: {
         // Like NET_SETUP, the network link drops these: USB only.

@@ -9,7 +9,7 @@ set(BLUETEETH_SHARED
     node_settings radio report_log report_stats switch2
     tunnel_frame tunnel_msg tunnel_node radio_counts radio_watch pairing room hid_kind
     net_link input_queue net_kx key_slots rx_buffer beacon fw_sign web_text node_page setup_net setup_password
-    ota_rules storage wifi_store bootsel)
+    ota_rules storage wifi_store wifi_change bootsel)
 set(BLUETEETH_SHARED_SRCS "")
 foreach(name IN LISTS BLUETEETH_SHARED)
     list(APPEND BLUETEETH_SHARED_SRCS "${BLUETEETH_SRC}/${name}.c")

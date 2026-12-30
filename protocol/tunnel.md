@@ -131,6 +131,8 @@ than its layout is an error.
 | `0x27` | `RADIO_WATCH` | service → node | 1 (firmware 0.15.0, §11) |
 | `0x28` | `SETUP_NETWORK_GET` | service → node | 1 (firmware after 0.15.0, §8) |
 | `0x29` | `SETUP_NETWORK` | node → service | 1 (firmware after 0.15.0, §8) |
+| `0x2A` | `WIFI_CHANGE` | service → node | 1 (firmware 0.21.0, §8) |
+| `0x2B` | `WIFI_CHANGE_STATE` | node → service | 1 (firmware 0.21.0, §8) |
 | `0x60` | `GET_REPORT` | service → node | 1 (firmware 0.5) |
 | `0x61` | `REPORT_REPLY` | node → service | 1 (firmware 0.5) |
 | `0x30`–`0x3F` | identity, bonds, pairing | | reserved (M6) |
@@ -446,6 +448,22 @@ nonces, every time.
   0 if unknown), IPv4 [4], net u8 (0 idle, 1 connecting, 2 handshake, 3 connected), ssid_len
   u8, ssid, then from firmware 0.14.1 channel u8 (the access point's, 0 if unknown; Pico
   nodes fill it in from 0.14.7, when they chose the access point).
+
+**Changing the network, with a test (firmware 0.21.0).** Over USB or the encrypted link. A node on Wi-Fi is
+out of reach while it tries a new network, so it tests the network and goes back by itself.
+
+- `WIFI_CHANGE` (0x2A), service → node: id u32 LE (the service's, not 0), flags u8 (bit 0: test), ssid_len
+  u8, ssid, pass_len u8, password, with the limits of `WIFI_SETUP`. Without the test the node stores the
+  network and joins it. With it, the stored network stays until the new one is proven: a Blueteeth service
+  starts a session (SYNC) over it, or, for a node on USB or one that knows no service, it has an address
+  for 3 s. Not proven within 90 s, or restarted meanwhile: the node goes back to the stored network. It
+  starts 0.5 s after the message, so the answer leaves first. While one is tried, another is ignored.
+- `WIFI_CHANGE_STATE` (0x2B), node → service: id [4] (the change's), state u8 (0 refused, 1 trying, 2 kept,
+  3 went back, 4 stored without a test), why i8. Sent as the answer, when the test ends, and after every
+  SYNC if there was ever a change (the result survives a restart). `why`, for 0 and 3: -1 couldn't join, -2
+  network not found, -3 wrong password, 1 still joining, 2 no address, 3 joined but no service reached, 4
+  restarted, 5 couldn't store it, 6 not a valid name or password, 7 busy (updating, or its set-up network
+  is open).
 
 **The phone set-up network (firmware after 0.15.0).** The Wi-Fi network a node opens to be set up from a
 phone has a password of the node's own (docs/gui-plan.md, "First-time Wi-Fi setup without a computer").
@@ -1209,7 +1227,7 @@ computer id), its id as the serial, and the link key; reconnects with backoff (1
   there (forwarded to the real node, `dev` mapped back), `DEV_DROP` for the address of a device
   routed there, `PING`, `PONG` and `SYNC`. Any other frame is answered `ERROR` 1 (unknown
   type); an output for any other device `ERROR` 3 (no such device). In particular `NET_SETUP`,
-  `WIFI_SETUP`, firmware updates, pairing, bonds, identity, node settings and Bluetooth on/off
+  `WIFI_SETUP`, `WIFI_CHANGE`, firmware updates, pairing, bonds, identity, node settings and Bluetooth on/off
   never reach a node from a joined computer.
 - The joined computer treats main as a node with no new powers, and knows it by its id: it
   sends it no bonds or identity, no room choosing, no firmware update, and doesn't list it as a

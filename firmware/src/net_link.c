@@ -1213,6 +1213,11 @@ bool net_link_setup(const uint8_t *payload, size_t length)
     return true;
 }
 
+void net_link_restart(const char *why)
+{
+    net_close(why);
+}
+
 bool net_link_take_report(char *text, size_t size)
 {
     if (net_unreported == 0) {

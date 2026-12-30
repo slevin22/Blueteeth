@@ -100,6 +100,9 @@ enum {
     TUNNEL_TYPE_WIFI_SETUP       = 0x72, // service → node: ssid_len, ssid, pass_len, password
     TUNNEL_TYPE_WIFI_SETUP_DONE  = 0x73, // node → service: status u8 (0 = stored, joining)
     TUNNEL_TYPE_WIFI_STATUS      = 0x74, // node → service: see protocol/tunnel.md §8
+    // Over Wi-Fi too (firmware 0.21.0, wifi_change.h).
+    TUNNEL_TYPE_WIFI_CHANGE       = 0x2A, // service → node: id[4], flags, then as WIFI_SETUP
+    TUNNEL_TYPE_WIFI_CHANGE_STATE = 0x2B, // node → service: id[4], state u8, why i8
     TUNNEL_TYPE_WIFI_SCAN        = 0x75, // service → node: no payload
     TUNNEL_TYPE_WIFI_SCAN_RESULT = 0x76, // node → service: see protocol/tunnel.md §8
 

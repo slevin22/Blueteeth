@@ -341,6 +341,15 @@ if(NOT MSVC)
     target_compile_definitions(test_storage PRIVATE ENABLE_BLE ENABLE_CLASSIC)
     add_test(NAME storage COMMAND test_storage)
 
+    # A change of Wi-Fi network: tried, kept or taken back.
+    add_executable(test_wifi_change test_wifi_change.c fake_btstack.c ${BTSTACK_PARTS}
+        ${FIRMWARE_SRC}/storage.c ${FIRMWARE_SRC}/wifi_store.c ${FIRMWARE_SRC}/wifi_change.c)
+    target_include_directories(test_wifi_change PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
+    target_include_directories(test_wifi_change SYSTEM PRIVATE ${BTSTACK_TEST_INCLUDES})
+    target_compile_options(test_wifi_change PRIVATE ${TEST_WARNINGS})
+    target_compile_definitions(test_wifi_change PRIVATE ENABLE_BLE ENABLE_CLASSIC)
+    add_test(NAME wifi_change COMMAND test_wifi_change)
+
     # The update rules on both platforms' code (stubs/ota: the Pico SDK's and
     # ESP-IDF's calls), with signatures made by the test.
     if(TARGET host_mbedtls)

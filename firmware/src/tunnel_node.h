@@ -108,6 +108,8 @@ void tunnel_node_on_frame(const tunnel_frame_t *frame);
 #if BLUETEETH_WIFI
 void tunnel_node_wifi_changed(void);
 void tunnel_node_wifi_scan_done(bool ok);
+// Sends WIFI_CHANGE_STATE, if the network was ever changed from the window.
+void tunnel_node_send_wifi_change(void);
 #else
 static inline void tunnel_node_wifi_changed(void) {}
 #endif

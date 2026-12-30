@@ -11,11 +11,22 @@
 // "Roam WiFi".
 #define WIFI_TAG (((uint32_t)'R' << 24) | ((uint32_t)'W' << 16) | ((uint32_t)'I' << 8) | 'F')
 
+bool wifi_store_valid(const wifi_network_t *network)
+{
+    return network->ssid_length > 0 && network->ssid_length <= WIFI_MAX_SSID &&
+           network->password_length <= WIFI_MAX_PASSWORD &&
+           (network->password_length == 0 || network->password_length >= WIFI_MIN_PASSWORD);
+}
+
 bool wifi_store_load(wifi_network_t *network)
 {
     return storage_get(WIFI_TAG, network, sizeof *network) == (int)sizeof *network &&
-           network->ssid_length > 0 && network->ssid_length <= WIFI_MAX_SSID &&
-           network->password_length <= WIFI_MAX_PASSWORD;
+           wifi_store_valid(network);
+}
+
+bool wifi_store_put(const wifi_network_t *network)
+{
+    return wifi_store_valid(network) && storage_set(WIFI_TAG, network, sizeof *network);
 }
 
 bool wifi_store_save(const char *ssid, const char *password)

@@ -24,10 +24,13 @@
 #include "esp_wifi.h"
 #include "lwip/ip4_addr.h"
 #include "lwip/netif.h"
+#include "net_link.h"
 #include "node_page.h"
 #include "pico/cyw43_arch.h"
 #include "private/esp_coexist_internal.h" // coex_enable: no public call does this
 #include "tunnel_node.h"
+#include "usb_link.h"
+#include "wifi_change.h"
 #include "wifi_store.h"
 
 // =============================================================================
@@ -128,7 +131,7 @@ static void wifi_leave(void)
 static void wifi_join(void)
 {
     wifi_network_t network;
-    if (!wifi_store_load(&network)) {
+    if (!wifi_change_network(&network)) {
         wifi_configured = false;
         return;
     }
@@ -163,6 +166,32 @@ static void wifi_join(void)
         report_log_private("[wifi] the stored network is \"%s\"", wifi_ssid);
         printf("[wifi] joining it (%s)\n", secured ? "WPA2/WPA3" : "open");
     }
+}
+
+// A change of network asked for from the window (wifi_change.h).
+static void wifi_look_at_change(void)
+{
+    switch (wifi_change_next(btstack_run_loop_get_time_ms(), wifi_event_status,
+                             usb_link_service_present() || !net_link_configured())) {
+    case WIFI_CHANGE_NOTHING:
+        return;
+    case WIFI_CHANGE_KEEP:
+        break;
+    case WIFI_CHANGE_TRY:
+    case WIFI_CHANGE_JOIN:
+    case WIFI_CHANGE_GO_BACK:
+        net_link_restart("changing the Wi-Fi network");
+        wifi_leave();
+        wifi_last_status = CYW43_LINK_DOWN;
+        wifi_join();
+        if (!wifi_configured) { // back to none
+            wifi_ssid[0] = '\0';
+            wifi_radio_settle();
+        }
+        tunnel_node_wifi_changed();
+        break;
+    }
+    tunnel_node_send_wifi_change();
 }
 
 static void wifi_sort_seen(void)
@@ -281,6 +310,9 @@ static void wifi_on_timer(btstack_timer_source_t *timer)
         wifi_retry_at_ms = btstack_run_loop_get_time_ms(); // resume joining
         wifi_radio_settle();
     }
+    if (!wifi_scanning && !wifi_paused) {
+        wifi_look_at_change();
+    }
     if (wifi_configured && !wifi_scanning && !wifi_paused) {
         int      status = wifi_event_status;
         uint32_t now    = btstack_run_loop_get_time_ms();
@@ -344,6 +376,7 @@ void wifi_init(void)
     esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_on_event, NULL);
     esp_event_handler_register(IP_EVENT, ESP_EVENT_ANY_ID, wifi_on_event, NULL);
     esp_wifi_set_mode(WIFI_MODE_STA);
+    wifi_change_init();
     wifi_join(); // starts the radio if a network is set
     btstack_run_loop_set_timer_handler(&wifi_timer, &wifi_on_timer);
     btstack_run_loop_set_timer(&wifi_timer, WIFI_CHECK_MS);
@@ -355,6 +388,7 @@ bool wifi_set(const char *ssid, const char *password)
     if (!wifi_store_save(ssid, password)) {
         return false;
     }
+    wifi_change_cancel();
     wifi_leave();
     wifi_last_status = CYW43_LINK_DOWN;
     wifi_join();
@@ -378,6 +412,7 @@ void wifi_debug_rejoin(void)
 
 void wifi_forget(void)
 {
+    wifi_change_cancel();
     wifi_store_forget();
     wifi_leave();
     wifi_configured  = false;

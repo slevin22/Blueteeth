@@ -55,6 +55,9 @@ bool net_link_input(uint8_t dev, uint8_t generation, bool replaces, uint32_t tim
 // 0 idle, 1 connecting, 2 handshake, 3 connected (WIFI_STATUS's `net`).
 uint8_t net_link_state(void);
 
+// Closes the link, if there is one: the Wi-Fi network is about to change.
+void net_link_restart(const char *why);
+
 // Fills `text` with why the Wi-Fi link closed since the last call, if it
 // did; for a LOG to the service once it's reachable again.
 bool net_link_take_report(char *text, size_t size);
