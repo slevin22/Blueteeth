@@ -251,7 +251,8 @@ tried on hardware. The rest follow what other projects found, and the window say
 
 **Tried on a PC** (2026-12-29): with 0.20.0 Windows loaded its driver for the four Xbox 360 controllers but gave games
 none of them: each one's class descriptor named the first controller's endpoints. Firmware 0.20.1 names its own, and all
-four are there. Playing through it is still to be tried.
+four are there. From 0.20.2 each has a name of its own, "Blueteeth player 1" to 4 (its interface's), which Steam shows.
+Playing through it is still to be tried.
 
 - **Presets:** one per console in the table (`service/src/console/presets.rs`). The settings hold only what was changed
   (`console_presets`), so putting one back is dropping that. An added one is made from a built-in one and is put back to that one's options.

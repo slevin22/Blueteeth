@@ -57,18 +57,26 @@ static const tusb_desc_device_t DEVICES[CONSOLE_KINDS] = {
 };
 
 static const char *const STRINGS[CONSOLE_KINDS][3] = {
-    [CONSOLE_KIND_XBOX360]    = {"Blueteeth", "Blueteeth controller", NULL},
+    [CONSOLE_KIND_XBOX360]    = {"Blueteeth", "Blueteeth controllers", NULL},
     [CONSOLE_KIND_DUALSHOCK3] = {"Sony", "PLAYSTATION(R)3 Controller", NULL},
     [CONSOLE_KIND_GAMECUBE]   = {"Nintendo", "WUP-028", "000000000001"},
     [CONSOLE_KIND_PS_CLASSIC] = {"Sony Interactive Entertainment", "Controller", NULL},
 };
 
+// Each Xbox 360 controller's own name, which Steam and others show: by its
+// interface if there are several, else as the device's.
+enum { DESC_FIRST_PLAYER = 4 };
+static const char *const PLAYERS[CONSOLE_KINDS_PADS] = {
+    "Blueteeth player 1", "Blueteeth player 2", "Blueteeth player 3", "Blueteeth player 4"};
+
 // clang-format off
 #define CONFIG(interfaces, length, attributes)                                              \
     9, TUSB_DESC_CONFIGURATION, U16_TO_U8S_LE(length), (interfaces), 1, 0,                  \
     0x80 | (attributes), DESC_POWER_MA / 2
+#define NAMED_INTERFACE(n, endpoints, class, subclass, protocol, name)                      \
+    9, TUSB_DESC_INTERFACE, (n), 0, (endpoints), (class), (subclass), (protocol), (name)
 #define INTERFACE(n, endpoints, class, subclass, protocol)                                  \
-    9, TUSB_DESC_INTERFACE, (n), 0, (endpoints), (class), (subclass), (protocol), 0
+    NAMED_INTERFACE(n, endpoints, class, subclass, protocol, 0)
 #define HID(version, reports)                                                               \
     9, HID_DESC_TYPE_HID, U16_TO_U8S_LE(version), 0, 1, HID_DESC_TYPE_REPORT,               \
     U16_TO_U8S_LE(sizeof (reports))
@@ -150,7 +158,7 @@ TU_VERIFY_STATIC(sizeof PS_CLASSIC_CONFIG == DESC_HID_IN_CONFIG, "configuration 
 // service's xbox360.rs has it. That one names both endpoints too: Windows'
 // driver shows no controller if they aren't the interface's own.
 #define XBOX360_PAD(n)                                                                      \
-    INTERFACE(n, 2, TUSB_CLASS_VENDOR_SPECIFIC, 0x5D, 0x01),                                \
+    NAMED_INTERFACE(n, 2, TUSB_CLASS_VENDOR_SPECIFIC, 0x5D, 0x01, DESC_FIRST_PLAYER + (n)), \
     0x10, 0x21, 0x10, 0x01, 0x01, 0x24, 0x80 | ((n) + 1), 0x14, 0x03, 0x00, 0x03, 0x13,     \
     (n) + 1, 0x00, 0x03, 0x00,                                                              \
     ENDPOINT(0x80 | ((n) + 1), DESC_XBOX360_PACKET, 4),                                     \
@@ -222,6 +230,9 @@ static void desc_init_xbox360(uint8_t count)
     TU_VERIFY_STATIC(sizeof bos == DESC_BOS, "BOS length");
     memcpy(desc_bos, bos, sizeof bos);
     desc_device.bcdDevice = (uint16_t)(desc_device.bcdDevice + count);
+    if (count == 1) {
+        desc_device.iProduct = DESC_FIRST_PLAYER;
+    }
 }
 
 // =============================================================================
@@ -260,6 +271,10 @@ const uint8_t *console_desc_configuration(void)
 
 const char *console_desc_string(uint8_t index)
 {
+    if (desc_kinds.kind == CONSOLE_KIND_XBOX360 && index >= DESC_FIRST_PLAYER &&
+        index < DESC_FIRST_PLAYER + CONSOLE_KINDS_PADS) {
+        return PLAYERS[index - DESC_FIRST_PLAYER];
+    }
     return index >= 1 && index <= 3 ? STRINGS[desc_kinds.kind][index - 1] : NULL;
 }
 
