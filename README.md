@@ -164,6 +164,17 @@ Each node needs a USB cable to a PC (an extender reaches other rooms), or power 
 Wi-Fi. Details: [boards](docs/boards.md), [ESP32](docs/esp32.md),
 [PC adapter](docs/software-node.md).
 
+### Printable cases
+
+| Pimoroni Pico Plus 2 W | Raspberry Pi Pico W |
+|---|---|
+| ![Orange and grey case with BOOT and RESET buttons in the lid](hardware/cases/pictures/pico-plus-2-w-case.png) | ![Orange and grey case with a BOOT button in the lid](hardware/cases/pictures/pico-w-case.png) |
+| [Print file (3MF)](hardware/cases/pico-plus-2-w-case.3mf) | [Print file (3MF)](hardware/cases/pico-w-case.3mf) |
+
+Small snap-together cases that hang from the USB cable, with buttons in the lid. Each has a slim tray for
+a bare board and a deep one for a board with header pins. **They're new and nobody has printed one yet**, so
+check the sizes against your board first: [printing and assembly](hardware/cases/README.md).
+
 ## Install
 
 1. Download `Blueteeth-<version>-setup.exe` from the
