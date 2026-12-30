@@ -57,7 +57,7 @@ static const tusb_desc_device_t DEVICES[CONSOLE_KINDS] = {
 };
 
 static const char *const STRINGS[CONSOLE_KINDS][3] = {
-    [CONSOLE_KIND_XBOX360]    = {"Blueteeth", "Blueteeth controllers", NULL},
+    [CONSOLE_KIND_XBOX360]    = {"Blueteeth", "Blueteeth controller", NULL},
     [CONSOLE_KIND_DUALSHOCK3] = {"Sony", "PLAYSTATION(R)3 Controller", NULL},
     [CONSOLE_KIND_GAMECUBE]   = {"Nintendo", "WUP-028", "000000000001"},
     [CONSOLE_KIND_PS_CLASSIC] = {"Sony Interactive Entertainment", "Controller", NULL},
@@ -147,11 +147,12 @@ static const uint8_t PS_CLASSIC_CONFIG[] = {
 TU_VERIFY_STATIC(sizeof PS_CLASSIC_CONFIG == DESC_HID_IN_CONFIG, "configuration length");
 
 // One Xbox 360 controller, with its undocumented class descriptor, as the
-// service's xbox360.rs has it.
+// service's xbox360.rs has it. That one names both endpoints too: Windows'
+// driver shows no controller if they aren't the interface's own.
 #define XBOX360_PAD(n)                                                                      \
     INTERFACE(n, 2, TUSB_CLASS_VENDOR_SPECIFIC, 0x5D, 0x01),                                \
-    0x10, 0x21, 0x10, 0x01, 0x01, 0x24, 0x81, 0x14, 0x03, 0x00, 0x03, 0x13, 0x02, 0x00,     \
-    0x03, 0x00,                                                                             \
+    0x10, 0x21, 0x10, 0x01, 0x01, 0x24, 0x80 | ((n) + 1), 0x14, 0x03, 0x00, 0x03, 0x13,     \
+    (n) + 1, 0x00, 0x03, 0x00,                                                              \
     ENDPOINT(0x80 | ((n) + 1), DESC_XBOX360_PACKET, 4),                                     \
     ENDPOINT((n) + 1, DESC_XBOX360_PACKET, 8)
 static const uint8_t XBOX360_PADS[] = {

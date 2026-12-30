@@ -249,6 +249,10 @@ Sources: GP2040-CE and OGX-Mini (what the same chip does elsewhere), read 2026-1
 tried on hardware. The rest follow what other projects found, and the window says they haven't been tried on a console.
 **Not tried on hardware yet: any of it**, the Switch 2 with this firmware included.
 
+**Tried on a PC** (2026-12-29): with 0.20.0 Windows loaded its driver for the four Xbox 360 controllers but gave games
+none of them: each one's class descriptor named the first controller's endpoints. Firmware 0.20.1 names its own, and all
+four are there. Playing through it is still to be tried.
+
 - **Presets:** one per console in the table (`service/src/console/presets.rs`). The settings hold only what was changed
   (`console_presets`), so putting one back is dropping that. An added one is made from a built-in one and is put back to that one's options.
   All servers of a cluster share them, and which node has which (`console_nodes`).
