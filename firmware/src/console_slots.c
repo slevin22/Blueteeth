@@ -21,6 +21,7 @@ enum {
     INPUT_FIXED   = 5,  // number u32, slots used u8
     INPUT_SLOT    = 11, // buttons u24, four sticks u16; more may follow:
     INPUT_MOTION  = 23, // ...accelerometer and gyroscope, X, Y, Z i16 each
+    INPUT_PULLED  = 25, // ...and how far the triggers are pulled, u8 each
     INPUT_CHANGE  = 6,  // behind u16, slot u8, buttons u24
     INPUT_STICK   = 3,  // where a slot's sticks start
     STICK_HIGHEST = 0xFFF,
@@ -57,6 +58,10 @@ static bool console_read_state(const uint8_t *in, size_t length, pro_pad_state_t
     state->left_y  = le_rd16(&in[INPUT_STICK + 2]);
     state->right_x = le_rd16(&in[INPUT_STICK + 4]);
     state->right_y = le_rd16(&in[INPUT_STICK + 6]);
+    if (length >= INPUT_PULLED) {
+        state->triggers[0] = in[INPUT_MOTION];
+        state->triggers[1] = in[INPUT_MOTION + 1];
+    }
     return state->left_x <= STICK_HIGHEST && state->left_y <= STICK_HIGHEST &&
            state->right_x <= STICK_HIGHEST && state->right_y <= STICK_HIGHEST;
 }
@@ -70,7 +75,9 @@ static bool console_same_motion(const pro_pad_state_t *a, const pro_pad_state_t 
 static bool console_same_state(const pro_pad_state_t *a, const pro_pad_state_t *b)
 {
     return a->buttons == b->buttons && a->left_x == b->left_x && a->left_y == b->left_y &&
-           a->right_x == b->right_x && a->right_y == b->right_y && console_same_motion(a, b);
+           a->right_x == b->right_x && a->right_y == b->right_y &&
+           a->triggers[0] == b->triggers[0] && a->triggers[1] == b->triggers[1] &&
+           console_same_motion(a, b);
 }
 
 static void console_add_change(console_slot_t *slot, uint32_t number, uint32_t buttons)

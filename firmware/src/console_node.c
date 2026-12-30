@@ -79,9 +79,10 @@ static uint32_t console_now_ms(void)
     return to_ms_since_boot(get_absolute_time());
 }
 
-static void console_on_load(uint8_t pad, pro_pad_state_t *state)
+static bool console_on_load(uint8_t pad, pro_pad_state_t *state)
 {
     console_loaded[pad] = console_slots_show(&console_slots, pad, console_now_ms(), state);
+    return console_slots.slot[pad].used;
 }
 
 static void console_on_sent(uint8_t pad)
@@ -183,8 +184,8 @@ static void console_send_output(uint32_t now_ms)
     bool    rumbles                      = false;
     for (uint8_t i = 0; i < CONSOLE_SLOTS; i++) {
         uint8_t *slot         = &payload[1 + i * TUNNEL_CONSOLE_OUTPUT_SLOT];
-        rumbles               = console_usb_rumble(i, slot) || rumbles;
         slot[PRO_RUMBLE_SIZE] = console_usb_lights(i);
+        rumbles = console_usb_rumble(i, slot, &slot[PRO_RUMBLE_SIZE + 1]) || rumbles;
     }
     bool same = memcmp(payload, console_output, sizeof payload) == 0;
     if (same && !(rumbles && now_ms - console_output_ms >= CONSOLE_OUTPUT_REPEAT_MS)) {
@@ -209,7 +210,8 @@ bool console_node_init(void)
             .on_sent = &console_on_sent,
         };
         console_slots_init(&console_slots);
-        console_usb_init(&EVENTS);
+        const console_kinds_t kinds = node_settings_console_kinds();
+        console_usb_init(&kinds, &EVENTS);
     }
     return console_on;
 }

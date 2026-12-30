@@ -1,10 +1,11 @@
 /*
  * A node plugged into a game console (docs/console-usb-plan.md §3.1): its USB
- * port is four wired Pro Controllers (console_usb.h) in place of the serial
+ * port is up to four controllers (console_usb.h) in place of the serial
  * console and the tunnel, and the service says over Wi-Fi what each holds
  * (console_slots.h, protocol/tunnel.md §23).
  *
- * The node setting "USB port" (§13 key 0x12) chooses it, from the next start.
+ * The node setting "USB port" (§13 key 0x12) chooses it, from the next start,
+ * and key 0x13 what the controllers are.
  * Everything runs on the BTstack run loop.
  */
 

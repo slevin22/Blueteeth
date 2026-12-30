@@ -645,6 +645,13 @@ static void tunnel_node_send_settings(void)
     tunnel_settings_put(tunnel_node_payload, sizeof tunnel_node_payload, &used,
                         TUNNEL_SETTING_LIGHT_LEVEL, &level, 1);
 #endif
+#if BLUETEETH_CONSOLE_USB
+    uint8_t               shown[CONSOLE_KINDS_VALUE_SIZE];
+    const console_kinds_t kinds = node_settings_console_kinds();
+    console_kinds_write(&kinds, shown);
+    tunnel_settings_put(tunnel_node_payload, sizeof tunnel_node_payload, &used,
+                        TUNNEL_SETTING_CONSOLE_KINDS, shown, sizeof shown);
+#endif
     tunnel_node_send(TUNNEL_TYPE_NODE_SETTINGS, used, time_us_32());
 }
 
@@ -803,6 +810,13 @@ static void tunnel_node_on_settings(const tunnel_frame_t *frame)
                 restart = tunnel_node_set_usb_port(value[0]) || restart;
             }
             break;
+        case TUNNEL_SETTING_CONSOLE_KINDS: {
+            console_kinds_t kinds; // one it doesn't know is skipped
+            if (console_kinds_read(value, length, &kinds)) {
+                restart = (node_settings_set_console_kinds(&kinds) && console_node_on()) || restart;
+            }
+            break;
+        }
 #endif
         case TUNNEL_ACTION_IDENTIFY:
             if (length == 1 && value[0] >= 1) {

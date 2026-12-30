@@ -729,7 +729,8 @@ says the node needs firmware 0.10.
 | `0x0F` | Light fitted | 5 bytes: kind u8 (0 the board's own LED, 1 one LED on a GPIO, 2 red/green/blue LEDs on three GPIOs, 3 a WS2812/SK6812 on one GPIO), GPIO u8 ×3 (in order red, green, blue for kind 2; unused `0xFF`), flags u8 (bit 0: lit when low, kinds 1–2; bit 1: red-green-blue byte order, kind 3; else green-red-blue). Default kind 0. Pico firmware 0.13.0 (ESP32 nodes don't list it). Skipped if this board can't use it: a pin the board uses (the console's GPIO 0–1, the radio chip's 23, 24, 25, 29; the Pimoroni's PSRAM 47), a pin past the chip's last, the same pin twice, two colours on one PWM output (GPIO n and n+16 below 32; on the RP2350B 32–47 share slices 8–11 in pairs), or no PIO state machine free. Applies at once. A fitted light shows the ATOM U's states (`firmware/src/light_plan.h`): a slow blue pulse standing by, flashing blue pairing (white for Identify), steady blue connected (dim green before firmware 0.17.3), three amber flashes with Bluetooth off; purple instead of blue on a console's node (§23); Quiet as key `0x02`. Firmware: `light.c` (PWM at 2 kHz; WS2812 by a PIO program built with the SDK's encoders). |
 | `0x10` | Brightness of a fitted light | u8 %, 5–100 (default 100). Pico firmware 0.13.0. Scales the levels above, which are already dim at 100 % (the ATOM U's). |
 | `0x11` | Bluetooth off without a server | u16 LE seconds, 5–3600 (default 30); 0 never. Firmware 0.14.0, Wi-Fi nodes. When no server has been linked, over USB or Wi-Fi, for this long (from start-up too), the node turns its Bluetooth off, so its devices connect in another room, and on again as soon as a server is (at its `SYNC`). It isn't the switch of §10: `BLUETOOTH_STATE` stays as it is, and flash isn't written. Pairing from the BOOTSEL button needs a server then. |
-| `0x12` | USB port | u8: 0 a computer (default), 1 a game console (four wired Pro Controllers, §23). Firmware 0.17.0; listed only by boards with feature bit 1 (§4.1). Counts from the next start. From 1 to 0 the node restarts 300 ms after answering. From 0 to 1 it doesn't (firmware 0.17.2; before, it did): a Switch 2 that has seen it as a computer's node ignores it until it's unplugged, so it's to be unplugged and plugged into the console anyway. A console's node has no tunnel or serial console on USB, so 1 is refused (`LOG` warning, value unchanged) unless the node is on Wi-Fi (before 0.17.2: unless the setting came that way). Other values are skipped. |
+| `0x12` | USB port | u8: 0 a computer (default), 1 a game console (the controllers key `0x13` says, §23). Firmware 0.17.0; listed only by boards with feature bit 1 (§4.1). Counts from the next start. From 1 to 0 the node restarts 300 ms after answering. From 0 to 1 it doesn't (firmware 0.17.2; before, it did): a Switch 2 that has seen it as a computer's node ignores it until it's unplugged, so it's to be unplugged and plugged into the console anyway. A console's node has no tunnel or serial console on USB, so 1 is refused (`LOG` warning, value unchanged) unless the node is on Wi-Fi (before 0.17.2: unless the setting came that way). Other values are skipped. |
+| `0x13` | A console's controllers | 14 bytes, firmware 0.20.0; listed where `0x12` is. What the USB port of a console's node shows (§23): u8 kind, u8 how many, then red, green and blue for each of four (only Pro Controllers have colours). Kinds: 0 wired Pro Controller (default, four), 1 Xbox 360 controller, 2 DualShock 3, 3 the Wii U's GameCube adapter, 4 the original Xbox's controller, 5 PlayStation Classic controller. At most four of 0, 1 and 3, and one of the others. A value out of range or an unknown kind is skipped. Counts from the next start: a change restarts a console's node 300 ms after it answers. |
 | `0x80` | Identify | u8 seconds (1–30): blink the light fast |
 | `0x81` | Restart | — : restart in 300 ms (after the answer is sent) |
 
@@ -1555,7 +1556,8 @@ Vectors: `protocol/input-vectors.txt`, checked by the service's and the firmware
 
 ## 23. Playing on a game console (firmware 0.17.0)
 
-A node whose USB port is a console's (§13 key `0x12`) shows the console four wired Pro Controllers,
+A node whose USB port is a console's (§13 key `0x12`) shows the console up to four controllers
+(key `0x13`; four wired Pro Controllers before firmware 0.20.0),
 and has only Wi-Fi to reach the service (`docs/console-usb-plan.md` §3.1). The service says what each
 controller holds; the four are its slots, 0 to 3.
 
@@ -1573,7 +1575,7 @@ Service → node: what every slot holds now, and the button changes not yet conf
 0   4  number      from 1, one more for each new state, wrapping, never 0
 4   1  used        bit per slot, bit 0 slot 0; other bits are refused
 then for each used slot, in ascending order:
-0   1  length      at least 11, 23 with motion; what else follows is skipped, so fields can be added
+0   1  length      at least 11, 23 with motion, 25 with triggers; what else follows is skipped, so fields can be added
 1   3  buttons     u24, the button bits of firmware/src/pro_pad.h
 4   2  left x      u16, 12 bits, centre 0x800; up and right the larger
 6   2  left y
@@ -1581,6 +1583,7 @@ then for each used slot, in ascending order:
 10  2  right y
 12  6  accel       X, Y, Z, i16; 1 g is 4096 (only if length is at least 23, from firmware 0.19.0)
 18  6  gyro        X, Y, Z, i16; 1 °/s is 13371 / 936
+24  2  triggers    how far the left and right are pulled, u8 (only if length is at least 25, from 0.20.0)
 then, until the end, each button change not yet confirmed, oldest first:
 0   2  behind      how far the number of the state that made it is behind `number`
 2   1  slot
@@ -1601,6 +1604,9 @@ sent to a node whose USB port is a computer's.
 - With nothing from the service for 500 ms, every slot lets go of everything.
 - A slot that is no longer used lets go at once.
 - `SYNC` starts over: nothing is held, and the numbers start again.
+- A controller past the number key `0x13` gives isn't shown. Kinds other than the Pro Controller have the face buttons
+  by their place (B is the bottom one), and the triggers as far as they are pulled; without `triggers`, ZL and ZR pull
+  them all the way.
 
 **The service** sends it when something changes (packets at least 4 ms apart), sends changes that
 aren't confirmed again after 15 ms, backing off to 100 ms, and sends the state every 100 ms while a
@@ -1644,6 +1650,8 @@ Node → service, on the link, from firmware 0.18.0: what the console asks of ev
 then for each of the four slots:
 0   8  rumble   the left actuator, then the right one, 4 bytes each
 8   1  lights   the player lights as subcommand 0x30 sets them: bits 0-3 on, bits 4-7 flashing
+9   2  motors   the strong and the weak motor, u8 (from firmware 0.20.0): from kinds other than the Pro
+                Controller, whose rumble is still
 ```
 
 Sent when it changes (at most every 20 ms), every 50 ms while anything rumbles, and after `SYNC`.

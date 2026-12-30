@@ -74,6 +74,7 @@ typedef struct {
     uint16_t right_y;
     int16_t  accel[3];
     int16_t  gyro[3];
+    uint8_t  triggers[2]; // how far, left first: only for what isn't a Pro Controller
 } pro_pad_state_t;
 
 typedef struct {

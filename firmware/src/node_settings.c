@@ -61,6 +61,9 @@ enum { NODE_SETTINGS_ROOM_LEN = 5 };
 // "Roam Usb PoRt" (§13 key 0x12): present once changed.
 #define NODE_SETTINGS_USB_PORT_TAG                                                                 \
     (((uint32_t)'R' << 24) | ((uint32_t)'U' << 16) | ((uint32_t)'P' << 8) | 'R')
+// "Roam Console PaDs" (§13 key 0x13): present once changed.
+#define NODE_SETTINGS_CONSOLE_KINDS_TAG                                                            \
+    (((uint32_t)'R' << 24) | ((uint32_t)'C' << 16) | ((uint32_t)'P' << 8) | 'D')
 // "Roam TX Power" (§13 key 0x03): present once changed.
 #define NODE_SETTINGS_TX_POWER_TAG                                                                 \
     (((uint32_t)'R' << 24) | ((uint32_t)'T' << 16) | ((uint32_t)'X' << 8) | 'P')
@@ -85,7 +88,8 @@ static light_fitted_t node_settings_fitted = {
 static uint8_t node_settings_level = LIGHT_LEVEL_DEFAULT;
 #endif
 #if BLUETEETH_CONSOLE_USB
-static uint8_t node_settings_port = TUNNEL_USB_PORT_COMPUTER;
+static uint8_t         node_settings_port = TUNNEL_USB_PORT_COMPUTER;
+static console_kinds_t node_settings_kinds_shown; // set when loaded
 #endif
 static uint32_t             node_settings_identify_until_ms;
 static bool                 node_settings_identify_on;
@@ -186,6 +190,11 @@ static void node_settings_load(void)
     if (storage_get(NODE_SETTINGS_USB_PORT_TAG, &value, 1) == 1 &&
         value <= TUNNEL_USB_PORT_CONSOLE) {
         node_settings_port = value;
+    }
+    uint8_t kinds[CONSOLE_KINDS_VALUE_SIZE];
+    if (storage_get(NODE_SETTINGS_CONSOLE_KINDS_TAG, kinds, sizeof kinds) != (int)sizeof kinds ||
+        !console_kinds_read(kinds, sizeof kinds, &node_settings_kinds_shown)) {
+        node_settings_kinds_shown = CONSOLE_KINDS_DEFAULT;
     }
 #endif
     if (storage_get(NODE_SETTINGS_TX_POWER_TAG, &value, 1) == 1) {
@@ -350,6 +359,28 @@ bool node_settings_set_usb_port(uint8_t port)
         printf("[settings] USB port: %s, from the next start\n",
                port == TUNNEL_USB_PORT_CONSOLE ? "a game console" : "a computer");
     }
+    return true;
+}
+
+console_kinds_t node_settings_console_kinds(void)
+{
+    node_settings_load();
+    return node_settings_kinds_shown;
+}
+
+bool node_settings_set_console_kinds(const console_kinds_t *kinds)
+{
+    node_settings_load();
+    uint8_t now[CONSOLE_KINDS_VALUE_SIZE], next[CONSOLE_KINDS_VALUE_SIZE];
+    console_kinds_write(&node_settings_kinds_shown, now);
+    console_kinds_write(kinds, next);
+    if (memcmp(now, next, sizeof now) == 0) {
+        return false;
+    }
+    node_settings_kinds_shown = *kinds;
+    storage_set(NODE_SETTINGS_CONSOLE_KINDS_TAG, next, sizeof next);
+    printf("[settings] a console's controllers: kind %u, %u of them, from the next start\n",
+           kinds->kind, kinds->count);
     return true;
 }
 #endif

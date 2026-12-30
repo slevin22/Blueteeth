@@ -17,6 +17,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#if BLUETEETH_CONSOLE_USB
+#include "console_kinds.h"
+#endif
 #if BLUETEETH_LIGHT_HW
 #include "light_plan.h"
 #endif
@@ -129,6 +132,13 @@ bool    node_settings_set_light_level(uint8_t level);
 uint8_t node_settings_usb_port(void);
 // False (nothing changed) for another value.
 bool node_settings_set_usb_port(uint8_t port);
+
+// What a console's controllers are (key 0x13; four Pro Controllers until
+// changed), from the next start.
+console_kinds_t node_settings_console_kinds(void);
+
+// Returns whether that's a change.
+bool node_settings_set_console_kinds(const console_kinds_t *kinds);
 #endif
 
 // Blinks the light fast for `seconds` (1–30), even if it's off.

@@ -1,5 +1,5 @@
 /*
- * Four wired Pro Controllers on one USB device. See console_usb.h.
+ * Controllers for a game console on one USB device. See console_usb.h.
  */
 
 // =============================================================================
@@ -10,6 +10,8 @@
 
 #include <string.h>
 
+#include "console_desc.h"
+#include "pad_usb.h"
 #include "pico/time.h"
 #include "pico/unique_id.h"
 #include "tusb.h"
@@ -39,14 +41,6 @@ TU_VERIFY_STATIC(CFG_TUD_HID == CONSOLE_USB_PADS, "one HID interface per control
 // Nintendo's block, as the controllers it takes the place of; the rest is
 // from the board's own ID.
 static const uint8_t CONSOLE_USB_ADDRESS_START[3] = {0x7C, 0xBB, 0x8A};
-
-// Grip colours, so the console's pictures tell the four apart.
-static const uint8_t CONSOLE_USB_COLOURS[CONSOLE_USB_PADS][3] = {
-    {0x00, 0x89, 0xEB}, // blue
-    {0xE6, 0x39, 0x46}, // red
-    {0xF6, 0xC9, 0x45}, // yellow
-    {0x2E, 0xCC, 0x71}, // green
-};
 
 static const tusb_desc_device_t CONSOLE_USB_DEVICE = {
     .bLength            = sizeof(tusb_desc_device_t),
@@ -97,7 +91,7 @@ static const uint8_t CONSOLE_USB_REPORTS[] = {
 };
 TU_VERIFY_STATIC(sizeof CONSOLE_USB_REPORTS == 203, "the real descriptor's length");
 
-// One controller: IN endpoint first, as on the real one.
+// One Pro Controller: IN endpoint first, as on the real one.
 #define CONSOLE_USB_PAD(n)                                                                  \
     9, TUSB_DESC_INTERFACE, (n), 0, 2, TUSB_CLASS_HID, 0, 0, 0,                             \
     9, HID_DESC_TYPE_HID, U16_TO_U8S_LE(0x0111), 0, 1, HID_DESC_TYPE_REPORT,                \
@@ -116,22 +110,75 @@ static const uint8_t CONSOLE_USB_CONFIGURATION[] = {
     CONSOLE_USB_PAD(3),
 };
 TU_VERIFY_STATIC(sizeof CONSOLE_USB_CONFIGURATION == CONSOLE_USB_CONFIG, "configuration length");
+
+// What an original Xbox asks its controller (GP2040-CE, xid_gamepad.h).
+static const uint8_t XBOX_DESCRIPTOR[] = {
+    0x10, 0x42, 0x00, 0x01, 0x01, 0x02, 0x14, 0x06,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+};
+static const uint8_t XBOX_INPUTS[] = {
+    0x00, 0x14, 0xFF, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+};
+static const uint8_t XBOX_OUTPUTS[] = {0x00, 0x06, 0xFF, 0xFF, 0xFF, 0xFF};
 // clang-format on
+
+// What a PlayStation 3 asks a DualShock 3 (GP2040-CE, PS3Driver.cpp): the
+// starts of answers that are 64 bytes, zeros after them.
+enum { DUALSHOCK3_ANSWER = 64 };
+static const uint8_t DUALSHOCK3_01[] = {
+    0x00, 0x01, 0x04, 0x01, 0x03, 0x0C, 0x01, 0x02, 0x18, 0x18, 0x18, 0x18, 0x09, 0x0A, 0x10,
+    0x11, 0x12, 0x13, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x02, 0x02, 0x02, 0x02, 0x00, 0x00,
+    0x00, 0x04, 0x04, 0x04, 0x04, 0x00, 0x00, 0x04, 0x00, 0x01, 0x02, 0x07, 0x00, 0x17,
+};
+static const uint8_t DUALSHOCK3_EF[] = {
+    0x00, 0xEF, 0x04, 0x01, 0x03, 0x03, 0x01, 0xA0, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x01, 0xFF, 0x01, 0xFF, 0x01, 0xFF, 0x01, 0xFF, 0x01,
+    0xFF, 0x01, 0xFF, 0x01, 0xFF, 0x01, 0xFF, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x06,
+};
+static const uint8_t DUALSHOCK3_F7[] = {0x01, 0x00, 0x02, 0x01, 0xF8, 0x02,
+                                        0xE2, 0x01, 0x05, 0xFF, 0x04, 0x03};
+enum {
+    DUALSHOCK3_PAGE      = 0xA0, // of its calibration, until the console picks one
+    DUALSHOCK3_PAGE_AT   = 7,    // in the answers
+    DUALSHOCK3_PAGE_SENT = 6,    // in the console's report, without its ID
+};
+
+// The player lights of a Switch for players 1 to 4; none first.
+static const uint8_t CONSOLE_USB_LIGHTS[] = {0x0, 0x1, 0x3, 0x7, 0xF};
 
 // =============================================================================
 // State
 // =============================================================================
 
+static console_kinds_t             console_usb_kinds;
 static pro_pad_t                   console_usb_pads[CONSOLE_USB_PADS];
 static uint32_t                    console_usb_heard_ms[CONSOLE_USB_PADS]; // from the console
 static const console_usb_events_t *console_usb_events;
+static uint8_t console_usb_config[CONSOLE_USB_CONFIG]; // with as many controllers as there are
+
+// The other kinds'.
+static console_wants_t console_usb_wants[CONSOLE_USB_PADS];
+static uint8_t         console_usb_taken; // the host has read a report: bit per controller
+static uint8_t         console_usb_last[CONSOLE_USB_PADS][CONSOLE_KINDS_REPORT_SIZE];
+static size_t          console_usb_length;
+static uint8_t         console_usb_page = DUALSHOCK3_PAGE;
 
 // =============================================================================
 // Helpers
 // =============================================================================
 
+static bool console_usb_is_pro(void)
+{
+    return console_usb_kinds.kind == CONSOLE_KIND_PRO;
+}
+
 static void console_usb_reset(void)
 {
+    memset(console_usb_wants, 0, sizeof console_usb_wants);
+    console_usb_taken = 0;
+    console_usb_page  = DUALSHOCK3_PAGE;
     for (size_t i = 0; i < CONSOLE_USB_PADS; i++) {
         pro_pad_reset(&console_usb_pads[i]);
     }
@@ -151,6 +198,122 @@ static void console_usb_address(uint8_t pad, uint8_t address[PRO_PAD_ADDRESS_LEN
     address[3] = (uint8_t)(hash >> 16);
     address[4] = (uint8_t)(hash >> 8);
     address[5] = (uint8_t)((hash & 0xFC) | pad);
+}
+
+// The controllers of USB interface `index`: one each, or all.
+static uint8_t console_usb_pads_of(uint8_t index)
+{
+    return console_usb_kinds.kind == CONSOLE_KIND_GAMECUBE
+        ? (uint8_t)((1u << console_usb_kinds.count) - 1)
+        : (uint8_t)(1u << index);
+}
+
+static void console_usb_on_sent(uint8_t index)
+{
+    uint8_t pads = console_usb_pads_of(index);
+    console_usb_taken |= pads;
+    for (uint8_t i = 0; i < CONSOLE_USB_PADS; i++) {
+        if ((pads >> i & 1) != 0 && console_usb_events->on_sent != NULL) {
+            console_usb_events->on_sent(i);
+        }
+    }
+}
+
+static void console_usb_on_output(uint8_t index, bool control, uint8_t type, uint8_t id,
+                                  const uint8_t *report, size_t length)
+{
+    if (control && type == HID_REPORT_TYPE_FEATURE) {
+        if (id == 0xEF && length > DUALSHOCK3_PAGE_SENT) {
+            // With its ID in front it's one further on.
+            console_usb_page = report[DUALSHOCK3_PAGE_SENT + (report[0] == 0xEF ? 1 : 0)];
+        }
+        return;
+    }
+    console_kinds_output(console_usb_kinds.kind, index, report, length, control,
+                         console_usb_wants);
+}
+
+// What a PlayStation 3 asks a DualShock 3 before it takes its reports.
+static size_t console_usb_dualshock3(uint8_t id, uint8_t *answer)
+{
+    // As if paired with this very console, by addresses of our own.
+    uint8_t address[PRO_PAD_ADDRESS_LEN];
+    console_usb_address(0, address);
+    memset(answer, 0, DUALSHOCK3_ANSWER);
+    switch (id) {
+    case 0x01:
+        memcpy(answer, DUALSHOCK3_01, sizeof DUALSHOCK3_01);
+        break;
+    case 0xF2: // its address from byte 4, the console's from byte 11
+        answer[0] = 0xF2;
+        answer[1] = 0xFF;
+        answer[2] = 0xFF;
+        memcpy(&answer[4], address, sizeof address);
+        memcpy(&answer[11], address, sizeof address);
+        answer[16] ^= 0x04;
+        break;
+    case 0xF5:
+        memcpy(&answer[2], address, sizeof address);
+        answer[7] ^= 0x04;
+        break;
+    case 0xEF:
+        memcpy(answer, DUALSHOCK3_EF, sizeof DUALSHOCK3_EF);
+        answer[DUALSHOCK3_PAGE_AT] = console_usb_page;
+        break;
+    case 0xF8:
+        memcpy(answer, DUALSHOCK3_EF, sizeof DUALSHOCK3_EF);
+        answer[1]                  = 0x02;
+        answer[2]                  = 0x00;
+        answer[3]                  = 0x00;
+        answer[DUALSHOCK3_PAGE_AT] = console_usb_page;
+        break;
+    case 0xF7:
+        memcpy(answer, DUALSHOCK3_F7, sizeof DUALSHOCK3_F7);
+        break;
+    default:
+        return 0;
+    }
+    return DUALSHOCK3_ANSWER;
+}
+
+static size_t console_usb_on_asked(uint8_t index, uint8_t type, uint8_t id, uint8_t *answer)
+{
+    if (type == HID_REPORT_TYPE_INPUT) {
+        memcpy(answer, console_usb_last[index], console_usb_length);
+        return console_usb_length;
+    }
+    return type == HID_REPORT_TYPE_FEATURE && console_usb_kinds.kind == CONSOLE_KIND_DUALSHOCK3
+        ? console_usb_dualshock3(id, answer)
+        : 0;
+}
+
+static const pad_usb_events_t CONSOLE_USB_OTHERS = {
+    .on_sent   = &console_usb_on_sent,
+    .on_output = &console_usb_on_output,
+    .on_asked  = &console_usb_on_asked,
+    .reports   = &console_desc_reports,
+};
+
+// Every kind but the Pro Controller: a report whenever the last has gone.
+static void console_usb_others_task(void)
+{
+    for (uint8_t i = 0; i < console_kinds_interfaces(&console_usb_kinds); i++) {
+        if (!pad_usb_ready(i)) {
+            continue;
+        }
+        pro_pad_state_t states[CONSOLE_USB_PADS] = {0};
+        uint8_t         pads = console_usb_pads_of(i), used = 0;
+        for (uint8_t pad = 0; pad < CONSOLE_USB_PADS; pad++) {
+            states[pad] = PRO_PAD_NEUTRAL;
+            if ((pads >> pad & 1) != 0 && console_usb_events->on_load != NULL &&
+                console_usb_events->on_load(pad, &states[pad])) {
+                used |= (uint8_t)(1u << pad);
+            }
+        }
+        console_usb_length = console_kinds_report(console_usb_kinds.kind, i, states, used,
+                                                  console_usb_last[i]);
+        pad_usb_send(i, console_usb_last[i], console_usb_length);
+    }
 }
 
 // =============================================================================
@@ -209,7 +372,7 @@ void tud_mount_cb(void)
 {
     static const uint8_t STATUS_ASKED[] = {0x80, 0x01}; // research §3.2
     console_usb_reset();
-    for (size_t i = 0; i < CONSOLE_USB_PADS; i++) {
+    for (size_t i = 0; console_usb_is_pro() && i < console_usb_kinds.count; i++) {
         pro_pad_on_output(&console_usb_pads[i], STATUS_ASKED, sizeof STATUS_ASKED);
     }
 }
@@ -223,21 +386,37 @@ void tud_umount_cb(void)
 // Public API
 // =============================================================================
 
-void console_usb_init(const console_usb_events_t *events)
+void console_usb_init(const console_kinds_t *kinds, const console_usb_events_t *events)
 {
+    console_usb_kinds  = *kinds;
     console_usb_events = events;
     for (uint8_t i = 0; i < CONSOLE_USB_PADS; i++) {
         uint8_t address[PRO_PAD_ADDRESS_LEN];
         console_usb_address(i, address);
-        pro_pad_init(&console_usb_pads[i], address, CONSOLE_USB_COLOURS[i]);
+        pro_pad_init(&console_usb_pads[i], address, kinds->colours[i]);
     }
+    if (!console_usb_is_pro()) {
+        console_desc_init(kinds);
+        pad_usb_init(&CONSOLE_USB_OTHERS);
+        return;
+    }
+    // The configuration of four, cut to as many as there are.
+    uint16_t length = (uint16_t)(TUD_CONFIG_DESC_LEN + kinds->count * CONSOLE_USB_PAD_LEN);
+    memcpy(console_usb_config, CONSOLE_USB_CONFIGURATION, length);
+    console_usb_config[2] = TU_U16_LOW(length);
+    console_usb_config[3] = TU_U16_HIGH(length);
+    console_usb_config[4] = kinds->count;
 }
 
 void console_usb_task(void)
 {
     tud_task();
+    if (!console_usb_is_pro()) {
+        console_usb_others_task();
+        return;
+    }
     uint32_t now_ms = to_ms_since_boot(get_absolute_time());
-    for (uint8_t i = 0; i < CONSOLE_USB_PADS; i++) {
+    for (uint8_t i = 0; i < console_usb_kinds.count; i++) {
         uint8_t report[PRO_PAD_REPORT_SIZE];
         if (now_ms - console_usb_heard_ms[i] >= CONSOLE_USB_RUMBLE_MS) {
             pro_rumble_init(&console_usb_pads[i].rumble);
@@ -263,40 +442,84 @@ void console_usb_set_state(uint8_t pad, const pro_pad_state_t *state)
     }
 }
 
-bool console_usb_rumble(uint8_t pad, uint8_t rumble[PRO_RUMBLE_SIZE])
+bool console_usb_rumble(uint8_t pad, uint8_t rumble[PRO_RUMBLE_SIZE], uint8_t motors[2])
 {
-    return pro_rumble_read(&console_usb_pads[pad].rumble, rumble);
+    motors[0]    = console_usb_wants[pad].strong;
+    motors[1]    = console_usb_wants[pad].weak;
+    bool rumbles = pro_rumble_read(&console_usb_pads[pad].rumble, rumble);
+    return rumbles || motors[0] != 0 || motors[1] != 0;
 }
 
 uint8_t console_usb_lights(uint8_t pad)
 {
-    return console_usb_pads[pad].lights;
+    return console_usb_is_pro() ? console_usb_pads[pad].lights
+                                : CONSOLE_USB_LIGHTS[console_usb_wants[pad].player];
 }
 
 bool console_usb_in_use(uint8_t pad)
 {
-    return pad < CONSOLE_USB_PADS && console_usb_pads[pad].streaming;
+    return pad < CONSOLE_USB_PADS &&
+        (console_usb_pads[pad].streaming || (console_usb_taken >> pad & 1) != 0);
 }
 
 const uint8_t *console_usb_device_descriptor(void)
 {
-    return (const uint8_t *)&CONSOLE_USB_DEVICE;
+    return console_usb_is_pro() ? (const uint8_t *)&CONSOLE_USB_DEVICE : console_desc_device();
 }
 
 const uint8_t *console_usb_configuration(void)
 {
-    return CONSOLE_USB_CONFIGURATION;
+    return console_usb_is_pro() ? console_usb_config : console_desc_configuration();
+}
+
+const uint8_t *console_usb_bos(void)
+{
+    return console_usb_is_pro() ? NULL : console_desc_bos();
+}
+
+bool console_usb_vendor_request(uint8_t rhport, uint8_t stage,
+                                const tusb_control_request_t *request)
+{
+    const uint8_t *answer = NULL;
+    size_t         length = 0;
+    if (console_usb_kinds.kind == CONSOLE_KIND_XBOX360 &&
+        request->bRequest == CONSOLE_DESC_MS_REQUEST && request->wIndex == 7) {
+        answer = console_desc_ms_os_20(&length);
+    } else if (console_usb_kinds.kind == CONSOLE_KIND_XBOX && request->bmRequestType == 0xC1) {
+        if (request->bRequest == 0x06 && request->wValue == 0x4200) {
+            answer = XBOX_DESCRIPTOR;
+            length = sizeof XBOX_DESCRIPTOR;
+        } else if (request->bRequest == 0x01 && request->wValue == 0x0100) {
+            answer = XBOX_INPUTS;
+            length = sizeof XBOX_INPUTS;
+        } else if (request->bRequest == 0x01 && request->wValue == 0x0200) {
+            answer = XBOX_OUTPUTS;
+            length = sizeof XBOX_OUTPUTS;
+        }
+    }
+    if (answer == NULL) {
+        return false;
+    }
+    return stage != CONTROL_STAGE_SETUP ||
+        tud_control_xfer(rhport, request, (void *)(uintptr_t)answer, (uint16_t)length);
 }
 
 const uint16_t *console_usb_string(uint8_t index)
 {
     static uint16_t descriptor[1 + CONSOLE_USB_MAX_STRING];
     size_t          length = 0;
+    const char     *text   = NULL;
+    if (console_usb_is_pro()) {
+        text = index >= 1 && index <= TU_ARRAY_SIZE(CONSOLE_USB_STRINGS)
+            ? CONSOLE_USB_STRINGS[index - 1]
+            : NULL;
+    } else {
+        text = console_desc_string(index);
+    }
     if (index == 0) {
         descriptor[1] = 0x0409; // US English
         length        = 1;
-    } else if (index <= TU_ARRAY_SIZE(CONSOLE_USB_STRINGS)) {
-        const char *text = CONSOLE_USB_STRINGS[index - 1];
+    } else if (text != NULL) {
         while (length < CONSOLE_USB_MAX_STRING && text[length] != '\0') {
             descriptor[1 + length] = (uint8_t)text[length];
             length++;

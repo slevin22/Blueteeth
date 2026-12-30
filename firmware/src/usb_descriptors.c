@@ -485,7 +485,7 @@ const uint8_t *tud_descriptor_bos_cb(void)
 {
 #if BLUETEETH_CONSOLE_USB
     if (console_node_on()) {
-        return NULL;
+        return console_usb_bos();
     }
 #endif
     return BOS_DESCRIPTOR;
@@ -536,7 +536,7 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
     }
 #if BLUETEETH_CONSOLE_USB
     if (console_node_on()) {
-        return false;
+        return console_usb_vendor_request(rhport, stage, request);
     }
 #endif
     if (request->bmRequestType_bit.type == TUSB_REQ_TYPE_VENDOR &&

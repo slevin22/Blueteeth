@@ -43,6 +43,13 @@ target_include_directories(test_pro_rumble PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRE
 target_compile_options(test_pro_rumble PRIVATE ${TEST_WARNINGS})
 add_test(NAME pro_rumble COMMAND test_pro_rumble)
 
+# What a console's controllers are, but for the Pro Controller.
+add_executable(test_console_kinds test_console_kinds.c ${FIRMWARE_SRC}/console_kinds.c
+    ${FIRMWARE_SRC}/pro_pad.c ${FIRMWARE_SRC}/pro_rumble.c)
+target_include_directories(test_console_kinds PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
+target_compile_options(test_console_kinds PRIVATE ${TEST_WARNINGS})
+add_test(NAME console_kinds COMMAND test_console_kinds)
+
 # What a console's players hold.
 add_executable(test_console_slots test_console_slots.c ${FIRMWARE_SRC}/console_slots.c
     ${FIRMWARE_SRC}/pro_pad.c ${FIRMWARE_SRC}/pro_rumble.c)

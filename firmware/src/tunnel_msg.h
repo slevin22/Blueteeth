@@ -315,6 +315,8 @@ enum {
     TUNNEL_SETTING_REST_AFTER = 0x11,
     // What the USB port is for (§13, firmware 0.17.0): TUNNEL_USB_PORT_*.
     TUNNEL_SETTING_USB_PORT = 0x12,
+    // What a console's controllers are (§13, firmware 0.20.0): console_kinds.h.
+    TUNNEL_SETTING_CONSOLE_KINDS = 0x13,
     TUNNEL_MAX_ROOM_NAME    = 32,
     TUNNEL_ACTION_FIRST     = 0x80, // keys from here on are actions, not stored
     TUNNEL_ACTION_IDENTIFY  = 0x80, // u8 seconds, 1–30
@@ -337,8 +339,8 @@ enum {
     TUNNEL_CONSOLE_ACK_SIZE    = 12,
     TUNNEL_CONSOLE_STATUS_SIZE = 2,
 
-    // CONSOLE_OUTPUT (§23.4), for each slot: rumble, player lights.
-    TUNNEL_CONSOLE_OUTPUT_SLOT = 9,
+    // CONSOLE_OUTPUT (§23.4), for each slot: rumble, player lights, motors.
+    TUNNEL_CONSOLE_OUTPUT_SLOT = 11,
 };
 
 // =============================================================================

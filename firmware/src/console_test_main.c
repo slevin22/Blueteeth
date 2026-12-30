@@ -198,7 +198,7 @@ int main(void)
     bool light = cyw43_arch_init() == 0; // the test works without its LED too
     console_log_line("light %s", light ? "ready" : "failed");
     static const console_usb_events_t EVENTS = {.on_report = &test_on_report};
-    console_usb_init(&EVENTS);
+    console_usb_init(&CONSOLE_KINDS_DEFAULT, &EVENTS);
     tusb_init();
 
     while (true) {
