@@ -213,19 +213,41 @@ elsewhere.
 
 ### 4.1 Console presets
 
-Asked for by the owner (2026-12-29). A preset is what a console's node pretends to be. There is one for each console
-set up so far, for now **Switch 2**. Presets can be changed, added, and put back to their defaults.
+Asked for by the owner (2026-12-29). A preset is what a console's node pretends to be. Blueteeth comes with one per
+console; presets can be changed, added, and put back to their defaults. All servers of a cluster share them, and each
+console's node picks one.
 
-| Option | |
+| Option (owner, 2026-12-29) | |
 |---|---|
-| **What the controllers show up as** | The main one. Only kinds the firmware can be: today the wired Pro Controller. Each new kind is firmware work first |
-| *Suggested:* how many controllers | 1 to 4 |
-| *Suggested:* face buttons | By label or by position (§3.3) |
-| *Suggested:* rumble | On or off, and its strength |
-| *Suggested:* motion | On or off |
-| *Suggested:* triggers | How far they go before ZL and ZR are pressed (half way today) |
-| *Suggested:* grip colours | One per slot, as the console shows them |
-| *Suggested:* when the link drops | How long buttons stay held (0.5 s today) |
+| **What the controllers show up as** | The main one: a kind from the table below. The node restarts when it changes |
+| **How many controllers** | 1 to 4. The node restarts |
+| **Grip colours** | One per controller, where the kind has them (Pro Controller). The node restarts |
+| **Face buttons** | By label or by position, in place of `controllers.console_layout`. Works at once |
+
+Left out by the owner: rumble strength, motion on or off, trigger point. Not offered: how long buttons stay held.
+
+**Which consoles can work.** The owner wants the kind that suits each platform: Xbox, PlayStation, Switch, PC, and older
+ones. Only what a console takes without its maker's security chip is possible:
+
+| Console | Shows up as | |
+|---|---|---|
+| Switch 2, Switch | Wired Pro Controller | Built. Tried on a Switch 2 |
+| PC, Steam Deck, Raspberry Pi | Xbox 360 controller | Possible. Four on one node is **unconfirmed** |
+| PlayStation 3 | DualShock 3 | Possible: others do it on this chip. Four on one node is **unconfirmed** |
+| Wii U | GameCube adapter, four controllers in one | Possible, but only games that take the adapter: in practice Smash Bros. |
+| Original Xbox, PlayStation Classic | Their own controllers | Possible; the original Xbox needs an adapter cable |
+| Xbox One, Series X and S | - | **No:** they check for a security chip |
+| PlayStation 4 and 5 | - | **No:** the same. A PS5 takes PS4 controllers in PS4 games only, with the same check |
+| Xbox 360 | - | **No:** the same. Others imitate the chip; Blueteeth doesn't |
+| Wii | - | **No:** its games don't take USB controllers (**unconfirmed**) |
+
+A converter made for the last group, between the node and the console, may take the Xbox 360 controller or the Pro Controller. It
+brings its own chip and is usually for one player. **Unconfirmed**, and nothing of ours is needed for it.
+
+Sources: GP2040-CE and OGX-Mini (what the same chip does elsewhere), read 2026-12-29.
+
+**Order:** presets with the Pro Controller, then the Xbox 360 controller (tested on a PC), then the DualShock 3 and the GameCube
+adapter, each once there is a console to try it on.
 
 **Delay** is measured in step 3: from a report's arrival at its node to the console node's next USB report.
 A first guess is 20–30 ms: Wi-Fi twice at about 8 ms, and up to 8 ms for the Switch to ask. If the typical
