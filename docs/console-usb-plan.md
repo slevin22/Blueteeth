@@ -162,6 +162,9 @@ Each ends with a commit. Step 1's four controllers joined (2026-12-29); the rest
 plays nowhere (`computers.when_away` doesn't count yet), and there's no rumble. Until step 5 the two settings are
 made through the API: `usb_port` of a node, and `computer` of a device.
 
+**For the next build** (owner, 2026-12-29): the 10 s hold of BOOTSEL that switches modes is confirmed by the light,
+with a blink of its own for computer mode and another for console mode.
+
 ### 4.1 Console presets
 
 Asked for by the owner (2026-12-29). A preset is what a console's node pretends to be. There is one for each console
