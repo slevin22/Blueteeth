@@ -82,6 +82,7 @@ pub mod logs;
 pub mod model;
 pub mod node_loans;
 pub mod node_removal;
+pub mod node_wifi;
 pub mod oidc;
 pub mod pairing;
 pub mod pbkdf2;
@@ -273,6 +274,8 @@ pub struct Shared {
     /// Of those, what the Test page borrowed.
     loans: Mutex<plays::Loans>,
     node_loans: Mutex<node_loans::NodeLoans>,
+    /// The last change of Wi-Fi sent to several nodes.
+    node_wifi: node_wifi::NodeWifi,
     /// Counts changes to the settings that decide how devices are
     /// presented; node threads compare it to rebuild what changed.
     presentation_epoch: AtomicU64,
@@ -365,6 +368,7 @@ impl Shared {
             stolen: Mutex::default(),
             loans: Mutex::default(),
             node_loans: Mutex::default(),
+            node_wifi: node_wifi::NodeWifi::default(),
             presentation_epoch: AtomicU64::new(0),
             live: Mutex::new(live::Live::default()),
             state_changes: AtomicU64::new(0),
@@ -508,6 +512,7 @@ impl Shared {
     pub fn forget_node(&self, serial: &str) {
         self.drop_node_here(serial);
         self.computers.forget_node(serial);
+        self.wifi_node_forgotten(serial);
         log::info!("node {serial}: removed");
     }
 

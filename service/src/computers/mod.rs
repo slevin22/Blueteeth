@@ -1808,6 +1808,12 @@ mod tests {
             },
             Message::BluetoothSet { enabled: false },
             Message::WifiScan,
+            Message::WifiChange {
+                id: 1,
+                test: true,
+                ssid: b"New".to_vec(),
+                password: crate::tunnel::message::WifiPassword::new(Vec::new()),
+            },
             Message::ScanStop,
             Message::NetSetup {
                 key: NodeKey::from_bytes([1; 32]),

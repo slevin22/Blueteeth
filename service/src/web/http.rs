@@ -71,7 +71,7 @@ use super::tools;
 use super::Shared;
 use crate::firmware::version_text;
 use crate::tunnel::keys::KeyStore;
-use crate::tunnel::message::{setting, Message, WifiPassword, MAX_SSID, MAX_WIFI_PASSWORD};
+use crate::tunnel::message::{setting, Message, WifiPassword};
 use crate::updates::{self, Checker};
 
 // =============================================================================
@@ -229,6 +229,14 @@ pub enum Route {
     ForgetNodeWifi(String),
     /// `POST /api/v1/nodes/<serial>/wifi/scan`: look for Wi-Fi networks.
     ScanNodeWifi(String),
+    /// `POST /api/v1/nodes/<serial>/wifi/change`: one node of a change.
+    ChangeNodeWifi(String),
+    /// `POST /api/v1/wifi/change`: several nodes at once.
+    ChangeWifi,
+    /// `POST /api/v1/wifi/saved`.
+    SaveWifi,
+    /// `DELETE /api/v1/wifi/saved`.
+    ForgetSavedWifi,
     /// `POST /api/v1/nodes/<serial>/wifi/phone`: the name and password of the
     /// network it opens to be set up from a phone. Not a `GET`, which every
     /// role may send: only an administrator may see it.
@@ -402,6 +410,7 @@ fn passed_on_about(route: &Route) -> Option<About<'_>> {
         Route::SetNodeWifi(s)
         | Route::ForgetNodeWifi(s)
         | Route::ScanNodeWifi(s)
+        | Route::ChangeNodeWifi(s)
         | Route::NodeSetupNetwork(s)
         | Route::UpdateNode(s)
         | Route::SetNodeBluetooth(s)
@@ -1682,6 +1691,12 @@ impl Window {
                 }
                 Err(e) => error(409, &e.to_string()),
             },
+            Route::ChangeNodeWifi(serial) => {
+                refusable(self.shared.change_node_wifi(&serial, &request.body), 202)
+            }
+            Route::ChangeWifi => refusable(Shared::change_wifi(&self.shared, &request.body), 202),
+            Route::SaveWifi => refusable(self.shared.save_wifi(&request.body), 200),
+            Route::ForgetSavedWifi => refusable(self.shared.forget_saved_wifi(), 200),
             Route::NodeSetupNetwork(serial) => self.node_setup_network(&serial),
             Route::UpdateNode(serial) => self.update_node(&serial, &request.body),
             Route::BorrowNode(serial) => refusable(self.shared.borrow_node(&serial), 202),
@@ -1906,6 +1921,8 @@ impl Window {
         let admin = role == lan::Role::Admin;
         if !admin {
             limited::without_networks(&mut state);
+        } else {
+            state["node_wifi"] = self.shared.node_wifi_json(&state["nodes"]);
         }
         state["lan"] = self.lan.json(
             on,
@@ -2274,21 +2291,10 @@ impl Window {
             Ok(join) => join,
             Err(_) => return error(400, "send {\"ssid\": \"…\", \"password\": \"…\"}"),
         };
-        let password = WifiPassword::new(join.password.into_bytes());
-        if join.ssid.is_empty() || join.ssid.len() > MAX_SSID {
-            return error(400, "The network name must be 1 to 32 bytes");
+        match super::node_wifi::Network::new(join.ssid, join.password) {
+            Ok(network) => self.send_wifi(serial, network.setup(), "join a Wi-Fi network"),
+            Err(e) => error(e.status, &e.text),
         }
-        if !password.is_empty() && !(8..=MAX_WIFI_PASSWORD).contains(&password.len()) {
-            return error(
-                400,
-                "The password must be 8 to 63 characters (or empty for an open network)",
-            );
-        }
-        let message = Message::WifiSetup {
-            ssid: join.ssid.into_bytes(),
-            password,
-        };
-        self.send_wifi(serial, message, "join a Wi-Fi network")
     }
 
     fn node_setup_network(&self, serial: &str) -> Answer {
@@ -2749,6 +2755,15 @@ pub fn route(method: &str, url: &str) -> Route {
                 "DELETE" => Route::ForgetNodeWifi((*serial).to_owned()),
                 _ => Route::WrongMethod,
             },
+            ["wifi", "change"] => only("POST", Route::ChangeWifi),
+            ["wifi", "saved"] => match method {
+                "POST" => Route::SaveWifi,
+                "DELETE" => Route::ForgetSavedWifi,
+                _ => Route::WrongMethod,
+            },
+            ["nodes", serial, "wifi", "change"] if valid_serial(serial) => {
+                only("POST", Route::ChangeNodeWifi((*serial).to_owned()))
+            }
             ["nodes", serial, "wifi", "scan"] if valid_serial(serial) => {
                 only("POST", Route::ScanNodeWifi((*serial).to_owned()))
             }
@@ -2941,7 +2956,7 @@ fn valid_adapter_key(text: &str) -> bool {
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
-fn valid_serial(text: &str) -> bool {
+pub(super) fn valid_serial(text: &str) -> bool {
     (1..=32).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 

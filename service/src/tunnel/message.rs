@@ -53,6 +53,8 @@ pub mod kind {
     pub const RADIO_WATCH: u8 = 0x27;
     pub const SETUP_NETWORK_GET: u8 = 0x28;
     pub const SETUP_NETWORK: u8 = 0x29;
+    pub const WIFI_CHANGE: u8 = 0x2A;
+    pub const WIFI_CHANGE_STATE: u8 = 0x2B;
     pub const GET_REPORT: u8 = 0x60;
     pub const REPORT_REPLY: u8 = 0x61;
     pub const NET_SETUP: u8 = 0x70;
@@ -846,6 +848,27 @@ pub enum Message {
     WifiStatus(WifiStatus),
     /// Service → node, over USB only: scan for Wi-Fi networks (firmware 0.8.3).
     WifiScan,
+    /// Service → node: `WIFI_CHANGE`, a new Wi-Fi network, over Wi-Fi too
+    /// (§8, firmware 0.21.0).
+    WifiChange {
+        /// Which change, for the answer.
+        id: u32,
+        /// Go back to the old network if a server can't be reached.
+        test: bool,
+        /// The network's name.
+        ssid: Vec<u8>,
+        /// Its password; empty for an open network.
+        password: WifiPassword,
+    },
+    /// Node → service: `WIFI_CHANGE_STATE`, how the last change went.
+    WifiChangeState {
+        /// Which change.
+        id: u32,
+        /// 0 refused, 1 trying, 2 kept, 3 went back, 4 stored untested.
+        state: u8,
+        /// Why, for one refused or taken back (§8).
+        why: i8,
+    },
     /// `SETUP_NETWORK_GET`: asks for the node's phone set-up network (§8).
     SetupNetworkGet,
     /// `SETUP_NETWORK`: that network's name and password.
@@ -1759,6 +1782,8 @@ impl Message {
             Self::WifiSetupDone { .. } => kind::WIFI_SETUP_DONE,
             Self::WifiStatus(_) => kind::WIFI_STATUS,
             Self::WifiScan => kind::WIFI_SCAN,
+            Self::WifiChange { .. } => kind::WIFI_CHANGE,
+            Self::WifiChangeState { .. } => kind::WIFI_CHANGE_STATE,
             Self::SetupNetworkGet => kind::SETUP_NETWORK_GET,
             Self::SetupNetwork { .. } => kind::SETUP_NETWORK,
             Self::WifiScanResult { .. } => kind::WIFI_SCAN_RESULT,
@@ -1964,6 +1989,25 @@ impl Message {
                 })
             }
             kind::WIFI_SCAN => Self::WifiScan,
+            kind::WIFI_CHANGE => {
+                let id = c.u32()?;
+                let test = c.u8()? & 0x01 != 0;
+                let ssid_length = usize::from(c.u8()?);
+                let ssid = c.take(ssid_length)?.to_vec();
+                let password_length = usize::from(c.u8()?);
+                let password = WifiPassword::new(c.take(password_length)?.to_vec());
+                Self::WifiChange {
+                    id,
+                    test,
+                    ssid,
+                    password,
+                }
+            }
+            kind::WIFI_CHANGE_STATE => Self::WifiChangeState {
+                id: c.u32()?,
+                state: c.u8()?,
+                why: i8::from_le_bytes([c.u8()?]),
+            },
             kind::SETUP_NETWORK_GET => Self::SetupNetworkGet,
             kind::SETUP_NETWORK => {
                 let ssid_length = usize::from(c.u8()?);
@@ -2484,6 +2528,27 @@ impl Message {
                 }
             }
             Self::NetSetupDone { status } => out.push(*status),
+            Self::WifiChange {
+                id,
+                test,
+                ssid,
+                password,
+            } => {
+                if ssid.len() > MAX_SSID || password.0.len() > MAX_WIFI_PASSWORD {
+                    return Err(invalid(kind, "name or password too long"));
+                }
+                out.extend_from_slice(&id.to_le_bytes());
+                out.push(u8::from(*test));
+                out.push(u8::try_from(ssid.len()).unwrap_or(0));
+                out.extend_from_slice(ssid);
+                out.push(u8::try_from(password.0.len()).unwrap_or(0));
+                out.extend_from_slice(&password.0);
+            }
+            Self::WifiChangeState { id, state, why } => {
+                out.extend_from_slice(&id.to_le_bytes());
+                out.push(*state);
+                out.extend_from_slice(&why.to_le_bytes());
+            }
             Self::WifiSetup { ssid, password } => {
                 if ssid.len() > MAX_SSID {
                     return Err(invalid(kind, "SSID over 32 bytes"));
@@ -3249,6 +3314,24 @@ mod tests {
 
     #[test]
     fn wifi_scan_messages_round_trip() {
+        let change = Message::WifiChange {
+            id: 0x0403_0201,
+            test: true,
+            ssid: b"New".to_vec(),
+            password: WifiPassword::new(b"abcdefgh".to_vec()),
+        };
+        let payload = change.encode().unwrap();
+        assert_eq!(payload, b"\x01\x02\x03\x04\x01\x03New\x08abcdefgh");
+        assert_eq!(Message::decode(0x2A, &payload).unwrap(), change);
+        assert!(!format!("{change:?}").contains("abcdefgh"));
+        assert_eq!(
+            Message::decode(0x2B, &[1, 2, 3, 4, 3, 0xFD]).unwrap(),
+            Message::WifiChangeState {
+                id: 0x0403_0201,
+                state: 3,
+                why: -3
+            }
+        );
         assert_eq!(Message::WifiScan.kind(), 0x75);
         assert!(Message::WifiScan.encode().unwrap().is_empty());
         assert_eq!(

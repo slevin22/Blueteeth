@@ -122,6 +122,7 @@ use blueteeth::tunnel::net::{self, Incoming, Listener, NodeKey};
 use blueteeth::web::devtools::IDENTIFY_FOR;
 use blueteeth::web::logs::{Capture, LogRing};
 use blueteeth::web::model::{Link, Presented, UpdateEvent, UpdatePhase};
+use blueteeth::web::node_wifi::Said;
 use blueteeth::web::reconnect::can_drop;
 use blueteeth::web::serial_flash::Probe;
 use blueteeth::web::settings::{self, Config};
@@ -2492,6 +2493,20 @@ fn run_session(
                 0 => info!("node {node}: Wi-Fi network stored; joining"),
                 _ => info!("node {node}: Wi-Fi network refused (status {status})"),
             },
+            Ok(Message::WifiChangeState { id, state, why }) if !computer => {
+                let said = Said { id, state, why };
+                if options.shared.model().node_wifi_change(node, said) {
+                    let said = said.json();
+                    let why = said["why"].as_str().unwrap_or_default();
+                    match state {
+                        0 => warn!("node {node}: refused a new Wi-Fi network: {why}"),
+                        1 => info!("node {node}: trying a new Wi-Fi network"),
+                        2 => info!("node {node}: the new Wi-Fi network works; kept"),
+                        3 => warn!("node {node}: back on its old Wi-Fi network: {why}"),
+                        _ => info!("node {node}: new Wi-Fi network stored; joining"),
+                    }
+                }
+            }
             Ok(Message::BluetoothState { enabled }) => {
                 info!(
                     "node {node}: Bluetooth {}",

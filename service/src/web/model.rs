@@ -189,6 +189,8 @@ pub struct NodeState {
     pub wifi: Option<WifiStatus>,
     /// Its Wi-Fi scan, once one was asked for.
     pub wifi_scan: Option<WifiScan>,
+    /// What it last said of a change of its Wi-Fi, and when.
+    pub wifi_change: Option<(super::node_wifi::Said, Instant)>,
     /// Its firmware update, once one was started.
     pub update: Option<NodeUpdate>,
     /// Firmware version from its `HELLO`.
@@ -442,6 +444,7 @@ impl NodeState {
             link: Link::Usb,
             wifi: None,
             wifi_scan: None,
+            wifi_change: None,
             update: None,
             firmware: None,
             board: None,
@@ -727,6 +730,25 @@ impl Model {
     /// A node sent its Wi-Fi state.
     pub fn node_wifi(&mut self, serial: &str, status: WifiStatus) {
         self.node_mut(serial).wifi = Some(status);
+    }
+
+    /// A node said how a change of its Wi-Fi went. Whether that is news.
+    pub fn node_wifi_change(&mut self, serial: &str, said: super::node_wifi::Said) -> bool {
+        let node = self.node_mut(serial);
+        if node.wifi_change.is_some_and(|(before, _)| before == said) {
+            return false;
+        }
+        node.wifi_change = Some((said, Instant::now()));
+        true
+    }
+
+    /// Whether a node said less than `within` ago that it tries a new
+    /// network, and nothing since.
+    #[must_use]
+    pub fn wifi_change_running(&self, serial: &str, within: Duration) -> bool {
+        let node = self.nodes.iter().find(|n| n.serial == serial);
+        node.and_then(|n| n.wifi_change)
+            .is_some_and(|(said, at)| said.state == 1 && at.elapsed() < within)
     }
 
     /// A `WIFI_SCAN` was sent to a node.
@@ -1982,6 +2004,7 @@ fn node_json(n: &NodeState, config: &Config, now: Instant) -> Value {
         "link": link_text(n.link),
         "wifi": n.wifi.as_ref().map(wifi_json),
         "wifi_scan": n.wifi_scan.as_ref().map(|s| wifi_scan_json(s, now)),
+        "wifi_change": n.wifi_change.map(|(said, _)| said.json()),
         "update": update_json(n, now),
         "board": n.board.as_ref().map(board_json),
         "bluetooth": bluetooth_json(Some(n), config.node_bluetooth(&n.serial)),
