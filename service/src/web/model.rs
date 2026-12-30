@@ -1961,6 +1961,7 @@ fn node_json(n: &NodeState, config: &Config, now: Instant) -> Value {
     json!({
         "serial": n.serial,
         "name": super::node_name(config, &n.serial),
+        "console_preset": config.node_console(&n.serial),
         "plugged_in": n.plugged_in,
         "firmware": n.firmware.map(|f| format!("{}.{}.{}", f[0], f[1], f[2])),
         "protocol": n.protocol,

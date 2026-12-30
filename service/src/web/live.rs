@@ -194,6 +194,7 @@ impl Shared {
         self.decorate_computers(&mut state, port, now);
         state["quick_switches"] = self.quick_json();
         state["button_profiles"] = self.button_profiles_json();
+        state["console_presets"] = super::console_presets::presets_json(&self.config());
         super::places::add_rooms(&mut state, &self.config());
         self.add_moved_away(&mut state);
         self.add_automations(&mut state);

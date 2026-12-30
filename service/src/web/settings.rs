@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::automation::{Active, Automation, PlayedBefore};
+use crate::console::presets::{self, ConsolePreset};
 use crate::profile::remap::{self, ButtonMap};
 use crate::profile::tuning::Tuning;
 use crate::traits::{Rule, Traits};
@@ -112,9 +113,9 @@ pub struct Controllers {
     pub presentation: String,
     /// Nintendo face buttons by `position` or by `label`.
     pub nintendo_layout: String,
-    /// Other controllers' face buttons on a Nintendo console: by `position`,
-    /// by `label`, or as `nintendo_layout` is set.
-    #[serde(skip_serializing_if = "is_same_layout")]
+    /// Not used: a console's preset has it (`crate::console::presets`). Kept
+    /// so files and servers of before those can be read.
+    #[serde(skip_serializing)]
     pub console_layout: String,
     /// Joy-Con as a `pair` or `single`.
     pub joycon: String,
@@ -694,6 +695,15 @@ pub struct Config {
     /// Button profiles, by id. Only written when there are any.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub button_profiles: BTreeMap<String, ButtonProfile>,
+    /// Console presets (`crate::console::presets`), by id: what is changed in
+    /// the built-in ones, and those added.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub console_presets: BTreeMap<String, ConsolePreset>,
+    /// The preset (its id) of each node that has another than the default,
+    /// by serial. Not in [`NodeSettings`]: an older version couldn't read
+    /// its file then.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub console_nodes: BTreeMap<String, String>,
     /// Automations (`crate::automation`), by id. Only written when there are
     /// any.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -1006,14 +1016,18 @@ impl Config {
         let c = &self.settings.controllers;
         let own = self.devices.get(address);
         let idle = own.and_then(|d| d.idle_minutes).unwrap_or(c.idle_minutes);
+        let node = own.and_then(|d| crate::console::node_of(&d.computer));
+        let console = self.console_options(node.unwrap_or_default());
         Tuning {
             deadzone: own.and_then(|d| d.deadzone).unwrap_or(c.deadzone),
             rumble: own.and_then(|d| d.rumble).unwrap_or(c.rumble),
             by_label: c.nintendo_layout == "label",
-            console_by_label: match c.console_layout.as_str() {
-                SAME_LAYOUT => c.nintendo_layout == "label",
-                layout => layout == "label",
+            console_by_label: match console.faces.as_str() {
+                "label" => true,
+                "position" => false,
+                _ => c.nintendo_layout == "label",
             },
+            console: console.kind,
             idle_minutes: u8::try_from(idle).unwrap_or(u8::MAX),
             buttons: own
                 .map(|d| match d.buttons_now.as_str() {
@@ -1190,6 +1204,98 @@ impl Config {
             device.buttons_on.retain(|_, profile| profile != id);
         }
         self.button_profiles.remove(id).is_some()
+    }
+
+    /// Whether there is a console preset `id`.
+    #[must_use]
+    pub fn has_console_preset(&self, id: &str) -> bool {
+        presets::find(id).is_some() || self.console_presets.contains_key(id)
+    }
+
+    /// What node `serial` shows a console it's plugged into.
+    #[must_use]
+    pub fn console_options(&self, serial: &str) -> presets::Options {
+        let id = self.node_console(serial);
+        let own = self.console_presets.get(id).cloned().unwrap_or_default();
+        own.options(id)
+    }
+
+    /// The id of node `serial`'s console preset.
+    #[must_use]
+    pub fn node_console(&self, serial: &str) -> &str {
+        self.console_nodes
+            .get(serial)
+            .filter(|id| self.has_console_preset(id))
+            .map_or(presets::DEFAULT, String::as_str)
+    }
+
+    /// Gives node `serial` the console preset `id`.
+    pub fn set_node_console(&mut self, serial: &str, id: &str) {
+        if id == presets::DEFAULT {
+            self.console_nodes.remove(serial);
+        } else {
+            self.console_nodes.insert(serial.to_owned(), id.to_owned());
+        }
+    }
+
+    /// Applies a patch to a console preset, or adds one.
+    ///
+    /// # Errors
+    /// [`SettingsError`] if it's invalid; nothing changes then.
+    pub fn patch_console_preset(&mut self, id: &str, patch: &Value) -> Result<(), SettingsError> {
+        let current = self.console_presets.get(id).cloned().unwrap_or_default();
+        let next: ConsolePreset = merged(&current, patch)?;
+        let next = next
+            .checked(id)
+            .map_err(|(field, problem)| SettingsError::Value {
+                field: field.into(),
+                problem: problem.into(),
+            })?;
+        let name = next.options(id).name.to_lowercase();
+        let built_in = presets::BUILT_IN.iter().map(|b| b.id);
+        let mut others = built_in
+            .chain(self.console_presets.keys().map(String::as_str))
+            .filter(|other| *other != id);
+        let named = |other: &str| {
+            let own = self.console_presets.get(other).cloned();
+            own.unwrap_or_default().options(other).name.to_lowercase()
+        };
+        if others.any(|other| named(other) == name) {
+            return Err(SettingsError::Value {
+                field: "name".into(),
+                problem: "another console preset has that name".into(),
+            });
+        }
+        self.keep_console_preset(id, next);
+        Ok(())
+    }
+
+    /// Puts a console preset's options back as in the built-in one.
+    pub fn reset_console_preset(&mut self, id: &str) {
+        if let Some(preset) = self.console_presets.get(id) {
+            let next = preset.put_back();
+            self.keep_console_preset(id, next);
+        }
+    }
+
+    fn keep_console_preset(&mut self, id: &str, preset: ConsolePreset) {
+        if preset == ConsolePreset::default() {
+            self.console_presets.remove(id);
+        } else {
+            self.console_presets.insert(id.to_owned(), preset);
+        }
+    }
+
+    /// Removes a console preset that was added; its nodes go on with the
+    /// built-in one it was made from. Returns whether there was one.
+    pub fn remove_console_preset(&mut self, id: &str) -> bool {
+        let Some(preset) = self.console_presets.remove(id) else {
+            return false;
+        };
+        for used in self.console_nodes.values_mut().filter(|used| *used == id) {
+            used.clone_from(&preset.from);
+        }
+        true
     }
 
     /// Applies a patch to a quick switch, or adds one.
@@ -1441,11 +1547,6 @@ fn is_true(value: &bool) -> bool {
 #[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip_serializing_if takes a reference
 fn is_zero(value: &i8) -> bool {
     *value == 0
-}
-
-#[allow(clippy::ptr_arg)] // serde's skip_serializing_if takes a reference to the field
-fn is_same_layout(value: &String) -> bool {
-    value == SAME_LAYOUT
 }
 
 #[allow(clippy::ptr_arg)] // serde's skip_serializing_if takes a reference to the field
@@ -2144,7 +2245,7 @@ fn settings_applies(patch: &Value) -> Applies {
                     | (
                         "controllers",
                         "presentation" | "joycon" | "deadzone" | "rumble" | "nintendo_layout"
-                        | "console_layout" | "idle_minutes" | "battery_warning",
+                        | "idle_minutes" | "battery_warning",
                     )
                     | ("advanced", "log_detail" | "keep_logs_days")
                     | ("network", "latency_warn_ms")
@@ -2461,12 +2562,6 @@ mod tests {
             }
         );
         assert_eq!(config.tuning("11:22:33:44:55:66", "").rumble, 100);
-        // Left as `nintendo_layout`, until it's set.
-        for (layout, by_label) in [("label", true), ("position", false)] {
-            let patch = json!({"controllers": {"console_layout": layout}});
-            config.patch_settings(&patch).unwrap();
-            assert_eq!(config.tuning(me, "").console_by_label, by_label);
-        }
         assert!(!config.tuning(me, "").by_label);
     }
 

@@ -297,6 +297,14 @@ pub enum Route {
     PatchButtons(String),
     /// `DELETE /api/v1/button-profiles/<id>`.
     RemoveButtons(String),
+    /// `POST /api/v1/console-presets` ([`super::console_presets`]).
+    AddConsolePreset,
+    /// `PATCH /api/v1/console-presets/<id>`.
+    PatchConsolePreset(String),
+    /// `POST /api/v1/console-presets/<id>/reset`.
+    ResetConsolePreset(String),
+    /// `DELETE /api/v1/console-presets/<id>`.
+    RemoveConsolePreset(String),
     /// `POST /api/v1/rooms/order`.
     OrderRooms,
     /// `POST /api/v1/nodes/<serial>/solo`.
@@ -1769,6 +1777,16 @@ impl Window {
                 self.quick_edit(&request.body, |s, b| s.patch_button_profile(&id, b))
             }
             Route::RemoveButtons(id) => refusable(self.shared.remove_button_profile(&id), 200),
+            Route::AddConsolePreset => {
+                self.quick_edit(&request.body, |s, b| s.add_console_preset(b))
+            }
+            Route::PatchConsolePreset(id) => {
+                self.quick_edit(&request.body, |s, b| s.patch_console_preset(&id, b))
+            }
+            Route::ResetConsolePreset(id) => refusable(self.shared.reset_console_preset(&id), 200),
+            Route::RemoveConsolePreset(id) => {
+                refusable(self.shared.remove_console_preset(&id), 200)
+            }
             Route::SoloNode(serial) => {
                 self.quick_edit(&request.body, |s, b| s.solo_node(&serial, b))
             }
@@ -2598,6 +2616,15 @@ pub fn route(method: &str, url: &str) -> Route {
                 "DELETE" => Route::RemoveButtons((*id).to_owned()),
                 _ => Route::WrongMethod,
             },
+            ["console-presets"] => only("POST", Route::AddConsolePreset),
+            ["console-presets", id, "reset"] if preset_id(id) => {
+                only("POST", Route::ResetConsolePreset((*id).to_owned()))
+            }
+            ["console-presets", id] if preset_id(id) => match method {
+                "PATCH" => Route::PatchConsolePreset((*id).to_owned()),
+                "DELETE" => Route::RemoveConsolePreset((*id).to_owned()),
+                _ => Route::WrongMethod,
+            },
             ["rooms"] => only("POST", Route::AddRoom),
             ["rooms", "order"] => only("POST", Route::OrderRooms),
             ["rooms", "place"] => only("POST", Route::PlaceInRoom),
@@ -2862,6 +2889,12 @@ fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
         .iter()
         .find(|(n, _)| n.eq_ignore_ascii_case(name))
         .map(|(_, v)| v.as_str())
+}
+
+/// Whether `id` can be a console preset's: a built-in one's, or an added
+/// one's.
+fn preset_id(id: &str) -> bool {
+    crate::console::presets::find(id).is_some() || quick::valid_id(id)
 }
 
 fn query_param<'a>(query: &'a str, name: &str) -> Option<&'a str> {

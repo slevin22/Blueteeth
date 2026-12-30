@@ -1,7 +1,8 @@
 //! Playing on a game console: what the server sends a node whose USB port is
 //! a console's (`protocol/tunnel.md` §23, `docs/console-usb-plan.md`).
 //!
-//! Each such node has four controllers, its slots. A device plays there when
+//! Each such node has up to four controllers, its slots: how many and what
+//! they show up as is its preset ([`presets`]). A device plays there when
 //! its `computer` setting is `node:<serial>`: the thread of the node it's
 //! connected to says what it holds ([`Consoles::play`], [`Playing::hold`]),
 //! and it takes the first slot free. One thread per console's node sends
@@ -27,13 +28,17 @@ use log::{info, warn};
 use serde_json::{json, Value};
 
 use crate::host_player::switch_player;
-use crate::profile::switch::rumble::motors;
+use crate::profile::switch::rumble::{frame, motors};
 use crate::profile::switch::NEUTRAL_RUMBLE;
 use crate::tunnel::input::Road;
 use crate::tunnel::message::{
     ConsoleChange, ConsoleInput, ConsoleWants, Message, PadState, CONSOLE_SLOTS, MAX_NODE_SERIAL,
 };
 use crate::xbox360::{self, button, State};
+
+pub mod presets;
+
+use presets::{Faces, Kind};
 
 // =============================================================================
 // Constants
@@ -156,23 +161,15 @@ pub fn node_of(choice: &str) -> Option<&str> {
         .filter(|serial| serial.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
 
-/// `controls` as a Pro Controller's. `by_label`: A is A, wherever it is on
-/// the controller; else each face button is the one in its place (an Xbox
-/// controller's A, at the bottom, is B). The same goes for a Nintendo
-/// controller, whose controls come with its buttons already placed so.
+/// `controls` as a Pro Controller's, the face buttons as `faces` says.
 #[must_use]
-pub fn pad_state(controls: &State, by_label: bool) -> PadState {
+pub fn pad_state(controls: &State, faces: Faces) -> PadState {
     use pro_button as pro;
-    let (a, b, x, y) = if by_label {
-        (pro::A, pro::B, pro::X, pro::Y)
-    } else {
-        (pro::B, pro::A, pro::Y, pro::X)
-    };
     let mut buttons = [
-        (button::A, a),
-        (button::B, b),
-        (button::X, x),
-        (button::Y, y),
+        (button::A, faces.to(button::A)),
+        (button::B, faces.to(button::B)),
+        (button::X, faces.to(button::X)),
+        (button::Y, faces.to(button::Y)),
         (button::LB, pro::L),
         (button::RB, pro::R),
         (button::BACK, pro::MINUS),
@@ -204,6 +201,9 @@ pub fn pad_state(controls: &State, by_label: bool) -> PadState {
         right_x: stick(controls.right_x),
         right_y: stick(controls.right_y),
         motion: None,
+        // A Pro Controller's are buttons.
+        triggers: (faces.kind != Kind::Pro)
+            .then_some([controls.left_trigger, controls.right_trigger]),
     }
 }
 
@@ -424,6 +424,10 @@ struct ConsoleState {
     on: Option<bool>,
     /// The keys of the devices all slots are taken for, once per device.
     waiting: Vec<String>,
+    /// How many controllers its node is; `None`: all it can be.
+    most: Option<usize>,
+    /// How many times that has changed: everyone takes a slot anew then.
+    dealt: u64,
 }
 
 /// Who has a slot.
@@ -454,7 +458,11 @@ impl ConsoleState {
                 .as_ref()
                 .is_none_or(|p| p.hands == 0 && p.kept.is_none_or(|until| now >= until))
         };
-        self.players.iter().position(free)
+        self.players[..self.most()].iter().position(free)
+    }
+
+    fn most(&self) -> usize {
+        self.most.unwrap_or(CONSOLE_SLOTS).min(CONSOLE_SLOTS)
     }
 
     /// Notes what the console asks now, and says what of it is news. Rumble
@@ -503,6 +511,7 @@ impl ConsoleState {
             "on": self.on.filter(|_| self.link != 0),
             "playing": playing.count(),
             "waiting": waiting.len(),
+            "most": self.most(),
         })
     }
 
@@ -516,6 +525,17 @@ impl ConsoleState {
     fn away_for(&mut self, grace: Duration, now: Instant) -> bool {
         self.link == 0 && now.saturating_duration_since(*self.gone.get_or_insert(now)) > grace
     }
+}
+
+/// `wants` with its motors, if either runs, as HD rumble: what a console
+/// asks goes on as that.
+fn as_rumble(mut wants: ConsoleWants) -> ConsoleWants {
+    let [strong, weak] = wants.motors;
+    if (strong, weak) != (0, 0) {
+        let [a, b, c, d] = frame(strong, weak);
+        wants.rumble = [a, b, c, d, a, b, c, d];
+    }
+    wants
 }
 
 fn rumbles(wants: &ConsoleWants) -> bool {
@@ -554,6 +574,8 @@ pub struct Playing {
     keep: Option<Duration>,
     /// Whether it has been said that all slots are taken.
     full: bool,
+    /// [`ConsoleState::dealt`] when it took its slot.
+    dealt: u64,
 }
 
 /// A console's node that is connected. Dropped, it isn't.
@@ -663,7 +685,36 @@ impl Consoles {
             playing: false,
             keep: None,
             full: false,
+            dealt: 0,
         }
+    }
+
+    /// The console's node `serial` is `most` controllers. If that is another
+    /// number than before, everyone there takes a slot anew.
+    pub fn set_most(&self, serial: &str, most: usize) {
+        let known = {
+            let all = self.all.lock().unwrap_or_else(PoisonError::into_inner);
+            all.contains_key(serial)
+        };
+        if !known && most == CONSOLE_SLOTS {
+            return; // as a console's node starts
+        }
+        let console = self.console(serial);
+        let mut state = console.lock();
+        if state.most() == most {
+            return;
+        }
+        let now = Instant::now();
+        let handing = state.still(now);
+        state.most = Some(most);
+        state.dealt += 1;
+        for slot in 0..CONSOLE_SLOTS {
+            state.players[slot] = None;
+            state.sender.set(slot, None, None, now);
+        }
+        drop(state);
+        hand(handing);
+        console.changed.notify_all();
     }
 
     /// The console's node `serial` is connected: its frames go to `outputs`,
@@ -758,6 +809,10 @@ impl Playing {
     pub fn hold(&mut self, pad: PadState, arrived: Option<i64>) {
         let now = Instant::now();
         let mut state = self.console.lock();
+        if state.dealt != self.dealt {
+            self.dealt = state.dealt;
+            self.playing = false;
+        }
         let slot = match state.slot_of(&self.key) {
             Some(slot) => slot,
             None => {
@@ -765,8 +820,12 @@ impl Playing {
                     if !self.full {
                         self.full = true;
                         state.waiting.push(self.key.clone());
+                        let most = state.most();
                         drop(state);
-                        warn!("node {}: its console has four players already", self.serial);
+                        warn!(
+                            "node {}: its console has {most} player(s) already, as many as it can",
+                            self.serial
+                        );
                     }
                     return;
                 };
@@ -826,6 +885,9 @@ impl Drop for Playing {
         }
         let now = Instant::now();
         let mut state = self.console.lock();
+        if state.dealt != self.dealt {
+            return; // its slot went then
+        }
         let Some(slot) = state.slot_of(&self.key) else {
             return;
         };
@@ -874,6 +936,7 @@ impl Connection {
 
     /// `CONSOLE_OUTPUT`: what the console asks of each controller now.
     pub fn wants(&self, wants: [ConsoleWants; CONSOLE_SLOTS]) {
+        let wants = wants.map(as_rumble);
         let mut state = self.console.lock();
         let quiet = state.rumbled.is_none();
         let handing = state.asks(wants, Instant::now());
@@ -933,7 +996,7 @@ mod tests {
     fn held(buttons: u32) -> PadState {
         PadState {
             buttons,
-            ..pad_state(&State::default(), true)
+            ..pad_state(&State::default(), Faces::default())
         }
     }
 
@@ -971,7 +1034,7 @@ mod tests {
             player.hold(held(0), None);
         }
         let state = tell();
-        let console = json!({"connected": true, "on": true, "playing": 4, "waiting": 1});
+        let console = json!({"connected": true, "on": true, "playing": 4, "waiting": 1, "most": 4});
         assert_eq!(state["nodes"][0]["console"], console);
         assert_eq!(state["nodes"][1]["console"], Value::Null);
         let devices = &state["devices"];
@@ -1011,14 +1074,78 @@ mod tests {
             left_y: i16::MAX,
             ..State::default()
         };
-        let pad = pad_state(&controls, true);
+        let labels = Faces {
+            by_label: true,
+            ..Faces::default()
+        };
+        let pad = pad_state(&controls, labels);
         let others = pro_button::LEFT | pro_button::HOME | pro_button::CAPTURE | pro_button::ZR;
         assert_eq!(pad.buttons, pro_button::A | pro_button::X | others);
         assert_eq!((pad.left_x, pad.left_y), (0x200, 0xE00));
         assert_eq!((pad.right_x, pad.right_y), (0x800, 0x800));
         controls.left_trigger = 0;
-        let pad = pad_state(&controls, false);
+        let pad = pad_state(&controls, Faces::default());
         assert_eq!(pad.buttons, pro_button::B | pro_button::Y | others);
+        assert_eq!(pad.triggers, None, "a Pro Controller's are buttons");
+        let xbox = Faces {
+            kind: Kind::Xbox360,
+            ..labels
+        };
+        let pad = pad_state(&controls, xbox);
+        assert_eq!(pad.triggers, Some([0, 128]));
+        assert_eq!(pad.buttons, pro_button::B | pro_button::Y | others);
+    }
+
+    #[test]
+    fn a_node_of_fewer_controllers_has_fewer_players() {
+        const NODE: &str = "28CDC10000A1";
+        let consoles = Consoles::default();
+        let (outputs, _sent) = mpsc::channel();
+        let connection = consoles.connect(NODE, outputs, None);
+        let mut players: Vec<Playing> = (0..3)
+            .map(|n| consoles.play(NODE, &n.to_string(), None))
+            .collect();
+        let hold = |players: &mut Vec<Playing>| {
+            for player in players {
+                player.hold(held(0), None);
+            }
+        };
+        let told = || {
+            let json = consoles.console(NODE).lock().json();
+            (json["playing"].clone(), json["waiting"].clone())
+        };
+        hold(&mut players);
+        assert_eq!(told(), (json!(3), json!(0)));
+        consoles.set_most(NODE, 1);
+        assert_eq!(told(), (json!(0), json!(0)), "dealt anew");
+        hold(&mut players);
+        hold(&mut players);
+        assert_eq!(told(), (json!(1), json!(2)));
+        players.remove(0); // the one that plays
+        hold(&mut players);
+        assert_eq!(told(), (json!(1), json!(1)));
+        consoles.set_most(NODE, 4);
+        // One that goes before it has held anything again.
+        players.remove(0);
+        hold(&mut players);
+        assert_eq!(told(), (json!(1), json!(0)));
+        drop(connection);
+    }
+
+    #[test]
+    fn motors_become_rumble() {
+        let wants = as_rumble(ConsoleWants {
+            rumble: NEUTRAL_RUMBLE,
+            motors: [255, 0],
+            ..ConsoleWants::default()
+        });
+        let (strong, weak) = motors(wants.rumble);
+        assert!(strong > 250 && weak == 0, "{strong} {weak}");
+        let still = ConsoleWants {
+            rumble: NEUTRAL_RUMBLE,
+            ..ConsoleWants::default()
+        };
+        assert_eq!(as_rumble(still), still);
     }
 
     #[test]

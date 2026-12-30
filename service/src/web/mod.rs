@@ -64,6 +64,7 @@ mod buttons;
 pub mod caller;
 pub mod cluster_pairing;
 pub mod computers;
+pub mod console_presets;
 pub mod devtools;
 pub mod diagnostics;
 pub mod edit;

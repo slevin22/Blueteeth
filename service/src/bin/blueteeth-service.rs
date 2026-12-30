@@ -2768,7 +2768,7 @@ fn run_session(
                             .input(&controls, now);
                         (converter.remapped(&controls, &tuning), changed)
                     });
-                    let by_label = converter.console_by_label(&tuning);
+                    let faces = converter.console_faces(&tuning);
                     let serial = presenting
                         .announced
                         .get(&dev)
@@ -2776,7 +2776,7 @@ fn run_session(
                     if let (Some(serial), Some((held, _))) = (serial, &controls) {
                         let pad = PadState {
                             motion: converter.motion(),
-                            ..pad_state(held, by_label)
+                            ..pad_state(held, faces)
                         };
                         presenting.hold_on_console(&options.shared, dev, &serial, pad, arrived);
                     }

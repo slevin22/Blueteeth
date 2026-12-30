@@ -161,6 +161,8 @@ pub mod setting {
     pub const REST_AFTER: u8 = 0x11;
     /// What its USB port is for: [`super::usb_port`] (firmware 0.17.0).
     pub const USB_PORT: u8 = 0x12;
+    /// What a console the node is plugged into is shown (firmware 0.20.0).
+    pub const CONSOLE_KINDS: u8 = 0x13;
     pub const IDENTIFY: u8 = 0x80;
     pub const RESTART: u8 = 0x81;
 }
@@ -203,8 +205,12 @@ pub const CONSOLE_SLOTS: usize = 4;
 const CONSOLE_SLOT: usize = 11;
 /// ...and with how it moves.
 const CONSOLE_SLOT_MOTION: usize = 23;
+/// ...and with how far the triggers are pulled.
+const CONSOLE_SLOT_TRIGGERS: usize = 25;
 /// A slot in a `CONSOLE_OUTPUT`: 8 bytes of rumble, the lights.
 const CONSOLE_OUTPUT_SLOT: usize = 9;
+/// ...and with two motors.
+const CONSOLE_OUTPUT_SLOT_MOTORS: usize = 11;
 
 /// `LINK_QUALITY` rssi meaning the node has no reading (§11).
 pub const RSSI_NOT_AVAILABLE: i8 = 127;
@@ -532,16 +538,29 @@ pub struct PadState {
     pub right_y: u16,
     /// How it moves, if it says.
     pub motion: Option<PadMotion>,
+    /// How far the left and right triggers are pulled, for a node that shows
+    /// itself as controllers other than Pro ones.
+    pub triggers: Option<[u8; 2]>,
 }
 
 /// How a controller moves, as a Pro Controller has it (§23.1): X to its top,
 /// Y to its left, Z up.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PadMotion {
     /// 4096 is 1 g.
     pub accel: [i16; 3],
     /// 13371 / 936 is 1 °/s.
     pub gyro: [i16; 3],
+}
+
+impl Default for PadMotion {
+    /// Lying still.
+    fn default() -> Self {
+        Self {
+            accel: [0, 0, 4096],
+            gyro: [0; 3],
+        }
+    }
 }
 
 /// A button change in a [`ConsoleInput`].
@@ -573,6 +592,9 @@ pub struct ConsoleWants {
     pub rumble: [u8; 8],
     /// The player lights: bits 0-3 on, bits 4-7 flashing.
     pub lights: u8,
+    /// The strong and the weak motor, from a node that shows itself as
+    /// controllers other than Pro ones.
+    pub motors: [u8; 2],
 }
 
 /// One entry of a `NODE_SETTINGS` (§13): a key and its value bytes.
@@ -1601,17 +1623,26 @@ impl ConsoleInput {
         let used = (0..CONSOLE_SLOTS).filter(|&i| self.slots[i].is_some());
         out.push(used.fold(0, |all, i| all | 1 << i));
         for pad in self.slots.iter().flatten() {
-            let length = pad.motion.map_or(CONSOLE_SLOT, |_| CONSOLE_SLOT_MOTION);
+            // The triggers come after how it moves.
+            let motion = pad
+                .motion
+                .or_else(|| pad.triggers.map(|_| PadMotion::default()));
+            let length = match (motion, pad.triggers) {
+                (_, Some(_)) => CONSOLE_SLOT_TRIGGERS,
+                (Some(_), None) => CONSOLE_SLOT_MOTION,
+                (None, None) => CONSOLE_SLOT,
+            };
             out.push(u8::try_from(length).unwrap_or(u8::MAX));
             out.extend_from_slice(&pad.buttons.to_le_bytes()[..3]);
             for stick in [pad.left_x, pad.left_y, pad.right_x, pad.right_y] {
                 out.extend_from_slice(&stick.to_le_bytes());
             }
-            if let Some(motion) = pad.motion {
+            if let Some(motion) = motion {
                 for value in motion.accel.iter().chain(&motion.gyro) {
                     out.extend_from_slice(&value.to_le_bytes());
                 }
             }
+            out.extend_from_slice(pad.triggers.as_ref().map_or(&[], |t| t));
         }
         for change in &self.changes {
             out.extend_from_slice(&change.behind.to_le_bytes());
@@ -1645,6 +1676,7 @@ impl ConsoleInput {
                 right_x: c.u16()?,
                 right_y: c.u16()?,
                 motion: None,
+                triggers: None,
             };
             let mut more = length - CONSOLE_SLOT;
             if length >= CONSOLE_SLOT_MOTION {
@@ -1654,6 +1686,10 @@ impl ConsoleInput {
                 }
                 pad.motion = Some(motion);
                 more = length - CONSOLE_SLOT_MOTION;
+            }
+            if length >= CONSOLE_SLOT_TRIGGERS {
+                pad.triggers = Some(c.array()?);
+                more = length - CONSOLE_SLOT_TRIGGERS;
             }
             c.take(more)?;
             *slot = Some(pad);
@@ -2131,8 +2167,14 @@ impl Message {
                     *slot = ConsoleWants {
                         rumble: c.array()?,
                         lights: c.u8()?,
+                        motors: [0; 2],
                     };
-                    c.take(length - CONSOLE_OUTPUT_SLOT)?;
+                    let mut more = length - CONSOLE_OUTPUT_SLOT;
+                    if length >= CONSOLE_OUTPUT_SLOT_MOTORS {
+                        slot.motors = c.array()?;
+                        more = length - CONSOLE_OUTPUT_SLOT_MOTORS;
+                    }
+                    c.take(more)?;
                 }
                 Self::ConsoleOutput(slots)
             }
@@ -2653,10 +2695,11 @@ impl Message {
                 }
             }
             Self::ConsoleOutput(slots) => {
-                out.push(u8::try_from(CONSOLE_OUTPUT_SLOT).unwrap_or(u8::MAX));
+                out.push(u8::try_from(CONSOLE_OUTPUT_SLOT_MOTORS).unwrap_or(u8::MAX));
                 for slot in slots {
                     out.extend_from_slice(&slot.rumble);
                     out.push(slot.lights);
+                    out.extend_from_slice(&slot.motors);
                 }
             }
             Self::ConsoleStatus {
@@ -2819,6 +2862,7 @@ mod tests {
             right_x: 0x800,
             right_y: 0x801,
             motion: None,
+            triggers: None,
         };
         let input = Message::ConsoleInput(Box::new(ConsoleInput {
             number: 0x0102,
@@ -2884,11 +2928,12 @@ mod tests {
         slots[1] = ConsoleWants {
             rumble: [1, 2, 3, 4, 5, 6, 7, 8],
             lights: 0x10,
+            motors: [200, 7],
         };
         let wants = Message::ConsoleOutput(slots);
         let bytes = wants.encode().unwrap();
-        assert_eq!(bytes.len(), 37);
-        assert_eq!(bytes[10..19], [1, 2, 3, 4, 5, 6, 7, 8, 0x10]);
+        assert_eq!(bytes.len(), 45);
+        assert_eq!(bytes[12..23], [1, 2, 3, 4, 5, 6, 7, 8, 0x10, 200, 7]);
         assert_eq!(
             Message::decode(kind::CONSOLE_OUTPUT, &bytes).unwrap(),
             wants

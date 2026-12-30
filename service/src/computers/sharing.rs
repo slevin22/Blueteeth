@@ -129,6 +129,8 @@ const ENTRIES: &[&str] = &[
     "server_rooms",
     "moved_away",
     "button_profiles",
+    "console_presets",
+    "console_nodes",
     "automations",
     "played_before",
     "automations_active",
@@ -156,6 +158,12 @@ fn since_rooms(key: &str) -> bool {
         ),
         _ => false,
     }
+}
+/// Whether `key` is of the console presets, which a settings file of a version
+/// without them can't have.
+fn of_console_presets(key: &str) -> bool {
+    let field = key.strip_prefix(SETTINGS).unwrap_or_default();
+    field.starts_with("console_presets/") || field.starts_with("console_nodes/")
 }
 /// This computer's data is looked at this often even when [`Marks`] say
 /// nothing changed, in case they missed something.
@@ -1235,6 +1243,15 @@ impl Sharing {
                             true
                         })
                 });
+            }
+            let none =
+                here.config.console_presets.is_empty() && here.config.console_nodes.is_empty();
+            if none && seen.settings.keys().any(|key| of_console_presets(key)) {
+                // Likewise. The last one removed from the file by hand while
+                // the service was off comes back too: nothing tells the two
+                // apart.
+                updated = true;
+                seen.settings.retain(|key, _| !of_console_presets(key));
             }
             seen.per_server = per_server_fields(&here.config)
                 .into_iter()
@@ -2776,6 +2793,37 @@ mod tests {
         assert!(!a.tick(share::now_ms()).is_empty());
         assert!(a.under(&format!("{SETTINGS}automations/")).is_empty());
         assert!(!a.under(&format!("{SETTINGS}button_profiles/")).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn console_presets_missing_from_an_older_versions_file_are_taken_not_removed() {
+        let dir = temporary_dir("console-presets");
+        let kept = Kept::default();
+        kept.edit(|k| {
+            let c = &mut k.config;
+            c.rooms_made = true;
+            c.patch_console_preset("switch2", &json!({"controllers": 2}))
+                .unwrap();
+            c.set_node_console("N1", "ps3");
+        });
+        let with_presets = kept.read();
+        let a = server(A, &kept, Some(&dir), None);
+        a.tick(share::now_ms());
+        let shared = a.changes();
+        // The file as a version without them writes it.
+        kept.edit(|k| {
+            k.config.console_presets.clear();
+            k.config.console_nodes.clear();
+        });
+        let a = server(A, &kept, Some(&dir), None);
+        assert!(a.tick(share::now_ms()).is_empty());
+        assert_eq!(kept.read(), with_presets);
+        assert_eq!(a.changes(), shared);
+        // Put back by the owner from now on: put back everywhere.
+        kept.edit(|k| k.config.reset_console_preset("switch2"));
+        assert!(!a.tick(share::now_ms()).is_empty());
+        assert!(a.under(&format!("{SETTINGS}console_presets/")).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

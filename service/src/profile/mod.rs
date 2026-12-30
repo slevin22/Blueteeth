@@ -49,6 +49,7 @@ pub mod xbox;
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 
+use crate::console::presets::Faces;
 use crate::descriptors::DescriptorError;
 use crate::device::VirtualDevice;
 use crate::passthrough;
@@ -220,14 +221,15 @@ impl Converter {
         swapped(&tuning.buttons.state(&swapped(state)))
     }
 
-    /// Whether the controls [`Self::remapped`] gives go by label on a
-    /// Nintendo console. A Nintendo controller's buttons come out as
-    /// themselves: read back the way they were read.
+    /// What the face buttons of the controls [`Self::remapped`] gives go by
+    /// on a console.
     #[must_use]
-    pub fn console_by_label(&self, tuning: &Tuning) -> bool {
-        match self {
-            Self::Switch(_) | Self::Wii(_) => tuning.by_label,
-            _ => tuning.console_by_label,
+    pub fn console_faces(&self, tuning: &Tuning) -> Faces {
+        Faces {
+            nintendo: matches!(self, Self::Switch(_) | Self::Wii(_)),
+            read_by_label: tuning.by_label,
+            by_label: tuning.console_by_label,
+            kind: tuning.console,
         }
     }
 

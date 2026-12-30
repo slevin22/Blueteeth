@@ -42,6 +42,7 @@ const STATE: &[&str] = &[
     "rooms",
     "quick_switches",
     "button_profiles",
+    "console_presets",
     "firmware_available",
 ];
 
@@ -67,6 +68,7 @@ const NODE: &[&str] = &[
     "home",
     "computer",
     "console",
+    "console_preset",
     "held_by",
     "room",
 ];

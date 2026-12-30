@@ -81,6 +81,7 @@ impl Shared {
         for (address, cell) in &self.device_tools().tunings {
             cell.set(config.tuning(address, &own_id));
         }
+        self.console_presets_listed(config);
         self.apply_log_settings(config);
         self.computers()
             .set_grace(std::time::Duration::from_secs(u64::from(
