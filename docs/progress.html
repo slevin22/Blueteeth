@@ -297,7 +297,9 @@ const tasks=[
 ['done','Switch: a controller on any server’s node can play on the console: an Xbox controller did (29 Dec)'],
 ['wait','Bug: a Joy-Con 2 pair’s sticks fought each other on the console, menus too, then stopped by themselves (29 Dec): cause not known'],
 ['done','Consoles: presets for the Switch 2, PC, PlayStation 3, Wii U, the first Xbox and PlayStation Classic; change, add, put back (firmware 0.20.0)'],
-['wait','Console presets: to be tried on a PC and the Switch 2. The other consoles are built from what other projects found, and won’t be tried'],
+['done','Fixed: with the PC preset, games and Steam saw controllers that did nothing (firmware 0.20.1)'],
+['done','Updates: dev builds have a key of their own, so publishing one needs no administrator'],
+['wait','Console presets: to be played with on a PC and the Switch 2. The other consoles are built from what other projects found, and won’t be tried'],
 ['done','Fixed: pressing a quick switch again within two seconds could leave a device on the other PC'],
 ['done','Updates: a dev (nightly) channel, with a Channel choice in the window: the first dev build is out, and three servers, Windows and Linux, upgraded through it (29 Dec)'],
 ['wait','Bug: a node seems to fail to join Wi-Fi when the network’s name is typed in instead of picked from the search (seen 29 Dec, firmware 0.17.0)'],
@@ -358,6 +360,8 @@ const tests=[
 ['Classic GET_REPORT','Wake the TH80 keyboard and run with --read-reports (step 2)'],
 ['Generic pad / PlayStation / Xbox layouts W and A','Only if you get hold of one']];
 const commits=[
+['4279ee7','Fixed: the PC preset’s controllers work in games (firmware 0.20.1)'],
+['8d5c8b2','A dev key for dev builds'],
 ['dd54b52','Play → Consoles: change, add and put back console presets'],
 ['aaf3cd0','Console presets on the server, shared by the cluster'],
 ['ac9edc3','A console’s node can show other controllers (firmware 0.20.0)'],
