@@ -527,7 +527,14 @@ another server. Seen three times, with the home server on Wi-Fi and the others s
 calls to its home don't get through for several seconds after it joins Wi-Fi: firmware 0.17.5 tries every
 2 s, and four calls between 9 and 15 s after its start all failed with "can't reach the service"; after a
 restart of a few seconds the second call worked. Then it follows another server's beacon, which from 0.9.6
-keeps it for 10 minutes. The cause isn't known; not checked: whether the home server's PC sees the calls or
+keeps it for 10 minutes.
+
+**Most likely cause (2026-12-29): one server's clock was 32 s ahead.** A node refuses a beacon dated before the last
+one it accepted (`beacon_fresh`), and keeps one date for all servers. After a beacon from the server that is ahead,
+its home's are too old for 32 s; the others keep quiet for only 30 s (`HOME_WAIT`), then beacon again. With both
+others quiet at once, and the last beacon from a server whose clock is right, the node was home in 12 s. To do: a
+date per server slot in the firmware, and a warning when a server's clock is off. It doesn't explain the failed calls
+at start-up; not checked: whether the home server's PC sees them or
 the node's ARP requests at all. Not tried: the new version on the other servers, which should send the node
 home as soon as it calls them.
 

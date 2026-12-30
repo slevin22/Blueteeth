@@ -4,7 +4,7 @@ Status: step 1, the controller emulation on a Pimoroni, works: all four joined o
 (2026-12-29, [docs/tests/console-usb.md](tests/console-usb.md)). Steps 2 and 3 are built (firmware 0.17.0) and pass
 their tests on the PC, and **one controller played on the owner's Switch 2 through the server** (2026-12-29): typically
 18 ms from its node to the console. The console didn't see the node after the setting restarted it, until it was
-plugged in again: from firmware 0.17.2 the setting waits for the next start instead. Step 4 is built and waits for its test (§4); 5 to 8 are
+plugged in again: from firmware 0.17.2 the setting waits for the next start instead. Step 4 is built and partly tested (§4); 5 to 8 are
 action items for afterwards.
 
 What step 1's test settled: unused slots can stay plugged in, as the Switch doesn't show them; the player lights
@@ -162,7 +162,9 @@ Each ends with a commit. Step 1's four controllers joined (2026-12-29); the rest
 | 7 | **Only if the delay is felt:** controllers connected to the console's own node skip the server | Measured before and after |
 | 8 | **Console presets** (§4.1), after step 5 | A preset is changed, copied and put back from the window |
 
-**Step 4 is built** (firmware 0.18.0), and waits for its test on the Switch. How it came out:
+**Step 4 is built** (firmware 0.18.0). On the owner's Switch 2 (2026-12-29) an Xbox controller joined and rumbled in a
+game, and was moved to a PC and back from the service. **Not tried there yet:** two controllers at once, a Nintendo or
+PlayStation controller, a Joy-Con pair, and Capture. How it came out:
 
 - **Slots:** the first free one. A Joy-Con pair is one player. A controller that drops out keeps its slot for the
   grace period; one that is moved gives it up at once. A fifth waits, and only the log says so until step 5.

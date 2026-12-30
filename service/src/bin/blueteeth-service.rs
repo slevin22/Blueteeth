@@ -848,26 +848,40 @@ struct Presenting {
     /// presented with: to build it again, and to see when they change.
     announced: HashMap<u8, (DevConnected, Choices)>,
     /// Those that play on a game console (`blueteeth::console`), once they
-    /// have sent something, and whether they come back as the same virtual
-    /// device after a gap.
+    /// have sent something, and whether they keep their slot through a gap.
     on_console: HashMap<u8, (Playing, bool)>,
 }
 
 impl Presenting {
+    /// What tells `dev` from a console's other players: its address, or for
+    /// a Joy-Con pair, which is one player, the virtual device both halves
+    /// have. A device moved away and back is presented as another one.
+    fn console_key(&self, dev: u8) -> Option<String> {
+        let (handle, converter) = self.devices.get(&dev)?;
+        let (announced, _) = self.announced.get(&dev)?;
+        Some(if converter.pair().is_some() {
+            handle.busid().to_owned()
+        } else {
+            address(&announced.address)
+        })
+    }
+
     /// Has the devices that went, or play elsewhere now, let go on the
     /// console they were on. One that went keeps its slot for `grace`.
     fn leave_consoles(&mut self, grace: Duration) {
-        let (devices, announced) = (&self.devices, &self.announced);
-        self.on_console.retain(|dev, (playing, returns)| {
-            let there = devices.get(dev).zip(announced.get(dev));
-            if there.is_none() && *returns {
-                playing.keep_slot(grace);
-            }
-            there.is_some_and(|((handle, _), (_, choices))| {
-                let console = choices.console.as_deref();
-                console.is_some_and(|serial| playing.is(serial, handle.busid()))
-            })
+        let mut on_console = std::mem::take(&mut self.on_console);
+        on_console.retain(|dev, (playing, returns)| {
+            let Some(key) = self.console_key(*dev) else {
+                if *returns {
+                    playing.keep_slot(grace);
+                }
+                return false;
+            };
+            let choices = self.announced.get(dev).map(|(_, choices)| choices);
+            let console = choices.and_then(|choices| choices.console.as_deref());
+            console.is_some_and(|serial| playing.is(serial, &key))
         });
+        self.on_console = on_console;
     }
 
     /// What `dev` holds goes to its console. A Joy-Con pair is one player:
@@ -880,6 +894,9 @@ impl Presenting {
         pad: PadState,
         arrived: Option<i64>,
     ) {
+        let Some(key) = self.console_key(dev) else {
+            return;
+        };
         let Some((handle, converter)) = self.devices.get(&dev) else {
             return;
         };
@@ -888,7 +905,7 @@ impl Presenting {
             .or_insert_with(|| {
                 let device = handle.clone();
                 let feel: Feel = Arc::new(move |output| device.console_output(output));
-                let playing = shared.consoles().play(serial, handle.busid(), Some(feel));
+                let playing = shared.consoles().play(serial, &key, Some(feel));
                 (playing, converter.pair().is_none())
             })
             .0
@@ -2087,6 +2104,7 @@ fn run_session(
                 let dev = announced.dev;
                 if routing.take(options, dev, 0x16).is_none() {
                     presenting.release(server, options, node, dev);
+                    presenting.on_console.remove(&dev);
                     presenting.announced.remove(&dev);
                     requests.forget(dev);
                     latency.remove(&dev);
@@ -2109,6 +2127,8 @@ fn run_session(
                     } else {
                         presenting.release(server, options, node, dev);
                     }
+                    // Moved, not away: its slot on a console is free.
+                    presenting.on_console.remove(&dev);
                     presenting.announced.remove(&dev);
                     requests.forget(dev);
                     latency.remove(&dev);
@@ -7051,6 +7071,26 @@ mod tests {
         moves(&console);
         wait_until("A on the console again", || {
             node.give(report(0x20)); // again, as the move takes a moment
+            held(blueteeth::console::pro_button::A)
+        });
+
+        // Moved to another PC: its slot is free at once, for the next one.
+        patch_device(
+            &main.options,
+            &controller,
+            &json!({"computer": "RC00000000000009"}),
+        );
+        wait_until("the slot free again", || {
+            last().is_some_and(|input| input.slots == [None; 4])
+        });
+        let second = pad(3, 0x09CC, "Other pad");
+        patch_device(&main.options, &second, &json!({ "computer": console }));
+        node.give(Message::DevConnected(second));
+        wait_until("the other pad in the first slot", || {
+            node.give(Message::InputReport {
+                dev: 3,
+                report: vec![1, 0x80, 0x80, 0x80, 0x80, 0x28, 0, 0, 0, 0],
+            });
             held(blueteeth::console::pro_button::A)
         });
         drop(node);
