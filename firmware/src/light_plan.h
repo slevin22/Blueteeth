@@ -13,7 +13,10 @@
  * standing by, a slow blue pulse; pairing (and Identify, the Wi-Fi setup
  * network), flashing blue (Identify: white); connected, dim solid green;
  * Bluetooth off, three flashes every 2 s (amber); Quiet, a short blip every
- * 4 s. A single-colour light shows the same with its one colour.
+ * 4 s. A console's node shows its server instead: one amber flash every 2 s
+ * while joining Wi-Fi, two while looking for its server, then solid green,
+ * going out briefly every 2 s while the console isn't using it. A
+ * single-colour light shows the same with its one colour.
  */
 #ifndef LIGHT_PLAN_H
 #define LIGHT_PLAN_H
@@ -53,6 +56,11 @@ typedef enum {
     LIGHT_SHOW_BT_OFF,    // Bluetooth switched off
     LIGHT_SHOW_CONNECTED, // a device connected
     LIGHT_SHOW_STANDBY,   // nothing connected
+    // A console's node (console_node.h), in place of the last three. The
+    // number of flashes is the phase of starting; solid is a server linked.
+    LIGHT_SHOW_JOINING,    // no Wi-Fi yet
+    LIGHT_SHOW_SEARCHING,  // on Wi-Fi, no server yet
+    LIGHT_SHOW_NO_CONSOLE, // a server, but the console isn't using it
 } light_show_t;
 
 typedef struct {

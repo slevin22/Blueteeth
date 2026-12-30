@@ -92,6 +92,30 @@ static void each_state_has_its_colour(void)
     CHECK(c.red == 0 && c.green == 0 && c.blue == 0);
 }
 
+// Flashes in one round of 2 s, and how long the light is on in it.
+static int flashes_of(light_show_t show, int *lit_ms)
+{
+    int      flashes = 0;
+    uint32_t next;
+    *lit_ms = 0;
+    for (uint32_t ms = 0; ms < 2000; ms += 10) {
+        bool lit    = light_frame(show, false, ms, 100, false, &next).red > 0;
+        bool before = light_frame(show, false, ms + 1990, 100, false, &next).red > 0;
+        flashes += lit && !before ? 1 : 0;
+        *lit_ms += lit ? 10 : 0;
+    }
+    return flashes;
+}
+
+static void a_consoles_node_shows_its_phase(void)
+{
+    int lit_ms;
+    CHECK(flashes_of(LIGHT_SHOW_JOINING, &lit_ms) == 1 && lit_ms == 150);
+    CHECK(flashes_of(LIGHT_SHOW_SEARCHING, &lit_ms) == 2 && lit_ms == 300);
+    CHECK(flashes_of(LIGHT_SHOW_NO_CONSOLE, &lit_ms) == 1 && lit_ms == 1850); // out once
+    CHECK(flashes_of(LIGHT_SHOW_CONNECTED, &lit_ms) == 0 && lit_ms == 2000);  // solid
+}
+
 static void a_single_colour_light_and_brightness(void)
 {
     uint32_t    next;
@@ -107,6 +131,7 @@ int main(void)
 {
     the_fitted_light_is_checked();
     each_state_has_its_colour();
+    a_consoles_node_shows_its_phase();
     a_single_colour_light_and_brightness();
     return test_harness_summary();
 }

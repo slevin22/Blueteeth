@@ -100,3 +100,15 @@ first 10 s). Under 40 ms, so step 7 isn't needed before step 4; the slowest ones
 **Found:** after the setting made the node restart in the dock, the Switch didn't see it ("console: nothing on the USB
 port"), and opening Change Grip/Order again didn't help. Unplugged and plugged in again, it was seen 1.1 s after start.
 Cause not known yet.
+
+**Cause, very likely:** a restart doesn't unplug the node. The RP2350 holds its USB pull-up as it was until the
+controller is set up again, so a console that had given up on the computer's node never saw it leave. Restarting from
+Console to Console worked. Firmware 0.17.1 lets go of the bus first; to check in the dock.
+
+### Start-up time (firmware 0.17.1)
+
+Nearly all of it was joining Wi-Fi, on any Pico node. A start of 0.17.0 that took 54 s: it joined a weak access point
+that gave no address, waited 30 s, lost its next try to its own disconnecting, waited 10 s, then tried three security
+modes. 0.17.1 goes to the access point that last worked, signs off before a restart, repeats quickly, and asks for an
+address every 0.5 s. Five restarts on the PC: **5.2 to 8.0 s** to an address. Keeping Bluetooth off meanwhile didn't
+help, so it isn't done.

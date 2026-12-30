@@ -15,11 +15,12 @@ enum {
     PLAN_PULSE_MS        = 3000, // standing by: one breath
     PLAN_FLASH_MS        = 150,  // pairing: on, then off, this long each
     PLAN_IDENTIFY_MS     = 100,
-    PLAN_QUIET_ON_MS     = 80, // Quiet: one blip...
+    PLAN_QUIET_ON_MS     = 80,   // Quiet: one blip...
     PLAN_QUIET_EVERY_MS  = 4000, // ...this often
     PLAN_TRIPLE_ON_MS    = 150,
     PLAN_TRIPLE_GAP_MS   = 150,
     PLAN_TRIPLE_EVERY_MS = 2000,
+    PLAN_WINK_MS         = 150, // solid, but out this long every PLAN_TRIPLE_EVERY_MS
     PLAN_CHECK_MS        = 100, // a steady light looks at the state again this often
 
     // Brightness of 255 at 100 %: the ATOM U's (pulse doubled at the owner's
@@ -160,12 +161,15 @@ light_rgb_t light_frame(light_show_t show, bool quiet, uint32_t now_ms, uint8_t 
         }
         next = plan_until(now_ms, PLAN_FLASH_MS);
         break;
-    case LIGHT_SHOW_BT_OFF: {
+    case LIGHT_SHOW_BT_OFF:
+    case LIGHT_SHOW_JOINING:
+    case LIGHT_SHOW_SEARCHING: {
+        uint32_t flashes = show == LIGHT_SHOW_JOINING ? 1 : show == LIGHT_SHOW_SEARCHING ? 2 : 3;
         uint32_t on    = quiet ? PLAN_QUIET_ON_MS : PLAN_TRIPLE_ON_MS;
         uint32_t step  = on + PLAN_TRIPLE_GAP_MS;
         uint32_t every = quiet ? PLAN_QUIET_EVERY_MS : PLAN_TRIPLE_EVERY_MS;
         uint32_t at    = now_ms % every;
-        if (at < 3 * step) {
+        if (at < flashes * step) {
             uint32_t in_step = at % step;
             if (in_step < on) {
                 red   = quiet ? PLAN_QUIET_LEVEL * 2 : PLAN_AMBER_LEVEL;
@@ -182,6 +186,16 @@ light_rgb_t light_frame(light_show_t show, bool quiet, uint32_t now_ms, uint8_t 
     case LIGHT_SHOW_CONNECTED:
         green = PLAN_GREEN_LEVEL; // solid, in Quiet too
         break;
+    case LIGHT_SHOW_NO_CONSOLE: {
+        uint32_t at = now_ms % PLAN_TRIPLE_EVERY_MS;
+        if (at < PLAN_WINK_MS) {
+            next = PLAN_WINK_MS - at;
+        } else {
+            green = PLAN_GREEN_LEVEL;
+            next  = PLAN_TRIPLE_EVERY_MS - at;
+        }
+        break;
+    }
     case LIGHT_SHOW_STANDBY:
         if (quiet) {
             uint32_t at = now_ms % PLAN_QUIET_EVERY_MS;

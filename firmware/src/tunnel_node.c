@@ -648,6 +648,9 @@ static void tunnel_node_on_restart(btstack_timer_source_t *timer)
 #if BLUETEETH_OTA
     resets_planned(RESET_PLANNED_WINDOW);
 #endif
+#if BLUETEETH_WIFI && !BLUETEETH_ESP32
+    wifi_leave_for_restart();
+#endif
     watchdog_reboot(0, 0, 0);
 }
 
@@ -1050,6 +1053,11 @@ static void tunnel_node_on_sync(void)
     if (net_link_take_report(net_report, sizeof net_report)) {
         tunnel_node_send_log(TUNNEL_LOG_WARNING, net_report);
     }
+#if !BLUETEETH_ESP32
+    if (wifi_take_start_report(net_report, sizeof net_report)) {
+        tunnel_node_send_log(TUNNEL_LOG_INFO, net_report);
+    }
+#endif
 #endif
 #if BLUETEETH_OTA
     if (ota_take_watchdog_restart()) {

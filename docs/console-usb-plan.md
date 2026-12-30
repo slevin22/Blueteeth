@@ -3,8 +3,8 @@
 Status: step 1, the controller emulation on a Pimoroni, works: all four joined on the owner's Switch 2
 (2026-12-29, [docs/tests/console-usb.md](tests/console-usb.md)). Steps 2 and 3 are built (firmware 0.17.0) and pass
 their tests on the PC, and **one controller played on the owner's Switch 2 through the server** (2026-12-29): typically
-18 ms from its node to the console. Still to fix: after the setting restarts the node, the console sees it only once it
-is plugged in again. Steps 4 to 8 are action items for afterwards.
+18 ms from its node to the console. The console didn't see the node after the setting restarted it, until it was
+plugged in again: firmware 0.17.1 has a fix, not yet checked in the dock. Steps 4 to 8 are action items for afterwards.
 
 What step 1's test settled: unused slots can stay plugged in, as the Switch doesn't show them; the player lights
 tell which slots have a player; and USB must be up before Wi-Fi, since the node most likely restarts each time the

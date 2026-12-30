@@ -28,7 +28,22 @@
 
 enum {
     WIFI_CHECK_MS = 1000,  // how often the link state is looked at
+    WIFI_START_MS = 100,   // the same, until it's first up
     WIFI_RETRY_MS = 10000, // wait after a failed join before trying again
+    // The first tries, from start-up or a lost link, go faster: a radio that
+    // has just started often fails one, and another access point may do.
+    WIFI_QUICK_TRIES      = 6,
+    WIFI_QUICK_RETRY_MS   = 500,
+    WIFI_QUICK_JOIN_MS    = 3000, // a join that works takes 1 or 2 s
+    WIFI_QUICK_ADDRESS_MS = 5000,
+    // The access point and security mode that last worked are tried this often
+    // before others: an access point that still counts the node as joined, from
+    // before a power cut, refuses it at first (802.11w's SA query).
+    WIFI_KEPT_TRIES = 3,
+    WIFI_GOODBYE_MS = 100, // for the radio to send that it leaves
+    WIFI_LEAVE_MS   = 300, // for the driver's word that it has left
+    // An access point weaker than this isn't kept for the next start.
+    WIFI_KEEP_DBM = -70,
     // A join that hasn't finished (joined and got an address) by then is
     // given up and started again: the driver can sit in "joining" for ever,
     // seen after an update restart (0.11.1), and only failures were retried.
@@ -44,6 +59,11 @@ enum {
 // Mode"), one byte: tried first, so a restart doesn't spend 10 s or more on
 // each wrong mode (an update on trial must reach the service in time).
 #define WIFI_MODE_TAG (((uint32_t)'R' << 24) | ((uint32_t)'W' << 16) | ((uint32_t)'A' << 8) | 'M')
+
+// The access point that last worked ("Roam WiFi Point"), and its channel: the
+// first one tried, without looking for others.
+#define WIFI_POINT_TAG (((uint32_t)'R' << 24) | ((uint32_t)'W' << 16) | ((uint32_t)'P' << 8) | 'T')
+enum { WIFI_BSSID_SIZE = 6, WIFI_POINT_SIZE = WIFI_BSSID_SIZE + 1 };
 
 // =============================================================================
 // State
@@ -66,19 +86,32 @@ enum { WIFI_AUTH_COUNT = sizeof WIFI_AUTH_MODES / sizeof WIFI_AUTH_MODES[0] };
 static int  wifi_auth_try;   // attempts in this round, from wifi_auth_first
 static int  wifi_auth_first; // the mode that last worked (index)
 static bool wifi_auth_loaded;
+static bool                   wifi_auth_known; // wifi_auth_first has worked, or was stored
 static btstack_timer_source_t wifi_timer;
 static bool                   wifi_scanning;
 // Before joining, a scan finds the strongest access point of the network: the
 // radio joins any of them, given only the name.
 static bool                   wifi_finding;
 static bool                   wifi_by_name; // the last try with an access point failed: once without
-static uint8_t                wifi_ap[6];   // the strongest one found
-static int8_t                 wifi_ap_rssi; // 0: none found
+static bool                   wifi_ap_set;  // join this one:
+static uint8_t                wifi_ap[WIFI_BSSID_SIZE]; // the strongest one found, or the kept one
+static int8_t                 wifi_ap_rssi;             // 0: unknown
+static int                    wifi_point_tries;         // the kept one, since Wi-Fi was last up
+static bool                   wifi_avoid_set;           // one that gave no address:
+static uint8_t                wifi_avoid[WIFI_BSSID_SIZE];
+static uint8_t                wifi_avoid_channel;
+static int                    wifi_tries;   // failed since Wi-Fi was last up
+static bool                   wifi_leaving; // join again once it has left
+static uint32_t               wifi_left_ms;
 static uint8_t                wifi_ap_channel;
 static bool                   wifi_paused;  // the setup access point is on (node_page.c)
 static uint32_t               wifi_up_ms;   // when the link was last seen up (0: since boot)
 static wifi_network_seen_t    wifi_seen[WIFI_SCAN_MAX];
 static int                    wifi_seen_count;
+// Joining since start-up, for the service's log: no names.
+static char wifi_steps[180];
+static bool wifi_was_up;
+static bool wifi_steps_told;
 
 // =============================================================================
 // Helpers
@@ -99,6 +132,7 @@ static void wifi_mode_load(void)
     uint8_t mode     = 0;
     if (storage_get(WIFI_MODE_TAG, &mode, 1) == 1 && mode < WIFI_AUTH_COUNT) {
         wifi_auth_first = mode;
+        wifi_auth_known = true;
     }
 }
 
@@ -117,7 +151,72 @@ static void wifi_mode_forget(void)
 {
     wifi_auth_first  = 0;
     wifi_auth_loaded = true;
+    wifi_auth_known  = false;
     storage_delete(WIFI_MODE_TAG);
+}
+
+// Adds a step to the start report, until Wi-Fi is first up. One that doesn't
+// fit is cut off.
+static void wifi_note_step(const char *what)
+{
+    if (wifi_was_up) {
+        return;
+    }
+    size_t   used = strlen(wifi_steps);
+    uint32_t now  = btstack_run_loop_get_time_ms();
+    snprintf(&wifi_steps[used], sizeof wifi_steps - used, "%s%lu.%lu s %s", used > 0 ? ", " : "",
+             (unsigned long)(now / 1000), (unsigned long)(now % 1000 / 100), what);
+}
+
+static void wifi_point_forget(void)
+{
+    uint8_t kept[WIFI_POINT_SIZE];
+    if (storage_get(WIFI_POINT_TAG, kept, sizeof kept) > 0) {
+        storage_delete(WIFI_POINT_TAG);
+    }
+}
+
+// Takes the kept access point, once until Wi-Fi is up again.
+static bool wifi_point_take(void)
+{
+    uint8_t kept[WIFI_POINT_SIZE];
+    if (wifi_point_tries >= WIFI_KEPT_TRIES ||
+        storage_get(WIFI_POINT_TAG, kept, sizeof kept) != WIFI_POINT_SIZE) {
+        return false;
+    }
+    wifi_point_tries++;
+    memcpy(wifi_ap, kept, WIFI_BSSID_SIZE);
+    wifi_ap_channel = kept[WIFI_BSSID_SIZE];
+    wifi_ap_rssi    = 0;
+    wifi_ap_set     = true;
+    return true;
+}
+
+// Wi-Fi is up: keeps the access point for the next start if it's a good one.
+// Written only when it changes.
+static void wifi_point_keep(void)
+{
+    uint8_t now[WIFI_POINT_SIZE];
+    uint8_t kept[WIFI_POINT_SIZE];
+    int32_t rssi = 0;
+    if (!wifi_ap_set || cyw43_wifi_get_rssi(&cyw43_state, &rssi) != 0) {
+        return; // joined by name: which one isn't known
+    }
+    if (rssi < WIFI_KEEP_DBM) {
+        wifi_point_forget(); // look for a better one next time
+        return;
+    }
+    memcpy(now, wifi_ap, WIFI_BSSID_SIZE);
+    now[WIFI_BSSID_SIZE] = wifi_ap_channel;
+    if (storage_get(WIFI_POINT_TAG, kept, sizeof kept) != WIFI_POINT_SIZE ||
+        memcmp(now, kept, sizeof now) != 0) {
+        storage_set(WIFI_POINT_TAG, now, sizeof now);
+    }
+}
+
+static uint32_t wifi_retry_wait(void)
+{
+    return wifi_tries < WIFI_QUICK_TRIES ? WIFI_QUICK_RETRY_MS : WIFI_RETRY_MS;
 }
 
 static const char *wifi_status_text(int status)
@@ -165,8 +264,10 @@ static void wifi_join_now(void)
 
     memcpy(wifi_ssid, ssid, sizeof ssid);
     wifi_configured = true;
-    int result = cyw43_arch_wifi_connect_bssid_async(
-        ssid, wifi_ap_rssi != 0 ? wifi_ap : NULL, network.password_length > 0 ? password : NULL, auth);
+    int result      = cyw43_wifi_join(&cyw43_state, network.ssid_length, (const uint8_t *)ssid,
+                                      network.password_length, (const uint8_t *)password, auth,
+                                      wifi_ap_set ? wifi_ap : NULL,
+                                      wifi_ap_set ? wifi_ap_channel : CYW43_CHANNEL_NONE);
     memset(password, 0, sizeof password);
     memset(&network, 0, sizeof network);
     wifi_join_started_ms = btstack_run_loop_get_time_ms();
@@ -176,10 +277,15 @@ static void wifi_join_now(void)
         report_log_private("[wifi] the stored network is \"%s\"", wifi_ssid);
         printf("[wifi] joining it (%s)",
                secured ? WIFI_AUTH_NAMES[wifi_auth_index(wifi_auth_try)] : "open");
-        if (wifi_ap_rssi != 0) {
+        if (wifi_ap_set) {
             printf(", channel %u, %d dBm", wifi_ap_channel, wifi_ap_rssi);
         }
         printf("\n");
+        char step[40];
+        snprintf(step, sizeof step, "%s ch %u %d dBm",
+                 secured ? WIFI_AUTH_NAMES[wifi_auth_index(wifi_auth_try)] : "open",
+                 wifi_ap_set ? wifi_ap_channel : 0, wifi_ap_set ? wifi_ap_rssi : 0);
+        wifi_note_step(step);
     }
 }
 
@@ -200,6 +306,11 @@ static void wifi_join(void)
         wifi_join_now(); // the next security mode, at the same access point
         return;
     }
+    if (wifi_point_take()) {
+        wifi_join_now();
+        return;
+    }
+    wifi_ap_set     = false;
     wifi_ap_rssi    = 0;
     wifi_ap_channel = 0;
     bool find       = !wifi_by_name && !cyw43_wifi_scan_active(&cyw43_state);
@@ -250,8 +361,10 @@ static int wifi_on_scan_result(void *env, const cyw43_ev_scan_result_t *result)
     int8_t rssi = (int8_t)(result->rssi < -128 ? -128 : result->rssi >= 0 ? 0 : result->rssi);
     if (wifi_finding && rssi != 0 && (wifi_ap_rssi == 0 || rssi > wifi_ap_rssi) &&
         strlen(wifi_ssid) == result->ssid_len &&
-        memcmp(wifi_ssid, result->ssid, result->ssid_len) == 0) {
+        memcmp(wifi_ssid, result->ssid, result->ssid_len) == 0 &&
+        !(wifi_avoid_set && memcmp(wifi_avoid, result->bssid, sizeof wifi_avoid) == 0)) {
         memcpy(wifi_ap, result->bssid, sizeof wifi_ap);
+        wifi_ap_set     = true;
         wifi_ap_rssi    = rssi;
         wifi_ap_channel = (uint8_t)result->channel;
     }
@@ -291,17 +404,41 @@ static void wifi_on_timer(btstack_timer_source_t *timer)
         (!cyw43_wifi_scan_active(&cyw43_state) ||
          btstack_run_loop_get_time_ms() - wifi_join_started_ms >= WIFI_FIND_TIMEOUT_MS)) {
         wifi_finding = false;
+        if (wifi_avoid_set && (!wifi_ap_set || wifi_ap_rssi < WIFI_KEEP_DBM)) {
+            // No good other one: better the one that gave no address again.
+            memcpy(wifi_ap, wifi_avoid, sizeof wifi_ap);
+            wifi_ap_channel = wifi_avoid_channel;
+            wifi_ap_rssi    = 0;
+            wifi_ap_set     = true;
+        }
+        wifi_avoid_set = false;
         wifi_join_now();
     }
     if (wifi_configured && !wifi_scanning && !wifi_paused && !wifi_finding) {
         int status = cyw43_tcpip_link_status(&cyw43_state, CYW43_ITF_STA);
+        if (wifi_leaving) {
+            // Not before: its "disconnected" would end the new join too.
+            if (btstack_run_loop_get_time_ms() - wifi_left_ms >= WIFI_LEAVE_MS) {
+                wifi_leaving     = false;
+                wifi_last_status = CYW43_LINK_DOWN;
+                wifi_join();
+            }
+            goto done;
+        }
         if (status == CYW43_LINK_UP) {
             wifi_up_ms = btstack_run_loop_get_time_ms();
         }
         if (status != wifi_last_status) {
             wifi_last_status = status;
+            wifi_note_step(wifi_status_text(status));
+            wifi_was_up      = wifi_was_up || status == CYW43_LINK_UP;
             uint32_t now     = btstack_run_loop_get_time_ms();
-            if (status < 0 && wifi_auth_try + 1 < WIFI_AUTH_COUNT) {
+            if (status == CYW43_LINK_NOIP) {
+                wifi_join_started_ms = now; // the address has its own time
+            }
+            // An access point that isn't heard says nothing about the mode.
+            if (status < 0 && status != CYW43_LINK_NONET && wifi_auth_try + 1 < WIFI_AUTH_COUNT &&
+                !(wifi_auth_known && wifi_tries < WIFI_KEPT_TRIES)) {
                 // Try the next security mode at once; report only the last
                 // mode's failure.
                 printf("[wifi] %s with %s; trying %s\n", wifi_status_text(status),
@@ -313,11 +450,18 @@ static void wifi_on_timer(btstack_timer_source_t *timer)
             }
             if (status < 0) {
                 wifi_auth_try = 0; // after a pause, start over from the remembered mode
-                wifi_by_name  = wifi_ap_rssi != 0;
+                wifi_by_name =
+                    wifi_ap_set && wifi_ap_rssi != 0; // not after the kept one: look first
+                wifi_tries++;
             }
             if (status == CYW43_LINK_UP) {
                 wifi_mode_store(wifi_auth_index(wifi_auth_try));
                 wifi_auth_try = 0; // the next join starts with this mode
+                wifi_point_keep();
+                wifi_point_tries = 0;
+                wifi_avoid_set   = false;
+                wifi_tries       = 0;
+                wifi_auth_known  = true;
                 // Joining can bring back the driver's default power saving
                 // (PM2, up to 200 ms sleeps); latency needs it off.
                 cyw43_wifi_pm(&cyw43_state, CYW43_NONE_PM);
@@ -333,27 +477,38 @@ static void wifi_on_timer(btstack_timer_source_t *timer)
             }
             tunnel_node_wifi_changed();
             if (status < 0 || status == CYW43_LINK_DOWN) {
-                wifi_retry_at_ms = now + WIFI_RETRY_MS;
+                wifi_retry_at_ms = now + wifi_retry_wait();
             }
         }
         bool joining = status == CYW43_LINK_JOIN || status == CYW43_LINK_NOIP;
-        if (joining &&
-            (int32_t)(btstack_run_loop_get_time_ms() - wifi_join_started_ms) >= WIFI_JOIN_TIMEOUT_MS) {
+        uint32_t timeout = wifi_tries >= WIFI_QUICK_TRIES ? WIFI_JOIN_TIMEOUT_MS
+                           : status == CYW43_LINK_NOIP    ? WIFI_QUICK_ADDRESS_MS
+                                                          : WIFI_QUICK_JOIN_MS;
+        if (joining && btstack_run_loop_get_time_ms() - wifi_join_started_ms >= timeout) {
             printf("[wifi] still %s after %d s; starting again\n",
                    status == CYW43_LINK_JOIN ? "joining" : "waiting for an address",
-                   WIFI_JOIN_TIMEOUT_MS / 1000);
+                   (int)(timeout / 1000));
+            if (status == CYW43_LINK_NOIP && wifi_ap_set) {
+                memcpy(wifi_avoid, wifi_ap, sizeof wifi_avoid);
+                wifi_avoid_channel = wifi_ap_channel;
+                wifi_avoid_set     = true; // it gives no address: another one next
+            }
+            wifi_tries++;
+            wifi_auth_try = 0;
+            wifi_leaving  = true;
+            wifi_left_ms  = btstack_run_loop_get_time_ms();
             cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA);
-            wifi_by_name = wifi_ap_rssi != 0;
-            wifi_join(); // restarts the clock
+            goto done;
         }
     rejoin:;
         bool failed = status < 0 || status == CYW43_LINK_DOWN;
         if (failed && (int32_t)(btstack_run_loop_get_time_ms() - wifi_retry_at_ms) >= 0) {
             wifi_join();
-            wifi_retry_at_ms = btstack_run_loop_get_time_ms() + WIFI_RETRY_MS;
+            wifi_retry_at_ms = btstack_run_loop_get_time_ms() + wifi_retry_wait();
         }
     }
-    btstack_run_loop_set_timer(timer, WIFI_CHECK_MS);
+done:
+    btstack_run_loop_set_timer(timer, wifi_was_up ? WIFI_CHECK_MS : WIFI_START_MS);
     btstack_run_loop_add_timer(timer);
 }
 
@@ -384,6 +539,10 @@ bool wifi_set(const char *ssid, const char *password)
     wifi_finding     = false;
     wifi_by_name     = false;
     wifi_mode_forget(); // a new network: start from WPA2 again
+    wifi_point_forget();
+    wifi_avoid_set = false;
+    wifi_leaving   = false;
+    wifi_tries     = 0;
     wifi_join();
     tunnel_node_wifi_changed();
     return true;
@@ -413,12 +572,30 @@ void wifi_forget(void)
 {
     wifi_store_forget();
     wifi_mode_forget();
+    wifi_point_forget();
+    wifi_leaving = false;
     cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA);
     wifi_configured  = false;
     wifi_finding     = false;
     wifi_last_status = CYW43_LINK_DOWN;
     wifi_ssid[0]     = '\0';
     tunnel_node_wifi_changed();
+}
+
+void wifi_leave_for_restart(void)
+{
+    cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA);
+    sleep_ms(WIFI_GOODBYE_MS);
+}
+
+bool wifi_take_start_report(char *text, size_t size)
+{
+    if (!wifi_was_up || wifi_steps_told) {
+        return false;
+    }
+    wifi_steps_told = true;
+    snprintf(text, size, "Wi-Fi start: %s", wifi_steps);
+    return true;
 }
 
 bool wifi_scan_start(void)

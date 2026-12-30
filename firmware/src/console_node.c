@@ -183,6 +183,11 @@ bool console_node_on(void)
     return console_on;
 }
 
+bool console_node_in_use(void)
+{
+    return tud_mounted() && !tud_suspended();
+}
+
 void console_node_task(void)
 {
     console_usb_task();

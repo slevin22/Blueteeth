@@ -53,6 +53,7 @@
 #include "bootsel.h"
 #if BLUETEETH_CONSOLE_USB
 #include "console_node.h"
+#include "tunnel_node.h"
 #if LIB_PICO_STDIO_UART
 #include "pico/stdio_uart.h"
 #endif
@@ -144,6 +145,18 @@ static uint32_t m1_triple(bool quiet)
     return next < M1_LED_CHECK_MS ? next : M1_LED_CHECK_MS;
 }
 
+#if BLUETEETH_CONSOLE_USB
+// A console's node: whether it has its server, and until then what it waits
+// for.
+static light_show_t m1_console_show(void)
+{
+    if (tunnel_node_service_present()) {
+        return console_node_in_use() ? LIGHT_SHOW_CONNECTED : LIGHT_SHOW_NO_CONSOLE;
+    }
+    return wifi_sta_link_up() ? LIGHT_SHOW_SEARCHING : LIGHT_SHOW_JOINING;
+}
+#endif
+
 // A fitted light (light.h): the same states as the blinks below, as the
 // ATOM U's colours and pulses (light_plan.h).
 static uint32_t m1_fitted_light(uint8_t light)
@@ -165,6 +178,10 @@ static uint32_t m1_fitted_light(uint8_t light)
         show = LIGHT_SHOW_PAIRING;
     } else if (light == TUNNEL_LIGHT_OFF) {
         show = LIGHT_SHOW_OFF;
+#if BLUETEETH_CONSOLE_USB
+    } else if (console_node_on()) {
+        show = m1_console_show();
+#endif
     } else if (!radio_running()) {
         show = LIGHT_SHOW_BT_OFF;
     } else if (hid_classic_connected_count() + hid_le_connected_count() > 0) {
@@ -212,6 +229,13 @@ static void m1_on_led(btstack_timer_source_t *timer)
     } else if (light == TUNNEL_LIGHT_OFF) {
         m1_led_on = false;
         next_ms   = M1_LED_CHECK_MS;
+#if BLUETEETH_CONSOLE_USB
+    } else if (console_node_on()) {
+        light_rgb_t frame =
+            light_frame(m1_console_show(), light == TUNNEL_LIGHT_QUIET,
+                        btstack_run_loop_get_time_ms(), LIGHT_LEVEL_MAX, false, &next_ms);
+        m1_led_on = frame.red > 0; // one colour: all three are the same
+#endif
     } else if (!radio_running()) {
         next_ms = m1_triple(light == TUNNEL_LIGHT_QUIET);
     } else if (hid_classic_connected_count() + hid_le_connected_count() > 0) {
@@ -267,6 +291,7 @@ int main(void)
     as_console = console_node_init();
 #endif
     if (as_console) {
+        usb_link_leave_bus(); // Wi-Fi's firmware loads meanwhile, for about 1 s
 #if LIB_PICO_STDIO_UART
         stdio_uart_init(); // no serial console on USB
 #endif

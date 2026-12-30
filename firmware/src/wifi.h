@@ -8,6 +8,7 @@
 #define WIFI_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 // =============================================================================
@@ -45,6 +46,14 @@ typedef struct {
 } wifi_network_seen_t;
 
 enum { WIFI_SCAN_MAX = 24 };
+
+// Leaves the network before a restart, so the access point lets the node join
+// again at once. Takes 0.1 s; nothing goes out after it.
+void wifi_leave_for_restart(void);
+
+// What joining took since start-up, step by step, for the service's log. True
+// once, after the first time Wi-Fi was up.
+bool wifi_take_start_report(char *text, size_t size);
 
 // Starts a scan for networks (2.4 GHz only: the CYW43439 has no 5 GHz).
 // Joining pauses while it runs. tunnel_node_wifi_scan_done() is called when

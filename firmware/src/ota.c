@@ -24,6 +24,7 @@
 #include "fw_sign.h"
 #include "ota_rules.h"
 #include "resets.h"
+#include "wifi.h"
 
 #if OTA_SUPPORTED
 // Bootrom scratch space for partition lookups and the trial confirmation.
@@ -409,6 +410,9 @@ void ota_restart(void)
 {
     resets_planned(RESET_PLANNED_UPDATE);
 #if OTA_SUPPORTED
+#if BLUETEETH_WIFI
+    wifi_leave_for_restart();
+#endif
     rom_reboot(REBOOT2_FLAG_REBOOT_TYPE_FLASH_UPDATE, 10, XIP_BASE + ota_start, 0);
     for (;;) {
         __wfi();

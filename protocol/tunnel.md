@@ -1551,6 +1551,10 @@ A node whose USB port is a console's (§13 key `0x12`) shows the console four wi
 and has only Wi-Fi to reach the service (`docs/console-usb-plan.md` §3.1). The service says what each
 controller holds; the four are its slots, 0 to 3.
 
+Its status light (key `0x02`) shows whether it has its server, from firmware 0.17.1: one flash every 2 s while
+it joins Wi-Fi, two while it looks for its server, then solid; solid but out briefly every 2 s: the console isn't
+using it. Quiet: the flashes are short and every 4 s. The fast blink is as on other nodes.
+
 ### 23.1 `CONSOLE_INPUT`
 
 Service → node: what every slot holds now, and the button changes not yet confirmed.

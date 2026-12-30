@@ -17,6 +17,8 @@
 #include "console_node.h"
 #endif
 #include "hardware/irq.h"
+#include "hardware/resets.h"
+#include "hardware/structs/usb.h"
 #include "link_room.h"
 #include "pico/async_context.h"
 #include "pico/cyw43_arch.h"
@@ -175,6 +177,15 @@ static void usb_link_on_safety(async_context_t *context, async_at_time_worker_t 
 // =============================================================================
 // Public API
 // =============================================================================
+
+void usb_link_leave_bus(void)
+{
+    reset_block(RESETS_RESET_USBCTRL_BITS);
+    unreset_block_wait(RESETS_RESET_USBCTRL_BITS);
+    usb_hw->muxing = USB_USB_MUXING_TO_PHY_BITS | USB_USB_MUXING_SOFTCON_BITS;
+    // Also ends the PHY's isolation (RP2350), with the pull-up off.
+    usb_hw->main_ctrl = USB_MAIN_CTRL_CONTROLLER_EN_BITS;
+}
 
 void usb_link_init(void)
 {

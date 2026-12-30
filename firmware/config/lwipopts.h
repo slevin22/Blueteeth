@@ -31,6 +31,25 @@
 #define LWIP_DNS                    0
 #define LWIP_DHCP                   1
 #define DHCP_DOES_ARP_CHECK         0
+// Requests for an address go every 0.5 s at first: the one sent right after
+// joining is often lost, and lwIP waits 2 s. The rest is as in lwIP's dhcp.c,
+// which takes all of them from here or none.
+#define DHCP_DEFINE_CUSTOM_TIMEOUTS
+#define DHCP_REQUEST_BACKOFF_SEQUENCE(tries)                                                       \
+    ((u16_t)((tries) < 5 ? 500 : (tries) < 9 ? 1000 << ((tries) - 4) : 60 * 1000))
+#define DHCP_NEXT_TIMEOUT_THRESHOLD ((60 + DHCP_COARSE_TIMER_SECS / 2) / DHCP_COARSE_TIMER_SECS)
+#define DHCP_TIMEOUT_FROM(result, offered)                                                         \
+    do {                                                                                           \
+        u32_t timeout = ((offered) + DHCP_COARSE_TIMER_SECS / 2) / DHCP_COARSE_TIMER_SECS;         \
+        timeout       = timeout > 0xffff ? 0xffff : timeout == 0 ? 1 : timeout;                    \
+        (result)      = (dhcp_timeout_t)timeout;                                                   \
+    } while (0)
+#define DHCP_SET_TIMEOUT_FROM_OFFERED_T0_LEASE(res, dhcp)                                          \
+    DHCP_TIMEOUT_FROM(res, (dhcp)->offered_t0_lease)
+#define DHCP_SET_TIMEOUT_FROM_OFFERED_T1_RENEW(res, dhcp)                                          \
+    DHCP_TIMEOUT_FROM(res, (dhcp)->offered_t1_renew)
+#define DHCP_SET_TIMEOUT_FROM_OFFERED_T2_REBIND(res, dhcp)                                         \
+    DHCP_TIMEOUT_FROM(res, (dhcp)->offered_t2_rebind)
 #define LWIP_DHCP_DOES_ACD_CHECK    0
 #define TCP_MSS                     1460
 #define TCP_WND                     (8 * TCP_MSS)
