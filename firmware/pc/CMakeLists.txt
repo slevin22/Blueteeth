@@ -95,6 +95,7 @@ set(SHARED_SOURCES
     ${SHARED}/hid_classic.c
     ${SHARED}/classic_pending.c
     ${SHARED}/hid_le.c
+    ${SHARED}/out_queue.c
     ${SHARED}/hid_trace.c
     ${SHARED}/identity.c
     ${SHARED}/node_settings.c

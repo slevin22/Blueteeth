@@ -49,11 +49,14 @@ void tunnel_node_send_message(uint8_t type, const uint8_t *payload, size_t lengt
     }
 }
 
+static uint16_t test_last_id;
+
 void tunnel_node_device_up(uint8_t transport, uint16_t id, uint8_t address_type,
                            const uint8_t address[TUNNEL_ADDRESS_LEN], const tunnel_node_ids_t *ids,
                            const char *name, const uint8_t *descriptor, uint16_t descriptor_length)
 {
-    (void)transport, (void)id, (void)address_type, (void)ids, (void)name, (void)descriptor;
+    (void)transport, (void)address_type, (void)ids, (void)name, (void)descriptor;
+    test_last_id = id;
     (void)descriptor_length;
     test_devices_up++;
     memcpy(test_last_up, address, 6);
@@ -716,6 +719,26 @@ static void a_missed_change_never_calls_a_stranger_bonded(void)
     teardown();
 }
 
+// Refused while another was on its way, a rumble's stop was lost and the
+// controller rumbled on (owner's Switch 2, 2026-12-30).
+static void a_rumbles_stop_waits_for_the_strength_before_it(void)
+{
+    setup();
+    bond_record_t    pad    = le_bond(PAD, 0x11);
+    hci_con_handle_t handle = le_device_in_use(&pad);
+    uint16_t         cid    = test_last_id;
+    uint8_t          speed  = 100; // the caller's own, which changes under a report on its way
+    CHECK(hid_le_send_report(cid, HID_REPORT_TYPE_OUTPUT, 3, &speed, 1));
+    speed = 50;
+    CHECK(hid_le_send_report(cid, HID_REPORT_TYPE_OUTPUT, 3, &speed, 1));
+    speed = 0;
+    CHECK(hid_le_send_report(cid, HID_REPORT_TYPE_OUTPUT, 3, &speed, 1));
+    CHECK(fake_hids_written(handle) == 100);
+    CHECK(fake_hids_written(handle) == 0);
+    CHECK(fake_hids_written(handle) == -1);
+    teardown();
+}
+
 int main(void)
 {
     RUN_TEST(private_addresses_resolve_with_their_key_only);
@@ -743,5 +766,6 @@ int main(void)
     RUN_TEST(bonded_addresses_follow_every_change_here);
     RUN_TEST(bonded_addresses_follow_btstacks_own_changes);
     RUN_TEST(a_missed_change_never_calls_a_stranger_bonded);
+    RUN_TEST(a_rumbles_stop_waits_for_the_strength_before_it);
     return test_harness_summary();
 }

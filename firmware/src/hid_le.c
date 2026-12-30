@@ -18,6 +18,7 @@
 #include "discovery.h"
 #include "hid_trace.h"
 #include "node_settings.h"
+#include "out_queue.h"
 #include "pairing.h"
 #include "report_log.h"
 #include "room.h"
@@ -133,6 +134,7 @@ typedef struct {
     uint8_t           get_id;
     uint16_t          get_length;
     uint8_t           get_buffer[HID_LE_MAX_GET];
+    out_queue_t       out; // reports for the device
 } hid_le_link_t;
 
 static uint8_t                                hid_le_descriptors[HID_LE_DESCRIPTOR_STORAGE];
@@ -586,6 +588,25 @@ static void hid_le_on_disconnection(const uint8_t *packet)
 // Callbacks (run on the BTstack run loop; must not block)
 // =============================================================================
 
+// Sends the next report waiting for a device, if none is on its way. False if
+// one can't go: it's dropped then.
+static bool hid_le_send_next(hid_le_link_t *link)
+{
+    bool         good = true;
+    out_report_t out;
+    while (out_queue_next(&link->out, &out)) {
+        uint8_t status = hids_host_send_write_report(
+            link->hids_cid, out.id, (hid_report_type_t)out.type, out.data, out.length);
+        if (status == ERROR_CODE_SUCCESS) {
+            out_queue_sending(&link->out);
+            break;
+        }
+        out_queue_done(&link->out);
+        good = false;
+    }
+    return good;
+}
+
 static void hid_le_on_gatt_event(uint8_t packet_type, uint16_t channel, uint8_t *packet,
                                  uint16_t size)
 {
@@ -643,6 +664,14 @@ static void hid_le_on_gatt_event(uint8_t packet_type, uint16_t channel, uint8_t 
             tunnel_node_device_report(TUNNEL_TRANSPORT_LE, cid,
                                       gattservice_subevent_hid_report_get_report(packet),
                                       gattservice_subevent_hid_report_get_report_len(packet));
+        }
+        break;
+
+    case GATTSERVICE_SUBEVENT_HID_REPORT_WRITTEN:
+        link = hid_le_link_by_hids_cid(gattservice_subevent_hid_report_written_get_hids_cid(packet));
+        if (link != NULL) {
+            out_queue_done(&link->out);
+            hid_le_send_next(link);
         }
         break;
 
@@ -1174,11 +1203,19 @@ int hid_le_link_count(void)
 bool hid_le_send_report(uint16_t hids_cid, uint8_t report_type, int report_id,
                         const uint8_t *report, uint8_t length)
 {
+    hid_le_link_t *link = hid_le_link_by_hids_cid(hids_cid);
+    if (link == NULL) {
+        return false;
+    }
     // Devices without report IDs have ID 0 in their Report Reference.
-    uint8_t id = report_id < 0 ? 0 : (uint8_t)report_id;
-    uint8_t status =
-        hids_host_send_write_report(hids_cid, id, (hid_report_type_t)report_type, report, length);
-    return status == ERROR_CODE_SUCCESS;
+    const out_report_t out = {
+        .type   = report_type,
+        .id     = report_id < 0 ? 0 : (uint8_t)report_id,
+        .length = length,
+        .data   = report,
+    };
+    return out_queue_put(&link->out, &out, report_type == HID_REPORT_TYPE_OUTPUT) &&
+           hid_le_send_next(link);
 }
 
 int hid_le_connected_count(void)

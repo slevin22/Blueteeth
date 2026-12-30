@@ -5,7 +5,7 @@ set(BLUETEETH_SRC "${CMAKE_CURRENT_LIST_DIR}/../../src")
 # ESP32 does its own way: main, the USB link and descriptors, Wi-Fi, updates,
 # flash banks and images, resets and reading the button.
 set(BLUETEETH_SHARED
-    bond_text bonds console discovery hid_classic classic_pending hid_le identity
+    bond_text bonds console discovery hid_classic classic_pending hid_le out_queue identity
     node_settings radio report_log report_stats switch2
     tunnel_frame tunnel_msg tunnel_node radio_counts radio_watch pairing room hid_kind
     net_link input_queue net_kx key_slots rx_buffer beacon fw_sign web_text node_page setup_net setup_password

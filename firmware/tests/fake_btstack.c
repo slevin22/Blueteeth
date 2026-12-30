@@ -47,6 +47,7 @@ static bool                                    fake_le_request; // BTstack's le_
 static bool                                    fake_le_cancelled;
 static int                                     fake_sm_count;
 static btstack_packet_handler_t                fake_hids_handler;
+static const uint8_t                          *fake_hids_writing; // the report on its way
 static btstack_packet_handler_t                fake_hid_handler;
 static int (*fake_filter)(bd_addr_t address, hci_link_type_t type);
 static const btstack_link_key_db_t *fake_keys;
@@ -209,6 +210,7 @@ void fake_reset(void)
     fake_page_cancelled = false;
     fake_sm_count       = 0;
     fake_yes            = 0;
+    fake_hids_writing   = NULL;
     fake_no             = 0;
     fake_inquiry        = FAKE_IDLE;
     fake_twice          = false;
@@ -354,6 +356,34 @@ void fake_hids_connected(hci_con_handle_t handle, uint8_t status)
     event[5] = status;
     event[7] = 1;
     fake_hids_handler(HCI_EVENT_PACKET, 0, event, sizeof event);
+}
+
+int fake_hids_written(hci_con_handle_t handle)
+{
+    if (fake_hids_writing == NULL) {
+        return -1;
+    }
+    int first         = fake_hids_writing[0]; // as it is only now: nobody may change it before
+    fake_hids_writing = NULL;
+    uint8_t event[9]  = {HCI_EVENT_GATTSERVICE_META, 7, GATTSERVICE_SUBEVENT_HID_REPORT_WRITTEN};
+    little_endian_store_16(event, 3, (uint16_t)(FAKE_HIDS_CID + handle));
+    fake_hids_handler(HCI_EVENT_PACKET, 0, event, sizeof event);
+    return first;
+}
+
+// One at a time, as BTstack's.
+uint8_t hids_host_send_write_report(uint16_t cid, uint8_t id, hid_report_type_t type,
+                                    const uint8_t *report, uint8_t length)
+{
+    (void)cid;
+    (void)id;
+    (void)type;
+    (void)length;
+    if (fake_hids_writing != NULL) {
+        return ERROR_CODE_COMMAND_DISALLOWED;
+    }
+    fake_hids_writing = report;
+    return ERROR_CODE_SUCCESS;
 }
 
 bool fake_classic_connecting(bd_addr_t address)
@@ -843,7 +873,6 @@ void    gap_stop_scan(void) {}
 int     gap_update_connection_parameters(hci_con_handle_t h, uint16_t a, uint16_t b, uint16_t c, uint16_t d) { (void)h, (void)a, (void)b, (void)c, (void)d; return 0; }
 void    device_information_service_client_init(void) {}
 void    hids_host_init(uint8_t *storage, uint16_t size) { (void)storage, (void)size; }
-uint8_t hids_host_send_write_report(uint16_t c, uint8_t i, hid_report_type_t t, const uint8_t *r, uint8_t n) { (void)c, (void)i, (void)t, (void)r, (void)n; return 0; }
 void    gap_set_security_level(gap_security_level_t l) { (void)l; }
 void    gap_set_required_encryption_key_size(uint8_t n) { (void)n; }
 void    sm_set_secure_connections_only_mode(bool on) { (void)on; }

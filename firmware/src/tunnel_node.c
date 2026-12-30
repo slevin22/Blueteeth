@@ -88,6 +88,7 @@ typedef struct {
     // BTstack sends output reports later, from this buffer, so it must
     // outlive the frame. A second report before the first has gone out
     // replaces its bytes: for LEDs and rumble the newest is what matters.
+    // Over Bluetooth LE they wait their turn instead (out_queue.h).
     uint8_t output[TUNNEL_NODE_MAX_OUTPUT];
     // The GET_REPORT being answered, if any: one at a time per device.
     bool                   get_pending;

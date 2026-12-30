@@ -168,6 +168,9 @@ PlayStation controller, a Joy-Con pair, and the player lights. How it came out:
 
 - **Slots:** the first free one. A Joy-Con pair is one player. A controller that drops out keeps its slot for the
   grace period; one that is moved gives it up at once. A fifth waits, and the window says so.
+- **A stop can't get lost** (firmware 0.21.1): over Bluetooth LE a node could send a controller one report at a time and
+  refused what came meanwhile, so a rumble's stop could be dropped and the controller went on (the owner's Switch 2,
+  2026-12-30, in the order screen; the log says "refused our frame type 0x13"). Now it waits (`firmware/src/out_queue.h`).
 - **Rumble** is unpacked at the node, not in the service: most of what a Switch sends builds on the packet before
   (`docs/research/controllers-nintendo.md` §2.7), so "latest only" would have gone wrong.
 - **Lights:** a Nintendo controller shows the console's own pattern, an Xbox one its ring or nothing, a PlayStation

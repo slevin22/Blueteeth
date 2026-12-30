@@ -165,6 +165,11 @@ target_compile_definitions(test_input_queue PRIVATE
     _CRT_SECURE_NO_WARNINGS) # fopen, sscanf and rand are fine in a test
 add_test(NAME input_queue COMMAND test_input_queue)
 
+add_executable(test_out_queue test_out_queue.c ${FIRMWARE_SRC}/out_queue.c)
+target_include_directories(test_out_queue PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
+target_compile_options(test_out_queue PRIVATE ${TEST_WARNINGS})
+add_test(NAME out_queue COMMAND test_out_queue)
+
 # What a device sends is shown only on request. BLUETEETH_PC: the test is the
 # platform that provides the screen.
 add_executable(test_report_log test_report_log.c ${FIRMWARE_SRC}/report_log.c ${FIRMWARE_SRC}/report_stats.c)
@@ -288,6 +293,7 @@ if(NOT MSVC)
         ${FIRMWARE_SRC}/hid_kind.c
         ${FIRMWARE_SRC}/hid_le.c
         ${FIRMWARE_SRC}/node_settings.c
+        ${FIRMWARE_SRC}/out_queue.c
         ${FIRMWARE_SRC}/pairing.c
         ${FIRMWARE_SRC}/room.c
         ${FIRMWARE_SRC}/storage.c

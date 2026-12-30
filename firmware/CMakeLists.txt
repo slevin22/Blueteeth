@@ -121,6 +121,7 @@ set(M1_SOURCES
     src/hid_classic.c
     src/classic_pending.c
     src/hid_le.c
+    src/out_queue.c
     src/hid_trace.c
     src/identity.c
     src/light.c
@@ -303,7 +304,7 @@ target_include_directories(blueteeth_m4 PRIVATE config/usb src config
 # the service reads it before sending the image as an update (docs/ota.md §5).
 set(BLUETEETH_VERSION_MAJOR 0)
 set(BLUETEETH_VERSION_MINOR 21)
-set(BLUETEETH_VERSION_PATCH 0)
+set(BLUETEETH_VERSION_PATCH 1)
 pico_set_program_version(blueteeth_m4
     "${BLUETEETH_VERSION_MAJOR}.${BLUETEETH_VERSION_MINOR}.${BLUETEETH_VERSION_PATCH}")
 

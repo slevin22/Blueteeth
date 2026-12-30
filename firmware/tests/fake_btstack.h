@@ -57,6 +57,10 @@ void fake_sm_stores_bond(uint8_t address_type, const uint8_t address[6]);
 // The HID service of an LE link has been read (or not).
 void fake_hids_connected(hci_con_handle_t handle, uint8_t status);
 
+// The report on its way to an LE device has arrived: its first byte, or -1 if
+// there is none.
+int fake_hids_written(hci_con_handle_t handle);
+
 // Classic: the outgoing attempt, incoming connections, and pairing.
 bool             fake_classic_connecting(bd_addr_t address);
 bool             fake_classic_cancelled(void);
