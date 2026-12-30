@@ -18,7 +18,7 @@ The Pico 2 W should fit the Pico W case: its datasheet shows the same outline, p
 **Treat your first print as a test fit.**
 
 - **Pimoroni:** printed once. The board fitted and both buttons worked, but the lid wouldn't close fully at
-  the USB end. It now has 0.6 mm more room above the port, and that lid hasn't been printed yet.
+  the USB end because that print had lifted at a corner. Check that the corners stayed flat on the bed.
 - **Pico W:** not printed yet. Its sizes come from Raspberry Pi's drawing, apart from the height of the
   button switch (2 mm) and of the micro-USB port (2.9 mm), which are estimates.
 

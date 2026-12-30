@@ -173,7 +173,7 @@ Wi-Fi. Details: [boards](docs/boards.md), [ESP32](docs/esp32.md),
 
 Small snap-together cases that hang from the USB cable, with buttons in the lid. Each has a slim tray for
 a bare board and a deep one for a board with header pins. **They're new:** the Pimoroni case has been printed
-once and its lid changed since, and the Pico W case hasn't been printed yet. See
+once, and the Pico W case hasn't been printed yet. See
 [printing and assembly](hardware/cases/README.md).
 
 ## Install
