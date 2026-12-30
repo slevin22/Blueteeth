@@ -15,14 +15,12 @@ The Pico 2 W should fit the Pico W case: its datasheet shows the same outline, p
 
 ## Check first
 
-**Nobody has printed these yet.** Treat the first one as a test fit. They come from the makers' drawings,
-and these sizes are estimates, so measure your board:
+**Treat your first print as a test fit.**
 
-- **Pimoroni board thickness:** 1.2 mm assumed. A thicker one, such as 1.6 mm, may stop the lid closing.
-- **Pimoroni BOOT button:** its centre is taken as 12.45 mm from the board's USB edge and 3 mm from its
-  centre line.
-- **Both boards:** the height of the button switches (2 mm) and of the USB port (3.2 mm for USB-C, 2.9 mm
-  for micro-USB).
+- **Pimoroni:** printed once. The board fitted and both buttons worked, but the lid wouldn't close fully at
+  the USB end. It now has 0.6 mm more room above the port, and that lid hasn't been printed yet.
+- **Pico W:** not printed yet. Its sizes come from Raspberry Pi's drawing, apart from the height of the
+  button switch (2 mm) and of the micro-USB port (2.9 mm), which are estimates.
 
 ## Print
 
