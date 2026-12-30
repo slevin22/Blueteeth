@@ -382,6 +382,17 @@ void tud_umount_cb(void)
     console_usb_reset();
 }
 
+// The host sleeps, or is gone while the board has power from elsewhere: it
+// can't say that the rumble stops any more. The player lights stay.
+void tud_suspend_cb(bool remote_wakeup_en)
+{
+    (void)remote_wakeup_en;
+    for (size_t i = 0; i < CONSOLE_USB_PADS; i++) {
+        console_usb_wants[i].strong = 0;
+        console_usb_wants[i].weak   = 0;
+    }
+}
+
 // =============================================================================
 // Public API
 // =============================================================================
