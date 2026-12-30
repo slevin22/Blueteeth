@@ -26,6 +26,11 @@
 //!
 //! `blueteeth-service --sign-release-manifest <file> [<installer>...]` signs
 //! a manifest with this PC's private key ([`sign_manifest`]).
+//!
+//! **The dev key** (owner, 2026-12-29) signs dev builds, so that they need no
+//! administrator. It counts for less ([`keys_for`]): only for a version
+//! `…-dev.N`, and only from the dev channel's own address ([`DEV_URL`]), so
+//! never on a server that is on the release channel.
 
 // =============================================================================
 // Imports
@@ -113,6 +118,8 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The release public key the build embeds: the firmware's.
 const EMBEDDED_KEY: &str = include_str!("../../firmware/signing/firmware-signing.pub");
+/// The dev key's public key.
+const EMBEDDED_DEV_KEY: &str = include_str!("../../firmware/signing/dev-channel.pub");
 
 // =============================================================================
 // Types
@@ -185,6 +192,7 @@ pub struct Status {
 /// The once-a-day check and what it found.
 pub struct Checker {
     keys: Vec<[u8; 65]>,
+    dev_key: Option<[u8; 65]>,
     inner: Mutex<Inner>,
 }
 
@@ -467,6 +475,28 @@ pub fn embedded_key() -> Option<[u8; 65]> {
     signing::parse_public(EMBEDDED_KEY)
 }
 
+/// The dev key's public key, if it parses.
+#[must_use]
+pub fn dev_key() -> Option<[u8; 65]> {
+    signing::parse_public(EMBEDDED_DEV_KEY)
+}
+
+/// The keys the manifest in `text` may be signed with: `keys`, and for a dev
+/// build `dev_key` too. Its version is under the signature, so a dev key's
+/// can't be given another one afterwards.
+#[must_use]
+pub fn keys_for(text: &str, keys: &[[u8; 65]], dev_key: Option<[u8; 65]>) -> Vec<[u8; 65]> {
+    let is_dev = serde_json::from_str::<Manifest>(text).is_ok_and(|m| is_dev_build(&m.version));
+    let dev_key = dev_key.filter(|_| is_dev);
+    keys.iter().copied().chain(dev_key).collect()
+}
+
+/// Whether `version` is a dev build's, `MAJOR.MINOR.PATCH-dev.N`.
+#[must_use]
+pub fn is_dev_build(version: &str) -> bool {
+    in_order(version).is_some_and(|(_, dev)| dev != u32::MAX)
+}
+
 /// The release keys: the one the build embeds and this PC's own release key, those
 /// that parse.
 #[must_use]
@@ -490,6 +520,7 @@ impl Checker {
     pub fn new(keys: Vec<[u8; 65]>) -> Self {
         Self {
             keys,
+            dev_key: dev_key(),
             inner: Mutex::new(Inner::default()),
         }
     }
@@ -532,8 +563,10 @@ impl Checker {
         if !due {
             return false;
         }
-        let result =
-            fetch(url).and_then(|text| verify(&text, &self.keys).map_err(|e| e.to_string()));
+        let dev_key = self.dev_key.filter(|_| url == DEV_URL);
+        let result = fetch(url).and_then(|text| {
+            verify(&text, &keys_for(&text, &self.keys, dev_key)).map_err(|e| e.to_string())
+        });
         match result {
             Ok(manifest) => {
                 if newer(&manifest.version, VERSION) {
@@ -1185,6 +1218,29 @@ mod tests {
         }
         let manifest = verify(&signed("99.0.0-dev.3"), &[key().public()]).unwrap();
         assert_eq!(manifest.version, "99.0.0-dev.3");
+    }
+
+    #[test]
+    fn the_dev_key_counts_for_dev_builds_on_the_dev_channel_only() {
+        let release = SigningKey::from_bytes(&[0x71; 32]).unwrap();
+        let look = |url: &str, version: &str| {
+            let mut checker = Checker::new(vec![release.public()]);
+            checker.dev_key = Some(key().public());
+            let text = signed(version); // by what is the dev key here
+            checker.tick(true, url, Instant::now(), |_: &str| Ok(text.clone()));
+            checker.status().available.is_some()
+        };
+        assert!(look(DEV_URL, "99.0.0-dev.3"));
+        assert!(!look(DEV_URL, "99.0.0"), "not a dev build");
+        assert!(!look(DEFAULT_URL, "99.0.0-dev.3"), "the release channel");
+        assert!(!look("https://example.com/m.json", "99.0.0-dev.3"));
+        // Called a dev build after it was signed as something else.
+        let text = signed("99.0.0").replace("99.0.0", "99.0.0-dev.3");
+        let keys = keys_for(&text, &[], Some(key().public()));
+        assert_eq!(keys, [key().public()]);
+        assert_eq!(verify(&text, &keys), Err(ManifestError::Signature));
+        assert!(keys_for("not json", &[], dev_key()).is_empty());
+        assert!(dev_key().is_some() && dev_key() != embedded_key());
     }
 
     #[test]

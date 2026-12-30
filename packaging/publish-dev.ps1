@@ -7,11 +7,15 @@ Builds the dev channel's next version from the last commit and publishes it
 The version is the last release's with one more in its last number, and
 -dev.N, N being the commits since that release: 0.9.7-dev.12 is 12 commits
 after 0.9.6. It is built from a checkout of its own, so uncommitted changes are
-never in it, signed with this PC's release key, and put on GitHub in the one
-pre-release called "dev", in place of the build before.
+never in it, signed with the dev key, and put on GitHub in the one pre-release
+called "dev", in place of the build before.
 
-Run it as an administrator on the PC that holds the release key, which only an
-administrator can read.
+The dev key ($DevKey below) is this user's, so no administrator is needed. Only
+servers on the Dev channel take what it signs.
+
+.PARAMETER ReleaseKey
+Sign with this PC's release key instead, as an administrator: only then can it
+be read. For servers with a build from before the dev key, which don't know it.
 
 .PARAMETER NoPublish
 Build only: nothing is signed or goes to GitHub, and no administrator is needed.
@@ -28,6 +32,7 @@ packaging\publish-dev.ps1
 [CmdletBinding()]
 param(
     [switch]$NoPublish,
+    [switch]$ReleaseKey,
     [switch]$NoLinux,
     [string]$Distro = 'FedoraLinux-45'
 )
@@ -39,6 +44,7 @@ $Repo = Split-Path -Parent $PSScriptRoot
 $GitHub = 'slevin22/Blueteeth'
 $Cache = Join-Path $env:USERPROFILE '.cache\blueteeth'
 $Tree = Join-Path $Cache 'dev-channel'
+$DevKey = Join-Path $env:USERPROFILE '.config\blueteeth\dev-channel.key'
 
 # Runs a program and stops here if it fails.
 function Invoke-Checked([string]$Exe, [string[]]$Arguments) {
@@ -48,11 +54,14 @@ function Invoke-Checked([string]$Exe, [string[]]$Arguments) {
     if ($LASTEXITCODE -ne 0) { throw "$Exe $($Arguments[0]) failed ($LASTEXITCODE)" }
 }
 
-if (-not $NoPublish) {
+if (-not $NoPublish -and -not $ReleaseKey -and -not (Test-Path $DevKey)) {
+    throw "no dev key at $DevKey (docs/releases.md, or -ReleaseKey as an administrator)"
+}
+if (-not $NoPublish -and $ReleaseKey) {
     # Before a build of several minutes, not after it.
     $me = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
     if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-        throw 'run this in a terminal opened as administrator: only then can the release key be read (or -NoPublish, to only build)'
+        throw 'run this in a terminal opened as administrator: only then can the release key be read (or without -ReleaseKey, to sign with the dev key)'
     }
 }
 
@@ -103,10 +112,11 @@ if ($NoPublish) {
 
 # --- Sign -----------------------------------------------------------------------------
 $manifest = Join-Path $OutDir 'release-manifest.json'
-$said = Invoke-Checked (Join-Path $OutDir 'stage\blueteeth-service.exe') (@('--sign-release-manifest', $manifest) + $installers)
+$sign = if ($ReleaseKey) { @('--sign-release-manifest') } else { @('--sign-dev-manifest', $DevKey) }
+$said = Invoke-Checked (Join-Path $OutDir 'stage\blueteeth-service.exe') ($sign + $manifest + $installers)
 $said | Write-Host
 if ("$said" -match 'Not the key built into Blueteeth') {
-    throw 'signed with another key than the one built into Blueteeth: no server would take it. Run this in your own terminal, on the PC that holds the release key.'
+    throw 'signed with another key than the one built into Blueteeth: no server would take it. With -ReleaseKey, run this in your own terminal, on the PC that holds the release key.'
 }
 
 # --- Publish --------------------------------------------------------------------------

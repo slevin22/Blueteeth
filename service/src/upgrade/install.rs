@@ -6,7 +6,9 @@
 //! the manifest and the package from one fixed folder, and checks the
 //! signatures, the version, the size and the hash itself, on its own copy in
 //! a folder only root can enter. What a broken service can still do is have
-//! a newer Blueteeth that the release key signed installed.
+//! a newer Blueteeth that the release key signed installed, or a newer dev
+//! build that the dev key did: which channel is chosen is the service's to say,
+//! so it isn't asked here.
 //!
 //! The service's files are read by a process of the service's user, so a
 //! link planted there leads to nothing that user couldn't read anyway.
@@ -86,8 +88,8 @@ fn upgrade() -> Result<(), String> {
     let mut text = Vec::new();
     copy_from_service(MANIFEST_FILE, &mut text, MAX_MANIFEST)?;
     let text = String::from_utf8(text).map_err(|_| "The release's description isn't text")?;
-    let (manifest, installer) =
-        decide(&text, &system::install_keys(), kind, &[VERSION, &installed])?;
+    let keys = updates::keys_for(&text, &system::install_keys(), updates::dev_key());
+    let (manifest, installer) = decide(&text, &keys, kind, &[VERSION, &installed])?;
 
     let extension = if kind == RPM { "rpm" } else { "deb" };
     let copy = cache.join(format!("blueteeth.{extension}"));

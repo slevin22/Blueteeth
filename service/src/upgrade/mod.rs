@@ -126,6 +126,7 @@ struct Web;
 /// round of every server started here.
 pub struct Upgrades {
     keys: Vec<[u8; 65]>,
+    dev_key: Option<[u8; 65]>,
     system: Box<dyn System>,
     source: Box<dyn Source>,
     /// Why this server can't upgrade itself, looked up once.
@@ -262,6 +263,7 @@ impl Upgrades {
     pub fn new(keys: Vec<[u8; 65]>, system: Box<dyn System>, source: Box<dyn Source>) -> Self {
         Self {
             keys,
+            dev_key: updates::dev_key(),
             system,
             source,
             obstacle: OnceLock::new(),
@@ -392,7 +394,9 @@ impl Upgrades {
     fn upgrade(&self, url: &str, found: &Found) -> Result<State, String> {
         info!("upgrade: looking for a new version of Blueteeth");
         let text = self.source.manifest(url)?;
-        let manifest = updates::verify(&text, &self.keys)
+        let dev_key = self.dev_key.filter(|_| url == updates::DEV_URL);
+        let keys = updates::keys_for(&text, &self.keys, dev_key);
+        let manifest = updates::verify(&text, &keys)
             .map_err(|e| format!("The release can't be trusted: {e}"))?;
         found(url, &manifest);
         self.step(|one| one.version = Some(manifest.version.clone()));
@@ -401,7 +405,7 @@ impl Upgrades {
             return Ok(State::UpToDate);
         }
         let version = &manifest.version;
-        updates::verify_installers(&manifest, &self.keys).map_err(|e| match e {
+        updates::verify_installers(&manifest, &keys).map_err(|e| match e {
             ManifestError::NoInstallers => format!(
                 "Blueteeth {version} is out, but its release can't be installed from here. Install it by hand"
             ),

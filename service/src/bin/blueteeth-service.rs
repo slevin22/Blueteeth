@@ -3929,14 +3929,21 @@ fn ensure_signing_key(shared: &Shared) {
 /// `--sign-release-manifest FILE [INSTALLER...]`: signs a release manifest
 /// with this PC's release signing key, writing the signatures into the file
 /// (docs/releases.md). The installers named are put in it, with their sizes
-/// and hashes, in place of any it had for the same system.
+/// and hashes, in place of any it had for the same system. `dev_key`: signs a
+/// dev build with the dev key in that file instead.
 fn sign_release_manifest(
     file: &std::path::Path,
     installers: &[String],
+    dev_key: Option<&std::path::Path>,
 ) -> Result<(), Box<dyn Error>> {
     use blueteeth::updates::{self, Manifest};
-    let dir = signing::default_dir().ok_or("no folder for the signing key")?;
-    let key = signing::load_release(&dir)?;
+    let key = match dev_key {
+        Some(path) => signing::load_dev(path)?,
+        None => {
+            let dir = signing::default_dir().ok_or("no folder for the signing key")?;
+            signing::load_release(&dir)?
+        }
+    };
     let text = std::fs::read_to_string(file)?;
     // Windows PowerShell starts a file with a byte order mark.
     let mut draft: Manifest = serde_json::from_str(text.trim_start_matches('\u{feff}'))?;
@@ -3944,6 +3951,9 @@ fn sign_release_manifest(
         let path = std::path::Path::new(installer);
         let (system, described) = updates::describe_installer(path, &draft.version)?;
         draft.installers.insert(system, described);
+    }
+    if dev_key.is_some() && !updates::is_dev_build(&draft.version) {
+        return Err(format!("the dev key is for dev builds, not for {}", draft.version).into());
     }
     let manifest = updates::sign_manifest(&serde_json::to_string(&draft)?, &key)?;
     let mut out = serde_json::to_string_pretty(&manifest)?;
@@ -3955,7 +3965,11 @@ fn sign_release_manifest(
         manifest.version,
         signing::fingerprint(&key.public())
     );
-    if updates::embedded_key() != Some(key.public()) {
+    let built_in = match dev_key {
+        Some(_) => updates::dev_key(),
+        None => updates::embedded_key(),
+    };
+    if built_in != Some(key.public()) {
         println!("  Not the key built into Blueteeth: only servers that trust this one take it");
     }
     for system in [updates::WINDOWS, updates::RPM, updates::DEB] {
@@ -4023,6 +4037,33 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
             return blueteeth::upgrade::install::run().map_err(Into::into);
         }
+        // For dev builds: of no server's data folder, so no administrator
+        // is needed (docs/releases.md).
+        Some("--make-dev-key") => {
+            let path = std::env::args().nth(2).map(std::path::PathBuf::from);
+            let path = path.ok_or("usage: blueteeth-service --make-dev-key FILE")?;
+            let created = signing::create_dev(&path)?;
+            let what = if created.made {
+                "Made"
+            } else {
+                "Already there:"
+            };
+            println!("{what} {}", path.display());
+            println!("{}", blueteeth::hex::encode(&created.public));
+            return Ok(());
+        }
+        Some("--sign-dev-manifest") => {
+            let all: Vec<String> = std::env::args().skip(2).collect();
+            return match all.as_slice() {
+                [key, file, installers @ ..] => {
+                    let key = Some(std::path::Path::new(key));
+                    sign_release_manifest(std::path::Path::new(file), installers, key)
+                }
+                _ => Err(
+                    "usage: blueteeth-service --sign-dev-manifest KEY FILE [INSTALLER...]".into(),
+                ),
+            };
+        }
         _ => {}
     }
     // Before anything in the data folders is read or written: folders from
@@ -4032,7 +4073,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     if all.first().map(String::as_str) == Some("--sign-release-manifest") {
         return match all.as_slice() {
             [_, file, installers @ ..] => {
-                sign_release_manifest(std::path::Path::new(file), installers)
+                sign_release_manifest(std::path::Path::new(file), installers, None)
             }
             _ => Err("usage: blueteeth-service --sign-release-manifest FILE [INSTALLER...]".into()),
         };

@@ -44,13 +44,22 @@ be set for the whole cluster or for one server. "Upgrade all servers" has each s
   build until a newer release is out. To go back sooner, install the release by hand.
 - **Only from a version that has the setting**: 0.9.6 and older don't take a dev build's manifest, so the first
   one is installed by hand.
-- **Trusted as releases are**: the same key, checks and installers.
+- **The dev key** (owner, 2026-12-29): dev builds are signed with a key of their own, so that publishing one needs no
+  administrator. The checks and installers are the releases'. A server takes that key's signature only for a version
+  `…-dev.N`, and only while it looks at the dev channel's own address; not while it's on Releases or has an Update
+  address of its own. The release key's counts everywhere, as before.
+  - **What it risks:** whoever has the dev key and can put files on this GitHub repository can install anything, with full
+    system rights, on every server that is on the Dev channel and upgraded. The key is a file that whatever runs as the
+    owner's user can read.
+  - On Linux the part that runs as root takes a dev build signed so whichever channel is chosen: only the service, which
+    it doesn't trust, could tell it. Somebody would need the dev key and to have broken into the service.
+  - Builds before 0.9.7-dev.42 don't know the key: they need one signed with the release key first (`-ReleaseKey`).
 - **Firmware**: nodes go by the firmware's own version, so a change to it needs a new one there too.
 
-`packaging/publish-dev.ps1`, run as an administrator on the PC with the release key, builds the last commit on GitHub's
-main as the next dev version (N is the number of commits since the last release), signs it, and puts it on GitHub in
-place of the one before: one pre-release, tagged `dev`, which "latest release" never is. `-NoPublish` only
-builds. Nothing runs it by itself. In package versions the hyphen is `~` (`0.9.7~dev.12-1`),
+`packaging/publish-dev.ps1` builds the last commit on GitHub's main as the next dev version (N is the number of
+commits since the last release), signs it with the dev key (`%USERPROFILE%\.config\blueteeth\dev-channel.key`), and
+puts it on GitHub in place of the one before: one pre-release, tagged `dev`, which "latest release" never is.
+`-ReleaseKey`, run as an administrator, signs with the release key instead; `-NoPublish` only builds. Nothing runs it by itself. In package versions the hyphen is `~` (`0.9.7~dev.12-1`),
 which sorts before the release; file names keep the hyphen.
 
 ## Upgrading from the window
@@ -152,6 +161,10 @@ before it is updated, and keep a copy of the key file. Only its public key count
 - the public key the build embeds, `firmware/signing/firmware-signing.pub`, and
 - this PC's own, `%ProgramData%\Blueteeth\signing\firmware-signing.pub`, if there is one (a
   developer's own builds).
+
+**The dev key** is made with `blueteeth-service --make-dev-key FILE`, which prints its public key:
+that goes into `firmware/signing/dev-channel.pub`, which the build embeds. If it's lost or stolen,
+make another, put its public key there, and publish a build signed with the release key.
 
 ## Signing a release
 

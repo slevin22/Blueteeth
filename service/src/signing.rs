@@ -264,6 +264,42 @@ pub fn load(dir: &Path) -> Result<SigningKey, SigningError> {
     load_first(dir, [SLOT_KEY_FILE, KEY_FILE])
 }
 
+/// Reads the dev key (`crate::updates`) in the file at `path`: anywhere, as
+/// it's for whoever builds, not for a server.
+///
+/// # Errors
+/// As [`load`].
+pub fn load_dev(path: &Path) -> Result<SigningKey, SigningError> {
+    read_key(path.to_owned())
+}
+
+/// Makes the dev key in the file at `path` if there's none (never replacing
+/// one). Its folder is made usable by this user only.
+///
+/// # Errors
+/// Why the key couldn't be made or read.
+pub fn create_dev(path: &Path) -> Result<Created, SigningError> {
+    private_folder(path.parent().ok_or(SigningError::NoFolder)?)?;
+    match read_key(path.to_owned()) {
+        Err(SigningError::Missing) => {}
+        found => {
+            return found.map(|key| Created {
+                made: false,
+                public: key.public(),
+            })
+        }
+    }
+    let key = SigningKey::random().map_err(io_error(path))?;
+    let mut bytes = key.to_bytes();
+    let written = private_files::create_private(path, &bytes);
+    bytes.fill(0);
+    written.map_err(io_error(path))?;
+    Ok(Created {
+        made: true,
+        public: key.public(),
+    })
+}
+
 /// Reads the release key in `dir`.
 ///
 /// # Errors
@@ -559,6 +595,19 @@ mod tests {
         let key = load_release(&dir).unwrap();
         let signature = key.sign([1, 2, 3], 4, &[5; 32]);
         assert!(verify(&first.public, [1, 2, 3], 4, &[5; 32], &signature));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_dev_key_is_made_once_where_it_is_asked_for() {
+        let dir = temporary_dir("dev");
+        let path = dir.join("dev-channel.key");
+        assert!(matches!(load_dev(&path), Err(SigningError::Missing)));
+        let first = create_dev(&path).unwrap();
+        assert!(first.made);
+        assert_eq!(load_dev(&path).unwrap().public(), first.public);
+        let again = create_dev(&path).unwrap();
+        assert_eq!((again.made, again.public), (false, first.public));
         let _ = fs::remove_dir_all(&dir);
     }
 
