@@ -436,9 +436,13 @@ static void wifi_on_timer(btstack_timer_source_t *timer)
             if (status == CYW43_LINK_NOIP) {
                 wifi_join_started_ms = now; // the address has its own time
             }
-            // An access point that isn't heard says nothing about the mode.
-            if (status < 0 && status != CYW43_LINK_NONET && wifi_auth_try + 1 < WIFI_AUTH_COUNT &&
-                !(wifi_auth_known && wifi_tries < WIFI_KEPT_TRIES)) {
+            // The radio can also say "not found" of one with another
+            // security mode. Only with a mode that has worked does it mean
+            // that the access point isn't heard.
+            bool other_mode = wifi_auth_known
+                ? status != CYW43_LINK_NONET && wifi_tries >= WIFI_KEPT_TRIES
+                : true;
+            if (status < 0 && other_mode && wifi_auth_try + 1 < WIFI_AUTH_COUNT) {
                 // Try the next security mode at once; report only the last
                 // mode's failure.
                 printf("[wifi] %s with %s; trying %s\n", wifi_status_text(status),
@@ -494,8 +498,10 @@ static void wifi_on_timer(btstack_timer_source_t *timer)
                 wifi_avoid_set     = true; // it gives no address: another one next
             }
             wifi_tries++;
-            wifi_auth_try = 0;
-            wifi_leaving  = true;
+            // A join that hangs may be the mode's fault, until one has worked.
+            bool next_mode = status == CYW43_LINK_JOIN && !wifi_auth_known;
+            wifi_auth_try  = next_mode ? (wifi_auth_try + 1) % WIFI_AUTH_COUNT : 0;
+            wifi_leaving   = true;
             wifi_left_ms  = btstack_run_loop_get_time_ms();
             cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA);
             goto done;
