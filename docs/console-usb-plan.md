@@ -162,9 +162,9 @@ Each ends with a commit. Step 1's four controllers joined (2026-12-29); the rest
 | 7 | **Only if the delay is felt:** controllers connected to the console's own node skip the server | Measured before and after |
 | 8 | **Console presets** (§4.1), after step 5 | A preset is changed, copied and put back from the window |
 
-**Step 4 is built** (firmware 0.18.0). On the owner's Switch 2 (2026-12-29) an Xbox controller joined and rumbled in a
+**Step 4 is built** (firmware 0.18.0). On the owner's Switch 2 (2026-12-29) an Xbox controller joined, took a screenshot with Share, rumbled in a
 game, and was moved to a PC and back from the service. **Not tried there yet:** two controllers at once, a Nintendo or
-PlayStation controller, a Joy-Con pair, and Capture. How it came out:
+PlayStation controller, a Joy-Con pair, and the player lights. How it came out:
 
 - **Slots:** the first free one. A Joy-Con pair is one player. A controller that drops out keeps its slot for the
   grace period; one that is moved gives it up at once. A fifth waits, and only the log says so until step 5.
