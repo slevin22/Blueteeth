@@ -81,7 +81,9 @@ ESP32 nodes keep both (the owner's decision, 2026-12-16).
 
 - **Memory.** About 34 KB is free after start-up with Wi-Fi on (a Pico 2 W has ~286 KB), about
   30 KB at its lowest after a Bluetooth scan. To fit, the Pair page's scan keeps 32 devices
-  (64 on a Pico), and BTstack allocates connections as they come. The window still offers up
+  (64 on a Pico), and BTstack allocates connections as they come. The room for static variables
+  is nearly full (about 200 bytes left in 0.21.1), so the reports waiting for Bluetooth LE devices
+  (2.9 KB) are allocated once at start-up. The window still offers up
   to 8 devices at once, but more than one at once hasn't been tried.
 - **One radio for Wi-Fi and Bluetooth.** As on the Pico, but the ESP32 squeezes Wi-Fi harder:
   with a controller connected and Wi-Fi under heavy load, some reports came 50–100 ms late.

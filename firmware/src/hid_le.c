@@ -11,6 +11,7 @@
 #include <inttypes.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "bonds.h"
@@ -134,11 +135,18 @@ typedef struct {
     uint8_t           get_id;
     uint16_t          get_length;
     uint8_t           get_buffer[HID_LE_MAX_GET];
-    out_queue_t       out; // reports for the device
+    out_queue_t      *out; // reports for the device: its own of hid_le_queues
 } hid_le_link_t;
 
 static uint8_t                                hid_le_descriptors[HID_LE_DESCRIPTOR_STORAGE];
 static hid_le_link_t                          hid_le_links[HID_LE_MAX_LINKS];
+#if BLUETEETH_ESP32
+// Not static: its memory for that is full (docs/esp32.md). Allocated once, at
+// start-up, and never freed.
+static out_queue_t *hid_le_queues;
+#else
+static out_queue_t hid_le_queues[HID_LE_MAX_LINKS];
+#endif
 static bool                                   hid_le_radio_working;
 static bool                                   hid_le_connecting;
 static bool                                   hid_le_connecting_switch2;
@@ -212,6 +220,8 @@ static hid_le_link_t *hid_le_link_add(hci_con_handle_t handle, uint8_t address_t
             link->handle       = handle;
             link->address_type = address_type;
             memcpy(link->address, address, BD_ADDR_LEN);
+            link->out = &hid_le_queues[i];
+            out_queue_init(link->out);
             return link;
         }
     }
@@ -594,14 +604,14 @@ static bool hid_le_send_next(hid_le_link_t *link)
 {
     bool         good = true;
     out_report_t out;
-    while (out_queue_next(&link->out, &out)) {
+    while (out_queue_next(link->out, &out)) {
         uint8_t status = hids_host_send_write_report(
             link->hids_cid, out.id, (hid_report_type_t)out.type, out.data, out.length);
         if (status == ERROR_CODE_SUCCESS) {
-            out_queue_sending(&link->out);
+            out_queue_sending(link->out);
             break;
         }
-        out_queue_done(&link->out);
+        out_queue_done(link->out);
         good = false;
     }
     return good;
@@ -670,7 +680,7 @@ static void hid_le_on_gatt_event(uint8_t packet_type, uint16_t channel, uint8_t 
     case GATTSERVICE_SUBEVENT_HID_REPORT_WRITTEN:
         link = hid_le_link_by_hids_cid(gattservice_subevent_hid_report_written_get_hids_cid(packet));
         if (link != NULL) {
-            out_queue_done(&link->out);
+            out_queue_done(link->out);
             hid_le_send_next(link);
         }
         break;
@@ -1083,6 +1093,12 @@ static void hid_le_on_hci_event(uint8_t packet_type, uint16_t channel, uint8_t *
 
 void hid_le_init(void)
 {
+#if BLUETEETH_ESP32
+    hid_le_queues = calloc(HID_LE_MAX_LINKS, sizeof *hid_le_queues);
+    if (hid_le_queues == NULL) {
+        abort(); // nothing else runs yet: it can't be short of memory
+    }
+#endif
     // Since 1.8.3 BTstack's defaults are Secure Connections only, with 16-byte
     // keys. Many mice, keyboards and controllers pair the older way, and those
     // paired already did: they must keep working. Secure Connections is still
@@ -1214,7 +1230,7 @@ bool hid_le_send_report(uint16_t hids_cid, uint8_t report_type, int report_id,
         .length = length,
         .data   = report,
     };
-    return out_queue_put(&link->out, &out, report_type == HID_REPORT_TYPE_OUTPUT) &&
+    return out_queue_put(link->out, &out, report_type == HID_REPORT_TYPE_OUTPUT) &&
            hid_le_send_next(link);
 }
 
