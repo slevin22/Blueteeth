@@ -3504,7 +3504,7 @@ fn run_wifi_node(incoming: Incoming, server: &Server, options: &Options, active:
         );
         return;
     }
-    if !computer && options.shared.node_goes_home(&serial) {
+    if !computer && options.shared.node_calls(&serial) {
         // It calls the last address until it hears another server's beacon,
         // and listens for one only after 10 s without a link: taken back for
         // a moment each time, it would never leave.

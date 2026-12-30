@@ -157,8 +157,20 @@ static light_show_t m1_console_show(void)
 }
 #endif
 
-// A fitted light (light.h): the same states as the blinks below, as the
-// ATOM U's colours and pulses (light_plan.h).
+static light_look_t m1_look(uint8_t light)
+{
+    light_look_t look = {light_can(), LIGHT_LEVEL_MAX, light == TUNNEL_LIGHT_QUIET, false};
+    if (!light_is_board()) {
+        look.level = node_settings_light_level();
+    }
+#if BLUETEETH_CONSOLE_USB
+    look.console = console_node_on();
+#endif
+    return look;
+}
+
+// A fitted light (light.h): the same states as the blinks below, as
+// light_plan.h shows them.
 static uint32_t m1_fitted_light(uint8_t light)
 {
     bool quiet   = light == TUNNEL_LIGHT_QUIET;
@@ -192,8 +204,7 @@ static uint32_t m1_fitted_light(uint8_t light)
         show = LIGHT_SHOW_STANDBY;
     }
     uint32_t next_ms;
-    light_put(light_frame(show, quiet, btstack_run_loop_get_time_ms(), node_settings_light_level(),
-                          true, &next_ms));
+    light_put(light_frame(show, m1_look(light), btstack_run_loop_get_time_ms(), &next_ms));
     return next_ms;
 }
 
@@ -205,11 +216,8 @@ static void m1_on_led(btstack_timer_source_t *timer)
     light_show_t confirm;
     uint32_t     since_ms;
     if (console_node_confirming(&confirm, &since_ms)) { // with the light off too
-        bool        board = light_is_board();
-        light_rgb_t frame =
-            light_frame(confirm, false, since_ms,
-                        board ? LIGHT_LEVEL_MAX : node_settings_light_level(), !board, &next_ms);
-        if (board) {
+        light_rgb_t frame = light_frame(confirm, m1_look(light), since_ms, &next_ms);
+        if (light_is_board()) {
             m1_led_on = frame.red > 0;
             cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, m1_led_on);
             m1_led_shown   = m1_led_on;
@@ -252,9 +260,8 @@ static void m1_on_led(btstack_timer_source_t *timer)
         next_ms   = M1_LED_CHECK_MS;
 #if BLUETEETH_CONSOLE_USB
     } else if (console_node_on()) {
-        light_rgb_t frame =
-            light_frame(m1_console_show(), light == TUNNEL_LIGHT_QUIET,
-                        btstack_run_loop_get_time_ms(), LIGHT_LEVEL_MAX, false, &next_ms);
+        light_rgb_t frame = light_frame(m1_console_show(), m1_look(light),
+                                        btstack_run_loop_get_time_ms(), &next_ms);
         m1_led_on = frame.red > 0; // one colour: all three are the same
 #endif
     } else if (!radio_running()) {

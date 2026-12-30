@@ -208,7 +208,7 @@ static bool                    net_input_timed;
 // The service's beacon (§18, §20.3). Its key is made from a slot's link key
 // for each beacon checked; like it, it's never logged.
 static struct udp_pcb  *net_beacon_pcb;
-static uint32_t         net_last_ready_ms; // when the link was last up (or start-up)
+static uint32_t         net_last_ready_ms; // the link last up, or Wi-Fi last down
 static beacon_replay_t  net_replay;
 static bool             net_store_due;     // a moved address waits to be stored
 static bool             net_stored_once;   // since start-up
@@ -1111,6 +1111,12 @@ static void net_on_timer(btstack_timer_source_t *timer)
     bool on_usb  = usb_link_service_present();
     uint32_t now = net_now_ms();
 
+    if (!wifi_up) {
+        // The wait for beacons starts once the node could have called the
+        // address it has: else another server's beacon, heard as Wi-Fi comes
+        // up, takes it before it has tried its home server.
+        net_last_ready_ms = now;
+    }
     if (net_state == NET_READY) {
         net_flush_pending();
     }

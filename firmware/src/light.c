@@ -219,6 +219,19 @@ void light_begin(void)
     }
 }
 
+light_can_t light_can(void)
+{
+    switch (light_now.kind) {
+    case LIGHT_KIND_PIN:
+        return LIGHT_CAN_DIM;
+    case LIGHT_KIND_RGB_PINS:
+    case LIGHT_KIND_WS2812:
+        return LIGHT_CAN_COLOUR;
+    default:
+        return LIGHT_CAN_SWITCH;
+    }
+}
+
 bool light_is_board(void)
 {
     return light_now.kind == LIGHT_KIND_BOARD;

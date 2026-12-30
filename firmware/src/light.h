@@ -29,6 +29,9 @@ bool light_fitted_ok(const light_fitted_t *fitted);
 // and when the setting changes.
 void light_begin(void);
 
+// What the light can do: the board's own only switches.
+light_can_t light_can(void);
+
 // Whether the light is the board's own (on/off only).
 bool light_is_board(void);
 

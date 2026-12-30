@@ -5,7 +5,7 @@
  * Status light (the board's RGB LED, main/status_led.c), the owner's scheme:
  *   slow blue pulse    standing by
  *   flashing blue      pairing, Identify, discovery, the Wi-Fi setup network
- *   dim solid green    a device connected and working
+ *   dim solid blue     a device connected and working
  * As on the Pico, the Nodes page may turn it off, or Quiet (a short blip
  * every 4 s, solid while a device is connected); Identify and pairing from
  * the button flash whatever the setting.

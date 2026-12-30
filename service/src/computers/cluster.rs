@@ -450,9 +450,14 @@ const HOME_WAIT: Duration = Duration::from_secs(30);
 const HOME_RETRY: Duration = Duration::from_secs(600);
 
 /// A node whose home is another server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Homing {
-    /// Let go (no beacons, its Wi-Fi link closed) at this time.
-    Released(Instant),
+    /// Let go (no beacons, its Wi-Fi link closed) at this time. `called`: it
+    /// has called this server since, so it's on and hasn't found its home yet.
+    Released { at: Instant, called: bool },
+    /// Not heard of since it was let go: off, or out of reach. This server
+    /// sends beacons for it again, and lets it go to its home when it calls.
+    Away,
     /// It didn't reach its home: kept until this time.
     Held(Instant),
 }
@@ -1925,8 +1930,9 @@ impl Computers {
 
     /// Whether this server should let node `serial` go to its `home`
     /// server now: home is another member, connected. Let go, the node
-    /// gets no beacons here and its Wi-Fi link closes; if it hasn't shown
-    /// up at home within [`HOME_WAIT`], it's kept here for [`HOME_RETRY`].
+    /// gets no beacons here and its Wi-Fi link closes. If it hasn't shown up
+    /// at home within [`HOME_WAIT`] but called here ([`Self::node_calls`]),
+    /// it can't reach its home and is kept here for [`HOME_RETRY`].
     #[must_use]
     pub fn leaves_for_home(&self, serial: &str, home: Option<&str>) -> bool {
         if self.paused() && self.another_takes_nodes() {
@@ -1952,18 +1958,28 @@ impl Computers {
         let mut cluster = lock(&self.cluster);
         match cluster.homing.get_mut(serial) {
             Some(Homing::Held(until)) if now < *until => false,
-            Some(Homing::Released(at)) if !arrived && now.duration_since(*at) > HOME_WAIT => {
+            Some(Homing::Away) if !arrived => false,
+            Some(Homing::Released { at, called: false })
+                if !arrived && now.duration_since(*at) > HOME_WAIT =>
+            {
+                cluster.homing.insert(serial.to_owned(), Homing::Away);
+                false
+            }
+            Some(Homing::Released { at, .. })
+                if !arrived && now.duration_since(*at) > HOME_WAIT =>
+            {
                 warn!("node {serial}: it didn't reach its home server {name}; it stays with this PC for 10 minutes");
                 cluster
                     .homing
                     .insert(serial.to_owned(), Homing::Held(now + HOME_RETRY));
                 false
             }
-            Some(Homing::Released(at)) => {
+            Some(Homing::Released { at, called }) => {
                 // While it's there, the wait counts from now: it isn't
                 // called back when it restarts at home.
                 if arrived {
                     *at = now;
+                    *called = false;
                 }
                 true
             }
@@ -1971,12 +1987,32 @@ impl Computers {
                 if !arrived {
                     info!("node {serial}: its home server {name} is connected; letting the node go there");
                 }
-                cluster
-                    .homing
-                    .insert(serial.to_owned(), Homing::Released(now));
+                let released = Homing::Released {
+                    at: now,
+                    called: false,
+                };
+                cluster.homing.insert(serial.to_owned(), released);
                 true
             }
         }
+    }
+
+    /// Node `serial` calls this server over Wi-Fi: whether to refuse it, so
+    /// that it goes to its `home` ([`Self::leaves_for_home`]). One not heard
+    /// of for a while gets [`HOME_WAIT`] from now to find its home.
+    #[must_use]
+    pub fn node_calls(&self, serial: &str, home: Option<&str>) -> bool {
+        {
+            let mut cluster = lock(&self.cluster);
+            if cluster.homing.get(serial) == Some(&Homing::Away) {
+                cluster.homing.remove(serial);
+            }
+        }
+        let leaves = self.leaves_for_home(serial, home);
+        if let Some(Homing::Released { called, .. }) = lock(&self.cluster).homing.get_mut(serial) {
+            *called = true;
+        }
+        leaves
     }
 
     /// This server's id.
@@ -3523,8 +3559,14 @@ mod tests {
         assert!(lock(&hub.cluster).homing.contains_key(NODE));
         // At home for long, it isn't called back when it restarts there.
         let long_ago = Instant::now().checked_sub(HOME_WAIT * 2).unwrap();
-        let let_go = Homing::Released(long_ago);
-        lock(&hub.cluster).homing.insert(NODE.into(), let_go);
+        let let_go = |called| {
+            let let_go = Homing::Released {
+                at: long_ago,
+                called,
+            };
+            lock(&hub.cluster).homing.insert(NODE.into(), let_go);
+        };
+        let_go(true);
         let holds = |plugged_in: bool| {
             let status = json!({"nodes": [{"serial": NODE, "plugged_in": plugged_in}]});
             let entry = (Instant::now(), Arc::new(status));
@@ -3536,5 +3578,16 @@ mod tests {
         assert!(hub.leaves_for_home(NODE, Some(NEW)), "restarting there");
         assert!(!hub.leaves_for_home(NODE, None), "its home was taken away");
         assert!(lock(&hub.cluster).homing.is_empty(), "and starts afresh");
+        // Unplugged: this server may call it again, but sends it home when it
+        // turns up, however long that took.
+        let_go(false);
+        assert!(!hub.leaves_for_home(NODE, Some(NEW)), "not heard of");
+        assert!(!hub.leaves_for_home(NODE, Some(NEW)), "still not");
+        assert!(hub.node_calls(NODE, Some(NEW)), "plugged in again");
+        assert!(hub.leaves_for_home(NODE, Some(NEW)), "no beacons meanwhile");
+        // On, but its home can't be reached: it's kept for a while.
+        let_go(true);
+        assert!(!hub.leaves_for_home(NODE, Some(NEW)));
+        assert!(!hub.node_calls(NODE, Some(NEW)), "taken when it calls");
     }
 }

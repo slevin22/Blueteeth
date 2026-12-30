@@ -509,7 +509,7 @@ function fittedLight(n, ns, save) {
         saveFailed(store, 'node:' + n.serial)) : null) : null,
     h('p', { class: 'note' }, shown.kind === 'board'
       ? 'The LED on the board: on or off only. Fit your own on a GPIO for colours and dimming.'
-      : 'Standing by: a slow blue pulse. Pairing: flashing blue. Connected: dim green. Bluetooth off: three amber flashes. A one-colour LED shows the same in its colour. GPIO 0, 1, 23, 24, 25, 29 and 47 are the board’s own.'),
+      : 'Blue: a computer’s node. Purple: a game console’s. Standing by: a slow pulse. Pairing: flashing. Connected: steady. On a console’s node: climbing while it joins Wi-Fi, faster while it looks for its server, then steady, or a faint glow with a short flash while the console isn’t using it. Bluetooth off: three amber flashes. A one-colour LED shows the same in its colour. GPIO 0, 1, 23, 24, 25, 29 and 47 are the board’s own.'),
     now.kind !== 'board' && !draft ? h('div', null, h('p', { class: 'lbl' }, 'Brightness'),
       slider({ id: 'lvl-' + n.serial, label: 'Brightness in percent', min: 5, max: 100, step: 5, value: level,
         fmt: (v) => v + ' %', onCommit: (v) => save({ light_level: v }) })) : null);

@@ -726,7 +726,7 @@ says the node needs firmware 0.10.
 | `0x0D` | Room name for the node's own page | UTF-8, 0–32 bytes, no NUL (default empty: the page says "Blueteeth node <last 4 of the serial>"). Firmware 0.11.15. Stored in flash only when it changes. The service should send the node's name (its room) when it differs from what the node lists. Too long or containing a NUL: skipped. |
 | `0x02` | Status light | u8: 0 off, 1 on (default), 2 quiet (firmware 0.11.18): off, with an 80 ms blink every 4 s. Identify, pairing (from the BOOTSEL button or the window), scans and the Wi-Fi setup network still blink it fast. The light is on the CYW43's GPIO (no PWM), so it is only written when it changes: two bus writes per quiet blink. Older nodes skip 2 as out of range and keep their value; the service only offers it from firmware 0.11.18. There is no error blink yet. |
 | `0x03` | Bluetooth transmit power | i8 dBm, a step the chip supports; the node takes the nearest step and lists that. Listed only if supported: the CYW43439 has no documented command for it, so Pico nodes never list it. ESP32 nodes (firmware 0.11.31) list it: −12 to +9 dBm in 3 dB steps, +3 until changed; new LE connections take it, Classic after a restart. |
-| `0x0F` | Light fitted | 5 bytes: kind u8 (0 the board's own LED, 1 one LED on a GPIO, 2 red/green/blue LEDs on three GPIOs, 3 a WS2812/SK6812 on one GPIO), GPIO u8 ×3 (in order red, green, blue for kind 2; unused `0xFF`), flags u8 (bit 0: lit when low, kinds 1–2; bit 1: red-green-blue byte order, kind 3; else green-red-blue). Default kind 0. Pico firmware 0.13.0 (ESP32 nodes don't list it). Skipped if this board can't use it: a pin the board uses (the console's GPIO 0–1, the radio chip's 23, 24, 25, 29; the Pimoroni's PSRAM 47), a pin past the chip's last, the same pin twice, two colours on one PWM output (GPIO n and n+16 below 32; on the RP2350B 32–47 share slices 8–11 in pairs), or no PIO state machine free. Applies at once. A fitted light shows the ATOM U's states (`firmware/src/light_plan.h`): a slow blue pulse standing by, flashing blue pairing (white for Identify), dim green connected, three amber flashes with Bluetooth off; Quiet as key `0x02`. Firmware: `light.c` (PWM at 2 kHz; WS2812 by a PIO program built with the SDK's encoders). |
+| `0x0F` | Light fitted | 5 bytes: kind u8 (0 the board's own LED, 1 one LED on a GPIO, 2 red/green/blue LEDs on three GPIOs, 3 a WS2812/SK6812 on one GPIO), GPIO u8 ×3 (in order red, green, blue for kind 2; unused `0xFF`), flags u8 (bit 0: lit when low, kinds 1–2; bit 1: red-green-blue byte order, kind 3; else green-red-blue). Default kind 0. Pico firmware 0.13.0 (ESP32 nodes don't list it). Skipped if this board can't use it: a pin the board uses (the console's GPIO 0–1, the radio chip's 23, 24, 25, 29; the Pimoroni's PSRAM 47), a pin past the chip's last, the same pin twice, two colours on one PWM output (GPIO n and n+16 below 32; on the RP2350B 32–47 share slices 8–11 in pairs), or no PIO state machine free. Applies at once. A fitted light shows the ATOM U's states (`firmware/src/light_plan.h`): a slow blue pulse standing by, flashing blue pairing (white for Identify), steady blue connected (dim green before firmware 0.17.3), three amber flashes with Bluetooth off; purple instead of blue on a console's node (§23); Quiet as key `0x02`. Firmware: `light.c` (PWM at 2 kHz; WS2812 by a PIO program built with the SDK's encoders). |
 | `0x10` | Brightness of a fitted light | u8 %, 5–100 (default 100). Pico firmware 0.13.0. Scales the levels above, which are already dim at 100 % (the ATOM U's). |
 | `0x11` | Bluetooth off without a server | u16 LE seconds, 5–3600 (default 30); 0 never. Firmware 0.14.0, Wi-Fi nodes. When no server has been linked, over USB or Wi-Fi, for this long (from start-up too), the node turns its Bluetooth off, so its devices connect in another room, and on again as soon as a server is (at its `SYNC`). It isn't the switch of §10: `BLUETOOTH_STATE` stays as it is, and flash isn't written. Pairing from the BOOTSEL button needs a server then. |
 | `0x12` | USB port | u8: 0 a computer (default), 1 a game console (four wired Pro Controllers, §23). Firmware 0.17.0; listed only by boards with feature bit 1 (§4.1). Counts from the next start. From 1 to 0 the node restarts 300 ms after answering. From 0 to 1 it doesn't (firmware 0.17.2; before, it did): a Switch 2 that has seen it as a computer's node ignores it until it's unplugged, so it's to be unplugged and plugged into the console anyway. A console's node has no tunnel or serial console on USB, so 1 is refused (`LOG` warning, value unchanged) unless the node is on Wi-Fi (before 0.17.2: unless the setting came that way). Other values are skipped. |
@@ -970,8 +970,8 @@ range is skipped like an unknown key):
   each node"); that part doesn't depend on key `0x09`. Held 10 s (firmware 0.17.0) on a node
   whose USB port is a console's (§13 key `0x12`), it makes it a computer's again, and the node
   restarts; from firmware 0.17.2 it also makes a computer's a console's, as the key does. The light
-  confirms it for 3 s, even when it's off: three long flashes for a computer, three times two
-  quick ones for a console; none if it was refused. The shorter holds still happen on the way. The light blinks fast
+  confirms it, even when it's off: out for 1 s, two long flashes for a computer or five quick ones for
+  a console, out for 1 s (0.17.2 had others). Nothing if it was refused. The node also sends its settings. The shorter holds still happen on the way. The light blinks fast
   while it looks and pairs, even when the status light is off. A press does nothing with key
   `0x09` off, with Bluetooth off, at the device limit, or while a pairing runs. A scan the service
   started stops (`SCAN_DONE` 1), and a `PAIR` arriving while the button looks stops the looking
@@ -1053,7 +1053,8 @@ the LAN from. Each is 39 bytes, integers little-endian:
 
 **Which beacons a node accepts.** A node with key `0x0B` on (the default), set up by
 `NET_SETUP`, on Wi-Fi and not on USB to the service, whose encrypted link has been down for at
-least **10 s** (since it was last connected, or since start-up), checks each datagram on port
+least **10 s** (since it was last connected, or, from firmware 0.17.3, since Wi-Fi came up if that was later;
+before, since start-up), checks each datagram on port
 47131. Anything else it drops without checking. It accepts a beacon only if all of these hold:
 
 1. It is exactly 39 bytes, starts `RMBB`, has version 1, a port other than 0, and an address
@@ -1555,7 +1556,9 @@ controller holds; the four are its slots, 0 to 3.
 
 Its status light (key `0x02`) shows whether it has its server, from firmware 0.17.1: one flash every 2 s while
 it joins Wi-Fi, two while it looks for its server, then solid; solid but out briefly every 2 s: the console isn't
-using it. Quiet: the flashes are short and every 4 s. The fast blink is as on other nodes.
+using it. Quiet: the flashes are short and every 4 s. The fast blink is as on other nodes. A fitted light (key `0x0F`),
+from 0.17.3: purple if it has colours; climbs from out to bright every 2 s while it joins Wi-Fi, every 0.6 s while it
+looks for its server, then steady, or a faint glow with a short flash every 2 s while the console isn't using it.
 
 ### 23.1 `CONSOLE_INPUT`
 

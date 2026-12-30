@@ -3,7 +3,7 @@
 // and solid (node_main.c picks the state):
 //   standing by        slow blue pulse
 //   pairing            flashing blue (also Identify and the setup network)
-//   connected, working dim solid green
+//   connected, working dim solid blue (blue: a computer's node, as light_plan.h)
 // plus the Nodes page's settings: off, and Quiet (a short dim blip every 4 s
 // while standing by).
 
@@ -24,7 +24,7 @@ enum {
     LED_FLASH_MS    = 150,      // pairing: on, then off, this long each
     LED_PULSE_MAX   = 28,       // brightness, of 255 (doubled at the owner's ask)
     LED_FLASH_LEVEL = 48,
-    LED_GREEN_LEVEL = 20,
+    LED_STEADY_LEVEL = 20,
     LED_QUIET_ON_MS = 80,       // Quiet: one blip...
     LED_QUIET_EVERY = 4000,     // ...this often
     LED_QUIET_LEVEL = 12,
@@ -68,7 +68,7 @@ static void led_task(void *arg)
             rgb[2] = (ms / LED_FLASH_MS) % 2 == 0 ? LED_FLASH_LEVEL : 0;
             break;
         case LED_CONNECTED:
-            rgb[1] = LED_GREEN_LEVEL;
+            rgb[2] = LED_STEADY_LEVEL;
             break;
         case LED_QUIET:
             rgb[2] = ms % LED_QUIET_EVERY < LED_QUIET_ON_MS ? LED_QUIET_LEVEL : 0;

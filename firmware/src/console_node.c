@@ -251,6 +251,7 @@ void console_node_switch(void)
                     to_console
                         ? "the button was held; the USB port is a console's from the next start"
                         : "the button was held; the USB port is a computer's again");
+    tunnel_node_tell_settings();
     if (console_on) {
         tunnel_node_restart_in(LIGHT_CONFIRM_MS);
     }

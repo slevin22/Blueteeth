@@ -517,8 +517,10 @@ Built (2026-12-17): `settings/nodes/<serial>/home` (a server id, shared), chosen
 page ("Home server": Any server, This PC, each server) and passed to the holder like any node
 setting. While the home server is connected, every other server leaves the node out of its
 beacons, and the one holding it over Wi-Fi closes the link (a USB link stays). If the node
-hasn't shown up at home within 30 s (home's status), the others beacon for it again and keep it
-for 10 minutes before trying again, so a home that can't reach the node never strands it.
+hasn't shown up at home within 30 s (home's status), the others beacon for it again. One that called
+them meanwhile was on and couldn't reach its home: whoever gets it keeps it for 10 minutes before
+trying again, so a home that can't reach the node never strands it. One that was only off is sent home
+as soon as it calls (from the version after 0.9.6; before, it was kept for the 10 minutes too).
 
 Pairing from any window (owner, 2026-12-17: every window works the same): a search uses every
 node of the cluster, or the one picked, whichever server holds it; each server starts its own

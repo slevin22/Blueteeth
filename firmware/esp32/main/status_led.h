@@ -6,7 +6,7 @@
 typedef enum {
     LED_STANDBY,   // slow dim pulse
     LED_PAIRING,   // flashing
-    LED_CONNECTED, // dim solid green
+    LED_CONNECTED, // dim solid blue
     LED_QUIET,     // a short blip every 4 s
     LED_OFF,
 } led_state_t;

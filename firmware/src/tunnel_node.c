@@ -663,6 +663,11 @@ static void tunnel_node_restart_later(void)
 }
 
 #if BLUETEETH_CONSOLE_USB
+void tunnel_node_tell_settings(void)
+{
+    tunnel_node_send_settings();
+}
+
 void tunnel_node_restart_in(uint32_t ms)
 {
     tunnel_node_restart_later();

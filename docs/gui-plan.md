@@ -988,7 +988,8 @@ The Network page and node "Connection" setting above are its UI.
   Board's own stays the plain blinks. Was: support an RGB LED
   (WS2812/SK6812 or separate red/green/blue pins) and a single-colour LED that can be dimmed (PWM)
   on all boards, Pico and ESP32: the RGB status scheme of the ATOM U (blue pulse standing by,
-  blue flash pairing, dim green connected) wherever an RGB LED is fitted, pulsing and dimming on a
+  blue flash pairing, steady connected; since 2026-12-29 the colour is the node's mode, blue for a
+  computer's and purple for a console's, and the movement its state) wherever an RGB LED is fitted, pulsing and dimming on a
   PWM pin, and the plain on/off blinks where only the Pico W's radio-chip LED exists. Needs a
   per-board light description (pin, kind, colour order) and the Nodes page's light settings to
   match.

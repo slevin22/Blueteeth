@@ -515,6 +515,14 @@ impl Shared {
         self.computers.leaves_for_home(serial, home.as_deref())
     }
 
+    /// Node `serial` calls over Wi-Fi: whether to refuse it, so it goes to
+    /// its home server; see [`Computers::node_calls`].
+    #[must_use]
+    pub fn node_calls(&self, serial: &str) -> bool {
+        let home = self.config().nodes.get(serial).and_then(|n| n.home.clone());
+        self.computers.node_calls(serial, home.as_deref())
+    }
+
     /// This server's nodes (its own, not other servers' links) and the
     /// devices connected through them, as its window's state has them: what
     /// the other servers of the cluster show.

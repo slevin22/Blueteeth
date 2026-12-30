@@ -74,8 +74,8 @@ scales each controller to it, as it already does for a sideways Joy-Con.
 **Getting back to normal.** This matters most, since a node in console mode can't be reached by USB:
 
 1. The window, over Wi-Fi.
-2. BOOTSEL held for 10 s, which also makes a computer's node a console's. The light confirms it: three long flashes for
-   a computer, three times two quick ones for a console. Today 2 s cancels pairing and 5 s asks for Wi-Fi setup; both stay.
+2. BOOTSEL held for 10 s, which also makes a computer's node a console's. The light goes out, confirms
+   it with two long flashes for a computer or five quick ones for a console, and goes out again. Today 2 s cancels pairing and 5 s asks for Wi-Fi setup; both stay.
 3. BOOTSEL held while plugging it in, then the USB drive, as ever.
 
 The node refuses the change to *Console* unless it is on Wi-Fi at that moment; it may be on a computer's USB port too.
