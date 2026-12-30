@@ -507,11 +507,18 @@ impl Shared {
         }
     }
 
+    /// The server node `serial` belongs on: its home, or while it's being
+    /// rebalanced ([`super::rebalance`]) the one it moves to.
+    fn home_of_node(&self, serial: &str) -> Option<String> {
+        let home = self.config().nodes.get(serial).and_then(|n| n.home.clone());
+        home.or_else(|| self.rebalanced_to(serial))
+    }
+
     /// Whether node `serial` should go to its home server now (clusters):
     /// see [`Computers::leaves_for_home`].
     #[must_use]
     pub fn node_goes_home(&self, serial: &str) -> bool {
-        let home = self.config().nodes.get(serial).and_then(|n| n.home.clone());
+        let home = self.home_of_node(serial);
         self.computers.leaves_for_home(serial, home.as_deref())
     }
 
@@ -519,7 +526,7 @@ impl Shared {
     /// its home server; see [`Computers::node_calls`].
     #[must_use]
     pub fn node_calls(&self, serial: &str) -> bool {
-        let home = self.config().nodes.get(serial).and_then(|n| n.home.clone());
+        let home = self.home_of_node(serial);
         self.computers.node_calls(serial, home.as_deref())
     }
 
@@ -585,6 +592,7 @@ impl Shared {
             "automations": automations,
             "players": state["players"],
             "batteries": self.batteries_status(),
+            "rebalance": self.rebalance_status(),
         })
     }
 

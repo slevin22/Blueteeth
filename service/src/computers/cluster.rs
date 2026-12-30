@@ -830,6 +830,48 @@ impl Computers {
             .collect()
     }
 
+    /// Tests of other modules: this server is `own`, linked to member `id`,
+    /// which says `status`.
+    #[cfg(test)]
+    pub(crate) fn linked_in_a_test(&self, own: &str, id: &str, status: Value) {
+        let address = std::net::SocketAddr::from(([127, 0, 0, 1], 1));
+        let mut peer = Self::new_peer(id.into(), address);
+        peer.state = LinkState::Connected;
+        let mut inner = self.inner();
+        inner.id = own.into();
+        inner.joined.insert(id.into(), peer);
+        drop(inner);
+        let said = (Instant::now(), Arc::new(status));
+        lock(&self.cluster).remote.insert(id.into(), said);
+    }
+
+    /// The status of server `id`, while it's linked.
+    #[must_use]
+    pub fn status_of(&self, id: &str) -> Option<Arc<Value>> {
+        let all = self.fresh_status().into_iter();
+        all.filter(|(from, _)| from == id).map(|(_, s)| s).next()
+    }
+
+    /// Whether the cluster has another server than this one, linked or not;
+    /// clients aren't servers.
+    #[must_use]
+    pub fn has_other_servers(&self) -> bool {
+        let own = self.own_id();
+        let members = self.members();
+        members
+            .values()
+            .any(|m| !m.removed && !m.client && m.id != own)
+    }
+
+    /// Whether server `id` (this one or another) takes nodes over Wi-Fi: not
+    /// paused, and with Wi-Fi nodes on.
+    #[must_use]
+    pub fn takes_wifi_nodes(&self, id: &str) -> bool {
+        !self.pauses().on(id)
+            && self.current_member(id).is_some_and(|m| !m.client)
+            && self.sharing.effective_for(id, "network/wifi_nodes") == Some(json!(true))
+    }
+
     /// The first other server with an entry in `list` of its status that has
     /// `value` for `key` and is `live`.
     fn holder(&self, list: &str, key: &str, value: &str, live: &str) -> Option<String> {

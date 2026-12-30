@@ -785,6 +785,7 @@ async function wifiCall(method, path, body) {
 export const saveWifi = (ssid, password) => wifiCall('POST', '/wifi/saved', { ssid, password });
 export const forgetSavedWifi = () => wifiCall('DELETE', '/wifi/saved');
 export const changeWifi = (body) => wifiCall('POST', '/wifi/change', body);
+export const rebalanceNow = () => wifiCall('POST', '/rebalance');
 
 // ---------- upgrading Blueteeth itself ----------
 // Tells this server, or every server of the cluster, to look for a new version and install it (docs/releases.md).

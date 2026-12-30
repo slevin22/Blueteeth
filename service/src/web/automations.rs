@@ -872,6 +872,7 @@ impl Shared {
                         shared.end_loans(Some(Instant::now()));
                         shared.node_loans_tick(Instant::now());
                         Shared::new_nodes_wifi_tick(&shared, Instant::now());
+                        shared.rebalance_tick(Instant::now(), crate::computers::sharing::now_ms());
                         shared.automations_tick(&mut clock);
                     }
                     thread::sleep(Duration::from_secs(1));

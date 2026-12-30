@@ -554,7 +554,7 @@ function homeRow(st, n, save) {
       options: [['', 'Any server'], ...servers.map((m) => [m.id, m.this ? 'This PC' : m.name])] }),
     h('p', { class: 'note' }, usb
       ? 'Not available for nodes on USB: it stays with the PC it’s plugged into.'
-      : 'With a home server, a node on Wi-Fi goes back to it whenever that server is connected; its devices pause for about 15 s while it moves. If it can’t reach its home, it stays where it is and tries again in 10 minutes. Any server: it stays with whichever server it reached.'));
+      : 'With a home server, a node on Wi-Fi goes back to it whenever that server is connected; its devices pause for about 15 s while it moves. If it can’t reach its home, it stays where it is and tries again in 10 minutes. Any server: it stays with whichever server it reached, unless Network → Wi-Fi → Rebalance nodes moves it.'));
 }
 
 // What the node's USB port is for (tunnel §13 key 0x12): a PC, or a game console it's the controllers of.

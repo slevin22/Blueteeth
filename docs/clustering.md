@@ -559,6 +559,25 @@ A node on USB has no home server (owner, 2026-12-17): it always stays with the P
 into. The choice is greyed out on its page ("Not available for nodes on USB"), and the service
 refuses to set one while the node is on USB.
 
+### Rebalance (built 2026-12-30, not tried on hardware)
+
+Asked for by the owner: Wi-Fi nodes without a home server move now and then, while nothing is connected to them.
+Off by default (Network → Wi-Fi → Rebalance nodes, one setting for the cluster), with "Rebalance now". Code:
+`service/src/web/rebalance.rs`.
+
+- The server that chooses rooms does it. It counts every minute where each node's devices play and which servers are
+  online, off or on, and shares the counts of the last 31 days, so another server can go on with them.
+- Each question keeps only the servers nearly as good as the best: where the node's devices played most (an hour,
+  and a fifth of all its play, count as clearly more), which are online more (by a fifth of the time, once a day was
+  watched), which has the fewest nodes (by two). A node moves only if its server isn't among them.
+- By itself it looks every hour, moves a node after 15 minutes without a device, one at a time, at most once a day,
+  and not for a week to a server the node couldn't reach. "Rebalance now" leaves those waits out, but not a node in use.
+- Left alone: nodes on USB, with a home server, plugged into a console, or being updated. Clients are never chosen.
+- A node moves as to a home server, and is taken back if it doesn't arrive. Nothing moves until every connected
+  server has a version that knows this.
+- Known limits: a mouse or keyboard that is always connected keeps its node from moving, and a PC that is often off
+  gives its nodes up each time.
+
 ## Window
 
 - Home: rooms from every node in the cluster; each device says where it plays. A server's

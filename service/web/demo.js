@@ -95,6 +95,7 @@ export function createBackend() {
     serial_flash: null,
     esp32_boards: [{ sdk: 'esp32_atom_u', name: 'M5Stack ATOM U (ESP32)', version: '0.11.26' }],
     firmware_available: '0.11.18',
+    rebalance: { moving: null, checking: false, last: null, too_old: [] },
     node_wifi: { saved: { ssid: 'HomeNet', open: false }, client: false, change: null },
     pairing: { scan: null, pair: null },
     nodes: [
@@ -141,7 +142,7 @@ export function createBackend() {
     pairing: { scan_seconds: 20, bootsel_pairing: true, unknown: 'refuse', search_node: '' },
     roaming: { by_signal: true, window_ms: 150, weak_wait_ms: 1500, weak_wait_dbm: -75, margin_db: 6, prefer_last: true, weak_dbm: -85, check_ms: 1500, deny_s: 10, handoff: false, handoff_dbm: -80, handoff_s: 3, handoff_cooldown_s: 30, handoff_mice: true, handoff_keyboards: true, handoff_controllers: true, handoff_other: true, grace_s: 5, wired_controllers: false, wired_controllers_dbm: -75, wired_mice: false, wired_mice_dbm: -75, wired_keyboards: false, wired_keyboards_dbm: -75, wired_other: false, wired_other_dbm: -75 },
     computers: { default: 'this', when_away: 'fallback' },
-    network: { wifi_nodes: false, discovery: 'mdns', port: 47130, keep_devices_s: 5, latency_warn_ms: 15, lan_window: false, quiet_wifi: false },
+    network: { wifi_nodes: false, discovery: 'mdns', port: 47130, keep_devices_s: 5, latency_warn_ms: 15, lan_window: false, quiet_wifi: false, rebalance: false },
     advanced: { usbip_port: 3240, window_port: 47800, passthrough: ['054C:0CE6'], read_reports: true, log_detail: 'normal', keep_logs_days: 7, firmware_file: '', update_url: '', tray_only: true },
     mqtt: { enabled: true, host: 'homeassistant.local', port: 1883, tls: false, ca_file: '', username: 'blueteeth', base_topic: 'blueteeth', discovery: true, discovery_prefix: 'homeassistant' },
     access: { local: { on: false }, oidc: { on: false, name: '', issuer: '', client_id: '', allowed: [] }, ldap: { on: false, name: '', url: '', user_dn: '', search_base: '', ca_file: '', allowed: [] }, roles: { admins: [], operators: [] } },
@@ -627,7 +628,7 @@ export function createBackend() {
     players: { slots: 4, on_leave: 'keep', pinned_away: 'hold' },
     pairing: { scan_seconds: 20, bootsel_pairing: true, unknown: 'refuse', search_node: '' },
     roaming: { by_signal: true, window_ms: 150, weak_wait_ms: 1500, weak_wait_dbm: -75, margin_db: 6, prefer_last: true, weak_dbm: -85, check_ms: 1500, deny_s: 10, handoff: false, handoff_dbm: -80, handoff_s: 3, handoff_cooldown_s: 30, handoff_mice: true, handoff_keyboards: true, handoff_controllers: true, handoff_other: true, grace_s: 5, wired_controllers: false, wired_controllers_dbm: -75, wired_mice: false, wired_mice_dbm: -75, wired_keyboards: false, wired_keyboards_dbm: -75, wired_other: false, wired_other_dbm: -75 },
-    network: { wifi_nodes: false, discovery: 'mdns', port: 47130, keep_devices_s: 5, latency_warn_ms: 15, lan_window: false, quiet_wifi: false },
+    network: { wifi_nodes: false, discovery: 'mdns', port: 47130, keep_devices_s: 5, latency_warn_ms: 15, lan_window: false, quiet_wifi: false, rebalance: false },
     advanced: { usbip_port: 3240, window_port: 47800, passthrough: [], read_reports: false, log_detail: 'normal', keep_logs_days: 7, firmware_file: '', update_url: '', tray_only: true },
     mqtt: { enabled: false, host: '', port: 1883, tls: false, ca_file: '', username: '', base_topic: 'blueteeth', discovery: true, discovery_prefix: 'homeassistant' },
   });
@@ -1176,6 +1177,18 @@ export function createBackend() {
       if (path === '/wifi/saved') {
         state.node_wifi.saved = method === 'DELETE' ? null : { ssid: body.ssid, open: !body.password };
         return {};
+      }
+      if (path === '/rebalance' && method === 'POST') {
+        const nd = state.nodes.find((x) => x.plugged_in && x.link === 'wifi' && !x.home && x.settings.usb_port !== 'console');
+        const r = state.rebalance;
+        r.checking = true;
+        if (nd) r.moving = { serial: nd.serial, to: nd.held_by ? state.computers.this.id : DESK };
+        setTimeout(() => {
+          const moved = r.moving ? [{ ...r.moving, ok: true }] : [];
+          if (r.moving) nd.held_by = nd.held_by ? undefined : { id: DESK, name: 'DESK-PC' };
+          Object.assign(r, { moving: null, checking: false, last: { at: new Date().toISOString(), by_hand: true, moved } });
+        }, 3000);
+        return { asked: true };
       }
       if (path === '/wifi/change' && method === 'POST') {
         const ssid = body.saved ? state.node_wifi.saved.ssid : body.ssid;

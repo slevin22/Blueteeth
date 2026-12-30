@@ -256,6 +256,9 @@ pub struct Network {
     /// looking for other access points by itself (`crate::wifi_quiet`;
     /// docs/wifi-quiet.md).
     pub quiet_wifi: bool,
+    /// Now and then, move idle Wi-Fi nodes without a home server to the
+    /// server that suits them (`super::rebalance`). One for the cluster.
+    pub rebalance: bool,
 }
 
 /// Several Blueteeth computers (`crate::computers`): where devices play by
@@ -923,6 +926,7 @@ impl Default for Network {
             latency_warn_ms: 15,
             lan_window: false,
             quiet_wifi: false,
+            rebalance: false,
         }
     }
 }
@@ -2270,7 +2274,8 @@ fn settings_applies(patch: &Value) -> Applies {
                     | ("advanced", "update_url" | "tray_only")
                     | (
                         "network",
-                        "wifi_nodes" | "port" | "discovery" | "lan_window" | "quiet_wifi",
+                        "wifi_nodes" | "port" | "discovery" | "lan_window" | "quiet_wifi"
+                        | "rebalance",
                     )
                     | (
                         "roaming",

@@ -233,6 +233,8 @@ pub enum Route {
     ChangeNodeWifi(String),
     /// `POST /api/v1/wifi/change`: several nodes at once.
     ChangeWifi,
+    /// `POST /api/v1/rebalance`: look now for nodes to move.
+    Rebalance,
     /// `POST /api/v1/wifi/saved`.
     SaveWifi,
     /// `DELETE /api/v1/wifi/saved`.
@@ -1695,6 +1697,7 @@ impl Window {
                 refusable(self.shared.change_node_wifi(&serial, &request.body), 202)
             }
             Route::ChangeWifi => refusable(Shared::change_wifi(&self.shared, &request.body), 202),
+            Route::Rebalance => refusable(self.shared.rebalance_now(), 202),
             Route::SaveWifi => refusable(self.shared.save_wifi(&request.body), 200),
             Route::ForgetSavedWifi => refusable(self.shared.forget_saved_wifi(), 200),
             Route::NodeSetupNetwork(serial) => self.node_setup_network(&serial),
@@ -1923,6 +1926,7 @@ impl Window {
             limited::without_networks(&mut state);
         } else {
             state["node_wifi"] = self.shared.node_wifi_json(&state["nodes"]);
+            state["rebalance"] = self.shared.rebalance_json();
         }
         state["lan"] = self.lan.json(
             on,
@@ -2756,6 +2760,7 @@ pub fn route(method: &str, url: &str) -> Route {
                 _ => Route::WrongMethod,
             },
             ["wifi", "change"] => only("POST", Route::ChangeWifi),
+            ["rebalance"] => only("POST", Route::Rebalance),
             ["wifi", "saved"] => match method {
                 "POST" => Route::SaveWifi,
                 "DELETE" => Route::ForgetSavedWifi,
