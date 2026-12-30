@@ -529,7 +529,8 @@ calls to its home don't get through for several seconds after it joins Wi-Fi: fi
 restart of a few seconds the second call worked. Then it follows another server's beacon, which from 0.9.6
 keeps it for 10 minutes.
 
-**Most likely cause (2026-12-29): one server's clock was 32 s ahead.** A node refuses a beacon dated before the last
+**Most likely cause (2026-12-29): the servers' clocks were 32 s apart.** The home server's PC was
+behind, as its time source was; the one that was ahead was right. A node refuses a beacon dated before the last
 one it accepted (`beacon_fresh`), and keeps one date for all servers. After a beacon from the server that is ahead,
 its home's are too old for 32 s; the others keep quiet for only 30 s (`HOME_WAIT`), then beacon again. With both
 others quiet at once, and the last beacon from a server whose clock is right, the node was home in 12 s. To do: a
