@@ -38,8 +38,9 @@ or **Dev (nightly)**, test builds with the newest changes. It says where to look
 is empty (`updates::DEV_URL`); an address of one's own goes before it. Like the rest of General it can
 be set for the whole cluster or for one server. "Upgrade all servers" has each server look at its own channel.
 
-- **Versions**: `0.9.7-dev.12` is newer than 0.9.6 and every earlier dev build, and older than 0.9.7, so a
-  server on either channel goes on to 0.9.7 when it's out.
+- **Versions**: `0.9.7-dev.12` is newer than 0.9.6 and every earlier dev build, and older than 0.9.7.
+  The Dev channel only looks at the dev build: a server on it takes 0.9.7 once it's set to Releases, or goes on to
+  the next dev build (`0.9.8-dev.N`).
 - **No way back by itself**: nothing older is ever installed, so a server set back to Releases keeps its dev
   build until a newer release is out. To go back sooner, install the release by hand.
 - **Only from a version that has the setting**: 0.9.6 and older don't take a dev build's manifest, so the first

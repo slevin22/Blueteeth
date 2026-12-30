@@ -206,8 +206,8 @@ themselves: see [docs/rename.md](docs/rename.md).
 - **The PC-adapter node** works only with Realtek RTL8761B adapters. On Linux it has only been
   tested with an emulated adapter.
 - **It doesn't pass devices on to other Bluetooth receivers** ([docs/bt-passthrough.md](docs/bt-passthrough.md)).
-  Controllers reach a Switch by USB instead, through a node plugged into it (from the next version:
-  [docs/console-usb-plan.md](docs/console-usb-plan.md)).
+  Controllers reach a Switch by USB instead, through a Pimoroni Pico Plus 2 W plugged into it. Tried on a Switch 2 with
+  one player at a time ([docs/console-usb-plan.md](docs/console-usb-plan.md)).
 - **Security trade-offs:** phone access opens an HTTPS port on your network, and nodes on Wi-Fi
   talk to the PC over your network (encrypted). Both are off until you turn them on.
 
