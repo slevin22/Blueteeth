@@ -532,7 +532,14 @@ impl Shared {
     /// for this device's VID:PID when its own settings ask for it.
     #[must_use]
     pub fn choices_for(&self, cli: &Choices, dev: &DevConnected) -> Choices {
-        let console = self.console_for(&address_text(&dev.address));
+        self.choices_as(cli, dev, &dev.address)
+    }
+
+    /// [`Self::choices_for`] a device that plays where `owner`'s setting says:
+    /// a Joy-Con (L) goes by its right half's.
+    #[must_use]
+    pub fn choices_as(&self, cli: &Choices, dev: &DevConnected, owner: &[u8; 6]) -> Choices {
+        let console = self.console_for(&address_text(owner));
         let config = self.config();
         let mut choices = choices_with(&config, cli, dev, console);
         choices.tuning = self.tuning_cell(&address_text(&dev.address), &config);

@@ -849,7 +849,8 @@ struct Presenting {
     announced: HashMap<u8, (DevConnected, Choices)>,
     /// Those that play on a game console (`blueteeth::console`), once they
     /// have sent something, and whether they keep their slot through a gap.
-    on_console: HashMap<u8, (Playing, bool)>,
+    /// By the virtual device it was then: one presented again is another.
+    on_console: HashMap<u8, (Playing, bool, String)>,
 }
 
 impl Presenting {
@@ -870,7 +871,7 @@ impl Presenting {
     /// console they were on. One that went keeps its slot for `grace`.
     fn leave_consoles(&mut self, grace: Duration) {
         let mut on_console = std::mem::take(&mut self.on_console);
-        on_console.retain(|dev, (playing, returns)| {
+        on_console.retain(|dev, (playing, returns, _)| {
             let Some(key) = self.console_key(*dev) else {
                 if *returns {
                     playing.keep_slot(grace);
@@ -900,13 +901,25 @@ impl Presenting {
         let Some((handle, converter)) = self.devices.get(&dev) else {
             return;
         };
+        // Presented again: what the console asks goes to the new device. The
+        // place stays its own.
+        let again = |(_, _, busid): &(Playing, bool, String)| busid != handle.busid();
+        if self.on_console.get(&dev).is_some_and(again) {
+            if let Some((mut playing, ..)) = self.on_console.remove(&dev) {
+                playing.keep_slot(shared.grace_period().max(Duration::from_secs(1)));
+            }
+        }
         self.on_console
             .entry(dev)
             .or_insert_with(|| {
                 let device = handle.clone();
                 let feel: Feel = Arc::new(move |output| device.console_output(output));
                 let playing = shared.consoles().play(serial, &key, Some(feel));
-                (playing, converter.pair().is_none())
+                (
+                    playing,
+                    converter.pair().is_none(),
+                    handle.busid().to_owned(),
+                )
             })
             .0
             .hold(pad, arrived);
@@ -1128,11 +1141,7 @@ impl Presenting {
             .iter()
             .filter(|(dev, (d, used))| {
                 self.devices.contains_key(dev)
-                    && !profile::same_presentation(
-                        d,
-                        used,
-                        &options.shared.choices_for(&options.choices, d),
-                    )
+                    && !profile::same_presentation(d, used, &choices_for(options, d))
             })
             .map(|(dev, _)| *dev)
             .collect();
@@ -1188,7 +1197,7 @@ impl Presenting {
             let Some((announced, _)) = self.announced.remove(&dev) else {
                 continue;
             };
-            let choices = options.shared.choices_for(&options.choices, &announced);
+            let choices = choices_for(options, &announced);
             if self.present(server, options, node, &announced, outputs, choices) {
                 read.push(dev);
             }
@@ -1493,6 +1502,17 @@ fn routing_owner(options: &Options, dev: &DevConnected, choices: &Choices) -> [u
         .unwrap_or(dev.address)
 }
 
+/// How to present `dev`: as its settings say, on the console that
+/// [`routing_owner`]'s do.
+fn choices_for(options: &Options, dev: &DevConnected) -> Choices {
+    let own = options.shared.choices_for(&options.choices, dev);
+    let owner = routing_owner(options, dev, &own);
+    if owner == dev.address {
+        return own;
+    }
+    options.shared.choices_as(&options.choices, dev, &owner)
+}
+
 /// Where `dev`, announced by `node`, plays now. Devices of a main computer
 /// connected as a node always play here (no chains of computers).
 fn target_for(options: &Options, node: &str, dev: &DevConnected, choices: &Choices) -> Target {
@@ -1639,16 +1659,14 @@ impl Routing {
             if !presenting.devices.contains_key(dev) {
                 continue;
             }
-            let choices = options.shared.choices_for(&options.choices, announced);
+            let choices = choices_for(options, announced);
             let target = target_for(options, node, announced, &choices);
             if target != Target::Here {
                 moves.push((*dev, target));
             }
         }
         for (dev, away) in &self.devices {
-            let choices = options
-                .shared
-                .choices_for(&options.choices, &away.announced);
+            let choices = choices_for(options, &away.announced);
             let target = target_for(options, node, &away.announced, &choices);
             if target != away.target {
                 moves.push((*dev, target));
@@ -1939,7 +1957,7 @@ fn may_play(
     dev: &DevConnected,
     held_for: Option<Duration>,
 ) -> bool {
-    let choices = options.shared.choices_for(&options.choices, dev);
+    let choices = choices_for(options, dev);
     let as_is = profile::passes_through(dev, &choices);
     let trusted = if options.shared.is_computer_link(node) {
         // The server that holds the node asks. A client can't be relied on.
@@ -2091,7 +2109,9 @@ fn run_session(
         }
         let epoch = options.shared.presentation_epoch();
         let computers_epoch = options.shared.computers().epoch();
-        if epoch != presentation_epoch || computers_epoch != routes_epoch {
+        // The other half of a Joy-Con pair coming or going is a new route.
+        let look_again = epoch != presentation_epoch || computers_epoch != routes_epoch;
+        if look_again {
             routes_epoch = computers_epoch;
             // Shown as they are from now on, or on another PC: may they be?
             let playing = presenting.announced.values().map(|(dev, _)| dev);
@@ -2146,7 +2166,7 @@ fn run_session(
                 }
                 info!("node {node} dev {dev}: plays here now");
                 players_epoch = None;
-                let choices = options.shared.choices_for(&options.choices, &announced);
+                let choices = choices_for(options, &announced);
                 if !presenting.carry_on(server, options, node, &announced, &outputs, &choices)
                     && !presenting.present(server, options, node, &announced, &outputs, choices)
                 {
@@ -2164,7 +2184,7 @@ fn run_session(
                 }
             }
         }
-        if epoch != presentation_epoch {
+        if look_again {
             presentation_epoch = epoch;
             let changed = presenting.changed(options);
             if !changed.is_empty() {
@@ -2592,7 +2612,7 @@ fn run_session(
                     options.shared.room_connected(node, dev.address);
                 }
                 options.shared.bluetooth_drop_back(&dev.address);
-                let choices = options.shared.choices_for(&options.choices, &dev);
+                let choices = choices_for(options, &dev);
                 let right = (profile::joycon_role(&dev, &choices) == Some(Role::Right))
                     .then_some(dev.address);
                 routing.note_right(options, dev.dev, right);
@@ -4270,7 +4290,7 @@ mod tests {
         outputs: &Sender<Message>,
     ) {
         lock_joycons(&options.joycons).connected(dev.address);
-        let choices = options.shared.choices_for(&options.choices, dev);
+        let choices = choices_for(options, dev);
         presenting.present(server, options, node, dev, outputs, choices);
     }
 
@@ -4816,7 +4836,7 @@ mod tests {
                 .disconnected(&server, &options, "A", dev.dev, 0x08);
             lock_grace(&options.grace).take(&dev.address).unwrap()
         };
-        let choices = || options.shared.choices_for(&options.choices, &dev);
+        let choices = || choices_for(&options, &dev);
         let outputs = mpsc::channel().0;
 
         assert!(resume("A", &dev, park(), &outputs, &choices()).is_ok());
@@ -7101,8 +7121,26 @@ mod tests {
         told.borrow_mut().clear();
         wait_until("no rumble", || tells(3, &[1, 0, 0, 0, 0]));
 
-        // A quick switch between this PC and the console, there and back.
+        // Plugged in again from the window: it keeps its place, and what the
+        // console asks still gets to it.
         let text = address(&controller.address);
+        let busid = || main.device(&controller.address).and_then(|d| d.busid);
+        let before = busid();
+        assert!(main.shared().reconnect(&text).is_ok());
+        wait_until("the pad plugged in again", || {
+            busid().is_some_and(|now| Some(now) != before)
+        });
+        node.give(report(0x20));
+        wait_until("A in the same slot", || {
+            held(blueteeth::console::pro_button::A)
+        });
+        told.borrow_mut().clear();
+        node.give(Message::ConsoleOutput(wants));
+        wait_until("the weak motor again", || tells(6, &[255, 0]));
+        node.give(report(0));
+        wait_until("nothing held again", || held(0));
+
+        // A quick switch between this PC and the console, there and back.
         let console = format!("node:{NODE_SERIAL}");
         let body = json!({"name": "To and fro", "device": text, "devices": [text], "buttons": ["pad:Back", "pad:Start"],
                           "computers": [main.shared().computers().own_id(), console]});
@@ -7161,9 +7199,10 @@ mod tests {
             },
         );
         let place = format!("node:{NODE_SERIAL}");
-        for half in &halves {
-            patch_device(&main.options, half, &json!({ "computer": place }));
-        }
+        // The right half's setting is the pair's; the left one's still says
+        // this PC.
+        patch_device(&main.options, &halves[0], &json!({ "computer": "this" }));
+        patch_device(&main.options, &halves[1], &json!({ "computer": place }));
         wait_until("the node", || {
             let link = main.shared().model().node_link(NODE_SERIAL);
             link.is_some_and(|(_, firmware)| firmware.is_some())

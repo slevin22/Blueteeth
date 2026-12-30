@@ -643,7 +643,12 @@ impl Consoles {
         };
         for node in state["nodes"].as_array_mut().into_iter().flatten() {
             let console = node["serial"].as_str().and_then(|serial| all.get(serial));
-            node["console"] = console.map_or(Value::Null, |console| console.lock().json());
+            // One that is a computer's again is no place to play.
+            let again = node["settings"]["usb_port"] == "computer";
+            node["console"] = console
+                .map(|console| console.lock())
+                .filter(|console| !again || console.link != 0)
+                .map_or(Value::Null, |console| console.json());
             // Its devices can be sent to another server's console. A server
             // that doesn't say so is too old.
             node["any_console"] = json!(true);

@@ -69,6 +69,7 @@ const NODE: &[&str] = &[
     "computer",
     "console",
     "console_preset",
+    "any_console",
     "held_by",
     "room",
 ];
@@ -269,7 +270,7 @@ mod tests {
     fn a_limited_state_says_nothing_new_by_itself() {
         let shown = state(&json!({
             "devices": [{ "address": "28:CD:C1:00:00:A1" }],
-            "nodes": [{ "serial": "N1", "name": "Den",
+            "nodes": [{ "serial": "N1", "name": "Den", "any_console": true,
                 "wifi": { "ssid": "secret-net", "ip": "secret-ip" },
                 "wifi_scan": { "networks": [{ "ssid": "secret-net" }] },
                 "last_seen": { "where": "secret-ip" } }],
@@ -285,6 +286,10 @@ mod tests {
         }));
         assert_eq!(shown["devices"][0]["address"], "28:CD:C1:00:00:A1");
         assert_eq!(shown["nodes"][0]["name"], "Den");
+        assert_eq!(
+            shown["nodes"][0]["any_console"], true,
+            "else: update it first"
+        );
         assert_eq!(shown["computers"]["cluster"]["members"][0]["name"], "tv");
         assert_eq!(shown["lan"]["role"], "limited");
         assert!(!shown.to_string().contains("secret"), "{shown}");
