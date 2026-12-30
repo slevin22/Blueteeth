@@ -17,6 +17,9 @@ servers on the Dev channel take what it signs.
 Sign with this PC's release key instead, as an administrator: only then can it
 be read. For servers with a build from before the dev key, which don't know it.
 
+.PARAMETER Built
+Don't build again: sign and publish what an earlier run built from this commit.
+
 .PARAMETER NoPublish
 Build only: nothing is signed or goes to GitHub, and no administrator is needed.
 
@@ -34,6 +37,7 @@ param(
     [switch]$NoPublish,
     [switch]$ReleaseKey,
     [switch]$NoLinux,
+    [switch]$Built,
     [string]$Distro = 'FedoraLinux-45'
 )
 
@@ -84,14 +88,20 @@ $OutDir = Join-Path $Cache "dist\$Version"
 Write-Host "Blueteeth $Version, from commit $($commit.Substring(0, 7))"
 
 # --- Build --------------------------------------------------------------------------
-if (Test-Path (Join-Path $Tree '.git')) {
+if ($Built) {
+    # The checkout is still at the commit it was built from.
+    $from = if (Test-Path (Join-Path $Tree '.git')) { Invoke-Checked git @('-C', $Tree, 'rev-parse', 'HEAD') } else { '' }
+    if ($from -ne $commit) { throw "the last build wasn't from commit $($commit.Substring(0, 7)): run this without -Built" }
+} elseif (Test-Path (Join-Path $Tree '.git')) {
     Invoke-Checked git @('-C', $Tree, 'checkout', '--quiet', '--force', '--detach', $commit)
 } else {
     Invoke-Checked git @('-C', $Repo, 'worktree', 'add', '--force', '--detach', $Tree, $commit)
 }
-& (Join-Path $Tree 'packaging\set-version.ps1') -Version $Version
-Invoke-Checked powershell @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
-    (Join-Path $Tree 'packaging\build-release.ps1'), '-OutDir', $OutDir, '-AllowMissingBoards')
+if (-not $Built) {
+    & (Join-Path $Tree 'packaging\set-version.ps1') -Version $Version
+    Invoke-Checked powershell @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
+        (Join-Path $Tree 'packaging\build-release.ps1'), '-OutDir', $OutDir, '-AllowMissingBoards')
+}
 $setup = Join-Path $OutDir "Blueteeth-$Version-setup.exe"
 $installers = @($setup)
 if (-not $NoLinux) {
@@ -99,10 +109,14 @@ if (-not $NoLinux) {
     New-Item -ItemType Directory -Force $linux | Out-Null
     $inWsl = { param($path) '/mnt/' + $path.Substring(0, 1).ToLower() + $path.Substring(2).Replace('\', '/') }
     $script = "cd '$(& $inWsl $Tree)' && bash packaging/test-release.sh --no-test --firmware '$(& $inWsl (Join-Path $OutDir 'firmware'))' --out '$(& $inWsl $linux)'"
-    Invoke-Checked wsl @('-d', $Distro, '-u', 'root', '--', 'bash', '-c', $script)
+    if (-not $Built) { Invoke-Checked wsl @('-d', $Distro, '-u', 'root', '--', 'bash', '-c', $script) }
     $packages = @(Get-ChildItem -Recurse -File $linux -Include "blueteeth-$Version-*.x86_64.rpm", "blueteeth_$Version-*_amd64.deb")
     if ($packages.Count -ne 2) { throw "expected a .rpm and a .deb of $Version in $linux, found $($packages.Count)" }
     $installers += $packages.FullName
+}
+
+foreach ($file in @($installers) + (Join-Path $OutDir 'release-manifest.json')) {
+    if (-not (Test-Path $file)) { throw "$file isn't there: run this without -Built" }
 }
 
 if ($NoPublish) {
@@ -112,7 +126,8 @@ if ($NoPublish) {
 
 # --- Sign -----------------------------------------------------------------------------
 $manifest = Join-Path $OutDir 'release-manifest.json'
-$sign = if ($ReleaseKey) { @('--sign-release-manifest') } else { @('--sign-dev-manifest', $DevKey) }
+# @() around it all: a list of one would otherwise come out as text, and + would join it.
+$sign = @(if ($ReleaseKey) { '--sign-release-manifest' } else { '--sign-dev-manifest'; $DevKey })
 $said = Invoke-Checked (Join-Path $OutDir 'stage\blueteeth-service.exe') ($sign + $manifest + $installers)
 $said | Write-Host
 if ("$said" -match 'Not the key built into Blueteeth') {
