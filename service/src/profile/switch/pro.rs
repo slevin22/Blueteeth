@@ -41,6 +41,7 @@ use log::debug;
 
 use super::link::{spi_args, Event, Purpose, FULL_LEN, SPI_MAX};
 use super::{ack, pack, report, sub, unpack, Backend, Role, NINTENDO_VENDOR_ID, PRO_CONTROLLER};
+use crate::console::ConsoleOutput;
 use crate::descriptors::{hid_device, DescriptorError, HidDeviceSpec};
 use crate::device::{DeviceHandler, ReportType, VirtualDevice};
 use crate::passthrough;
@@ -389,6 +390,23 @@ impl Pad {
                 self.subcommand(usb[10], &usb[11..]);
             }
             _ => {}
+        }
+        for half in &mut self.halves {
+            half.link.pump(now);
+        }
+    }
+
+    /// What a game console asks of it. The console gives its rumble again and
+    /// again while it lasts.
+    fn console_output(&mut self, output: ConsoleOutput, now: Instant) {
+        match output {
+            ConsoleOutput::Rumble(rumble) => self.set_rumble(&rumble, true),
+            ConsoleOutput::Lights(lights) => {
+                self.lights = Some(lights & 0x0F);
+                for half in &mut self.halves {
+                    half.link.request_latest(sub::PLAYER_LIGHTS, &[lights]); // flashing too
+                }
+            }
         }
         for half in &mut self.halves {
             half.link.pump(now);

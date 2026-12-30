@@ -37,6 +37,12 @@ void console_usb_task(void);
 // What the player of `pad` (0 to 3) holds from now on, without on_load.
 void console_usb_set_state(uint8_t pad, const pro_pad_state_t *state);
 
+// What the console wants of `pad`: its motors at the strongest since the last
+// call (false: still), and its player lights as the console wrote them. The
+// motors stop when the console says nothing for a while.
+bool    console_usb_rumble(uint8_t pad, uint8_t rumble[PRO_RUMBLE_SIZE]);
+uint8_t console_usb_lights(uint8_t pad);
+
 // Whether the console has asked `pad` for its input.
 bool console_usb_in_use(uint8_t pad);
 

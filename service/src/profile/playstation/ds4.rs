@@ -42,6 +42,7 @@ use super::{
     address_le, crc_ok, ideal_calibration, lock, put_crc, seed, xbox_state, NOT_TOUCHING,
     SONY_VENDOR_ID, STATUS_UNKNOWN,
 };
+use crate::console::ConsoleOutput;
 use crate::descriptors::{hid_device, DescriptorError, HidDeviceSpec};
 use crate::device::{DeviceHandler, ReportType, VirtualDevice};
 use crate::passthrough;
@@ -459,10 +460,7 @@ impl Converter {
             return false;
         }
         self.lightbar = super::lightbar(slot);
-        let mut usb = vec![0u8; report::USB_OUTPUT_LEN];
-        usb[0] = report::USB_OUTPUT;
-        usb[1] = VALID_LIGHTBAR;
-        usb[LIGHTBAR_AT..LIGHTBAR_AT + 3].copy_from_slice(&self.lightbar);
+        let usb = lightbar_output(self.lightbar);
         let _ = self.outputs.send(Message::OutputReport {
             dev: self.dev,
             report_type: 2,
@@ -568,6 +566,15 @@ fn output_to_bt(usb: &[u8]) -> Vec<u8> {
     bt
 }
 
+/// A USB output that sets only the light bar.
+fn lightbar_output(colour: [u8; 3]) -> Vec<u8> {
+    let mut usb = vec![0u8; report::USB_OUTPUT_LEN];
+    usb[0] = report::USB_OUTPUT;
+    usb[1] = VALID_LIGHTBAR;
+    usb[LIGHTBAR_AT..LIGHTBAR_AT + 3].copy_from_slice(&colour);
+    usb
+}
+
 /// The pad's Bluetooth calibration (0x05) as USB feature 0x02: the gyro
 /// plus/minus words are in a different order (research §3.6). `None` if
 /// it's short or its CRC is wrong.
@@ -638,6 +645,19 @@ impl DeviceHandler for XboxHandler {
             report_type: 2,
             report: output_to_bt(&usb),
         });
+    }
+
+    /// The console's player number is the light bar's colour.
+    fn console_output(&mut self, output: ConsoleOutput) {
+        if let Some(player) = output.player() {
+            let _ = self.outputs.send(Message::OutputReport {
+                dev: self.dev,
+                report_type: 2,
+                report: output_to_bt(&lightbar_output(super::lightbar(player))),
+            });
+        } else if let Some(message) = output.for_xbox360() {
+            self.interrupt_out(xbox360::OUT_ENDPOINT, &message);
+        }
     }
 }
 

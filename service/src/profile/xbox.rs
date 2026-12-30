@@ -22,7 +22,8 @@
 //! - **B** (BLE firmware 5: 0x0B20, 0x0B13, 0x0B22): as A, but View is
 //!   button 11 and Xbox button 13. Verified on hardware (Series, 0x0B13).
 //!
-//! Share and the Elite paddles have no Xbox 360 button and are dropped; an
+//! Share has no Xbox 360 button and counts on a game console only
+//! ([`button::SHARE`]). The Elite paddles have none either and are dropped; an
 //! Elite with a profile active sends its paddles as the buttons they're set
 //! to. Rumble is report 3 on every firmware, as `xpadneo` and SDL send it.
 
@@ -300,6 +301,9 @@ impl Converter {
                 if let Some(guide) = button(BUTTON_15_GUIDE.0) {
                     buttons.push((guide, BUTTON_15_GUIDE.1));
                 }
+                if let Some(share) = in_report(map.find(page::CONSUMER, consumer::RECORD)) {
+                    buttons.push((share, button::SHARE));
+                }
                 let right_x = in_report(desktop(usage::Z))?;
                 let right_y = in_report(desktop(usage::RZ))?;
                 (layout, right_x, right_y, brake, accelerator, buttons)
@@ -549,9 +553,18 @@ mod tests {
     }
 
     #[test]
-    fn series_is_layout_b() {
-        let converter = Converter::for_device(&controller(IdSource::UsbIf, 0x045E)).unwrap();
+    fn series_is_layout_b_and_its_share_button_is_for_consoles_only() {
+        let mut converter = Converter::for_device(&controller(IdSource::UsbIf, 0x045E)).unwrap();
         assert_eq!(converter.layout(), Layout::B);
+        let mut pressed = report(0x8000, 0x8000, 0x8000, 0x8000, 0, 0, 0, 1);
+        if let Some(share) = pressed.last_mut() {
+            *share = 1;
+        }
+        let (_, mut report) = converter.input(&pressed).unwrap();
+        let held = State::parse(&report).unwrap().buttons;
+        assert_eq!(held, button::A | button::SHARE);
+        xbox360::without_share(&mut report);
+        assert_eq!(State::parse(&report).unwrap().buttons, button::A);
     }
 
     #[test]

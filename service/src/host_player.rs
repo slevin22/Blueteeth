@@ -124,7 +124,14 @@ fn switch(output: &[u8]) -> Option<u8> {
     }
     // Low nibble on, high nibble flashing: either way it's that player.
     let arg = *output.get(SWITCH_SUB + 1)?;
-    let lights = (arg | (arg >> 4)) & 0x0F;
+    switch_player(arg)
+}
+
+/// The player (1-8) that a Switch's player lights name: bits 0-3 on, bits
+/// 4-7 flashing.
+#[must_use]
+pub fn switch_player(lights: u8) -> Option<u8> {
+    let lights = (lights | (lights >> 4)) & 0x0F;
     position(&SWITCH_PATTERNS, lights).or_else(|| position(&SWITCH_SINGLE, lights))
 }
 

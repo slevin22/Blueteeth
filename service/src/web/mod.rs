@@ -528,10 +528,36 @@ impl Shared {
     /// for this device's VID:PID when its own settings ask for it.
     #[must_use]
     pub fn choices_for(&self, cli: &Choices, dev: &DevConnected) -> Choices {
+        let console = self.console_for(&address_text(&dev.address));
         let config = self.config();
-        let mut choices = choices_for(&config, cli, dev);
+        let mut choices = choices_with(&config, cli, dev, console);
         choices.tuning = self.tuning_cell(&address_text(&dev.address), &config);
         choices
+    }
+
+    /// The console the device at `address` plays on: the one it's set to,
+    /// unless that has been away for the grace period and it then plays here
+    /// (`computers.when_away`), as for a server that is.
+    fn console_for(&self, address: &str) -> Option<String> {
+        let (serial, falls_back) = {
+            let config = self.config();
+            let serial = crate::console::node_of(&config.device(address).computer)?.to_owned();
+            (serial, config.settings.computers.when_away != "wait")
+        };
+        let gone = falls_back
+            && self
+                .consoles
+                .is_away(&serial, self.grace_period(), Instant::now())
+            && self.computers().plays_devices(crate::computers::THIS);
+        (!gone).then_some(serial)
+    }
+
+    /// Has devices presented again whose console went away for good, or came
+    /// back.
+    pub fn consoles_tick(&self, now: Instant) {
+        if self.consoles.away_changed(self.grace_period(), now) {
+            self.presentation_changed();
+        }
     }
 
     /// A node's thread is running: frames for it go to `outputs`.
@@ -1033,6 +1059,18 @@ fn read_firmware(path: &Path, exists: bool) -> (Option<Arc<FirmwareImage>>, Stri
 /// See [`Shared::choices_for`].
 #[must_use]
 pub fn choices_for(config: &Config, cli: &Choices, dev: &DevConnected) -> Choices {
+    let set = config.device(&address_text(&dev.address)).computer;
+    let console = crate::console::node_of(&set).map(str::to_owned);
+    choices_with(config, cli, dev, console)
+}
+
+/// [`choices_for`] a device that plays on `console`, if any.
+fn choices_with(
+    config: &Config,
+    cli: &Choices,
+    dev: &DevConnected,
+    console: Option<String>,
+) -> Choices {
     let mut choices = cli.clone();
     for ids in config.passthrough_ids() {
         if !choices.passthrough.contains(&ids) {
@@ -1050,7 +1088,7 @@ pub fn choices_for(config: &Config, cli: &Choices, dev: &DevConnected) -> Choice
         choices.passthrough.push(ids);
     }
     if crate::profile::xbox360_option(dev) != crate::profile::Xbox360Option::NotApplicable {
-        choices.console = crate::console::node_of(&settings.computer).map(str::to_owned);
+        choices.console = console;
     }
     if choices.console.is_some() {
         // Only its controls count there: read, and all the same way.

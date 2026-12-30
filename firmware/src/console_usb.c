@@ -30,6 +30,9 @@ enum {
     CONSOLE_USB_CONFIG   = TUD_CONFIG_DESC_LEN + CONSOLE_USB_PADS * CONSOLE_USB_PAD_LEN,
 
     CONSOLE_USB_MAX_STRING = 32,
+
+    // A console that rumbles says so many times a second.
+    CONSOLE_USB_RUMBLE_MS = 500,
 };
 TU_VERIFY_STATIC(CFG_TUD_HID == CONSOLE_USB_PADS, "one HID interface per controller");
 
@@ -120,6 +123,7 @@ TU_VERIFY_STATIC(sizeof CONSOLE_USB_CONFIGURATION == CONSOLE_USB_CONFIG, "config
 // =============================================================================
 
 static pro_pad_t                   console_usb_pads[CONSOLE_USB_PADS];
+static uint32_t                    console_usb_heard_ms[CONSOLE_USB_PADS]; // from the console
 static const console_usb_events_t *console_usb_events;
 
 // =============================================================================
@@ -186,6 +190,7 @@ void tud_hid_set_report_cb(uint8_t instance, uint8_t id, hid_report_type_t type,
     if (console_usb_events->on_report != NULL) {
         console_usb_events->on_report(instance, report, start + length);
     }
+    console_usb_heard_ms[instance] = to_ms_since_boot(get_absolute_time());
     pro_pad_on_output(&console_usb_pads[instance], report, start + length);
 }
 
@@ -234,6 +239,9 @@ void console_usb_task(void)
     uint32_t now_ms = to_ms_since_boot(get_absolute_time());
     for (uint8_t i = 0; i < CONSOLE_USB_PADS; i++) {
         uint8_t report[PRO_PAD_REPORT_SIZE];
+        if (now_ms - console_usb_heard_ms[i] >= CONSOLE_USB_RUMBLE_MS) {
+            pro_rumble_init(&console_usb_pads[i].rumble);
+        }
         if (!tud_hid_n_ready(i)) {
             continue;
         }
@@ -253,6 +261,16 @@ void console_usb_set_state(uint8_t pad, const pro_pad_state_t *state)
     if (pad < CONSOLE_USB_PADS) {
         console_usb_pads[pad].state = *state;
     }
+}
+
+bool console_usb_rumble(uint8_t pad, uint8_t rumble[PRO_RUMBLE_SIZE])
+{
+    return pro_rumble_read(&console_usb_pads[pad].rumble, rumble);
+}
+
+uint8_t console_usb_lights(uint8_t pad)
+{
+    return console_usb_pads[pad].lights;
 }
 
 bool console_usb_in_use(uint8_t pad)

@@ -17,6 +17,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "pro_rumble.h"
+
 // =============================================================================
 // Constants
 // =============================================================================
@@ -74,6 +76,7 @@ typedef struct {
     bool            streaming; // the console asked for input
     bool            motion;    // ...and for motion in it
     uint8_t         lights;    // the player lights it set, as it wrote them
+    pro_rumble_t    rumble;    // what it asked of the motors
     uint8_t         replies[PRO_PAD_REPLIES][PRO_PAD_REPORT_SIZE];
     uint8_t         reply_first;
     uint8_t         reply_count;

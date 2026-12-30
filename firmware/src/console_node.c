@@ -32,6 +32,13 @@ enum {
     // the rest now and then, for the delay it works out.
     CONSOLE_ACK_SOON_MS = 10,
     CONSOLE_ACK_REST_MS = 50,
+
+    // What the console wants goes this often at most, as a game's rumble
+    // changes all the time; while something rumbles also this often at least,
+    // as the service stops what it hears nothing of.
+    CONSOLE_OUTPUT_GAP_MS    = 20,
+    CONSOLE_OUTPUT_REPEAT_MS = 50,
+    CONSOLE_OUTPUT_SIZE      = 1 + CONSOLE_SLOTS * TUNNEL_CONSOLE_OUTPUT_SLOT,
 };
 _Static_assert((int)CONSOLE_USB_PADS == (int)CONSOLE_SLOTS, "one controller per slot");
 
@@ -51,6 +58,9 @@ static uint32_t console_acked; // the number last confirmed
 static uint32_t console_acked_shown;
 static uint32_t console_acked_ms;
 static bool     console_ack_soon;
+
+static uint8_t  console_output[CONSOLE_OUTPUT_SIZE]; // as the service last heard
+static uint32_t console_output_ms;                   // and when
 
 static tunnel_console_status_t console_said; // as the service last heard
 static bool                    console_was_lost;
@@ -164,6 +174,27 @@ static void console_send_ack(uint32_t now_ms)
     tunnel_node_send_message(TUNNEL_TYPE_CONSOLE_INPUT_ACK, payload, sizeof payload);
 }
 
+static void console_send_output(uint32_t now_ms)
+{
+    if (now_ms - console_output_ms < CONSOLE_OUTPUT_GAP_MS) {
+        return;
+    }
+    uint8_t payload[CONSOLE_OUTPUT_SIZE] = {TUNNEL_CONSOLE_OUTPUT_SLOT};
+    bool    rumbles                      = false;
+    for (uint8_t i = 0; i < CONSOLE_SLOTS; i++) {
+        uint8_t *slot         = &payload[1 + i * TUNNEL_CONSOLE_OUTPUT_SLOT];
+        rumbles               = console_usb_rumble(i, slot) || rumbles;
+        slot[PRO_RUMBLE_SIZE] = console_usb_lights(i);
+    }
+    bool same = memcmp(payload, console_output, sizeof payload) == 0;
+    if (same && !(rumbles && now_ms - console_output_ms >= CONSOLE_OUTPUT_REPEAT_MS)) {
+        return;
+    }
+    memcpy(console_output, payload, sizeof payload);
+    console_output_ms = now_ms;
+    tunnel_node_send_message(TUNNEL_TYPE_CONSOLE_OUTPUT, payload, sizeof payload);
+}
+
 // =============================================================================
 // Public API
 // =============================================================================
@@ -199,6 +230,7 @@ void console_node_task(void)
     uint32_t now_ms = console_now_ms();
     console_note_changes(now_ms);
     console_send_ack(now_ms);
+    console_send_output(now_ms);
 }
 
 bool console_node_on_input(const uint8_t *payload, size_t length)
@@ -231,6 +263,7 @@ void console_node_on_sync(void)
     console_acked_shown = 0;
     console_ack_soon    = false;
     console_was_lost    = false;
+    memset(console_output, 0, sizeof console_output); // said again, whatever it is
     console_send_status();
     console_log_status();
 }

@@ -60,7 +60,8 @@ pub(super) fn list(value: &Value) -> &[Value] {
 }
 
 /// The id of the computer a connected `device` (as the state lists it) plays
-/// on or waits for; `None` for one that isn't connected.
+/// on or waits for, or its console as its setting names it
+/// ([`crate::console::node_of`]); `None` for one that isn't connected.
 pub(super) fn plays_at(device: &Value, own_id: &str) -> Option<String> {
     if device["connected"] != true {
         return None;
@@ -69,6 +70,10 @@ pub(super) fn plays_at(device: &Value, own_id: &str) -> Option<String> {
         .as_str()
         // Another server's entry: it plays on that server.
         .or_else(|| device["held_by"]["id"].as_str())
+        .or_else(|| {
+            let set = device["settings"]["computer"].as_str();
+            set.filter(|set| crate::console::node_of(set).is_some())
+        })
         .unwrap_or(own_id);
     Some(id.to_owned())
 }

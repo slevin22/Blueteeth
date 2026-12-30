@@ -759,11 +759,16 @@ pub(crate) mod tests {
 
         let mut st = state();
         st["computers"]["joined"] = json!([{ "id": "RC0011223344556677", "name": "DESK-PC" }]);
+        st["nodes"][1]["settings"] = json!({"usb_port": "console"});
         let snap = Snapshot::from_state(&st, &key());
         assert_eq!(
             snap.plays_on_choices(),
-            ["Default (GAMING-PC)", "GAMING-PC", "DESK-PC"]
+            ["Default (GAMING-PC)", "GAMING-PC", "DESK-PC", "Bedroom"]
         );
+        st["devices"][0]["settings"] = json!({"computer": "node:N2"});
+        let device = &Snapshot::from_state(&st, &key()).devices[0];
+        assert_eq!(device.plays_on.as_deref(), Some("Bedroom"));
+        assert_eq!(device.plays_on_choice, "Bedroom");
         let fake = Fake::default();
         let set = |player: bool, choice: &str| {
             let c = if player {
@@ -784,6 +789,7 @@ pub(crate) mod tests {
         assert!(!set(true, "9").ok);
         assert!(set(false, "DESK-PC").ok);
         assert!(set(false, "GAMING-PC").ok);
+        assert!(set(false, "Bedroom").ok);
         assert!(set(false, "Default (GAMING-PC)").ok);
         assert!(!set(false, "NOWHERE").ok);
         assert_eq!(
@@ -793,6 +799,7 @@ pub(crate) mod tests {
                 r#"patch 4C:B9:9B:11:2A:01 {"player":"4"}"#,
                 r#"patch 4C:B9:9B:11:2A:01 {"computer":"RC0011223344556677"}"#,
                 r#"patch 4C:B9:9B:11:2A:01 {"computer":"this"}"#,
+                r#"patch 4C:B9:9B:11:2A:01 {"computer":"node:N2"}"#,
                 r#"patch 4C:B9:9B:11:2A:01 {"computer":"default"}"#,
             ]
         );

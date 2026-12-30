@@ -109,6 +109,10 @@ pub struct Controllers {
     pub presentation: String,
     /// Nintendo face buttons by `position` or by `label`.
     pub nintendo_layout: String,
+    /// Other controllers' face buttons on a Nintendo console: by `position`,
+    /// by `label`, or as `nintendo_layout` is set.
+    #[serde(skip_serializing_if = "is_same_layout")]
+    pub console_layout: String,
     /// Joy-Con as a `pair` or `single`.
     pub joycon: String,
     /// Stick dead zone, percent.
@@ -650,14 +654,17 @@ pub struct QuickSwitch {
     pub buttons: Vec<String>,
     /// How long they must be held, ms (0: at once).
     pub hold_ms: u16,
-    /// The ids of the computers it goes through, in order, never `this`;
-    /// empty: every one in the cluster, or in `room`.
+    /// The ids of the computers it goes through, in order, never `this`, and
+    /// game consoles (`crate::console`) as `node:<serial>`; empty: every one in the cluster, or in `room`.
     pub computers: Vec<String>,
     /// Instead of `computers`: the ones in a room, by its id, or in the
     /// room the device is in ([`ROOM_HERE`]).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub room: String,
 }
+
+/// [`Controllers::console_layout`]: as `nintendo_layout`.
+const SAME_LAYOUT: &str = "same";
 
 /// [`QuickSwitch::room`]: the room the device is in when it's pressed.
 pub const ROOM_HERE: &str = "here";
@@ -824,6 +831,7 @@ impl Default for Controllers {
         Self {
             presentation: "native".into(),
             nintendo_layout: "label".into(),
+            console_layout: SAME_LAYOUT.into(),
             joycon: "pair".into(),
             deadzone: 0,
             rumble: 100,
@@ -998,6 +1006,10 @@ impl Config {
             deadzone: own.and_then(|d| d.deadzone).unwrap_or(c.deadzone),
             rumble: own.and_then(|d| d.rumble).unwrap_or(c.rumble),
             by_label: c.nintendo_layout == "label",
+            console_by_label: match c.console_layout.as_str() {
+                SAME_LAYOUT => c.nintendo_layout == "label",
+                layout => layout == "label",
+            },
             idle_minutes: u8::try_from(idle).unwrap_or(u8::MAX),
             buttons: own
                 .map(|d| match d.buttons_now.as_str() {
@@ -1428,6 +1440,11 @@ fn is_zero(value: &i8) -> bool {
 }
 
 #[allow(clippy::ptr_arg)] // serde's skip_serializing_if takes a reference to the field
+fn is_same_layout(value: &String) -> bool {
+    value == SAME_LAYOUT
+}
+
+#[allow(clippy::ptr_arg)] // serde's skip_serializing_if takes a reference to the field
 fn is_default_computer(value: &String) -> bool {
     value == crate::computers::DEFAULT
 }
@@ -1684,6 +1701,11 @@ impl Settings {
             "controllers.nintendo_layout",
             &c.nintendo_layout,
             &["position", "label"],
+        )?;
+        one_of(
+            "controllers.console_layout",
+            &c.console_layout,
+            &[SAME_LAYOUT, "position", "label"],
         )?;
         one_of("controllers.joycon", &c.joycon, &["pair", "single"])?;
         within("controllers.deadzone", c.deadzone, 0, 30)?;
@@ -1983,7 +2005,7 @@ impl QuickSwitch {
             few("computers", &self.computers, 2, MAX_SWITCH_COMPUTERS)?;
         }
         for id in &self.computers {
-            if !crate::computers::is_computer_id(id) {
+            if !crate::computers::is_computer_id(id) && crate::console::node_of(id).is_none() {
                 return Err(problem("computers", "must be computers' ids"));
             }
         }
@@ -2113,7 +2135,7 @@ fn settings_applies(patch: &Value) -> Applies {
                     | (
                         "controllers",
                         "presentation" | "joycon" | "deadzone" | "rumble" | "nintendo_layout"
-                        | "idle_minutes" | "battery_warning",
+                        | "console_layout" | "idle_minutes" | "battery_warning",
                     )
                     | ("advanced", "log_detail" | "keep_logs_days")
                     | ("network", "latency_warn_ms")
@@ -2408,6 +2430,7 @@ mod tests {
                 deadzone: 0,
                 rumble: 100,
                 by_label: true,
+                console_by_label: true,
                 idle_minutes: 15,
                 ..Tuning::default()
             }
@@ -2429,6 +2452,13 @@ mod tests {
             }
         );
         assert_eq!(config.tuning("11:22:33:44:55:66", "").rumble, 100);
+        // Left as `nintendo_layout`, until it's set.
+        for (layout, by_label) in [("label", true), ("position", false)] {
+            let patch = json!({"controllers": {"console_layout": layout}});
+            config.patch_settings(&patch).unwrap();
+            assert_eq!(config.tuning(me, "").console_by_label, by_label);
+        }
+        assert!(!config.tuning(me, "").by_label);
     }
 
     #[test]

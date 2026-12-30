@@ -40,6 +40,7 @@ use super::pairing::{refused, Refused};
 use super::plays;
 use super::settings::{Config, QuickSwitch, MAX_BUTTONS, MAX_QUICK_SWITCHES, ROOM_HERE};
 use super::Shared;
+use crate::console::node_of;
 use crate::quick_switch::{next_computer, Combination, Held};
 use crate::traits::Traits;
 
@@ -437,7 +438,10 @@ impl Shared {
         let first = pressed.or_else(|| devices.first().map(String::as_str));
         let room = self.quick_room(&switch, first.unwrap_or_default(), &state)?;
         let rooms = room.map(|room| rooms_with_pcs(&self.config(), &room, members));
-        let (order, online) = computers(&switch, members, rooms.as_ref());
+        let (order, mut online) = computers(&switch, members, rooms.as_ref());
+        // Consoles only if they're in its list.
+        let consoles = self.consoles().connected().into_iter();
+        online.extend(consoles.map(|serial| format!("node:{serial}")));
         if order.is_empty() {
             let why = if rooms.is_some() {
                 "No PC that plays devices is in that room"
@@ -460,8 +464,9 @@ impl Shared {
             .iter()
             .find(|m| m["id"] == to.as_str())
             .and_then(|m| m["name"].as_str())
-            .unwrap_or(&to)
-            .to_owned();
+            .map(str::to_owned)
+            .or_else(|| node_of(&to).map(|serial| super::node_name(&self.config(), serial)))
+            .unwrap_or_else(|| to.clone());
         info!(
             "quick switch {id}: {} device(s) play on {name} now",
             devices.len()
@@ -538,7 +543,12 @@ impl Shared {
                     return;
                 }
                 let own_id = shared.computers().own_id();
-                if let Err(e) = shared.quick_move(&id, &own_id, Some(&address)) {
+                // Its reports are read here while it plays on a console too.
+                let console = shared
+                    .device_plays_at(&address)
+                    .filter(|at| node_of(at).is_some());
+                let from = console.unwrap_or(own_id);
+                if let Err(e) = shared.quick_move(&id, &from, Some(&address)) {
                     info!("quick switch {id}: nothing moved: {}", e.text);
                 }
             });

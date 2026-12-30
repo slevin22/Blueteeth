@@ -51,6 +51,7 @@ use super::{
     address_le, ideal_calibration, lock, put_crc, seed, xbox_state, NOT_TOUCHING, SONY_VENDOR_ID,
     STATUS_UNKNOWN,
 };
+use crate::console::ConsoleOutput;
 use crate::descriptors::{hid_device, DescriptorError, HidDeviceSpec};
 use crate::device::{DeviceHandler, ReportType, VirtualDevice};
 use crate::passthrough;
@@ -476,14 +477,7 @@ impl Converter {
         if self.xbox360 {
             return false;
         }
-        let mut usb = vec![0u8; report::USB_OUTPUT_LEN];
-        usb[0] = report::USB_OUTPUT;
-        usb[output::VALID_FLAG1] = output::LIGHTBAR_COLOUR | output::PLAYER_INDICATOR;
-        usb[output::PLAYER_LEDS] = player_leds(slot);
-        usb[output::LIGHTBAR..output::LIGHTBAR + 3].copy_from_slice(&super::lightbar(slot));
-        let mut shared = lock(&self.shared);
-        shared.send(&usb);
-        shared.player = Some(usb);
+        lock(&self.shared).show_player(slot);
         true
     }
 
@@ -737,9 +731,28 @@ impl DeviceHandler for XboxHandler {
             lock(&self.shared).rumble(strong, weak);
         }
     }
+
+    /// The console's player number is on the player LEDs and the light bar.
+    fn console_output(&mut self, output: ConsoleOutput) {
+        if let Some(player) = output.player() {
+            lock(&self.shared).show_player(player);
+        } else if let Some(message) = output.for_xbox360() {
+            self.interrupt_out(xbox360::OUT_ENDPOINT, &message);
+        }
+    }
 }
 
 impl Shared {
+    fn show_player(&mut self, slot: u8) {
+        let mut usb = vec![0u8; report::USB_OUTPUT_LEN];
+        usb[0] = report::USB_OUTPUT;
+        usb[output::VALID_FLAG1] = output::LIGHTBAR_COLOUR | output::PLAYER_INDICATOR;
+        usb[output::PLAYER_LEDS] = player_leds(slot);
+        usb[output::LIGHTBAR..output::LIGHTBAR + 3].copy_from_slice(&super::lightbar(slot));
+        self.send(&usb);
+        self.player = Some(usb);
+    }
+
     /// Xbox 360 motor speeds as a USB output that sets only the motors,
     /// with the rumble flags SDL uses for the pad's firmware; sent on if it
     /// changed.

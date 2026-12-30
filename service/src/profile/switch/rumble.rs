@@ -81,6 +81,24 @@ pub fn scale_frame(frame: [u8; 4], percent: u8) -> [u8; 4] {
     ]
 }
 
+/// Motor speeds (strong, weak) for both actuators' HD rumble, the reverse of
+/// [`frame`]: each motor as strong as the stronger actuator's band. Louder
+/// than code 100 is full speed.
+#[must_use]
+pub fn motors(rumble: [u8; 8]) -> (u8, u8) {
+    let speed = |code: u8| {
+        let amplitude = u32::from(AMPLITUDE[usize::from(code.min(100))]);
+        u8::try_from((amplitude * 255 + 5_000) / 10_000).unwrap_or(u8::MAX)
+    };
+    let mut speeds = (0, 0);
+    for frame in rumble.chunks_exact(4).filter(|frame| frame[3] >= 0x40) {
+        let low = ((frame[3] & 0x3F) << 1) | (frame[2] >> 7);
+        speeds.0 = speed(low).max(speeds.0);
+        speeds.1 = speed(frame[1] >> 1).max(speeds.1);
+    }
+    speeds
+}
+
 // =============================================================================
 // Helpers
 // =============================================================================
@@ -141,6 +159,28 @@ mod tests {
         let speed = (1121u32 * 255 / 10_000) as u8;
         assert_eq!(code(speed), 15);
         assert_eq!(frame(speed, 0)[2..], [0xC0, 0x47]);
+    }
+
+    #[test]
+    fn motors_are_the_reverse_of_a_frame() {
+        let both = |left: [u8; 4], right: [u8; 4]| {
+            let mut rumble = [0; 8];
+            rumble[..4].copy_from_slice(&left);
+            rumble[4..].copy_from_slice(&right);
+            motors(rumble)
+        };
+        assert_eq!(motors(super::super::NEUTRAL_RUMBLE), (0, 0));
+        assert_eq!(motors([0; 8]), (0, 0));
+        assert_eq!(both(frame(255, 0), frame(0, 255)), (255, 255));
+        // The loudest there is, past the table's end.
+        assert_eq!(both([0, 0xFF, 0xC0, 0x7F], frame_off()), (255, 255));
+        for speed in [30, 90, 160] {
+            let (strong, weak) = both(frame(speed, 0), frame_off());
+            assert!(
+                strong.abs_diff(speed) <= 3 && weak == 0,
+                "{speed}: {strong}"
+            );
+        }
     }
 
     #[test]

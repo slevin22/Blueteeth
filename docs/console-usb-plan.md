@@ -4,7 +4,8 @@ Status: step 1, the controller emulation on a Pimoroni, works: all four joined o
 (2026-12-29, [docs/tests/console-usb.md](tests/console-usb.md)). Steps 2 and 3 are built (firmware 0.17.0) and pass
 their tests on the PC, and **one controller played on the owner's Switch 2 through the server** (2026-12-29): typically
 18 ms from its node to the console. The console didn't see the node after the setting restarted it, until it was
-plugged in again: from firmware 0.17.2 the setting waits for the next start instead. Steps 4 to 8 are action items for afterwards.
+plugged in again: from firmware 0.17.2 the setting waits for the next start instead. Step 4 is built and waits for its test (§4); 5 to 8 are
+action items for afterwards.
 
 What step 1's test settled: unused slots can stay plugged in, as the Switch doesn't show them; the player lights
 tell which slots have a player; and USB must be up before Wi-Fi, since the node most likely restarts each time the
@@ -102,7 +103,8 @@ New messages in `protocol/tunnel.md`, in the free range `0xB0`–`0xB3`:
 - **Sticks: only the latest counts. Buttons: no press may be lost.** After a Wi-Fi gap, a press and its
   release can arrive together. Button changes are numbered and repeated until the node confirms them, and
   the node shows each one to the Switch for at least one report.
-- Rumble goes back on the ordinary link, latest only, and a stop is never dropped.
+- Rumble goes back on the ordinary link, unpacked by the node so that the latest is enough, and is said again
+  while it lasts, so it stops by itself.
 
 ### 3.3 The server
 
@@ -160,9 +162,24 @@ Each ends with a commit. Step 1's four controllers joined (2026-12-29); the rest
 | 7 | **Only if the delay is felt:** controllers connected to the console's own node skip the server | Measured before and after |
 | 8 | **Console presets** (§4.1), after step 5 | A preset is changed, copied and put back from the window |
 
-**Left for step 4 from step 3:** a controller set to a console whose node is away or on another server is read, but
-plays nowhere (`computers.when_away` doesn't count yet), and there's no rumble. Until step 5 the two settings are
-made through the API: `usb_port` of a node, and `computer` of a device.
+**Step 4 is built** (firmware 0.18.0), and waits for its test on the Switch. How it came out:
+
+- **Slots:** the first free one. A Joy-Con pair is one player. A controller that drops out keeps its slot for the
+  grace period; one that is moved gives it up at once. A fifth waits, and only the log says so until step 5.
+- **Rumble** is unpacked at the node, not in the service: most of what a Switch sends builds on the packet before
+  (`docs/research/controllers-nintendo.md` §2.7), so "latest only" would have gone wrong.
+- **Lights:** a Nintendo controller shows the console's own pattern, an Xbox one its ring or nothing, a PlayStation
+  one the player's colour.
+- **Capture** is the Switch controllers' Capture and the Xbox Share button. PlayStation's Create stays Minus.
+- **Face buttons:** `controllers.console_layout` is `same` (as `nintendo_layout`), `label` or `position`.
+- **The console's node away** for longer than the grace period: `computers.when_away` decides, so the controller
+  plays on this PC or waits.
+- **Quick switches** take `node:<serial>` among their computers. "Every PC" is still PCs only. **Home Assistant**
+  lists the console under Plays on, by its node's name.
+
+**Not there yet:** automations can't send a controller to a console; a console whose node is on
+another server can't be played on; and until step 5 the settings are made through the API: `usb_port` of a node,
+`computer` of a device, `console_layout`.
 
 ### 4.1 Console presets
 
@@ -231,4 +248,4 @@ switch-pico, its MIT notice goes with it.
 | **Which console** | A Switch 2 (owner, 2026-12-29). Every test is on it; the first Switch should work and stays untested |
 | **Face buttons** | By Blueteeth's settings, with an option for Nintendo consoles (owner, 2026-12-29; §3.3) |
 | **When the console's node is away** | The existing setting for a server that's offline decides (owner, 2026-12-29) |
-| **Share or Create button** | *Suggested:* Capture, where the controller reports one. The common state has no place for it and drops it today, so step 4 adds one |
+| **Share or Create button** | Xbox Share is Capture; PlayStation Create stays Minus, as it has no other |

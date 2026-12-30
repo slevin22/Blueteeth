@@ -100,6 +100,25 @@ static void test_controls(void)
     CHECK(report[6] == 0x12 && report[7] == 0x4E && report[8] == 0x23);
 }
 
+static void test_rumble_comes_in_both_reports(void)
+{
+    static const uint8_t FULL[8] = {0x00, 0xFF, 0x40, 0x40, 0x00, 0x01, 0x40, 0x40};
+    uint8_t              out[PRO_PAD_REPORT_SIZE] = {0x10};
+    uint8_t              read[PRO_RUMBLE_SIZE];
+    pro_pad_init(&pad, ADDRESS, COLOUR);
+    memcpy(&out[2], FULL, sizeof FULL);
+    pro_pad_on_output(&pad, out, 9); // cut short
+    CHECK(!pro_rumble_read(&pad.rumble, read));
+    pro_pad_on_output(&pad, out, 10);
+    CHECK(pro_rumble_read(&pad.rumble, read) && memcmp(read, FULL, sizeof FULL) == 0);
+    pro_pad_reset(&pad);
+    CHECK(!pro_rumble_read(&pad.rumble, read));
+    out[0]  = 0x01;
+    out[10] = 0x30;
+    pro_pad_on_output(&pad, out, sizeof out);
+    CHECK(pro_rumble_read(&pad.rumble, read));
+}
+
 static void test_malformed(void)
 {
     uint8_t out[PRO_PAD_REPORT_SIZE + 1] = {0x01};
@@ -119,6 +138,7 @@ int main(void)
     RUN_TEST(test_plugging_in);
     RUN_TEST(test_subcommands);
     RUN_TEST(test_controls);
+    RUN_TEST(test_rumble_comes_in_both_reports);
     RUN_TEST(test_malformed);
     return test_harness_summary();
 }

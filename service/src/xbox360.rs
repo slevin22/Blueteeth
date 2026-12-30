@@ -82,6 +82,9 @@ pub mod button {
     pub const RB         : u16 = 1 << 9;
     /// Xbox button.
     pub const GUIDE      : u16 = 1 << 10;
+    /// Share or Capture, which an Xbox 360 controller doesn't have: for a
+    /// game console only ([`super::without_share`]).
+    pub const SHARE      : u16 = 1 << 11;
     /// A.
     pub const A          : u16 = 1 << 12;
     /// B.
@@ -167,6 +170,25 @@ impl State {
             right_y: i16::from_le_bytes(word(12)),
         })
     }
+}
+
+/// Takes [`button::SHARE`] out of an input report, for a computer.
+pub fn without_share(report: &mut [u8]) {
+    if let Some(high) = report.get_mut(3) {
+        *high &= !button::SHARE.to_le_bytes()[1];
+    }
+}
+
+/// The host's message that sets the motors' speeds.
+#[must_use]
+pub fn rumble_message(strong: u8, weak: u8) -> [u8; 8] {
+    [output::RUMBLE, 0x08, 0x00, strong, weak, 0, 0, 0]
+}
+
+/// The host's message that lights player `player`'s part of the ring (1-4).
+#[must_use]
+pub fn ring_message(player: u8) -> [u8; 3] {
+    [output::LED, 0x03, 5 + player.clamp(1, 4)]
 }
 
 /// Decodes a message the host sent on the OUT endpoint. `None` for

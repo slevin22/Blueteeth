@@ -27,6 +27,7 @@ use std::time::Duration;
 use log::{debug, info, warn};
 use thiserror::Error;
 
+use crate::console::ConsoleOutput;
 use crate::device::VirtualDevice;
 use crate::host_player::HostPlayer;
 use crate::usbip::{self, code, Command, OpRequest, UsbipError};
@@ -157,6 +158,15 @@ impl DeviceHandle {
     #[must_use]
     pub fn host_player(&self) -> Option<u8> {
         self.exported.host_player.get()
+    }
+
+    /// Hands the device what a game console asks of it
+    /// ([`crate::console`]).
+    pub fn console_output(&self, output: ConsoleOutput) {
+        match self.exported.lock() {
+            Ok(mut slot) if !slot.removed => slot.device.console_output(output),
+            _ => {}
+        }
     }
 
     /// Whether a client currently has this device attached.

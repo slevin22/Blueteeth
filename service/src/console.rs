@@ -6,6 +6,8 @@
 //! connected to says what it holds ([`Consoles::play`], [`Playing::hold`]),
 //! and it takes the first slot free. One thread per console's node sends
 //! that, by UDP where it gets through, so a lost packet holds nothing up.
+//! What the console asks of a controller, its rumble and player lights, comes
+//! back the same way ([`Connection::wants`], [`ConsoleOutput`]).
 //!
 //! - [`PadState`] is what a player holds, as a Pro Controller has it.
 //! - [`Sender`] decides what goes when (no I/O).
@@ -23,11 +25,14 @@ use std::time::{Duration, Instant};
 
 use log::{info, warn};
 
+use crate::host_player::switch_player;
+use crate::profile::switch::rumble::motors;
+use crate::profile::switch::NEUTRAL_RUMBLE;
 use crate::tunnel::input::Road;
 use crate::tunnel::message::{
-    ConsoleChange, ConsoleInput, Message, PadState, CONSOLE_SLOTS, MAX_NODE_SERIAL,
+    ConsoleChange, ConsoleInput, ConsoleWants, Message, PadState, CONSOLE_SLOTS, MAX_NODE_SERIAL,
 };
-use crate::xbox360::{button, State};
+use crate::xbox360::{self, button, State};
 
 // =============================================================================
 // Constants
@@ -52,6 +57,9 @@ const MOST_CHANGES: usize = 16;
 const OVERDUE: Duration = Duration::from_millis(150);
 /// …this often at most, as what the link holds up piles up behind it.
 const LINK_GAP: Duration = Duration::from_millis(50);
+
+/// A node says every 50 ms what rumbles. Nothing for this long, and it stops.
+const RUMBLE_SILENCE: Duration = Duration::from_millis(500);
 
 /// States remembered for the delay worked out when the node shows them.
 const MOST_ARRIVALS: usize = 256;
@@ -81,12 +89,56 @@ pub mod pro_button {
     pub const STICK_R: u32 = 1 << 10;
     pub const STICK_L: u32 = 1 << 11;
     pub const HOME   : u32 = 1 << 12;
+    pub const CAPTURE: u32 = 1 << 13;
     pub const DOWN   : u32 = 1 << 16;
     pub const UP     : u32 = 1 << 17;
     pub const RIGHT  : u32 = 1 << 18;
     pub const LEFT   : u32 = 1 << 19;
     pub const L      : u32 = 1 << 22;
     pub const ZL     : u32 = 1 << 23;
+}
+
+// =============================================================================
+// Types: what a console asks
+// =============================================================================
+
+/// What a console asks of a device that plays there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConsoleOutput {
+    /// HD rumble in its plain two-band form, the left actuator first.
+    Rumble([u8; 8]),
+    /// The player lights: bits 0-3 on, bits 4-7 flashing.
+    Lights(u8),
+}
+
+/// Hands a device what the console asks of it.
+pub type Feel = Arc<dyn Fn(ConsoleOutput) + Send + Sync>;
+
+impl ConsoleOutput {
+    /// The player number (1-8) the lights name, if this is lights.
+    #[must_use]
+    pub fn player(self) -> Option<u8> {
+        match self {
+            Self::Lights(lights) => switch_player(lights),
+            Self::Rumble(_) => None,
+        }
+    }
+
+    /// The message that tells an Xbox 360 controller the same, if there is
+    /// one: its ring has four players.
+    #[must_use]
+    pub fn for_xbox360(self) -> Option<Vec<u8>> {
+        match self {
+            Self::Rumble(rumble) => {
+                let (strong, weak) = motors(rumble);
+                Some(xbox360::rumble_message(strong, weak).to_vec())
+            }
+            Self::Lights(_) => self
+                .player()
+                .filter(|player| *player <= 4)
+                .map(|player| xbox360::ring_message(player).to_vec()),
+        }
+    }
 }
 
 // =============================================================================
@@ -125,6 +177,7 @@ pub fn pad_state(controls: &State, by_label: bool) -> PadState {
         (button::BACK, pro::MINUS),
         (button::START, pro::PLUS),
         (button::GUIDE, pro::HOME),
+        (button::SHARE, pro::CAPTURE),
         (button::LEFT_STICK, pro::STICK_L),
         (button::RIGHT_STICK, pro::STICK_R),
         (button::DPAD_UP, pro::UP),
@@ -351,12 +404,97 @@ struct Console {
 #[derive(Default)]
 struct ConsoleState {
     /// Who plays in each slot, kept while the node is away.
-    players: [Option<String>; CONSOLE_SLOTS],
+    players: [Option<Player>; CONSOLE_SLOTS],
     sender: Sender,
     delays: Delays,
+    /// What the console last asked of each slot.
+    wants: [ConsoleWants; CONSOLE_SLOTS],
+    /// When it last asked for any rumble; `None`: all is still.
+    rumbled: Option<Instant>,
     /// The connection it's reached by now; 0: none.
     link: u64,
     links: u64,
+    /// Since when there has been none, once somebody asked.
+    gone: Option<Instant>,
+    /// Whether it was [`Consoles::is_away`] when that was last looked at.
+    was_away: bool,
+}
+
+/// Who has a slot.
+struct Player {
+    /// What tells it from the others.
+    key: String,
+    feel: Option<Feel>,
+    /// How many devices are it now: both halves of a Joy-Con pair, or none
+    /// while it's away.
+    hands: usize,
+    /// Until when an absent player's slot is kept.
+    kept: Option<Instant>,
+}
+
+/// What there is to hand on, once nothing is locked.
+type Handing = Vec<(Feel, ConsoleOutput)>;
+
+impl ConsoleState {
+    fn slot_of(&self, key: &str) -> Option<usize> {
+        let mine = |player: &Option<Player>| player.as_ref().is_some_and(|p| p.key == key);
+        self.players.iter().position(mine)
+    }
+
+    /// The first slot nobody has, or whose player stayed away too long.
+    fn free_slot(&self, now: Instant) -> Option<usize> {
+        let free = |player: &Option<Player>| {
+            player
+                .as_ref()
+                .is_none_or(|p| p.hands == 0 && p.kept.is_none_or(|until| now >= until))
+        };
+        self.players.iter().position(free)
+    }
+
+    /// Notes what the console asks now, and says what of it is news. Rumble
+    /// is again and again while it lasts.
+    fn asks(&mut self, wants: [ConsoleWants; CONSOLE_SLOTS], now: Instant) -> Handing {
+        let mut handing = Vec::new();
+        for ((player, before), wants) in self.players.iter().zip(&self.wants).zip(&wants) {
+            let feel = player.as_ref().and_then(|p| p.feel.as_ref());
+            let Some(feel) = feel else { continue };
+            if wants.rumble != before.rumble || rumbles(wants) {
+                handing.push((feel.clone(), ConsoleOutput::Rumble(wants.rumble)));
+            }
+            if wants.lights != before.lights && wants.lights != 0 {
+                handing.push((feel.clone(), ConsoleOutput::Lights(wants.lights)));
+            }
+        }
+        self.rumbled = wants.iter().any(rumbles).then_some(now);
+        self.wants = wants;
+        handing
+    }
+
+    /// Stops all rumble: nothing says it goes on.
+    fn still(&mut self, now: Instant) -> Handing {
+        let wants = self.wants.map(|wants| ConsoleWants {
+            rumble: NEUTRAL_RUMBLE,
+            ..wants
+        });
+        if self.rumbled.is_none() {
+            return Vec::new();
+        }
+        self.asks(wants, now)
+    }
+
+    fn away_for(&mut self, grace: Duration, now: Instant) -> bool {
+        self.link == 0 && now.saturating_duration_since(*self.gone.get_or_insert(now)) > grace
+    }
+}
+
+fn rumbles(wants: &ConsoleWants) -> bool {
+    motors(wants.rumble) != (0, 0)
+}
+
+fn hand(handing: Handing) {
+    for (feel, output) in handing {
+        feel(output);
+    }
 }
 
 impl Console {
@@ -378,6 +516,11 @@ pub struct Playing {
     serial: String,
     /// What tells it from the others.
     key: String,
+    feel: Option<Feel>,
+    /// It's one of its player's hands ([`Player::hands`]).
+    playing: bool,
+    /// How long its slot is kept once it's dropped.
+    keep: Option<Duration>,
     /// Whether it has been said that all slots are taken.
     full: bool,
 }
@@ -401,14 +544,47 @@ impl Consoles {
         all.entry(serial.to_owned()).or_default().clone()
     }
 
-    /// The device `key` plays on the console of node `serial`, whether or not
-    /// that is connected now.
+    /// Whether the console's node `serial` has been unreachable for longer
+    /// than `grace`.
     #[must_use]
-    pub fn play(&self, serial: &str, key: &str) -> Playing {
+    pub fn is_away(&self, serial: &str, grace: Duration, now: Instant) -> bool {
+        self.console(serial).lock().away_for(grace, now)
+    }
+
+    /// Whether that is otherwise now than when last asked, for any console.
+    pub fn away_changed(&self, grace: Duration, now: Instant) -> bool {
+        let all: Vec<_> = {
+            let all = self.all.lock().unwrap_or_else(PoisonError::into_inner);
+            all.values().cloned().collect()
+        };
+        let mut changed = false;
+        for console in all {
+            let mut state = console.lock();
+            let away = state.away_for(grace, now);
+            changed |= std::mem::replace(&mut state.was_away, away) != away;
+        }
+        changed
+    }
+
+    /// The nodes connected that are plugged into consoles, by serial.
+    #[must_use]
+    pub fn connected(&self) -> Vec<String> {
+        let all = self.all.lock().unwrap_or_else(PoisonError::into_inner);
+        let there = all.iter().filter(|(_, console)| console.lock().link != 0);
+        there.map(|(serial, _)| serial.clone()).collect()
+    }
+
+    /// The device `key` plays on the console of node `serial`, whether or not
+    /// that is connected now. What the console asks of it goes to `feel`.
+    #[must_use]
+    pub fn play(&self, serial: &str, key: &str, feel: Option<Feel>) -> Playing {
         Playing {
             console: self.console(serial),
             serial: serial.to_owned(),
             key: key.to_owned(),
+            feel,
+            playing: false,
+            keep: None,
             full: false,
         }
     }
@@ -430,6 +606,8 @@ impl Consoles {
         // The node starts afresh, and so do the numbers.
         let held = state.sender.slots;
         state.sender = Sender::default();
+        state.gone = None;
+        state.wants = Default::default();
         for (slot, pad) in held.into_iter().enumerate() {
             state.sender.set(slot, pad, None, Instant::now());
         }
@@ -455,10 +633,19 @@ fn run_sender(console: &Console, link: u64, outputs: &mpsc::Sender<Message>, roa
     let mut by_link: Option<Instant> = None;
     let mut state = console.lock();
     while state.link == link {
-        let now = Instant::now();
-        let wait = state.sender.due().map(|due| due.duration_since(now));
-        if wait != Some(Duration::ZERO) {
-            let wait = wait.unwrap_or(Duration::from_secs(60));
+        let due = state.sender.due();
+        let now = Instant::now(); // after `due`, which can be this moment
+        let silent = state.rumbled.map(|at| at + RUMBLE_SILENCE);
+        if silent.is_some_and(|at| now >= at) {
+            let handing = state.still(now);
+            drop(state);
+            hand(handing);
+            state = console.lock();
+            continue;
+        }
+        if due.is_none_or(|due| due > now) {
+            let next = due.into_iter().chain(silent).min();
+            let wait = next.map_or(Duration::from_secs(60), |at| at - now);
             state = console
                 .changed
                 .wait_timeout(state, wait)
@@ -491,12 +678,12 @@ impl Playing {
     /// What it holds now. `arrived`: when that report came to its node, µs on
     /// this PC's clock, for the delay.
     pub fn hold(&mut self, pad: PadState, arrived: Option<i64>) {
+        let now = Instant::now();
         let mut state = self.console.lock();
-        let mine = |player: &Option<String>| player.as_ref() == Some(&self.key);
-        let slot = match state.players.iter().position(mine) {
+        let slot = match state.slot_of(&self.key) {
             Some(slot) => slot,
             None => {
-                let Some(free) = state.players.iter().position(Option::is_none) else {
+                let Some(free) = state.free_slot(now) else {
                     drop(state);
                     if !self.full {
                         self.full = true;
@@ -504,7 +691,12 @@ impl Playing {
                     }
                     return;
                 };
-                state.players[free] = Some(self.key.clone());
+                state.players[free] = Some(Player {
+                    key: self.key.clone(),
+                    feel: None,
+                    hands: 0,
+                    kept: None,
+                });
                 self.full = false;
                 info!(
                     "node {}: {} is controller {} of its console{}",
@@ -520,31 +712,86 @@ impl Playing {
                 free
             }
         };
-        state.sender.set(slot, Some(pad), arrived, Instant::now());
+        let comes = !std::mem::replace(&mut self.playing, true);
+        if let Some(player) = state.players[slot].as_mut().filter(|_| comes) {
+            player.hands += 1;
+            player.kept = None;
+            player.feel.clone_from(&self.feel);
+        }
+        let lights = state.wants[slot].lights;
+        state.sender.set(slot, Some(pad), arrived, now);
         drop(state);
         self.console.changed.notify_all();
+        // The console set them before it came, and won't again.
+        if let Some(feel) = self.feel.as_ref().filter(|_| comes && lights != 0) {
+            feel(ConsoleOutput::Lights(lights));
+        }
+    }
+
+    /// The device is away, not moved elsewhere: once this is dropped its slot
+    /// is kept for it for `grace`.
+    pub fn keep_slot(&mut self, grace: Duration) {
+        self.keep = Some(grace);
     }
 }
 
 impl Drop for Playing {
     fn drop(&mut self) {
-        let mut state = self.console.lock();
-        let mine = |player: &Option<String>| player.as_ref() == Some(&self.key);
-        if let Some(slot) = state.players.iter().position(mine) {
-            state.players[slot] = None;
-            state.sender.set(slot, None, None, Instant::now());
-            info!(
-                "node {}: controller {} of its console is free",
-                self.serial,
-                slot + 1
-            );
+        if !self.playing {
+            return;
         }
+        let now = Instant::now();
+        let mut state = self.console.lock();
+        let Some(slot) = state.slot_of(&self.key) else {
+            return;
+        };
+        let Some(player) = &mut state.players[slot] else {
+            return;
+        };
+        player.hands -= 1;
+        if player.hands > 0 {
+            return; // the other Joy-Con plays on
+        }
+        let feel = player.feel.take();
+        if let Some(keep) = self.keep {
+            player.kept = Some(now + keep);
+        } else {
+            state.players[slot] = None;
+        }
+        state.sender.set(slot, None, None, now);
+        let rumbles = rumbles(&state.wants[slot]);
         drop(state);
         self.console.changed.notify_all();
+        if let Some(feel) = feel.filter(|_| rumbles) {
+            feel(ConsoleOutput::Rumble(NEUTRAL_RUMBLE));
+        }
+        info!(
+            "node {}: controller {} of its console is {}",
+            self.serial,
+            slot + 1,
+            if self.keep.is_some() {
+                "kept for its player, who is away"
+            } else {
+                "free"
+            }
+        );
     }
 }
 
 impl Connection {
+    /// `CONSOLE_OUTPUT`: what the console asks of each controller now.
+    pub fn wants(&self, wants: [ConsoleWants; CONSOLE_SLOTS]) {
+        let mut state = self.console.lock();
+        let quiet = state.rumbled.is_none();
+        let handing = state.asks(wants, Instant::now());
+        let begins = quiet && state.rumbled.is_some();
+        drop(state);
+        hand(handing);
+        if begins {
+            self.console.changed.notify_all(); // so its end isn't missed
+        }
+    }
+
     /// `CONSOLE_INPUT_ACK`: the node has everything up to `number`, and
     /// showed state `shown` at `at` (µs on this PC's clock).
     pub fn acked(&self, number: u32, shown: u32, at: Option<i64>) {
@@ -566,10 +813,15 @@ impl Connection {
 impl Drop for Connection {
     fn drop(&mut self) {
         let mut state = self.console.lock();
+        let mut handing = Vec::new();
         if state.link == self.link {
+            let now = Instant::now();
             state.link = 0;
+            state.gone = Some(now);
+            handing = state.still(now);
         }
         drop(state);
+        hand(handing);
         self.console.changed.notify_all();
     }
 }
@@ -603,7 +855,7 @@ mod tests {
     #[test]
     fn controls_become_a_pro_controllers() {
         let mut controls = State {
-            buttons: button::A | button::X | button::DPAD_LEFT | button::GUIDE,
+            buttons: button::A | button::X | button::DPAD_LEFT | button::GUIDE | button::SHARE,
             left_trigger: 127,
             right_trigger: 128,
             left_x: i16::MIN,
@@ -611,7 +863,7 @@ mod tests {
             ..State::default()
         };
         let pad = pad_state(&controls, true);
-        let others = pro_button::LEFT | pro_button::HOME | pro_button::ZR;
+        let others = pro_button::LEFT | pro_button::HOME | pro_button::CAPTURE | pro_button::ZR;
         assert_eq!(pad.buttons, pro_button::A | pro_button::X | others);
         assert_eq!((pad.left_x, pad.left_y), (0x200, 0xE00));
         assert_eq!((pad.right_x, pad.right_y), (0x800, 0x800));
@@ -673,8 +925,8 @@ mod tests {
     #[test]
     fn players_take_free_slots_and_what_they_hold_goes_to_a_node_that_returns() {
         let consoles = Consoles::default();
-        let mut first = consoles.play("A1", "1-1");
-        let mut second = consoles.play("A1", "1-2");
+        let mut first = consoles.play("A1", "1-1", None);
+        let mut second = consoles.play("A1", "1-2", None);
         first.hold(held(1), None);
         second.hold(held(2), None);
         let (tx, rx) = mpsc::channel();
@@ -686,10 +938,139 @@ mod tests {
         assert_eq!(next(), [Some(held(1)), Some(held(2)), None, None]);
         drop(first);
         while next() != [None, Some(held(2)), None, None] {}
-        let mut third = consoles.play("A1", "1-3");
+        let mut third = consoles.play("A1", "1-3", None);
         third.hold(held(4), None);
         while next() != [Some(held(4)), Some(held(2)), None, None] {}
         drop(connection);
         while rx.recv_timeout(Duration::from_secs(5)).is_ok() {}
+    }
+
+    /// The slots that are held, from the numbers alone.
+    fn slots(consoles: &Consoles) -> Vec<Option<u32>> {
+        let console = consoles.console("A1");
+        let state = console.lock();
+        let held = state.sender.slots.iter();
+        held.map(|slot| slot.map(|pad| pad.buttons)).collect()
+    }
+
+    #[test]
+    fn a_pairs_halves_are_one_player_and_an_absent_one_keeps_its_slot() {
+        let consoles = Consoles::default();
+        let mut left = consoles.play("A1", "1-1", None);
+        let mut right = consoles.play("A1", "1-1", None);
+        left.hold(held(1), None);
+        right.hold(held(3), None);
+        assert_eq!(slots(&consoles), [Some(3), None, None, None]);
+        drop(left);
+        assert_eq!(
+            slots(&consoles),
+            [Some(3), None, None, None],
+            "the right one"
+        );
+
+        // Out of range: whoever comes meanwhile gets another slot.
+        right.keep_slot(Duration::from_secs(60));
+        drop(right);
+        assert_eq!(slots(&consoles), [None; 4]);
+        let mut other = consoles.play("A1", "1-2", None);
+        other.hold(held(4), None);
+        let mut back = consoles.play("A1", "1-1", None);
+        back.hold(held(8), None);
+        assert_eq!(slots(&consoles), [Some(8), Some(4), None, None]);
+        // Away for too long, and moved elsewhere: free.
+        back.keep_slot(Duration::ZERO);
+        drop(back);
+        let mut more: Vec<_> = (3..7)
+            .map(|n| consoles.play("A1", &format!("1-{n}"), None))
+            .collect();
+        for (n, player) in (0..).zip(&mut more) {
+            player.hold(held(16 << n), None);
+        }
+        assert_eq!(
+            slots(&consoles),
+            [Some(16), Some(4), Some(32), Some(64)],
+            "a fifth waits"
+        );
+        drop(other);
+        more[3].hold(held(1), None);
+        assert_eq!(slots(&consoles)[1], Some(1), "until one is free");
+    }
+
+    #[test]
+    fn rumble_and_lights_reach_the_player_and_rumble_ends_with_silence() {
+        let (told, telling) = mpsc::channel();
+        let feel: Feel = Arc::new(move |output| {
+            let _ = told.send(output);
+        });
+        let consoles = Consoles::default();
+        let (tx, _rx) = mpsc::channel();
+        let connection = consoles.connect("A1", tx, None);
+        // The console set the lights before anybody played.
+        let mut wants = [ConsoleWants::default(); CONSOLE_SLOTS];
+        wants[0].lights = 0x03;
+        connection.wants(wants);
+        let mut player = consoles.play("A1", "1-1", Some(feel));
+        player.hold(held(0), None);
+        assert_eq!(telling.try_recv(), Ok(ConsoleOutput::Lights(3)));
+        connection.wants(wants);
+        assert!(telling.try_recv().is_err(), "nothing new");
+
+        wants[0].rumble = [0, 1, 0x40, 0x72, 0, 1, 0x40, 0x40];
+        let began = Instant::now();
+        connection.wants(wants);
+        assert_eq!(
+            telling.try_recv(),
+            Ok(ConsoleOutput::Rumble(wants[0].rumble))
+        );
+        let still = Ok(ConsoleOutput::Rumble(NEUTRAL_RUMBLE));
+        assert_eq!(telling.recv_timeout(Duration::from_secs(5)), still);
+        assert!(began.elapsed() >= RUMBLE_SILENCE);
+
+        // The node's connection ends, and the player leaves: both stop it.
+        connection.wants(wants);
+        drop(connection);
+        assert_eq!(telling.try_iter().last(), still.ok());
+        let connection = consoles.connect("A1", mpsc::channel().0, None);
+        connection.wants(wants);
+        drop(player);
+        assert_eq!(
+            telling.try_iter().last(),
+            Some(ConsoleOutput::Rumble(NEUTRAL_RUMBLE))
+        );
+    }
+
+    #[test]
+    fn a_console_is_away_once_its_node_was_gone_for_the_grace_period() {
+        let consoles = Consoles::default();
+        let grace = Duration::from_secs(10);
+        let t = Instant::now();
+        assert!(!consoles.is_away("A1", grace, t), "it may be on its way");
+        assert!(!consoles.away_changed(grace, t + grace));
+        assert!(consoles.away_changed(grace, t + 2 * grace));
+        assert!(!consoles.away_changed(grace, t + 2 * grace), "said once");
+        let connection = consoles.connect("A1", mpsc::channel().0, None);
+        assert!(!consoles.is_away("A1", grace, t + 3 * grace));
+        assert!(consoles.away_changed(grace, t + 3 * grace));
+        assert_eq!(consoles.connected(), ["A1"]);
+        drop(connection);
+        assert!(!consoles.is_away("A1", grace, Instant::now()));
+    }
+
+    #[test]
+    fn what_a_console_asks_as_an_xbox_360_host_would() {
+        let loud = ConsoleOutput::Rumble([0, 1, 0x40, 0x72, 0, 0xC9, 0x40, 0x40]);
+        let message = loud.for_xbox360().unwrap();
+        let both = Some(xbox360::Output::Rumble {
+            strong: 255,
+            weak: 255,
+        });
+        assert_eq!(xbox360::parse_output(&message), both);
+        for (lights, player) in [(0x01, 1), (0x70, 3), (0x0F, 4)] {
+            let ring = ConsoleOutput::Lights(lights).for_xbox360().unwrap();
+            assert_eq!(xbox360::ring_player(ring[2]), Some(player));
+        }
+        for lights in [0, 0x09] {
+            assert_eq!(ConsoleOutput::Lights(lights).for_xbox360(), None);
+        }
     }
 }

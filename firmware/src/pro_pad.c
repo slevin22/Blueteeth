@@ -19,6 +19,7 @@
 enum {
     // Report IDs (research §2.1, §3.2).
     REPORT_RUMBLE_AND_SUB = 0x01, // from the console
+    REPORT_RUMBLE         = 0x10, // from the console
     REPORT_USB_COMMAND    = 0x80, // from the console, over USB only
     REPORT_REPLY          = 0x21,
     REPORT_FULL           = 0x30,
@@ -50,8 +51,9 @@ enum {
     SUB_VOLTAGE     = 0x50,
 
     // Where things are in output 0x01.
-    OUT_SUB  = 10,
-    OUT_ARGS = 11,
+    OUT_RUMBLE = 2, // and in 0x10
+    OUT_SUB    = 10,
+    OUT_ARGS   = 11,
 
     // ...and in 0x21 and 0x30.
     IN_TIMER   = 1,
@@ -296,6 +298,7 @@ void pro_pad_init(pro_pad_t *pad, const uint8_t address[PRO_PAD_ADDRESS_LEN],
     memcpy(pad->address, address, PRO_PAD_ADDRESS_LEN);
     memcpy(pad->grip_colour, grip_colour, 3);
     pad->state = PRO_PAD_NEUTRAL;
+    pro_rumble_init(&pad->rumble);
 }
 
 void pro_pad_reset(pro_pad_t *pad)
@@ -305,6 +308,7 @@ void pro_pad_reset(pro_pad_t *pad)
     pad->lights      = 0;
     pad->reply_first = 0;
     pad->reply_count = 0;
+    pro_rumble_init(&pad->rumble);
 }
 
 void pro_pad_on_output(pro_pad_t *pad, const uint8_t *report, size_t length)
@@ -316,8 +320,12 @@ void pro_pad_on_output(pro_pad_t *pad, const uint8_t *report, size_t length)
         pro_pad_on_usb_command(pad, report[1]);
         return;
     }
+    bool rumbles = report[0] == REPORT_RUMBLE_AND_SUB || report[0] == REPORT_RUMBLE;
+    if (rumbles && length >= OUT_RUMBLE + PRO_RUMBLE_SIZE) {
+        pro_rumble_take(&pad->rumble, &report[OUT_RUMBLE]);
+    }
     if (report[0] != REPORT_RUMBLE_AND_SUB || length <= OUT_SUB) {
-        return; // rumble alone (0x10) isn't used yet
+        return;
     }
     uint8_t padded[PRO_PAD_REPORT_SIZE] = {0};
     memcpy(padded, report, length);

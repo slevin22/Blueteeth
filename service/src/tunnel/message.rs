@@ -114,6 +114,7 @@ pub mod kind {
     pub const NODE_SETTINGS: u8 = 0x7F;
     pub const CONSOLE_INPUT: u8 = 0xB0;
     pub const CONSOLE_INPUT_ACK: u8 = 0xB1;
+    pub const CONSOLE_OUTPUT: u8 = 0xB2;
     pub const CONSOLE_STATUS: u8 = 0xB3;
 }
 
@@ -200,6 +201,8 @@ pub const NODE_BOARD_UPDATES: u8 = 0x01;
 pub const CONSOLE_SLOTS: usize = 4;
 /// A slot in a `CONSOLE_INPUT`: buttons u24, four sticks u16.
 const CONSOLE_SLOT: usize = 11;
+/// A slot in a `CONSOLE_OUTPUT`: 8 bytes of rumble, the lights.
+const CONSOLE_OUTPUT_SLOT: usize = 9;
 
 /// `LINK_QUALITY` rssi meaning the node has no reading (§11).
 pub const RSSI_NOT_AVAILABLE: i8 = 127;
@@ -547,6 +550,15 @@ pub struct ConsoleInput {
     pub slots: [Option<PadState>; CONSOLE_SLOTS],
     /// The button changes the node hasn't confirmed, oldest first.
     pub changes: Vec<ConsoleChange>,
+}
+
+/// What a console asks of one of its controllers (§23.4).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ConsoleWants {
+    /// HD rumble in its plain two-band form, the left actuator first.
+    pub rumble: [u8; 8],
+    /// The player lights: bits 0-3 on, bits 4-7 flashing.
+    pub lights: u8,
 }
 
 /// One entry of a `NODE_SETTINGS` (§13): a key and its value bytes.
@@ -1012,6 +1024,9 @@ pub enum Message {
         /// When it was, µs on the node's clock.
         shown_at: u32,
     },
+    /// Node → service: what the console asks of its controllers (firmware
+    /// 0.18.0, §23.4).
+    ConsoleOutput([ConsoleWants; CONSOLE_SLOTS]),
     /// Node → service: its console (§23.3).
     ConsoleStatus {
         /// Something has taken the controllers.
@@ -1711,6 +1726,7 @@ impl Message {
             Self::NodeSettings(_) => kind::NODE_SETTINGS,
             Self::ConsoleInput(_) => kind::CONSOLE_INPUT,
             Self::ConsoleInputAck { .. } => kind::CONSOLE_INPUT_ACK,
+            Self::ConsoleOutput(_) => kind::CONSOLE_OUTPUT,
             Self::ConsoleStatus { .. } => kind::CONSOLE_STATUS,
             Self::Arbitration { .. } => kind::ARBITRATION,
             Self::AdvSeen { .. } => kind::ADV_SEEN,
@@ -2074,6 +2090,21 @@ impl Message {
                 shown: c.u32()?,
                 shown_at: c.u32()?,
             },
+            kind::CONSOLE_OUTPUT => {
+                let length = usize::from(c.u8()?);
+                if length < CONSOLE_OUTPUT_SLOT {
+                    return Err(invalid(kind::CONSOLE_OUTPUT, "a slot cut short"));
+                }
+                let mut slots = [ConsoleWants::default(); CONSOLE_SLOTS];
+                for slot in &mut slots {
+                    *slot = ConsoleWants {
+                        rumble: c.array()?,
+                        lights: c.u8()?,
+                    };
+                    c.take(length - CONSOLE_OUTPUT_SLOT)?;
+                }
+                Self::ConsoleOutput(slots)
+            }
             kind::CONSOLE_STATUS => {
                 let flags = c.u8()?;
                 Self::ConsoleStatus {
@@ -2590,6 +2621,13 @@ impl Message {
                     out.extend_from_slice(&value.to_le_bytes());
                 }
             }
+            Self::ConsoleOutput(slots) => {
+                out.push(u8::try_from(CONSOLE_OUTPUT_SLOT).unwrap_or(u8::MAX));
+                for slot in slots {
+                    out.extend_from_slice(&slot.rumble);
+                    out.push(slot.lights);
+                }
+            }
             Self::ConsoleStatus {
                 attached,
                 asleep,
@@ -2786,6 +2824,20 @@ mod tests {
                 asked: 0x0F
             }
         );
+        let mut slots = [ConsoleWants::default(); CONSOLE_SLOTS];
+        slots[1] = ConsoleWants {
+            rumble: [1, 2, 3, 4, 5, 6, 7, 8],
+            lights: 0x10,
+        };
+        let wants = Message::ConsoleOutput(slots);
+        let bytes = wants.encode().unwrap();
+        assert_eq!(bytes.len(), 37);
+        assert_eq!(bytes[10..19], [1, 2, 3, 4, 5, 6, 7, 8, 0x10]);
+        assert_eq!(
+            Message::decode(kind::CONSOLE_OUTPUT, &bytes).unwrap(),
+            wants
+        );
+        assert!(Message::decode(kind::CONSOLE_OUTPUT, &bytes[..36]).is_err());
     }
 
     #[test]

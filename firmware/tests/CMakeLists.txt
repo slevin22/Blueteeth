@@ -32,14 +32,20 @@ target_compile_options(test_bond_text PRIVATE ${TEST_WARNINGS})
 add_test(NAME bond_text COMMAND test_bond_text)
 
 # The wired Pro Controller a console sees.
-add_executable(test_pro_pad test_pro_pad.c ${FIRMWARE_SRC}/pro_pad.c)
+add_executable(test_pro_pad test_pro_pad.c ${FIRMWARE_SRC}/pro_pad.c ${FIRMWARE_SRC}/pro_rumble.c)
 target_include_directories(test_pro_pad PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
 target_compile_options(test_pro_pad PRIVATE ${TEST_WARNINGS})
 add_test(NAME pro_pad COMMAND test_pro_pad)
 
+# The rumble a console sends it.
+add_executable(test_pro_rumble test_pro_rumble.c ${FIRMWARE_SRC}/pro_rumble.c)
+target_include_directories(test_pro_rumble PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
+target_compile_options(test_pro_rumble PRIVATE ${TEST_WARNINGS})
+add_test(NAME pro_rumble COMMAND test_pro_rumble)
+
 # What a console's players hold.
 add_executable(test_console_slots test_console_slots.c ${FIRMWARE_SRC}/console_slots.c
-    ${FIRMWARE_SRC}/pro_pad.c)
+    ${FIRMWARE_SRC}/pro_pad.c ${FIRMWARE_SRC}/pro_rumble.c)
 target_include_directories(test_console_slots PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
 target_compile_options(test_console_slots PRIVATE ${TEST_WARNINGS})
 add_test(NAME console_slots COMMAND test_console_slots)

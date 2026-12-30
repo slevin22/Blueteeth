@@ -62,6 +62,7 @@ pub mod simulation {
 /// Consumer page usages (HID Usage Tables 1.5 §15).
 #[rustfmt::skip]
 pub mod consumer {
+    pub const RECORD  : u16 = 0x0B2;
     pub const AC_HOME : u16 = 0x223;
     pub const AC_BACK : u16 = 0x224;
 }

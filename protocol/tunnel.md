@@ -146,7 +146,7 @@ than its layout is an error.
 | `0xA0`–`0xA3` | sharing between servers | | §21 (servers only; nodes never see them) |
 | `0xB0` | `CONSOLE_INPUT` | service → node | 1 (firmware 0.17.0, §23) |
 | `0xB1` | `CONSOLE_INPUT_ACK` | node → service | 1 (firmware 0.17.0, §23) |
-| `0xB2` | rumble and lights (console output) | | reserved (§23) |
+| `0xB2` | `CONSOLE_OUTPUT` | node → service | 1 (firmware 0.18.0, §23.4) |
 | `0xB3` | `CONSOLE_STATUS` | node → service | 1 (firmware 0.17.0, §23) |
 
 In the layouts, `dev` is the node's index for a connected Bluetooth device,
@@ -1626,3 +1626,25 @@ Node → service, after `SYNC` and when it changes.
 0  1  flags   bit 0: a console or computer has taken the controllers; bit 1: asleep (suspended)
 1  1  asked   the controllers the console has asked for input, bit 0 the first
 ```
+
+### 23.4 `CONSOLE_OUTPUT`
+
+Node → service, on the link, from firmware 0.18.0: what the console asks of every controller now.
+
+```text
+0   1  length   of each slot below, at least 9; what follows the 9 bytes is skipped
+then for each of the four slots:
+0   8  rumble   the left actuator, then the right one, 4 bytes each
+8   1  lights   the player lights as subcommand 0x30 sets them: bits 0-3 on, bits 4-7 flashing
+```
+
+Sent when it changes (at most every 20 ms), every 50 ms while anything rumbles, and after `SYNC`.
+
+**Rumble** isn't what the console sent. The console packs steps that build on each other
+(`docs/research/controllers-nintendo.md` §2.7), so the node follows them all and sends the strongest each band was
+since the last message, in the one form that stands on its own. A message can be late or missing without harm. The
+node takes it as over when the console says nothing for 500 ms.
+
+**The service** gives it to the device in that slot: as it is to a Nintendo controller, as two motor speeds and a
+player number to any other. It stops the rumble by itself after 500 ms without a message, when the link ends, and
+when the device leaves the slot. The player number is the console's, and changes nothing in the service's own.

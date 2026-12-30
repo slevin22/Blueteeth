@@ -210,6 +210,17 @@ impl Converter {
         swapped(&tuning.buttons.state(&swapped(state)))
     }
 
+    /// Whether the controls [`Self::remapped`] gives go by label on a
+    /// Nintendo console. A Nintendo controller's buttons come out as
+    /// themselves: read back the way they were read.
+    #[must_use]
+    pub fn console_by_label(&self, tuning: &Tuning) -> bool {
+        match self {
+            Self::Switch(_) | Self::Wii(_) => tuning.by_label,
+            _ => tuning.console_by_label,
+        }
+    }
+
     /// The tuning it goes by, if that isn't its own: a Joy-Con pair has one.
     pub fn shared_tuning(&self) -> Option<Tuning> {
         match self {

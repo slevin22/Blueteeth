@@ -16,11 +16,13 @@ use std::collections::{HashMap, VecDeque};
 
 use log::{debug, info, warn};
 
+use crate::console::ConsoleOutput;
 use crate::descriptors::{
     descriptor_type, language_ids_descriptor, string_descriptor, Configuration, DeviceDescriptor,
 };
 use crate::host_player::HostPlayer;
 use crate::usbip::{code, Direction, ExportedDevice, SubmitCommand, SubmitReply, SETUP_LEN};
+use crate::xbox360;
 
 // =============================================================================
 // Constants
@@ -199,6 +201,15 @@ pub trait DeviceHandler: Send {
             "interrupt OUT ignored: endpoint {endpoint}, {} bytes",
             data.len()
         );
+    }
+
+    /// What a game console asks of the device that plays there instead of on
+    /// a computer. Unless it knows better, it's given as an Xbox 360
+    /// controller is, which is how every device that plays there is presented.
+    fn console_output(&mut self, output: ConsoleOutput) {
+        if let Some(message) = output.for_xbox360() {
+            self.interrupt_out(xbox360::OUT_ENDPOINT, &message);
+        }
     }
 
     /// Input reports the device sends on its own, such as replies to the
@@ -416,6 +427,12 @@ impl VirtualDevice {
         }
         queue.buffered.push_back(report);
         None
+    }
+
+    /// Hands the device what a game console asks of it. The player number in
+    /// it is the console's, so [`HostPlayer`] doesn't hear of it.
+    pub fn console_output(&mut self, output: ConsoleOutput) {
+        self.handler.console_output(output);
     }
 
     /// Cancels the pending URB `seqnum`. Returns whether it was still pending

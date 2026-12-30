@@ -41,18 +41,19 @@ enum {
     TUNNEL_TYPE_INPUT_OFFER = 0x15, // service → node, over Wi-Fi: UDP port u16 (0 none)
     TUNNEL_TYPE_INPUT_BATCH = 0x16, // node → service: input_queue.h
 
-    TUNNEL_TYPE_PING             = 0x20,
-    TUNNEL_TYPE_PONG             = 0x21,
-    TUNNEL_TYPE_LOG              = 0x22,
-    TUNNEL_TYPE_ERROR            = 0x23,
+    TUNNEL_TYPE_PING         = 0x20,
+    TUNNEL_TYPE_PONG         = 0x21,
+    TUNNEL_TYPE_LOG          = 0x22,
+    TUNNEL_TYPE_ERROR        = 0x23,
     TUNNEL_TYPE_LINK_QUALITY = 0x24, // node → service: dev u8, rssi i8 dBm (§11)
     TUNNEL_TYPE_NODE_BOARD   = 0x25, // node → service: features u8, board name (§4.1)
     TUNNEL_TYPE_RADIO_STATS  = 0x26, // node → service: what its radio hears and carries (§11)
-    TUNNEL_TYPE_RADIO_WATCH  = 0x27, // service → node: send RADIO_STATS for this many seconds, u8 (0 stop)
+    TUNNEL_TYPE_RADIO_WATCH =
+        0x27, // service → node: send RADIO_STATS for this many seconds, u8 (0 stop)
     TUNNEL_TYPE_SETUP_NETWORK_GET = 0x28, // service → node: no payload (§8)
     TUNNEL_TYPE_SETUP_NETWORK     = 0x29, // node → service: name and PASSWORD (never log)
-    TUNNEL_TYPE_GET_REPORT       = 0x60,
-    TUNNEL_TYPE_REPORT_REPLY     = 0x61,
+    TUNNEL_TYPE_GET_REPORT        = 0x60,
+    TUNNEL_TYPE_REPORT_REPLY      = 0x61,
 
     // Pairing from the window and bond sync (protocol/tunnel.md §12).
     TUNNEL_TYPE_SCAN_START    = 0x30, // service → node: seconds u8 (0 = default)
@@ -127,6 +128,7 @@ enum {
     // Playing on a game console (protocol/tunnel.md §23, firmware 0.17.0).
     TUNNEL_TYPE_CONSOLE_INPUT     = 0xB0, // service → node: console_slots.h
     TUNNEL_TYPE_CONSOLE_INPUT_ACK = 0xB1, // node → service: taken u32, shown u32, when u32
+    TUNNEL_TYPE_CONSOLE_OUTPUT    = 0xB2, // node → service: size of one, then 4 slots (0.18.0)
     TUNNEL_TYPE_CONSOLE_STATUS    = 0xB3, // node → service: tunnel_console_status_t
 
     TUNNEL_TRANSPORT_CLASSIC = 1,
@@ -334,6 +336,9 @@ enum {
 enum {
     TUNNEL_CONSOLE_ACK_SIZE    = 12,
     TUNNEL_CONSOLE_STATUS_SIZE = 2,
+
+    // CONSOLE_OUTPUT (§23.4), for each slot: rumble, player lights.
+    TUNNEL_CONSOLE_OUTPUT_SLOT = 9,
 };
 
 // =============================================================================

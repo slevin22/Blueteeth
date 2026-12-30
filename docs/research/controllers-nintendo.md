@@ -225,6 +225,39 @@ those ranges locally, and forward the rest.
 
 ---
 
+### 2.7 The rumble a console sends, packed [MC-HD]
+
+What §2.2 calls a frame is one of several packings. A console uses them all, up to three steps in the four bytes
+of an actuator, and **most steps say how much to change**, so a reader has to follow every packet. Read as a
+little-endian u32, bits 30-31 say which packing; 0 is nothing.
+
+A band's strength and pitch are kept as powers of two in steps of 1/32: strength from -8 (off) to 0 (full), pitch
+from -2 to 2 around 160 Hz (low band) and 320 Hz (high band).
+
+| Bits 30-31 | Also | Content, from the lowest bit |
+|---|---|---|
+| 1 | bits 0-19 zero | One step: high 20-24, low 25-29 |
+| 1 | bits 0-1 zero | **Stands on its own**: high pitch 2-8, high strength 9-15, low pitch 16-22, low strength 23-29 |
+| 1 | else | Three steps, the first with one value: band in bit 0 (1 high), pitch or strength in bit 2 (1 pitch), its 7 bits in 23-29; then the other steps: high 13-17, low 18-22; high 3-7, low 8-12 |
+| 2 | bits 0-9 zero | Two steps: high 20-24, low 25-29; high 10-14, low 15-19 |
+| 2 | else | Two steps, the first with a value |
+| 3 | | Three steps: high 20-24, low 25-29; high 10-14, low 15-19; high 0-4, low 5-9 |
+
+The 5-bit steps:
+
+| Code | Does |
+|---|---|
+| 0 | Off, at the band's own pitch |
+| 1-11 | Strength 0, -0.5, … -5 |
+| 12-16 | Pitch -0.375, -0.1875, 0, 0.1875, 0.375 |
+| 17-31 | Change both: strength by 4, 1, 0, -1 or -4 (of 32), three codes each; within the three, pitch by 1, 0, -1. 24 changes nothing |
+
+7-bit strength: 0 off; 1-15 from -7.5 in steps of 0.25; 16-31 from -3.94 in steps of 0.0625; 32-127 up to 0 in
+steps of 0.031. 7-bit pitch: 64 is the band's own, a step is 1/32.
+
+`firmware/src/pro_rumble.c` follows this. Facts only were taken from [MC-HD] (GPL-2.0); the code is our own.
+**Not verified** against a capture from a Switch 2.
+
 ## 3. Switch 1 USB side to present
 
 ### 3.1 Wired Pro Controller descriptors (from a capture in [TK-DESC])
@@ -633,6 +666,7 @@ retrievable in this session). Pin them when implementing.
 | DN-SPI | same repo, `spi_flash_notes.md`: https://github.com/dekuNukem/Nintendo_Switch_Reverse_Engineering/blob/master/spi_flash_notes.md | SPI addresses, calibration layout, pairing region |
 | DN-USB | same repo, `USB-HID-Notes.md`: https://github.com/dekuNukem/Nintendo_Switch_Reverse_Engineering/blob/master/USB-HID-Notes.md | 0x80 commands and 0x81 replies |
 | HN | Linux `drivers/hid/hid-nintendo.c`: https://github.com/torvalds/linux/blob/master/drivers/hid/hid-nintendo.c | init order, rate limiting (60 ms BT / 20 ms USB), type bytes incl. NSO, Genesis BT PID quirk, licensed-Pro/HORI quirks, IMU timing |
+| MC-HD | MissionControl `mc_mitm/source/controllers/switch_hd_rumble_types.hpp`, `switch_hd_rumble_decoder.cpp` (GPL-2.0, facts only): https://github.com/ndeadly/MissionControl | the packings of HD rumble and their steps |
 | SDL-SW | SDL `src/joystick/hidapi/SDL_hidapi_switch.c`: https://github.com/libsdl-org/SDL/blob/main/src/joystick/hidapi/SDL_hidapi_switch.c | enum values, reply matching, BTrySetupUSB, open order, SPI offsets, retries/timeouts |
 | SDL-SW2 | SDL `src/joystick/hidapi/SDL_hidapi_switch2.c`: https://github.com/libsdl-org/SDL/blob/main/src/joystick/hidapi/SDL_hidapi_switch2.c | Switch 2 USB init, flash addresses, LED, rumble constants, BT stub |
 | SDL-IDS | SDL `src/joystick/usb_ids.h`: https://github.com/libsdl-org/SDL/blob/main/src/joystick/usb_ids.h | all VID/PIDs |

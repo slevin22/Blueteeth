@@ -6,7 +6,7 @@
 //!   then mapped by position: B (south) is Xbox A, A (east) B, Y (west) X,
 //!   X (north) Y; L and R are the bumpers, ZL and ZR the triggers (fully in
 //!   or out); Minus is Back, Plus Start, Home Guide. Capture has no Xbox
-//!   360 button and does nothing (a single left Joy-Con's Capture is Home,
+//!   360 button: it only counts on a game console (a single left Joy-Con's Capture is Home,
 //!   so Guide, as in its Pro Controller form). SL and SR of a pair are
 //!   dropped.
 //! - **Sticks** are scaled with each stick's own calibration (user
@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 
 use super::super::{rumble, sub, unpack, Role};
 use super::{sideways, Half, Pad, StickCal, LEFT_SHARED, RIGHT_SHARED, SIDE_BUTTONS};
+use crate::console::ConsoleOutput;
 use crate::descriptors::DescriptorError;
 use crate::device::{DeviceHandler, VirtualDevice};
 use crate::passthrough;
@@ -170,7 +171,7 @@ pub(super) fn rumble_refresh_at(half: &Half, rumble: [u8; 4]) -> Option<Instant>
 /// 360 state.
 fn state(bytes: [u8; 3], left: [f32; 2], right: [f32; 2]) -> State {
     #[rustfmt::skip]
-    let map: [(usize, u8, u16); 15] = [
+    let map: [(usize, u8, u16); 16] = [
         (0, 0x04, button::A),           // B, south
         (0, 0x08, button::B),           // A, east
         (0, 0x01, button::X),           // Y, west
@@ -180,7 +181,8 @@ fn state(bytes: [u8; 3], left: [f32; 2], right: [f32; 2]) -> State {
         (1, 0x02, button::START),       // Plus
         (1, 0x04, button::RIGHT_STICK),
         (1, 0x08, button::LEFT_STICK),
-        (1, 0x10, button::GUIDE),       // Home; Capture (0x20) has none
+        (1, 0x10, button::GUIDE),       // Home
+        (1, 0x20, button::SHARE),       // Capture
         (2, 0x01, button::DPAD_DOWN),
         (2, 0x02, button::DPAD_UP),
         (2, 0x04, button::DPAD_RIGHT),
@@ -231,6 +233,11 @@ fn player_lights(pattern: u8) -> Option<u8> {
 impl DeviceHandler for XboxHandler {
     fn interrupt_out(&mut self, _endpoint: u8, data: &[u8]) {
         lock(&self.pad).xbox_output(data, Instant::now());
+    }
+
+    /// Its own kind of rumble and lights: as they are.
+    fn console_output(&mut self, output: ConsoleOutput) {
+        lock(&self.pad).console_output(output, Instant::now());
     }
 }
 
@@ -370,7 +377,12 @@ mod tests {
         assert_eq!(
             state,
             State {
-                buttons: button::A | button::BACK | button::GUIDE | button::DPAD_UP | button::LB,
+                buttons: button::A
+                    | button::BACK
+                    | button::GUIDE
+                    | button::SHARE
+                    | button::DPAD_UP
+                    | button::LB,
                 right_trigger: 255,
                 left_x: 32767,
                 left_y: -32767,
@@ -421,7 +433,7 @@ mod tests {
             CENTRE,
             [0x800, 0x800 + 0x700],
         );
-        // Left: Minus, Capture (nothing); Left, ZL, SL (dropped); its stick
+        // Left: Minus, Capture; Left, ZL, SL (dropped); its stick
         // full left.
         let state = rig.full(
             Role::Left,
@@ -436,6 +448,7 @@ mod tests {
                     | button::START
                     | button::GUIDE
                     | button::BACK
+                    | button::SHARE
                     | button::DPAD_LEFT,
                 left_trigger: 255,
                 left_x: -32767,

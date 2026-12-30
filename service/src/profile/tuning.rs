@@ -53,6 +53,9 @@ pub struct Tuning {
     pub rumble: u8,
     /// Nintendo face buttons on an Xbox layout by label, not position.
     pub by_label: bool,
+    /// The face buttons of any other controller on a Nintendo console by
+    /// label, not position.
+    pub console_by_label: bool,
     /// Minutes without input before the controller is disconnected (0:
     /// never).
     pub idle_minutes: u8,
@@ -89,6 +92,7 @@ impl Default for Tuning {
             deadzone: 0,
             rumble: 100,
             by_label: false,
+            console_by_label: false,
             idle_minutes: 0,
             buttons: ButtonMap::default(),
         }
@@ -100,6 +104,7 @@ impl Tuning {
         u32::from(self.deadzone)
             | u32::from(self.rumble) << 8
             | u32::from(self.by_label) << 16
+            | u32::from(self.console_by_label) << 17
             | u32::from(self.idle_minutes) << 24
     }
 
@@ -109,6 +114,7 @@ impl Tuning {
             deadzone: byte(0),
             rumble: byte(8),
             by_label: byte(16) & 1 != 0,
+            console_by_label: byte(16) & 2 != 0,
             idle_minutes: byte(24),
             buttons,
         }
@@ -298,6 +304,7 @@ mod tests {
             deadzone: 30,
             rumble: 0,
             by_label: true,
+            console_by_label: true,
             idle_minutes: 120,
             buttons: ButtonMap::new(&[("A".to_owned(), "RT".to_owned())].into()),
         };
