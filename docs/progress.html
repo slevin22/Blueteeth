@@ -282,14 +282,15 @@ const tasks=[
 ['done','0.9.6 released'],
 ['done','A Pimoroni plugged into a Switch 2 is four wired Pro Controllers: tested on the console (next version)'],
 ['done','A node’s USB port can be a console’s, and a controller can be sent to it through the server (next version, firmware 0.17.0)'],
-['wait','Play on the Switch 2 through the server, and measure the delay'],
+['done','A controller plays on the Switch 2 through the server: typically 18 ms from its node to the console (next version)'],
+['wait','Bug: after a node is set to Console it restarts, and the Switch sees it only once it is unplugged and plugged in again'],
 ['wait','Switch: four players, rumble, the window, console presets'],
 ['wait','Bug: a node seems to fail to join Wi-Fi when the network’s name is typed in instead of picked from the search (seen 29 Dec, firmware 0.17.0)'],
 ['wait','Help a busy Bluetooth adapter hear devices sooner: planned, not started'],
 ['wait','Try 0.9.0 on real PCs: pop-ups over a full-screen game, automations, dragging to a node'],
 ['wait','Try 0.8.0 on real PCs, and a first upgrade from the window on Windows']];
 const tests=[
-['One controller on the Switch 2 (next version)','A node on Wi-Fi set to Console, in the dock: hold L and R, then the D-pad, sticks and A, 10 seconds in all. Then BOOTSEL held 10 s makes it a computer’s node again'],
+['Way back from Console (next version)','Hold BOOTSEL for 10 s on a console’s node: it is a computer’s node again'],
 ['Joy-Con 2 comes back (0.9.6)','With 0.9.6 on every server: forget it, pair it with its sync button, wait for “It works with all your nodes”, let it sleep, then press a button. Each half by itself'],
 ['Rooms, Solo and borrowing (0.9.6)','Put a room in another; Solo a node, then press Solo again; borrow a controller for a test and look at its player number afterwards'],
 ['Node firmware 0.16.0 (0.9.5)','Its Bluetooth library is new. Pimoroni first, then the ATOM U, then a PC’s adapter: paired controllers reconnect, a new one pairs, several at once, and older devices still connect'],

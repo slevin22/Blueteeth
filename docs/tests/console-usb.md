@@ -90,3 +90,13 @@ Settings, until the window has them (step 5), as `POST` and `PATCH` to the serve
 
 Passes when the controller joins, each press shows once and nothing stays held. The server's log then has the delay:
 "from a controller's node to the console: typically … ms". Over 40 ms, step 7 comes before step 4.
+
+### Result
+
+2026-12-29, an Xbox controller on another node, the console's node on Wi-Fi in the owner's Switch 2 dock: **it worked.**
+From the controller's node to the console: typically 18 ms, 95 % within 70 ms, at worst 107 ms (33 changes in the
+first 10 s). Under 40 ms, so step 7 isn't needed before step 4; the slowest ones are worth a look.
+
+**Found:** after the setting made the node restart in the dock, the Switch didn't see it ("console: nothing on the USB
+port"), and opening Change Grip/Order again didn't help. Unplugged and plugged in again, it was seen 1.1 s after start.
+Cause not known yet.
