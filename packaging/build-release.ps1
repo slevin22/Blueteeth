@@ -697,7 +697,8 @@ Write-Host "  next               Linux packages: packaging/test-release.sh$Upgra
 Write-Host '                     check notes_url in release-manifest.json, then sign it with THIS build''s program,'
 Write-Host '                     naming every installer (docs/releases.md):'
 Write-Host "                     & '$(Join-Path $Stage 'blueteeth-service.exe')' --sign-release-manifest '$(Join-Path $OutDir 'release-manifest.json')' '$(if ($Setup) { $Setup } else { '<setup.exe>' })' <.rpm> <.deb>"
-$failed = $Results.Values | Where-Object { $_ -like 'FAILED*' }
+# The boards' own failures are counted above.
+$failed = $Results.Keys | Where-Object { $_ -notlike 'firmware *' -and $Results[$_] -like 'FAILED*' }
 if ($MissingBoards -contains 'pimoroni') {
     Write-Host 'The Pimoroni firmware must build for a release.' -ForegroundColor Red
     exit 1
@@ -707,6 +708,5 @@ if ($MissingBoards.Count -gt 0) {
     if ($AllowMissingBoards) { Write-Host "$text Allowed by -AllowMissingBoards." -ForegroundColor Yellow }
     else { Write-Host "$text Fix them, or pass -AllowMissingBoards to release without them." -ForegroundColor Red; exit 1 }
 }
-$others = $failed | Where-Object { $_ -notlike 'FAILED: did not build*' -and $_ -notlike 'FAILED: built, but*' }
-if ($others) { exit 1 }
+if ($failed) { exit 1 }
 exit 0

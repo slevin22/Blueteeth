@@ -1054,7 +1054,8 @@ the LAN from. Each is 39 bytes, integers little-endian:
 **Which beacons a node accepts.** A node with key `0x0B` on (the default), set up by
 `NET_SETUP`, on Wi-Fi and not on USB to the service, whose encrypted link has been down for at
 least **10 s** (since it was last connected, or, from firmware 0.17.3, since Wi-Fi came up if that was later;
-before, since start-up), checks each datagram on port
+before, since start-up; from 0.17.5 it calls the address it has several times in those 10 s, giving up on each
+try after 1.5 s), checks each datagram on port
 47131. Anything else it drops without checking. It accepts a beacon only if all of these hold:
 
 1. It is exactly 39 bytes, starts `RMBB`, has version 1, a port other than 0, and an address

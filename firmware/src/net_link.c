@@ -45,32 +45,38 @@
 // =============================================================================
 
 enum {
-    NET_KEY_SIZE      = 32,
-    NET_NONCE_SIZE    = 16,
-    NET_TAG_SIZE      = 16,
-    NET_SERIAL_SIZE   = 16, // the board ID in hex, as the USB serial number
-    NET_PUBLIC_SIZE   = NET_KX_SIZE, // an ephemeral X25519 public key
+    NET_KEY_SIZE    = 32,
+    NET_NONCE_SIZE  = 16,
+    NET_TAG_SIZE    = 16,
+    NET_SERIAL_SIZE = 16,          // the board ID in hex, as the USB serial number
+    NET_PUBLIC_SIZE = NET_KX_SIZE, // an ephemeral X25519 public key
     // The hello, then (link version 2) the node's ephemeral public key.
-    NET_HELLO_SIZE    = 4 + 1 + NET_SERIAL_SIZE + NET_NONCE_SIZE + NET_PUBLIC_SIZE,
+    NET_HELLO_SIZE = 4 + 1 + NET_SERIAL_SIZE + NET_NONCE_SIZE + NET_PUBLIC_SIZE,
     // The service's answer: its nonce, ephemeral public key and key slot.
-    NET_ANSWER_SIZE   = NET_NONCE_SIZE + NET_PUBLIC_SIZE + 1,
-    NET_SETUP_SIZE    = NET_KEY_SIZE + 4 + 2,
+    NET_ANSWER_SIZE = NET_NONCE_SIZE + NET_PUBLIC_SIZE + 1,
+    NET_SETUP_SIZE  = NET_KEY_SIZE + 4 + 2,
     // NET_SETUP with a slot (§20.1): then the slot and its signing key.
     NET_SETUP_SLOT_SIZE = NET_SETUP_SIZE + 1 + KEY_SLOT_PUBLIC_SIZE,
-    NET_RECORD_MAX    = TUNNEL_MAX_FRAME + NET_TAG_SIZE,
-    NET_RX_SIZE       = 2 * (2 + NET_RECORD_MAX),
-    NET_CHECK_MS      = 1000,
-    NET_RETRY_MS      = 3000, // wait between connection attempts
-    NET_HANDSHAKE_MS  = 5000, // give up on a connection that doesn't finish
+    NET_RECORD_MAX      = TUNNEL_MAX_FRAME + NET_TAG_SIZE,
+    NET_RX_SIZE         = 2 * (2 + NET_RECORD_MAX),
+    NET_CHECK_MS        = 1000,
+    NET_RETRY_MS        = 3000, // wait between connection attempts
+    NET_HANDSHAKE_MS    = 5000, // give up on a connection that doesn't finish
+    // While it isn't listening to beacons yet (NET_LOOK_AFTER_MS) it only has
+    // the server it knows, its home if it has one: several short tries, as a
+    // packet lost just after joining Wi-Fi is sent again only after 3 s.
+    NET_QUICK_CHECK_MS   = 250,
+    NET_QUICK_CONNECT_MS = 1500, // for the TCP connection, and again for the handshake
+    NET_QUICK_RETRY_MS   = 500,
     // A connected link with nothing from the service this long, confirmations
     // of input included, is dead (it PINGs every 200 ms): a half-open TCP
     // connection, the PC asleep or moved, is closed, so the node reconnects
     // and listens to beacons.
-    NET_SILENCE_MS    = 5000,
+    NET_SILENCE_MS = 5000,
     // Link version 3 (key slots, firmware 0.12.0; version 2's forward
     // secrecy). Never lower: a node that fell back would let a man in the
     // middle choose the weaker one.
-    NET_LINK_VERSION  = 3,
+    NET_LINK_VERSION = 3,
 
     // Marked as urgent (DSCP EF): Wi-Fi's voice queue, ahead of downloads
     // and video, wherever the mark is looked at (§22).
@@ -78,15 +84,15 @@ enum {
 
     // Input reports in datagrams (§22): the session's id, the datagram
     // count, then a sealed batch, or the number the service confirms.
-    NET_INPUT_ID_SIZE     = 8,
-    NET_INPUT_HEADER_SIZE = NET_INPUT_ID_SIZE + 8,
+    NET_INPUT_ID_SIZE      = 8,
+    NET_INPUT_HEADER_SIZE  = NET_INPUT_ID_SIZE + 8,
     NET_INPUT_CONFIRM_SIZE = 4,
 #if BLUETEETH_CONSOLE_USB
     // What a console's players hold also comes this way (§23.1): 4 slots and
     // 16 button changes take 150 bytes; room for fields added later.
-    NET_INPUT_PLAIN_MAX  = 256,
+    NET_INPUT_PLAIN_MAX = 256,
 #else
-    NET_INPUT_PLAIN_MAX  = NET_INPUT_CONFIRM_SIZE, // the ATOM U has no memory to spare
+    NET_INPUT_PLAIN_MAX = NET_INPUT_CONFIRM_SIZE, // the ATOM U has no memory to spare
 #endif
     NET_INPUT_ANSWER_MAX = NET_INPUT_HEADER_SIZE + NET_INPUT_PLAIN_MAX + NET_TAG_SIZE,
     // With this many segments not acknowledged the link has stalled: what
@@ -95,8 +101,8 @@ enum {
     NET_INPUT_SEGMENTS = 16,
 
     // The service's beacon (protocol/tunnel.md §18).
-    NET_LOOK_AFTER_MS     = 10000, // link down this long: listen to beacons
-    NET_FLASH_GAP_MS      = 60000, // a moved address is stored at most this often
+    NET_LOOK_AFTER_MS = 10000, // link down this long: listen to beacons
+    NET_FLASH_GAP_MS  = 60000, // a moved address is stored at most this often
     // Well-formed datagrams checked per second, at most: all sources, and
     // each source address (of the few kept track of). Others don't count.
     NET_BEACON_CHECKS     = 256,
@@ -104,7 +110,7 @@ enum {
     NET_BEACON_SOURCES    = 8,
     // A beacon further ahead of the last one accepted since start-up than
     // this (plus the time since) is refused (§18 rule 3).
-    NET_REPLAY_SIZE       = 4 + BEACON_NONCE_SIZE, // timestamp u32 LE, nonce
+    NET_REPLAY_SIZE = 4 + BEACON_NONCE_SIZE, // timestamp u32 LE, nonce
 };
 
 // The hello's magic, kept byte-for-byte from the project's old name
@@ -232,6 +238,13 @@ static uint32_t         net_record_ms;
 static uint32_t net_now_ms(void)
 {
     return btstack_run_loop_get_time_ms();
+}
+
+// Whether the node has only the server it knows to call: no link, and not yet
+// listening to beacons.
+static bool net_quick(void)
+{
+    return net_state != NET_READY && net_now_ms() - net_last_ready_ms < NET_LOOK_AFTER_MS;
 }
 
 static void net_set_state(net_state_t state)
@@ -427,7 +440,8 @@ static void net_close(const char *why)
     net_rx_used        = 0;
     net_pending_length = 0;
     net_set_state(NET_IDLE);
-    net_next_try_ms = net_now_ms() + NET_RETRY_MS;
+    net_next_try_ms =
+        net_now_ms() + (wifi_sta_link_up() && net_quick() ? NET_QUICK_RETRY_MS : NET_RETRY_MS);
 }
 
 // Link version 3 (§8, §20.2): the X25519 shared secret with the service's
@@ -1127,8 +1141,11 @@ static void net_on_timer(btstack_timer_source_t *timer)
             net_close("the service is on USB");
         } else if (!wifi_up) {
             net_close("Wi-Fi down");
-        } else if (net_state != NET_READY && now - net_state_since_ms > NET_HANDSHAKE_MS) {
-            net_close("no answer from the service");
+        } else if (net_state != NET_READY &&
+                   now - net_state_since_ms >
+                       (net_quick() ? NET_QUICK_CONNECT_MS : NET_HANDSHAKE_MS)) {
+            net_close(net_state == NET_CONNECTING ? "can't reach the service"
+                                                  : "no answer from the service");
         }
     } else if (net_configured && wifi_up && !on_usb && (int32_t)(now - net_next_try_ms) >= 0) {
         net_connect();
@@ -1136,7 +1153,8 @@ static void net_on_timer(btstack_timer_source_t *timer)
     radio_rest_check(on_usb || net_state == NET_READY);
     net_beacon_listen();
     net_store_move();
-    btstack_run_loop_set_timer(timer, NET_CHECK_MS);
+    btstack_run_loop_set_timer(timer,
+                               net_configured && net_quick() ? NET_QUICK_CHECK_MS : NET_CHECK_MS);
     btstack_run_loop_add_timer(timer);
 }
 
