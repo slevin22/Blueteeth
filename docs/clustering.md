@@ -533,7 +533,9 @@ keeps it for 10 minutes.
 behind, as its time source was; the one that was ahead was right. A node refuses a beacon dated before the last
 one it accepted (`beacon_fresh`), and keeps one date for all servers. After a beacon from the server that is ahead,
 its home's are too old for 32 s; the others keep quiet for only 30 s (`HOME_WAIT`), then beacon again. With both
-others quiet at once, and the last beacon from a server whose clock is right, the node was home in 12 s. To do: a
+others quiet at once, and the last beacon from a server whose clock is right, the node was home in 12 s. With all
+clocks right, a node that was off for about a minute came straight home, though the other two had stopped
+keeping quiet (one try). To do: a
 date per server slot in the firmware, and a warning when a server's clock is off. It doesn't explain the failed calls
 at start-up; not checked: whether the home server's PC sees them or
 the node's ARP requests at all. Not tried: the new version on the other servers, which should send the node
