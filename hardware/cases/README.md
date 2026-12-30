@@ -18,7 +18,8 @@ The Pico 2 W should fit the Pico W case: its datasheet shows the same outline, p
 **Treat your first print as a test fit.**
 
 - **Pimoroni:** printed once. The board fitted and both buttons worked, but the lid wouldn't close fully at
-  the USB end because that print had lifted at a corner. Check that the corners stayed flat on the bed.
+  the USB end because that print had lifted at a corner. The corners on the bed are rounder now, to lift less.
+  That version hasn't been printed yet.
 - **Pico W:** not printed yet. Its sizes come from Raspberry Pi's drawing, apart from the height of the
   button switch (2 mm) and of the micro-USB port (2.9 mm), which are estimates.
 
@@ -28,6 +29,8 @@ The Pico 2 W should fit the Pico W case: its datasheet shows the same outline, p
   holds both trays, so remove the one you don't need.
 - **Use PETG.** The lid's springy buttons may crack in PLA.
 - The 3MF is laid out for a Bambu A1, P1 or X1 bed, with 3 walls and 20% infill. No supports.
+- **Add a 5 mm outer brim** in your slicer, on a clean bed, so the corners stay down. Check that they
+  did: a lifted corner can stop the lid closing.
 
 ## Assemble
 
