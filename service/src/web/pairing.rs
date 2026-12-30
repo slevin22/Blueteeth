@@ -270,6 +270,10 @@ pub struct NodeChange {
     /// The preset (an id) for the console it's plugged into (kept by the
     /// service, shared; the node gets what is in it).
     pub console_preset: Option<String>,
+    /// What this node has other than in that preset: a patch, or `null` for
+    /// nothing (kept by the service, shared).
+    #[serde(default, deserialize_with = "double_option::deserialize")]
+    pub console_own: Option<Option<Value>>,
     /// Clusters: the server it goes back to (an id), or `null` for any
     /// server (kept by the service, shared).
     #[serde(default, deserialize_with = "double_option::deserialize")]
@@ -2508,6 +2512,15 @@ impl Shared {
                 return Err(refused(404, "There's no such console preset"));
             }
         }
+        if let Some(own) = &change.console_own {
+            let mut tried = self.config().clone();
+            if let Some(preset) = &change.console_preset {
+                tried.set_node_console(serial, preset);
+            }
+            tried
+                .patch_console_own(serial, own.as_ref())
+                .map_err(|e| refused(400, e.to_string()))?;
+        }
         let restart = change.tx_power_dbm.is_some();
         if !send.is_empty() {
             self.node_can_take(serial, &send)?;
@@ -2520,6 +2533,7 @@ impl Shared {
             || change.home.is_some()
             || change.room.is_some()
             || change.console_preset.is_some()
+            || change.console_own.is_some()
         {
             self.edit_settings(|c| {
                 if let Some(name) = &change.name {
@@ -2536,6 +2550,9 @@ impl Shared {
                 }
                 if let Some(preset) = &change.console_preset {
                     c.set_node_console(serial, preset);
+                }
+                if let Some(own) = &change.console_own {
+                    c.patch_console_own(serial, own.as_ref())?;
                 }
                 Ok(())
             })?;

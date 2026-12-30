@@ -43,7 +43,8 @@ be set for the whole cluster or for one server. "Upgrade all servers" has each s
   the next dev build (`0.9.8-dev.N`).
 - **No way back by itself**: nothing older is ever installed, so a server set back to Releases keeps its dev
   build until a newer release is out. To go back sooner, install the release by hand. 0.9.6 and older can't read
-  the settings of 0.9.7: they put the file aside and start with the defaults.
+  the settings of 0.9.7: they put the file aside and start with the defaults. 0.9.7 can't read
+  those of a later version either, once a console's node has changes of its own (`console_own`).
 - **Only from a version that has the setting**: 0.9.6 and older don't take a dev build's manifest, so the first
   one is installed by hand.
 - **The dev key** (owner, 2026-12-29): dev builds are signed with a key of their own, so that publishing one needs no

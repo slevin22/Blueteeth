@@ -4,7 +4,8 @@
 //! There is a built-in preset for each console that can work ([`BUILT_IN`]).
 //! The settings hold only what the owner changed in one, and the presets they
 //! added, each made from a built-in one: "as it was" is leaving the changes
-//! out. Each node has a preset by its serial, else [`DEFAULT`].
+//! out. Each node has a preset by its serial, else [`DEFAULT`], and can have
+//! changes of its own to it.
 //!
 //! - [`ConsolePreset`] is a preset as the settings have it, [`Options`] what
 //!   it comes to.
@@ -82,7 +83,8 @@ pub struct BuiltIn {
 }
 
 /// A preset as the settings have it: what is as in the built-in one it's made
-/// from is left out.
+/// from is left out. A node's own changes to its preset are one too, without
+/// `name` and `from`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ConsolePreset {
@@ -240,16 +242,22 @@ impl ConsolePreset {
     /// one doesn't know are as in the built-in one.
     #[must_use]
     pub fn options(&self, id: &str) -> Options {
-        let base = self.base(id).options();
+        self.over(self.base(id).options())
+    }
+
+    /// `base` with what is given here instead.
+    #[must_use]
+    pub fn over(&self, base: Options) -> Options {
         let shows = self.shows_as.as_deref().and_then(Kind::of_word);
         let kind = shows.unwrap_or(base.kind);
         let given = |own: &Option<String>, base: String| own.clone().unwrap_or(base);
         Options {
-            name: given(&self.name, base.name),
+            name: given(&self.name, base.name.clone()),
             kind,
             controllers: self
                 .controllers
-                .map_or(kind.most(), |n| n.clamp(1, kind.most())),
+                .unwrap_or_else(|| base.controllers_as(kind))
+                .clamp(1, kind.most()),
             colours: self
                 .colours
                 .clone()
@@ -298,6 +306,26 @@ impl ConsolePreset {
         if !self.name.as_ref().map_or(own.is_some(), good) {
             return Err(("name", "must be 1 to 64 characters"));
         }
+        if own.is_some() {
+            self.name = self.name.filter(|name| *name != base.name);
+        }
+        self.checked_over(&base)
+    }
+
+    /// Itself as a node's own changes to its preset, `base`, without what is
+    /// as in that, if it's valid.
+    ///
+    /// # Errors
+    /// As [`Self::checked`].
+    pub fn checked_own(self, base: &Options) -> Result<Self, (&'static str, &'static str)> {
+        if self.name.is_some() || !self.from.is_empty() {
+            return Err(("name", "is a preset's, not a node's"));
+        }
+        self.checked_over(base)
+    }
+
+    /// The options' part of [`Self::checked`].
+    fn checked_over(mut self, base: &Options) -> Result<Self, (&'static str, &'static str)> {
         let shows = self.shows_as.as_deref();
         if shows.is_some_and(|word| Kind::of_word(word).is_none()) {
             return Err(("shows_as", "must be a kind of controller"));
@@ -324,11 +352,8 @@ impl ConsolePreset {
         {
             return Err(("faces", "must be same, label or position"));
         }
-        if own.is_some() {
-            self.name = self.name.filter(|name| *name != base.name);
-        }
         self.shows_as = self.shows_as.filter(|_| kind != base.kind);
-        self.controllers = self.controllers.filter(|n| *n != kind.most());
+        self.controllers = self.controllers.filter(|n| *n != base.controllers_as(kind));
         self.colours = self.colours.filter(|colours| *colours != base.colours);
         self.faces = self.faces.filter(|faces| *faces != base.faces);
         Ok(self)
@@ -338,21 +363,39 @@ impl ConsolePreset {
     #[must_use]
     pub fn json(&self, id: &str) -> Value {
         let options = self.options(id);
-        json!({
-            "id": id,
-            "from": self.base(id).id,
-            "built_in": find(id).is_some(),
-            "changed": self.changed(),
-            "name": options.name,
-            "shows_as": options.kind.word(),
-            "controllers": options.controllers,
-            "colours": options.colours,
-            "faces": options.faces,
-        })
+        let mut json = options.json(self.changed());
+        json["id"] = id.into();
+        json["from"] = self.base(id).id.into();
+        json["built_in"] = find(id).is_some().into();
+        json["name"] = options.name.into();
+        json
     }
 }
 
 impl Options {
+    /// How many controllers there are if they show up as `kind`: as many as
+    /// here, or the most of another kind.
+    fn controllers_as(&self, kind: Kind) -> u8 {
+        if kind == self.kind {
+            self.controllers
+        } else {
+            kind.most()
+        }
+    }
+
+    /// As the window's state has them; `changed`: other than in what they're
+    /// made from.
+    #[must_use]
+    pub fn json(&self, changed: bool) -> Value {
+        json!({
+            "changed": changed,
+            "shows_as": self.kind.word(),
+            "controllers": self.controllers,
+            "colours": self.colours,
+            "faces": self.faces,
+        })
+    }
+
     /// The node's setting for it (`protocol/tunnel.md` §13 key `0x13`).
     #[must_use]
     pub fn setting(&self) -> NodeSetting {

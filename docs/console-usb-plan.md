@@ -257,6 +257,10 @@ Playing through it is still to be tried.
 - **Presets:** one per console in the table (`service/src/console/presets.rs`). The settings hold only what was changed
   (`console_presets`), so putting one back is dropping that. An added one is made from a built-in one and is put back to that one's options.
   All servers of a cluster share them, and which node has which (`console_nodes`).
+- **For one node only** (owner, 2026-12-30): a node can have changes of its own to its preset (`console_own`, by serial),
+  made on its page with "Change for this node". The preset and its other nodes stay as they are. What the node didn't
+  change follows the preset. "Back to the preset" drops the changes, and so does choosing another console. A server on
+  0.9.7 doesn't know them: a node connected to it gets the plain preset.
 - **To the node:** setting `0x13` (`protocol/tunnel.md` §13), sent when it differs from what the node lists. The node keeps it. A
   change of kind, number or colours restarts it. If the console doesn't see the controllers then, unplugging the node helps
   (**assumed**, from how step 1 went).

@@ -3,7 +3,8 @@
 //! `{"id"}`), `PATCH /api/v1/console-presets/<id>` changes one (a field set
 //! to `null` is as in the built-in preset again), `POST …/<id>/reset` puts all
 //! of it back, and `DELETE` removes one that was added. `POST
-//! /api/v1/nodes/<serial>/settings` `{"console_preset"}` gives a node one.
+//! /api/v1/nodes/<serial>/settings` `{"console_preset"}` gives a node one, and
+//! `{"console_own"}` changes the same fields for that node only (`null`: none).
 //!
 //! A node gets its preset (`protocol/tunnel.md` §13 key `0x13`) when it lists
 //! its settings and whenever they change here.
@@ -261,6 +262,68 @@ mod tests {
             .patch_console_preset("pc", &json!({"controllers": 2}))
             .unwrap();
         assert_eq!(kinds(&sent), [[1, 2]]);
+    }
+
+    #[test]
+    fn a_nodes_own_changes_leave_its_preset_alone() {
+        const OTHER: &str = "28CDC10000A2";
+        let shared = shared();
+        let own = |serial: &str, patch: Value| {
+            shared.edit_settings(|c| c.patch_console_own(serial, Some(&patch)))
+        };
+        let options = |serial: &str| shared.config().console_options(serial);
+        let presets = presets_json(&shared.config());
+
+        own(NODE, json!({"controllers": 2, "faces": "label"})).unwrap();
+        assert_eq!(options(NODE).controllers, 2);
+        assert_eq!(options(NODE).faces, "label");
+        assert_eq!(options(OTHER), Config::default().console_options(OTHER));
+        assert_eq!(presets_json(&shared.config()), presets);
+
+        // What it didn't change follows the preset, and `null` does again.
+        let change = json!({"controllers": 3, "faces": "position"});
+        shared.patch_console_preset("switch2", &change).unwrap();
+        assert_eq!(options(NODE).controllers, 2);
+        own(NODE, json!({"controllers": null})).unwrap();
+        assert_eq!(options(NODE).controllers, 3);
+        assert_eq!(options(NODE).faces, "label");
+        // Another kind has its own most; one as in the preset isn't kept.
+        own(NODE, json!({"shows_as": "xbox360"})).unwrap();
+        assert_eq!(options(NODE).controllers, 4);
+        own(NODE, json!({"shows_as": "pro", "faces": "position"})).unwrap();
+        assert!(shared.config().console_own.is_empty());
+
+        for bad in [
+            json!({"name": "Mine"}),
+            json!({"from": "pc"}),
+            json!({"controllers": 5}),
+            json!({"shows_as": "dualshock3", "controllers": 2}),
+            json!({"motion": true}),
+        ] {
+            assert!(own(NODE, bad).is_err());
+        }
+        // Another console starts from its preset; the same one again doesn't.
+        own(NODE, json!({"controllers": 1})).unwrap();
+        shared.config().set_node_console(NODE, "switch2");
+        assert_eq!(options(NODE).controllers, 1);
+        shared.config().set_node_console(NODE, "pc");
+        assert_eq!(options(NODE).controllers, 4);
+        // As the window sends it, and all of it put back.
+        shared
+            .model()
+            .node_found(NODE, crate::web::model::Link::Usb);
+        let sent = |body: Value| {
+            let change = serde_json::from_value(body).unwrap();
+            shared.change_node(NODE, &change)
+        };
+        sent(json!({"console_preset": "wiiu", "console_own": {"controllers": 2}})).unwrap();
+        assert_eq!(options(NODE).kind, Kind::GameCube);
+        assert_eq!(options(NODE).controllers, 2);
+        let bad = json!({"console_own": {"controllers": 9}});
+        assert_eq!(sent(bad).unwrap_err().status, 400);
+        sent(json!({"console_own": null})).unwrap();
+        assert_eq!(options(NODE).controllers, 4);
+        assert!(shared.config().console_own.is_empty());
     }
 
     #[test]

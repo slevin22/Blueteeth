@@ -11,6 +11,16 @@ const ident = (address, factory, bonds, o) => Object.assign({ address, factory, 
 const GRIPS = ['#0089eb', '#e63946', '#f6c945', '#2ecc71'];
 const CONSOLES = [['switch2', 'Nintendo Switch 2 or Switch', 'pro', 4], ['pc', 'PC', 'xbox360', 4], ['ps3', 'PlayStation 3', 'dualshock3', 1],
   ['wiiu', 'Wii U', 'gamecube', 4], ['xbox', 'Xbox (the first one)', 'xbox', 1], ['psclassic', 'PlayStation Classic', 'psclassic', 1]];
+const MOST = Object.fromEntries(CONSOLES.map(([, , shows_as, most]) => [shows_as, most]));
+// A node's preset with its own changes (`own`), as console_shows.
+function consoleShows(preset, own) {
+  const { shows_as, controllers, colours, faces } = preset;
+  const base = { shows_as, controllers, colours, faces };
+  const kind = own?.shows_as || shows_as;
+  const shows = { ...base, controllers: kind === shows_as ? controllers : MOST[kind], ...own };
+  shows.controllers = Math.min(shows.controllers, MOST[kind]);
+  return { ...shows, changed: Object.keys(base).some((k) => String(shows[k]) !== String(base[k])) };
+}
 function consolePresets(own) {
   const base = Object.fromEntries(CONSOLES.map(([id, name, shows_as, controllers]) => [id, { id, name, from: id, built_in: true, changed: false, shows_as, controllers, colours: GRIPS, faces: 'same' }]));
   const same = (p, b) => ['shows_as', 'controllers', 'faces'].every((k) => p[k] === b[k]) && String(p.colours) === String(b.colours);
@@ -283,7 +293,8 @@ export function createBackend() {
     }
     for (const n of state.nodes) {
       const here = state.devices.filter((d) => d.plays_on === 'node:' + n.serial);
-      const most = state.console_presets.find((p) => p.id === n.console_preset)?.controllers || 4;
+      n.console_shows = consoleShows(state.console_presets.find((p) => p.id === n.console_preset) || state.console_presets[0], n.console_own);
+      const most = n.console_shows.controllers;
       here.forEach((d, i) => { d.console_full = i >= most; });
       if (n.console) Object.assign(n.console, { most, playing: Math.min(most, here.length), waiting: Math.max(0, here.length - most) });
     }
@@ -571,8 +582,9 @@ export function createBackend() {
     const keys = Object.keys(body);
     if (!keys.length) throw err(400, 'nothing to change');
     if ('room' in body) { nd.room_wanted = body.room; inRooms(); if (keys.length === 1) return { applies: 'now' }; }
-    if ('console_preset' in body) { if (!state.console_presets.some((p) => p.id === body.console_preset)) throw err(404, "There's no such console preset"); nd.console_preset = body.console_preset; if (keys.length === 1) return { applies: 'now' }; }
-    const known = ['console_preset', 'name', 'room', 'signal_offset_db', 'max_devices', 'status_light', 'tx_power_dbm', 'status_page', 'home', 'light_fitted', 'light_level', 'rest_after_s', 'usb_port'];
+    if ('console_preset' in body) { if (!state.console_presets.some((p) => p.id === body.console_preset)) throw err(404, "There's no such console preset"); if (nd.console_preset !== body.console_preset) nd.console_own = null; nd.console_preset = body.console_preset; if (keys.length === 1) return { applies: 'now' }; }
+    if ('console_own' in body) { nd.console_own = body.console_own; if (keys.length === 1) return { applies: 'now' }; }
+    const known = ['console_own', 'console_preset', 'name', 'room', 'signal_offset_db', 'max_devices', 'status_light', 'tx_power_dbm', 'status_page', 'home', 'light_fitted', 'light_level', 'rest_after_s', 'usb_port'];
     if (keys.some((k) => !known.includes(k))) throw err(400, 'not a valid change: unknown field');
     if ('signal_offset_db' in body && !(body.signal_offset_db >= -20 && body.signal_offset_db <= 20)) throw err(400, 'Signal correction is -20 to 20 dB');
     if ('max_devices' in body && !(body.max_devices >= 1 && body.max_devices <= 8)) throw err(400, 'Most devices at once is 1 to 8');

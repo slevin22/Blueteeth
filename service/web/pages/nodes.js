@@ -2,7 +2,7 @@ import { store, emit, patchSettings, setNodeWifi, forgetNodeWifi, scanNodeWifi, 
 import { removeNode, borrowNode, setNodeSolo } from '../api.js';
 import { roomChoices, spent, h, mark, notice, num, triIcon, group, choose, field, slider, dbm, savedBadge, nodeOf, realNodes, badInput, inputNote, confirmBox, errorLine, saveFailed, refusal, nodeLabel, andList, progressBar, visibleDevices } from '../dom.js';
 import { consoleText } from '../places.js';
-import { presets, presetOf, presetText, presetLimit } from './consoles.js';
+import { presets, presetOf, presetText, presetLimit, shownBy, optionFields, optionsOf } from './consoles.js';
 import { wifiInfo, linkName, offlineText, isSoftware, seenLine, seenShort, typicalMs, delayTitle, recentStutter, stutterShort, stutterParagraphs } from '../wifi.js';
 
 export function newestFirmware(st) {
@@ -559,12 +559,36 @@ function consolePreset(st, n, ns, save) {
   const p = presetOf(st, n);
   if (!p) return null;
   const takes = (ns.keys || []).includes(CONSOLE_KINDS_KEY);
+  const shown = shownBy(st, n);
+  const own = store.ui.consoleOwn?.serial === n.serial ? store.ui.consoleOwn : null;
   return h('div', null, h('label', { for: 'cpreset', class: 'lbl block' }, 'Console'),
-    choose({ id: 'cpreset', label: 'Console preset', value: p.id, disabled: !takes, onPick: (v) => save({ console_preset: v }), options: presets(st).map((x) => [x.id, x.name]) }),
-    takes ? h('p', { class: 'note' }, 'It shows itself as ' + presetText(p) + '. Another choice restarts the node; if the console doesn’t see the controllers then, unplug the node and plug it in again.')
+    choose({ id: 'cpreset', label: 'Console preset', value: p.id, disabled: !takes, onPick: (v) => { store.ui.consoleOwn = null; save({ console_preset: v }); }, options: presets(st).map((x) => [x.id, x.name]) }),
+    takes ? h('p', { class: 'note' }, 'It shows itself as ' + presetText(shown) + '. Another choice restarts the node; if the console doesn’t see the controllers then, unplug the node and plug it in again.')
       : notice('It shows itself as 4 wired Pro Controllers. Other consoles need node firmware 0.20.0 — update it from the Firmware page.', 'info'),
-    takes && presetLimit(p) ? notice(presetLimit(p)) : null,
+    takes && !own && presetLimit(shown) ? notice(presetLimit(shown)) : null,
+    takes && shown.changed ? h('p', { class: 'note' }, 'Changed for this node only. Choosing another console drops these changes.') : null,
+    takes ? own ? consoleOwn(n, own) : h('div', { class: 'wrap gap8' },
+      h('button', { type: 'button', class: 'act', onclick: () => { store.ui.consoleOwn = { serial: n.serial, ...optionsOf(shown) }; emit(); requestAnimationFrame(() => document.getElementById('cp-kind')?.focus()); } }, 'Change for this node…'),
+      shown.changed ? h('button', { type: 'button', class: 'act', title: 'As in the preset ' + p.name + ' again', onclick: () => save({ console_own: null }) }, 'Back to the preset') : null) : null,
     h('a', { class: 'link', href: '#/consoles' }, 'Console presets →'));
+}
+
+// What the console sees of this node only: its preset stays as it is.
+function consoleOwn(n, f) {
+  const key = 'node:' + n.serial;
+  const saving = store.saved[key]?.state === 'saving';
+  const close = () => { store.ui.consoleOwn = null; emit(); };
+  const send = async () => {
+    if (await setNodeSettings(n.serial, { console_own: optionsOf(f) }) && store.ui.consoleOwn === f) close();
+  };
+  return h('form', { class: 'qsform', 'data-key': 'console-own-' + n.serial, 'aria-label': 'Change for this node', onsubmit: (e) => { e.preventDefault(); send(); } },
+    h('h3', { class: 'h3' }, 'For this node only'),
+    optionFields(f, (change) => { Object.assign(f, change); emit(); }),
+    notice('The node restarts if what the console sees changes, and play stops for some seconds. Face buttons change at once. If the console doesn’t see the controllers afterwards, unplug the node and plug it in again.', 'info'),
+    saveFailed(store, key),
+    h('div', { class: 'wrap gap8' },
+      h('button', { type: 'submit', class: 'pri', disabled: saving }, saving ? 'Saving…' : 'Save'),
+      h('button', { type: 'button', class: 'act', onclick: close }, 'Cancel')));
 }
 function usbPort(st, n, ns, save) {
   const value = ns.usb_port || 'computer';
@@ -578,7 +602,7 @@ function usbPort(st, n, ns, save) {
     store.ui.usbAsk === n.serial ? confirmBox({ id: 'usb-' + n.serial, title: 'Stop playing on this console?', why: (there === 1 ? 'The controller' : 'The ' + there + ' controllers') + ' playing there will play on a PC, or wait.', yes: 'Change to PC',
       onYes: () => { store.ui.usbAsk = null; save({ usb_port: 'computer' }); }, onNo: done }) : null,
     h('p', { class: 'note' }, 'What it’s plugged into. A change to Console counts from the next time the node is plugged in.'),
-    value === 'console' && !onConsole ? notice('Now unplug it and plug it into the console.' + (presetOf(st, n)?.shows_as === 'pro' ? ' On a Switch, turn on System Settings → Controllers and Sensors → Pro Controller Wired Communication first.' : ''), 'info') : null,
+    value === 'console' && !onConsole ? notice('Now unplug it and plug it into the console.' + (shownBy(st, n)?.shows_as === 'pro' ? ' On a Switch, turn on System Settings → Controllers and Sensors → Pro Controller Wired Communication first.' : ''), 'info') : null,
     value === 'console' && onConsole ? h('p', { class: 'note' }, consoleText(n.console) + '. Choose who plays there under Plays on, on Home or in Devices.') : null,
     h('p', { class: 'note' }, value === 'console' || wifi ? 'As a console’s node it can’t be reached by USB from a PC, only over Wi-Fi. To get it back without Wi-Fi, hold its BOOTSEL button for 10 seconds: three quick flashes mean PC, five mean Console.' : 'Console needs the node on Wi-Fi, as that’s then the only way to reach it. Set up its Wi-Fi first.'),
     value === 'console' ? consolePreset(st, n, ns, save) : null,

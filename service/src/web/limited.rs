@@ -69,6 +69,7 @@ const NODE: &[&str] = &[
     "computer",
     "console",
     "console_preset",
+    "console_shows",
     "any_console",
     "held_by",
     "room",

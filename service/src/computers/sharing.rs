@@ -131,6 +131,7 @@ const ENTRIES: &[&str] = &[
     "button_profiles",
     "console_presets",
     "console_nodes",
+    "console_own",
     "automations",
     "played_before",
     "automations_active",
@@ -160,10 +161,16 @@ fn since_rooms(key: &str) -> bool {
     }
 }
 /// Whether `key` is of the console presets, which a settings file of a version
-/// without them can't have.
+/// before 0.9.7 can't have.
 fn of_console_presets(key: &str) -> bool {
     let field = key.strip_prefix(SETTINGS).unwrap_or_default();
     field.starts_with("console_presets/") || field.starts_with("console_nodes/")
+}
+/// Whether `key` is of the nodes' own changes to them, which one before 0.9.8
+/// can't have.
+fn of_console_own(key: &str) -> bool {
+    let field = key.strip_prefix(SETTINGS).unwrap_or_default();
+    field.starts_with("console_own/")
 }
 /// This computer's data is looked at this often even when [`Marks`] say
 /// nothing changed, in case they missed something.
@@ -1256,6 +1263,12 @@ impl Sharing {
                 // apart.
                 updated = true;
                 seen.settings.retain(|key, _| !of_console_presets(key));
+            }
+            if here.config.console_own.is_empty()
+                && seen.settings.keys().any(|key| of_console_own(key))
+            {
+                updated = true;
+                seen.settings.retain(|key, _| !of_console_own(key));
             }
             seen.per_server = per_server_fields(&here.config)
                 .into_iter()
@@ -2810,6 +2823,8 @@ mod tests {
             c.patch_console_preset("switch2", &json!({"controllers": 2}))
                 .unwrap();
             c.set_node_console("N1", "ps3");
+            c.patch_console_own("N2", Some(&json!({"faces": "label"})))
+                .unwrap();
         });
         let with_presets = kept.read();
         let a = server(A, &kept, Some(&dir), None);
@@ -2819,11 +2834,17 @@ mod tests {
         kept.edit(|k| {
             k.config.console_presets.clear();
             k.config.console_nodes.clear();
+            k.config.console_own.clear();
         });
         let a = server(A, &kept, Some(&dir), None);
         assert!(a.tick(share::now_ms()).is_empty());
         assert_eq!(kept.read(), with_presets);
         assert_eq!(a.changes(), shared);
+        // The file as 0.9.7 writes it.
+        kept.edit(|k| k.config.console_own.clear());
+        let a = server(A, &kept, Some(&dir), None);
+        assert!(a.tick(share::now_ms()).is_empty());
+        assert_eq!(kept.read(), with_presets);
         // Put back by the owner from now on: put back everywhere.
         kept.edit(|k| k.config.reset_console_preset("switch2"));
         assert!(!a.tick(share::now_ms()).is_empty());

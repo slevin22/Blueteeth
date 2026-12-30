@@ -1958,10 +1958,12 @@ impl Model {
 
 /// One node in `GET /api/v1/state`.
 fn node_json(n: &NodeState, config: &Config, now: Instant) -> Value {
+    let shows = config.console_options(&n.serial);
     json!({
         "serial": n.serial,
         "name": super::node_name(config, &n.serial),
         "console_preset": config.node_console(&n.serial),
+        "console_shows": shows.json(shows != config.node_preset_options(&n.serial)),
         "plugged_in": n.plugged_in,
         "firmware": n.firmware.map(|f| format!("{}.{}.{}", f[0], f[1], f[2])),
         "protocol": n.protocol,

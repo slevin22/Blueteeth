@@ -704,6 +704,10 @@ pub struct Config {
     /// its file then.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub console_nodes: BTreeMap<String, String>,
+    /// What each node has other than in its console preset, by serial. Apart
+    /// for the same reason.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub console_own: BTreeMap<String, ConsolePreset>,
     /// Automations (`crate::automation`), by id. Only written when there are
     /// any.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -1225,9 +1229,20 @@ impl Config {
     /// What node `serial` shows a console it's plugged into.
     #[must_use]
     pub fn console_options(&self, serial: &str) -> presets::Options {
+        let preset = self.node_preset_options(serial);
+        match self.console_own.get(serial) {
+            Some(own) => own.over(preset),
+            None => preset,
+        }
+    }
+
+    /// What node `serial`'s console preset comes to, without the node's own
+    /// changes.
+    #[must_use]
+    pub fn node_preset_options(&self, serial: &str) -> presets::Options {
         let id = self.node_console(serial);
-        let own = self.console_presets.get(id).cloned().unwrap_or_default();
-        own.options(id)
+        let preset = self.console_presets.get(id).cloned().unwrap_or_default();
+        preset.options(id)
     }
 
     /// The id of node `serial`'s console preset.
@@ -1239,13 +1254,44 @@ impl Config {
             .map_or(presets::DEFAULT, String::as_str)
     }
 
-    /// Gives node `serial` the console preset `id`.
+    /// Gives node `serial` the console preset `id`. Its own changes were to
+    /// the one it had, and go with that.
     pub fn set_node_console(&mut self, serial: &str, id: &str) {
+        if id != self.node_console(serial) {
+            self.console_own.remove(serial);
+        }
         if id == presets::DEFAULT {
             self.console_nodes.remove(serial);
         } else {
             self.console_nodes.insert(serial.to_owned(), id.to_owned());
         }
+    }
+
+    /// Applies a patch to what node `serial` has other than in its console
+    /// preset (a field set to `null` is as in that again); without one, all of
+    /// it is.
+    ///
+    /// # Errors
+    /// [`SettingsError`] if it's invalid; nothing changes then.
+    pub fn patch_console_own(
+        &mut self,
+        serial: &str,
+        patch: Option<&Value>,
+    ) -> Result<(), SettingsError> {
+        let mut next = ConsolePreset::default();
+        if let Some(patch) = patch {
+            let current = self.console_own.get(serial).cloned().unwrap_or_default();
+            next = merged(&current, patch)?;
+            next = next
+                .checked_own(&self.node_preset_options(serial))
+                .map_err(preset_error)?;
+        }
+        if next == ConsolePreset::default() {
+            self.console_own.remove(serial);
+        } else {
+            self.console_own.insert(serial.to_owned(), next);
+        }
+        Ok(())
     }
 
     /// Applies a patch to a console preset, or adds one.
@@ -1255,12 +1301,7 @@ impl Config {
     pub fn patch_console_preset(&mut self, id: &str, patch: &Value) -> Result<(), SettingsError> {
         let current = self.console_presets.get(id).cloned().unwrap_or_default();
         let next: ConsolePreset = merged(&current, patch)?;
-        let next = next
-            .checked(id)
-            .map_err(|(field, problem)| SettingsError::Value {
-                field: field.into(),
-                problem: problem.into(),
-            })?;
+        let next = next.checked(id).map_err(preset_error)?;
         let name = next.options(id).name.to_lowercase();
         let built_in = presets::BUILT_IN.iter().map(|b| b.id);
         let mut others = built_in
@@ -1720,6 +1761,14 @@ impl Config {
             changed = true;
         }
         changed
+    }
+}
+
+/// What [`ConsolePreset::checked`] says is wrong.
+fn preset_error((field, problem): (&'static str, &'static str)) -> SettingsError {
+    SettingsError::Value {
+        field: field.into(),
+        problem: problem.into(),
     }
 }
 
