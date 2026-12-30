@@ -1,15 +1,17 @@
 // Network → Wi-Fi: the saved Wi-Fi for new nodes, and changing it on several nodes (docs/node-wifi.md).
 // A password is only ever read from its field when it is sent, and the field is emptied first.
 import { store, emit, saveWifi, forgetSavedWifi, changeWifi } from './api.js';
-import { h, mark, group, notice, errorLine, confirmBox, nodeLabel } from './dom.js';
-import { isOlder } from './pages/nodes.js';
+import { h, mark, group, choose, notice, errorLine, confirmBox, nodeLabel } from './dom.js';
+import { isOlder, scanBox } from './pages/nodes.js';
 import { isSoftware, linkName, offlineText } from './wifi.js';
 
 // The first firmware that takes a change over Wi-Fi, and tests it.
 const CHANGE_FIRMWARE = '0.21.0';
 const SETUP_FIRMWARE = '0.8.2';
+// The first that look for networks: over USB, and over Wi-Fi.
+const SCAN_FIRMWARE = { usb: '0.8.3', wifi: '0.21.1' };
 
-const ui = () => (store.ui.nodeWifi ||= { picked: {}, use: null, test: true, busy: false, err: null, form: false, saveErr: null, hide: null });
+const ui = () => (store.ui.nodeWifi ||= { picked: {}, use: null, test: true, busy: false, err: null, form: false, saveErr: null, hide: null, scanWith: null });
 
 // Whether a node on Wi-Fi can be given another network from there.
 export const changesOverWifi = (st, n) => !!st.node_wifi && !st.node_wifi.client && !!n.firmware && !isOlder(n.firmware, CHANGE_FIRMWARE);
@@ -42,11 +44,37 @@ function typed(id) {
   return { ssid, password };
 }
 
-function fields(id, ssid) {
+// Why a node can't look for networks now; null if it can.
+function cantScan(n) {
+  if (!n.plugged_in) return offlineText(n);
+  const needs = SCAN_FIRMWARE[n.link === 'wifi' ? 'wifi' : 'usb'];
+  if (n.firmware && !isOlder(n.firmware, needs)) return null;
+  return 'Needs firmware ' + needs + (n.link === 'wifi' ? ', or a USB cable' : '');
+}
+
+// The networks a chosen node finds, to pick one instead of typing it. Null without any node.
+function scanWith(st) {
+  const u = ui();
+  const nodes = st.nodes.filter((n) => !isSoftware(n));
+  if (!nodes.length) return null;
+  const can = nodes.filter((n) => !cantScan(n));
+  const node = can.find((n) => n.serial === u.scanWith) || can[0];
+  if (!node) return h('p', { class: 'sm muted' }, 'No node can scan for networks now. It takes one on USB, or one on Wi-Fi with firmware ' + SCAN_FIRMWARE.wifi + '.');
+  return [
+    scanBox(node, false, { id: 'sw', key: 'saved', before: choose({
+      label: 'Node to scan with', id: 'sw-node', value: node.serial, onPick: (v) => { u.scanWith = v; emit(); },
+      options: nodes.map((n) => { const why = cantScan(n); return [n.serial, nodeLabel(n) + (why ? ' (' + why + ')' : ''), why]; }),
+    }) }),
+    h('p', { class: 'note nomar' }, 'Controllers on that node may stutter for a few seconds while it scans.')];
+}
+
+function fields(id, ssid, pick) {
   const show = store.ui.wifiShow;
+  // Typed over: no longer the network picked from the list.
+  const unpick = pick ? () => { if (store.ui.wifiPick[pick]) { store.ui.wifiPick[pick] = undefined; emit(); } } : null;
   return [
     h('div', null, h('label', { for: id + '-ssid', class: 'lbl block' }, 'Network name'),
-      h('input', { id: id + '-ssid', class: 'fld', type: 'text', value: ssid || '', maxlength: 32, autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', 'data-keep': '1', style: { width: '200px' } })),
+      h('input', { id: id + '-ssid', class: 'fld', type: 'text', value: ssid || '', oninput: unpick, maxlength: 32, autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', 'data-keep': '1', style: { width: '200px' } })),
     h('div', null, h('label', { for: id + '-pw', class: 'lbl block' }, 'Password'),
       h('div', { class: 'pwrow' },
         h('input', { id: id + '-pw', class: 'fld', type: show ? 'text' : 'password', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', 'data-keep': '1', style: { width: '200px' } }),
@@ -57,21 +85,22 @@ function fields(id, ssid) {
 export function savedWifi(st) {
   const u = ui();
   const saved = st.node_wifi.saved;
+  const close = () => { u.form = false; store.ui.wifiPick.saved = undefined; };
   const save = async (e) => {
     e.preventDefault();
     const net = typed('sw');
     if (net.err) { u.saveErr = net.err; emit(); return; }
     u.saveErr = await saveWifi(net.ssid, net.password);
-    if (!u.saveErr) u.form = false;
+    if (!u.saveErr) close();
     emit();
   };
   return h('div', { class: 'raisedbox', 'data-key': 'saved-wifi' },
     h('h3', { class: 'h3' }, 'Saved Wi-Fi for new nodes'),
     h('p', { class: 'sm muted' }, 'A new node is given this network when you plug it in by USB, if “Allow nodes over Wi-Fi” is on. Nodes you already have aren’t changed.'),
     saved ? h('p', { class: 'strong' }, saved.ssid, saved.open ? h('span', { class: 'muted' }, ' (open network)') : null) : null,
-    u.form ? h('form', { class: 'wifiform', onsubmit: save, autocomplete: 'off' }, fields('sw', saved && saved.ssid),
+    u.form ? h('form', { class: 'wifiform', onsubmit: save, autocomplete: 'off' }, scanWith(st), fields('sw', saved && saved.ssid, 'saved'),
       h('button', { type: 'submit', class: 'pri' }, 'Save'),
-      h('button', { type: 'button', class: 'act', onclick: () => { u.form = false; u.saveErr = null; emit(); } }, 'Cancel'))
+      h('button', { type: 'button', class: 'act', onclick: () => { close(); u.saveErr = null; emit(); } }, 'Cancel'))
       : h('div', { class: 'wrap gap8' },
         h('button', { type: 'button', class: 'act solid', onclick: () => { u.form = true; u.saveErr = null; emit(); } }, saved ? 'Change…' : 'Save a network'),
         saved && !store.ui.confirmSavedWifi ? h('button', { type: 'button', class: 'act danger', onclick: () => { store.ui.confirmSavedWifi = true; emit(); } }, 'Remove…') : null,

@@ -120,6 +120,8 @@ pub const WIFI_SETUP_FIRMWARE: [u8; 3] = [0, 8, 2];
 
 /// The first firmware that takes `WIFI_SCAN`.
 pub const WIFI_SCAN_FIRMWARE: [u8; 3] = [0, 8, 3];
+/// The first firmware that takes `WIFI_SCAN` over Wi-Fi.
+pub const WIFI_SCAN_OVER_WIFI: [u8; 3] = [0, 21, 1];
 
 /// The last firmware without `SETUP_NETWORK_GET`: later ones are asked for
 /// their phone set-up network when they connect.
@@ -143,6 +145,12 @@ pub enum NodeWifiError {
     /// The node's firmware is too old to scan for networks.
     #[error("Update the node to firmware 0.8.3 to scan")]
     OldScanFirmware,
+    /// The node is on Wi-Fi, with firmware that scans only over USB.
+    #[error("Update the node to firmware 0.21.1 to scan over Wi-Fi, or plug it in by USB")]
+    OldWifiScanFirmware,
+    /// The node isn't connected, so it can't scan.
+    #[error("The node isn't connected")]
+    NotConnected,
     /// A software node: it runs on a PC and has no Wi-Fi of its own.
     #[error("A software node runs on its PC and has no Wi-Fi to set up")]
     Software,
@@ -795,31 +803,46 @@ impl Shared {
         self.send_to(serial, message)
     }
 
-    /// Sends a `WIFI_SCAN` to a node, if it's on USB with firmware that
-    /// takes it, and notes in the model that a scan is running.
+    /// Sends a `WIFI_SCAN` to a node, if its firmware takes it over the
+    /// link it's on, and notes in the model that a scan is running.
     ///
     /// # Errors
     /// [`NodeWifiError`] says why it wasn't sent.
     pub fn send_wifi_scan(&self, serial: &str) -> Result<(), NodeWifiError> {
-        if self.usb_firmware(serial)? < WIFI_SCAN_FIRMWARE {
+        let (link, firmware) = self.link_and_firmware(serial)?;
+        if firmware < WIFI_SCAN_FIRMWARE {
             return Err(NodeWifiError::OldScanFirmware);
+        }
+        if link == Link::Wifi && firmware < WIFI_SCAN_OVER_WIFI {
+            return Err(NodeWifiError::OldWifiScanFirmware);
         }
         // Noted first, so a quick result can't arrive before it.
         self.model()
             .node_scan_started(serial, Instant::now(), SystemTime::now());
         self.send_to(serial, Message::WifiScan)
+            .map_err(|_| NodeWifiError::NotConnected)
     }
 
     /// The firmware of a node that's on USB.
     fn usb_firmware(&self, serial: &str) -> Result<[u8; 3], NodeWifiError> {
+        match self.link_and_firmware(serial) {
+            Ok((Link::Usb, firmware)) => Ok(firmware),
+            Ok(_) | Err(NodeWifiError::NotConnected) => Err(NodeWifiError::NotOnUsb),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// How a connected node with a Wi-Fi of its own is linked, and its firmware.
+    fn link_and_firmware(&self, serial: &str) -> Result<(Link, [u8; 3]), NodeWifiError> {
         let (board, _) = self.model().board_of(serial);
         if board == crate::firmware::SOFTWARE_BOARD {
             return Err(NodeWifiError::Software);
         }
-        let Some((Link::Usb, firmware)) = self.model().node_link(serial) else {
-            return Err(NodeWifiError::NotOnUsb);
-        };
-        firmware.ok_or(NodeWifiError::FirmwareUnknown)
+        let (link, firmware) = self
+            .model()
+            .node_link(serial)
+            .ok_or(NodeWifiError::NotConnected)?;
+        Ok((link, firmware.ok_or(NodeWifiError::FirmwareUnknown)?))
     }
 
     fn send_to(&self, serial: &str, message: Message) -> Result<(), NodeWifiError> {

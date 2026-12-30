@@ -8,6 +8,10 @@ and a **change** sent to several nodes at once. Code: `service/src/web/node_wifi
 
 - One network, shared by the servers of a cluster as a secret (`secret/wifi/saved`). Clients never get it. The
   window shows its name; its password is never shown, logged or in the state.
+- The network can be picked from a scan by a chosen node, or typed. A node on USB scans with firmware 0.8.3; one on
+  Wi-Fi needs 0.21.1, and the server holding it must be new enough to ask it. Nodes see 2.4 GHz networks only, and
+  not hidden ones. The node stays connected, but its controllers may stutter for the few seconds it takes. Not tried
+  on a node over Wi-Fi yet.
 - A new node is given it when it's plugged in by USB and has no network, if "Allow nodes over Wi-Fi" is on. Its
   firmware must be 0.8.2 or newer. One plugged into a client is given it by a server, through the client.
 - New means: not known when a Wi-Fi was first saved, and not given one since. A node that forgets its network is

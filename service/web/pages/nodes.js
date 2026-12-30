@@ -336,30 +336,31 @@ function bars(rssi) {
   return h('span', { class: 'sigbars', role: 'img', 'aria-label': 'Signal ' + on + ' of 4' }, [1, 2, 3, 4].map((i) => h('span', { class: i <= on ? 'u' : '' })));
 }
 
-// The scan button and its results: clicking a network fills in the form.
-function scanBox(n, blocked) {
+// The scan button and its results: clicking a network fills in the form, whose fields are `id`-ssid and `id`-pw.
+// key: whose choice it is in ui.wifiPick. before: what goes in front of the button.
+export function scanBox(n, blocked, { id = 'wf', key = n.serial, before = null } = {}) {
   const ui = store.ui;
   const scan = n.wifi_scan;
   const local = ui.wifiScan[n.serial];
   const scanning = (local && local.state === 'starting') || !!(scan && scan.scanning);
   const tooOld = isOlder(n.firmware, '0.8.3');
   const pick = (net) => {
-    const sEl = document.getElementById('wf-ssid');
-    const pEl = document.getElementById('wf-pw');
+    const sEl = document.getElementById(id + '-ssid');
+    const pEl = document.getElementById(id + '-pw');
     if (sEl) sEl.value = net.ssid;
-    ui.wifiPick[n.serial] = { ssid: net.ssid, secured: net.secured };
+    ui.wifiPick[key] = { ssid: net.ssid, secured: net.secured };
     emit();
     if (pEl && net.secured) pEl.focus();
   };
   const nets = scan && scan.networks || [];
-  const picked = ui.wifiPick[n.serial];
+  const picked = ui.wifiPick[key];
   let status = null;
   if (local && local.state === 'error') status = errorLine('Couldn’t look for networks', local.msg, 'Try again, or type the network’s name.');
   else if (scanning) status = h('p', { class: 'sm muted', role: 'status' }, 'Scanning… (2.4 GHz networks only)');
   else if (scan && scan.ok === false) status = h('p', { class: 'sm bad', role: 'alert' }, 'The node couldn’t scan. Try again.');
   else if (scan && !nets.length) status = h('p', { class: 'sm muted', role: 'status' }, 'No networks found. The node only sees 2.4 GHz networks.');
   return h('div', { class: 'scanbox' },
-    h('div', { class: 'wrap gap8' },
+    h('div', { class: 'wrap gap8' }, before,
       h('button', { type: 'button', class: 'act solid', disabled: blocked || scanning || tooOld, onclick: () => { scanNodeWifi(n.serial); } }, 'Scan for networks'),
       tooOld ? h('span', { class: 'sm muted' }, 'Update the node to firmware 0.8.3 to scan.') : null),
     status,

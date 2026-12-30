@@ -309,9 +309,13 @@ const tasks=[
 ['wait','Help a busy Bluetooth adapter hear devices sooner: planned, not started'],
 ['wait','Bluetooth remote controls (TV and media remotes): planned, not started'],
 ['wait','Wi-Fi for many nodes at once: saved Wi-Fi for new nodes, and a change that goes back by itself if it fails: built, to be tried on nodes (next version, firmware 0.21.0)'],
+['wait','A controller no longer keeps rumbling after the Switch stops it: a node lost the stop when rumble changed quickly. Fixed, to be tried on the Switch (firmware 0.21.1)'],
+['wait','Saving a Wi-Fi: pick it from a scan by a node you choose, also one on Wi-Fi: built, to be tried on nodes (firmware 0.21.1)'],
 ['wait','Try 0.9.0 on real PCs: pop-ups over a full-screen game, automations, dragging to a node'],
 ['wait','Try 0.8.0 on real PCs, and a first upgrade from the window on Windows']];
 const tests=[
+['Rumble that stops (firmware 0.21.1)','On the Switch’s Change Grip/Order screen, pick the controller a few times: each buzz ends by itself'],
+['Scanning with a node (firmware 0.21.1)','Network → Wi-Fi → Saved Wi-Fi: scan with a node on Wi-Fi: networks appear within about 5 seconds and the node stays connected'],
 ['Wi-Fi for many nodes (next version)','Network → Wi-Fi: change one node with a wrong password: it is back on its old network within about 2 minutes and says why. Then a real change, and a new node plugged in by USB with a Wi-Fi saved'],
 ['Way back from Console (next version)','Hold BOOTSEL for 10 s on a console’s node: it is a computer’s node again'],
 ['Joy-Con 2 comes back (0.9.6)','With 0.9.6 on every server: forget it, pair it with its sync button, wait for “It works with all your nodes”, let it sleep, then press a button. Each half by itself'],

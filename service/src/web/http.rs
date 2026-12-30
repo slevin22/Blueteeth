@@ -4564,7 +4564,7 @@ mod tests {
     }
 
     #[test]
-    fn node_wifi_scan_is_sent_only_to_a_node_on_usb_with_new_firmware() {
+    fn node_wifi_scan_is_sent_only_to_a_node_whose_firmware_takes_it() {
         use crate::web::model::Link;
         let shared = Arc::new(Shared::new(
             Config::default(),
@@ -4583,7 +4583,7 @@ mod tests {
         );
         assert_eq!(answer(w.handle(&request("POST", url, &[], ""))).status, 401);
 
-        assert_eq!(post().status, 409, "not on USB");
+        assert_eq!(post().status, 409, "not connected");
         let (outputs, sent) = std::sync::mpsc::channel();
         shared.node_attached("N1", outputs);
         shared.model().node_found("N1", Link::Usb);
@@ -4611,7 +4611,15 @@ mod tests {
         assert_eq!(state["nodes"][0]["wifi_scan"]["scanning"], true);
 
         shared.model().node_found("N1", Link::Wifi);
-        assert_eq!(post().status, 409, "only over USB");
+        shared.model().node_hello("N1", [0, 21, 0], 1, 5);
+        assert_eq!(
+            body(&post())["error"],
+            "Update the node to firmware 0.21.1 to scan over Wi-Fi, or plug it in by USB"
+        );
+        assert!(sent.try_recv().is_err());
+        shared.model().node_hello("N1", [0, 21, 1], 1, 5);
+        assert_eq!(post().status, 202, "over Wi-Fi too");
+        assert_eq!(sent.try_recv().unwrap(), Message::WifiScan);
     }
 
     #[test]

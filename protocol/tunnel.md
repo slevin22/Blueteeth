@@ -526,10 +526,11 @@ the node's buffer holds. It closes a connection that sends nothing for 5 s once 
 answers its `PING`s every 200 ms), and refuses a connection from a node that is already
 connected, by USB or Wi-Fi.
 
-**Wi-Fi scan (firmware 0.8.3).** Over USB only:
+**Wi-Fi scan (firmware 0.8.3).** Over USB, and from firmware 0.21.1 over Wi-Fi too:
 
 - `WIFI_SCAN` (0x75), service → node, no payload. Starts a scan (about 2-4 s). The CYW43439 is
-  2.4 GHz only, so 5 GHz networks never appear. Joining pauses while it runs.
+  2.4 GHz only, so 5 GHz networks never appear. Joining pauses while it runs; a node that has joined
+  stays joined, but what it sends and receives may stutter.
 - `WIFI_SCAN_RESULT` (0x76), node → service, when the scan ends: status u8 (0 = done, 1 =
   couldn't scan), count u8, then per network (strongest first, one entry per name, hidden
   networks left out, at most 24): rssi i8 (dBm), secured u8 (0 = open), channel u8, ssid_len u8,
