@@ -63,6 +63,7 @@ enum {
 // The access point that last worked ("Roam WiFi Point"), and its channel: the
 // first one tried, without looking for others.
 #define WIFI_POINT_TAG (((uint32_t)'R' << 24) | ((uint32_t)'W' << 16) | ((uint32_t)'P' << 8) | 'T')
+enum { WIFI_STATUS_NEW = 100 }; // none of the driver's: the next one is news
 enum { WIFI_BSSID_SIZE = 6, WIFI_POINT_SIZE = WIFI_BSSID_SIZE + 1 };
 
 // =============================================================================
@@ -181,7 +182,8 @@ static bool wifi_point_take(void)
 {
     uint8_t kept[WIFI_POINT_SIZE];
     if (wifi_point_tries >= WIFI_KEPT_TRIES ||
-        storage_get(WIFI_POINT_TAG, kept, sizeof kept) != WIFI_POINT_SIZE) {
+        storage_get(WIFI_POINT_TAG, kept, sizeof kept) != WIFI_POINT_SIZE ||
+        (wifi_avoid_set && memcmp(kept, wifi_avoid, sizeof wifi_avoid) == 0)) {
         return false;
     }
     wifi_point_tries++;
@@ -274,6 +276,8 @@ static void wifi_join_now(void)
     if (result != 0) {
         printf("[wifi] can't start joining (error %d)\n", result);
     } else {
+        // So a failure as the last one is seen, however fast it comes.
+        wifi_last_status = WIFI_STATUS_NEW;
         report_log_private("[wifi] the stored network is \"%s\"", wifi_ssid);
         printf("[wifi] joining it (%s)",
                secured ? WIFI_AUTH_NAMES[wifi_auth_index(wifi_auth_try)] : "open");
