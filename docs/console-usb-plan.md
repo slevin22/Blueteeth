@@ -270,6 +270,21 @@ answers what this Switch really asks.
 Our own code is written from `pro.rs` and `docs/research/controllers-nintendo.md`. If anything is taken from
 switch-pico, its MIT notice goes with it.
 
+### Open: a Joy-Con 2 pair's sticks fought each other (2026-12-29)
+
+Seen by the owner in the Switch's menus as well as in games, soon after the pair connected through another
+server's node; buttons worked, and an Xbox controller on the same node played well. It stopped by itself. Cause not known.
+
+- **Not motion**: the menus don't use it.
+- **When recorded later** the sticks were clean at the server, each half giving the same sticks, and the Switch's
+  own stick screen (Calibrate Control Sticks) looked normal. It isn't known whether they still fought at the time.
+- **In a test** (`a_joycon_2_pair_holds_its_sticks_steady_on_a_console`) the halves never move each other's stick.
+- **The log** has the pair connecting twice and being presented again twice in the 90 s around it, and no
+  unanswered calibration read.
+
+If it comes back: leave everything connected and look at the Switch's stick screen first, then at the Test page.
+The Test page's two halves can differ for up to 0.1 s; that alone isn't the fault.
+
 ## 7. Decisions
 
 | | |

@@ -7107,6 +7107,80 @@ mod tests {
         main.close();
     }
 
+    /// Neither half takes the other's stick back to the middle.
+    #[test]
+    fn a_joycon_2_pair_holds_its_sticks_steady_on_a_console() {
+        let main = Computer::new("cpair", true);
+        let key = main.keys.key_or_new(NODE_SERIAL).unwrap();
+        let node = FakeNode::connect(main.listener.local_addr(), &key);
+        let halves = [(1, 0x2067, "Joy-Con 2 (L)"), (2, 0x2066, "Joy-Con 2 (R)")].map(
+            |(dev, product, name)| DevConnected {
+                transport: Transport::Le,
+                ..pad(dev, product, name)
+            },
+        );
+        let place = format!("node:{NODE_SERIAL}");
+        for half in &halves {
+            patch_device(&main.options, half, &json!({ "computer": place }));
+        }
+        wait_until("the node", || {
+            let link = main.shared().model().node_link(NODE_SERIAL);
+            link.is_some_and(|(_, firmware)| firmware.is_some())
+        });
+        node.give(Message::ConsoleStatus {
+            attached: true,
+            asleep: false,
+            asked: 1,
+        });
+        for half in halves {
+            node.give(Message::DevConnected(half));
+        }
+        // Report 0x05: the left stick up at 0x0A, the right one at 0x0D, each
+        // half's own; the other's place is empty. The gyroscope never rests.
+        let report = |dev: u8, stick: [u16; 2], turn: u8| {
+            let mut report = vec![0u8; 0x40];
+            report[0] = 0x05;
+            let at = 1 + if dev == 1 { 0x0A } else { 0x0D };
+            report[at] = stick[0] as u8;
+            report[at + 1] = (stick[0] >> 8) as u8 | ((stick[1] & 0xF) << 4) as u8;
+            report[at + 2] = (stick[1] >> 4) as u8;
+            report[1 + 0x35] = 0x10; // lying flat
+            report[1 + 0x36] = turn;
+            Message::InputReport { dev, report }
+        };
+        let inputs = || {
+            let of = |message| match message {
+                Message::ConsoleInput(input) => Some(input.slots),
+                _ => None,
+            };
+            node.got.try_iter().filter_map(of).collect::<Vec<_>>()
+        };
+        wait_until("both halves on the console", || {
+            node.give(report(1, [0xE00, 0x800], 0));
+            node.give(report(2, [0x800, 0x200], 0));
+            inputs().last().is_some_and(|slots| {
+                slots[0].is_some_and(|pad| pad.left_x > 0xC00 && pad.right_y < 0x400)
+            })
+        });
+        let mut seen = Vec::new();
+        for turn in 0..60 {
+            node.give(report(1, [0xE00, 0x800], turn));
+            thread::sleep(Duration::from_millis(5));
+            node.give(report(2, [0x800, 0x200], turn));
+            thread::sleep(Duration::from_millis(5));
+            seen.extend(inputs());
+        }
+        assert!(seen.len() > 10, "only {} went", seen.len());
+        for slots in seen {
+            let pad = slots[0].expect("the pair's slot");
+            let sticks = [pad.left_x, pad.left_y, pad.right_x, pad.right_y];
+            assert_eq!(sticks, [0xE00, 0x800, 0x800, 0x200]);
+            assert!(pad.motion.is_some() && slots[1..] == [None; 3]);
+        }
+        drop(node);
+        main.close();
+    }
+
     #[test]
     fn a_pad_on_one_servers_node_plays_on_another_servers_console() {
         const CONSOLE: &str = "28CDC10000A70001";
