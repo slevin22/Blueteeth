@@ -7,6 +7,22 @@ const COUCH = 'RC1B77D2095EC3A8'; // a client of the cluster
 // A node's Bluetooth identity (tunnel §15): its address, the board's own, and whether it's the shared one.
 const ident = (address, factory, bonds, o) => Object.assign({ address, factory, shared: address === SHARED, imported: address !== factory, keys_ready: true, own_bonds: bonds, pushing: false, push: null }, o);
 
+// The console presets as the service lists them (service/src/console/presets.rs): `own` are changed or added ones.
+const GRIPS = ['#0089eb', '#e63946', '#f6c945', '#2ecc71'];
+const CONSOLES = [['switch2', 'Nintendo Switch 2 or Switch', 'pro', 4], ['pc', 'PC', 'xbox360', 4], ['ps3', 'PlayStation 3', 'dualshock3', 1],
+  ['wiiu', 'Wii U', 'gamecube', 4], ['xbox', 'Xbox (the first one)', 'xbox', 1], ['psclassic', 'PlayStation Classic', 'psclassic', 1]];
+function consolePresets(own) {
+  const base = Object.fromEntries(CONSOLES.map(([id, name, shows_as, controllers]) => [id, { id, name, from: id, built_in: true, changed: false, shows_as, controllers, colours: GRIPS, faces: 'same' }]));
+  const same = (p, b) => ['shows_as', 'controllers', 'faces'].every((k) => p[k] === b[k]) && String(p.colours) === String(b.colours);
+  const made = own.map((o) => {
+    const b = base[base[o.id] ? o.id : o.from];
+    const p = { ...b, built_in: !!base[o.id], ...o };
+    return { ...p, changed: !same(p, b) || (p.built_in && p.name !== b.name) };
+  });
+  return CONSOLES.map(([id]) => made.find((p) => p.id === id) || { ...base[id] })
+    .concat(made.filter((p) => !base[p.id]).sort((a, b) => a.name.localeCompare(b.name)));
+}
+
 function dev(address, name, o) {
   // As service/src/traits.rs tells them.
   const vendor = { 0x054c: ['playstation', 'sony', 'Sony'], 0x045e: ['xbox', 'microsoft', 'Microsoft'], 0x057e: ['switch', 'nintendo', 'Nintendo'] }[o?.vendor_id] || [];
@@ -56,6 +72,7 @@ export function createBackend() {
     automation_runs: fresh ? [] : [
       { at: new Date(Date.now() - 9 * 60000).toISOString(), automation: '0c0c0c02', name: 'Couch mode', why: 'DualSense connected', outcome: 'done', text: 'Play DualSense on GAMING-PC.' },
       { at: new Date(Date.now() - 41 * 60000).toISOString(), automation: '0c0c0c02', name: 'Couch mode', why: 'Xbox Wireless Controller connected', outcome: 'conditions', text: 'Not done: it needs that it is between 18:00 and 23:30.' }],
+    console_presets: consolePresets(fresh ? [] : [{ id: '0c0c0c01', name: 'Two on the TV', from: 'switch2', controllers: 2, faces: 'label' }]),
     button_profiles: fresh ? [] : [{ id: '0b0b0b01', name: 'Swapped triggers', buttons: { LB: 'LT', LT: 'LB', RB: 'RT', RT: 'RB' } }],
     rooms: fresh ? [] : [{ id: '0a0a0a01', name: 'Living room', inside: null, pc: null, pc_chosen: '' }, { id: '0a0a0a04', name: 'Upstairs', inside: null, pc: null, pc_chosen: '' }, { id: '0a0a0a02', name: 'Bedroom', inside: '0a0a0a04', pc: null, pc_chosen: '' }, { id: '0a0a0a03', name: 'Office', inside: '0a0a0a04', pc: null, pc_chosen: '' }],
     quick_switches: [{ id: '3f0c9a12', name: 'Desk set', device: 'E4:17:D8:30:5B:02', devices: ['E4:17:D8:30:5B:02', 'D3:55:6E:0A:C2:77'], buttons: ['key:E0', 'key:45'], hold_ms: 0, computers: [] },
@@ -72,7 +89,7 @@ export function createBackend() {
     nodes: [
       { serial: A, any_console: true, name: 'TV shelf', radio: true, room_wanted: '0a0a0a01', plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: '0.11.18', identity: ident(SHARED, SHARED, 6), bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2, 14, 15, 16, 17], rest_after_s: 30, max_devices: 5, status_light: 'quiet', quiet_light: true, tx_power_dbm: null, light_fitted: { kind: 'ws2812', pins: [16], inverted: false, rgb_order: false }, light_level: 60 }, signal_offset_db: 0, protocol: 1, devices: 4, max_devices: 5, frames_per_s: 212, dropped: 0, round_trip_ms: 1.2, delay: { typical_ms: 1.4, worst_ms: 4.2, from: 'input' }, stutter: null },
       { serial: B, any_console: true, name: 'Bedroom', room_wanted: '0a0a0a02', newer_here: { version: '0.11.18', why_not: null }, firmware_available: '0.9.2', held_by: { id: DESK, name: 'DESK-PC' }, plugged_in: true, link: 'wifi', wifi: { configured: true, state: 'connected', ssid: 'HomeNet', ip: '192.168.1.40', rssi: -52, channel: 11, net: 'connected' }, firmware: '0.9.2', bluetooth: { enabled: true, wanted: true, supported: true }, pairing: false, settings: { supported: false, keys: [] }, signal_offset_db: 0, protocol: 1, devices: 2, max_devices: 5, frames_per_s: 139, dropped: 2, round_trip_ms: 6.2, delay: { typical_ms: 8.7, worst_ms: 41.3, from: 'input' }, stutter: { ago_s: 180, length_s: 9.8, stalls: 41, worst_ms: 155.2, cause: 'wifi_scan', ongoing: false } },
-      { serial: CONSOLE, any_console: true, name: 'Switch', radio: true, room_wanted: '0a0a0a01', plugged_in: true, link: 'wifi', wifi: { configured: true, state: 'connected', ssid: 'HomeNet', ip: '192.168.1.41', rssi: -49, channel: 11, net: 'connected' }, wifi_scan: null, firmware: '0.18.1', identity: ident(SHARED, SHARED, 6), bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2, 3, 17, 18], max_devices: 5, status_light: 'on', quiet_light: true, tx_power_dbm: 3, rest_after_s: 30, usb_port: 'console' }, console: { connected: true, on: true, playing: 0, waiting: 0 }, signal_offset_db: 0, protocol: 1, devices: 0, max_devices: 5, frames_per_s: 0, dropped: 0, round_trip_ms: 5.1 },
+      { serial: CONSOLE, any_console: true, name: 'Switch', radio: true, room_wanted: '0a0a0a01', plugged_in: true, link: 'wifi', wifi: { configured: true, state: 'connected', ssid: 'HomeNet', ip: '192.168.1.41', rssi: -49, channel: 11, net: 'connected' }, wifi_scan: null, firmware: '0.20.0', identity: ident(SHARED, SHARED, 6), bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2, 3, 17, 18, 19], max_devices: 5, status_light: 'on', quiet_light: true, tx_power_dbm: 3, rest_after_s: 30, usb_port: 'console' }, console_preset: 'switch2', console: { connected: true, on: true, playing: 0, waiting: 0, most: 4 }, signal_offset_db: 0, protocol: 1, devices: 0, max_devices: 5, frames_per_s: 0, dropped: 0, round_trip_ms: 5.1 },
       { serial: C, any_console: true, name: 'Office', room_wanted: '0a0a0a03', plugged_in: false, link: 'wifi', last_seen: { at: new Date(Date.now() - 26 * 3600 * 1000).toISOString(), server: 'DESK-PC', this: false, link: 'wifi', where: '192.168.1.60:51234' }, wifi: null, firmware: '0.7.1', bluetooth: { enabled: null, wanted: true, supported: false }, pairing: false, settings: { supported: false, keys: [] }, signal_offset_db: 3, protocol: 1, devices: 0, max_devices: 5, frames_per_s: 0, dropped: 0, round_trip_ms: null, delay: null, stutter: null },
       { serial: E, any_console: true, name: 'Garage', radio: true, plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: '0.10.1', identity: ident('2C:CF:67:04:B1:3D', '2C:CF:67:04:B1:3D', 2), bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2], max_devices: 8, status_light: 'on', quiet_light: false, tx_power_dbm: null }, signal_offset_db: 0, protocol: 1, devices: 0, max_devices: 8, frames_per_s: 40, dropped: 0, round_trip_ms: 1.1, delay: { typical_ms: 1.3, worst_ms: 3.6, from: 'checks' }, stutter: null },
     ],
@@ -107,7 +124,7 @@ export function createBackend() {
   const otherAdapters = { supported: true, system: 'Linux', adapters: [{ key: 'b1c2d3e4f5a6', description: 'TP-Link UB500 Adapter', ready: true, driver: 'btusb', used: true, stopped: false, node: null, status: 'running', plugged_in: true }], job: null };
   const settings = {
     general: { autostart: true, open_on_start: 'first_run', window: 'app', theme: 'dark', notifications: { on: false, connections: false, battery: false, update_failed: false, service_stopped: false, sign_ins: false, new_version: false }, check_updates: true, update_channel: 'release' },
-    controllers: { presentation: 'native', nintendo_layout: 'label', console_layout: 'same', joycon: 'pair', deadzone: 0, rumble: 100, battery_warning: 20, idle_minutes: 15 },
+    controllers: { presentation: 'native', nintendo_layout: 'label', joycon: 'pair', deadzone: 0, rumble: 100, battery_warning: 20, idle_minutes: 15 },
     players: { slots: 4, on_leave: 'keep', pinned_away: 'hold' },
     quick_popup: { show_on: 'all', computers: [], corner: 'top' },
     pairing: { scan_seconds: 20, bootsel_pairing: true, unknown: 'refuse', search_node: '' },
@@ -266,8 +283,9 @@ export function createBackend() {
     }
     for (const n of state.nodes) {
       const here = state.devices.filter((d) => d.plays_on === 'node:' + n.serial);
-      here.forEach((d, i) => { d.console_full = i > 3; });
-      if (n.console) Object.assign(n.console, { playing: Math.min(4, here.length), waiting: Math.max(0, here.length - 4) });
+      const most = state.console_presets.find((p) => p.id === n.console_preset)?.controllers || 4;
+      here.forEach((d, i) => { d.console_full = i >= most; });
+      if (n.console) Object.assign(n.console, { most, playing: Math.min(most, here.length), waiting: Math.max(0, here.length - most) });
     }
     for (const p of c.joined) p.devices = state.devices.filter((d) => d.plays_on === p.id && !d.waiting).length;
     c.this.role = c.joined.length && c.used_by.length ? 'both' : c.joined.length ? 'main' : c.used_by.length ? 'joined' : 'alone';
@@ -553,7 +571,8 @@ export function createBackend() {
     const keys = Object.keys(body);
     if (!keys.length) throw err(400, 'nothing to change');
     if ('room' in body) { nd.room_wanted = body.room; inRooms(); if (keys.length === 1) return { applies: 'now' }; }
-    const known = ['name', 'room', 'signal_offset_db', 'max_devices', 'status_light', 'tx_power_dbm', 'status_page', 'home', 'light_fitted', 'light_level', 'rest_after_s', 'usb_port'];
+    if ('console_preset' in body) { if (!state.console_presets.some((p) => p.id === body.console_preset)) throw err(404, "There's no such console preset"); nd.console_preset = body.console_preset; if (keys.length === 1) return { applies: 'now' }; }
+    const known = ['console_preset', 'name', 'room', 'signal_offset_db', 'max_devices', 'status_light', 'tx_power_dbm', 'status_page', 'home', 'light_fitted', 'light_level', 'rest_after_s', 'usb_port'];
     if (keys.some((k) => !known.includes(k))) throw err(400, 'not a valid change: unknown field');
     if ('signal_offset_db' in body && !(body.signal_offset_db >= -20 && body.signal_offset_db <= 20)) throw err(400, 'Signal correction is -20 to 20 dB');
     if ('max_devices' in body && !(body.max_devices >= 1 && body.max_devices <= 8)) throw err(400, 'Most devices at once is 1 to 8');
@@ -590,7 +609,7 @@ export function createBackend() {
   // The service's defaults (settings.rs), for Reset settings to defaults.
   const defaults = () => ({
     general: { autostart: true, open_on_start: 'first_run', window: 'app', theme: 'dark', notifications: { on: false, connections: false, battery: false, update_failed: false, service_stopped: false, sign_ins: false, new_version: false }, check_updates: true, update_channel: 'release' },
-    controllers: { presentation: 'native', nintendo_layout: 'label', console_layout: 'same', joycon: 'pair', deadzone: 0, rumble: 100, battery_warning: 20, idle_minutes: 15 },
+    controllers: { presentation: 'native', nintendo_layout: 'label', joycon: 'pair', deadzone: 0, rumble: 100, battery_warning: 20, idle_minutes: 15 },
     players: { slots: 4, on_leave: 'keep', pinned_away: 'hold' },
     pairing: { scan_seconds: 20, bootsel_pairing: true, unknown: 'refuse', search_node: '' },
     roaming: { by_signal: true, window_ms: 150, weak_wait_ms: 1500, weak_wait_dbm: -75, margin_db: 6, prefer_last: true, weak_dbm: -85, check_ms: 1500, deny_s: 10, handoff: false, handoff_dbm: -80, handoff_s: 3, handoff_cooldown_s: 30, handoff_mice: true, handoff_keyboards: true, handoff_controllers: true, handoff_other: true, grace_s: 5, wired_controllers: false, wired_controllers_dbm: -75, wired_mice: false, wired_mice_dbm: -75, wired_keyboards: false, wired_keyboards_dbm: -75, wired_other: false, wired_other_dbm: -75 },
@@ -868,6 +887,20 @@ export function createBackend() {
           state.button_profiles = all.filter((x) => x !== p);
           for (const d of state.devices) { if (d.settings.buttons === p.id) d.settings.buttons = ''; for (const k of Object.keys(d.settings.buttons_on || {})) if (d.settings.buttons_on[k] === p.id) delete d.settings.buttons_on[k]; }
         } else Object.assign(p, body);
+        return {};
+      }
+      const cp = path.match(/^\/console-presets(?:\/(\w+)(\/reset)?)?$/);
+      if (cp) {
+        const own = state.console_presets.filter((x) => !x.built_in || x.changed);
+        const at = own.find((x) => x.id === cp[1]) || state.console_presets.find((x) => x.id === cp[1]);
+        if (cp[1] && !at) throw err(404, "There's no such console preset");
+        if (body?.name && state.console_presets.some((x) => x !== at && x.name.toLowerCase() === body.name.toLowerCase())) throw err(400, 'name: another console preset has that name');
+        let rest = own.filter((x) => x !== at);
+        if (method === 'DELETE') { for (const n of state.nodes) if (n.console_preset === at.id) n.console_preset = at.from; }
+        else if (cp[2]) { if (!at.built_in) rest = [...rest, { id: at.id, name: at.name, from: at.from }]; }
+        else rest = [...rest, { ...(at || { id: Math.floor(Math.random() * 2 ** 32).toString(16).padStart(8, '0') }), ...body }];
+        state.console_presets = consolePresets(rest);
+        recompute();
         return {};
       }
       const rp = path.match(/^\/rooms(?:\/(order|place|[0-9a-f]{8}))?$/);

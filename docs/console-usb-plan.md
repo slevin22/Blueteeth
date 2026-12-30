@@ -173,7 +173,7 @@ PlayStation controller, a Joy-Con pair, and the player lights. How it came out:
 - **Lights:** a Nintendo controller shows the console's own pattern, an Xbox one its ring or nothing, a PlayStation
   one the player's colour.
 - **Capture** is the Switch controllers' Capture and the Xbox Share button. PlayStation's Create stays Minus.
-- **Face buttons:** `controllers.console_layout` is `same` (as `nintendo_layout`), `label` or `position`.
+- **Face buttons:** the setting is the console preset's since §4.1.
 - **The console's node away** for longer than the grace period: `computers.when_away` decides, so the controller
   plays on this PC or waits.
 - **Quick switches** take `node:<serial>` among their computers. "Every PC" is still PCs only. **Home Assistant**
@@ -187,8 +187,7 @@ fifth controller waiting were checked in the window's demo or by tests only. Nam
 - **The console goes by its node's name,** with "console" beside it, under Plays on (Home, Devices) and in quick switches.
 - **Home:** the node's own row says whether the console is on, and how many play and wait. A controller dropped on it
   plays there; connecting through that node is in the controller's own choices.
-- **Settings → Controller defaults:** "Other buttons on a Nintendo console" (`console_layout`).
-- **Guide:** "Play on a Nintendo Switch".
+- **Guide:** "Play on a console".
 - **Not as §3.3 has it:** the window offers the console whatever version the other servers have. An older one does no
   harm there.
 
@@ -232,10 +231,10 @@ ones. Only what a console takes without its maker's security chip is possible:
 | Console | Shows up as | |
 |---|---|---|
 | Switch 2, Switch | Wired Pro Controller | Built. Tried on a Switch 2 |
-| PC, Steam Deck, Raspberry Pi | Xbox 360 controller | Possible. Four on one node is **unconfirmed** |
-| PlayStation 3 | DualShock 3 | Possible: others do it on this chip. Four on one node is **unconfirmed** |
-| Wii U | GameCube adapter, four controllers in one | Possible, but only games that take the adapter: in practice Smash Bros. |
-| Original Xbox, PlayStation Classic | Their own controllers | Possible; the original Xbox needs an adapter cable |
+| PC, Steam Deck, Raspberry Pi | Xbox 360 controller | Built. Four on one node is **unconfirmed** |
+| PlayStation 3 | DualShock 3 | Built, one per node: others do it on this chip. Not tried |
+| Wii U | GameCube adapter, four controllers in one | Built, not tried. Only games that take the adapter: in practice Smash Bros. |
+| Original Xbox, PlayStation Classic | Their own controllers | Built, one per node, not tried; the original Xbox needs an adapter cable |
 | Xbox One, Series X and S | - | **No:** they check for a security chip |
 | PlayStation 4 and 5 | - | **No:** the same. A PS5 takes PS4 controllers in PS4 games only, with the same check |
 | Xbox 360 | - | **No:** the same. Others imitate the chip; Blueteeth doesn't |
@@ -246,8 +245,21 @@ brings its own chip and is usually for one player. **Unconfirmed**, and nothing 
 
 Sources: GP2040-CE and OGX-Mini (what the same chip does elsewhere), read 2026-12-29.
 
-**Order:** presets with the Pro Controller, then the Xbox 360 controller (tested on a PC), then the DualShock 3 and the GameCube
-adapter, each once there is a console to try it on.
+**Built** (2026-12-29, node firmware 0.20.0). The owner chose to build every kind at once: only the PC's and the Switch 2's are to be
+tried on hardware. The rest follow what other projects found, and the window says they haven't been tried on a console.
+**Not tried on hardware yet: any of it**, the Switch 2 with this firmware included.
+
+- **Presets:** one per console in the table (`service/src/console/presets.rs`). The settings hold only what was changed
+  (`console_presets`), so putting one back is dropping that. An added one is made from a built-in one and is put back to that one's options.
+  All servers of a cluster share them, and which node has which (`console_nodes`).
+- **To the node:** setting `0x13` (`protocol/tunnel.md` §13), sent when it differs from what the node lists. The node keeps it. A
+  change of kind, number or colours restarts it. If the console doesn't see the controllers then, unplugging the node helps
+  (**assumed**, from how step 1 went).
+- **Face buttons** go by the preset at once. "As in Settings" follows `nintendo_layout`. `controllers.console_layout` is
+  read from old files but not used any more.
+- **One controller per node** for the DualShock 3, the first Xbox and the PlayStation Classic; four for the others.
+- **Player lights and rumble** work for every kind that has them; the PlayStation Classic has neither.
+- **In the window:** Play → Consoles, and "Console" on the node's page, under USB port.
 
 **Delay** is measured in step 3: from a report's arrival at its node to the console node's next USB report.
 A first guess is 20–30 ms: Wi-Fi twice at about 8 ms, and up to 8 ms for the Switch to ask. If the typical

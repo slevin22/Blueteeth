@@ -639,6 +639,10 @@ export const saveQuick = async (id, body) => !!await act('quick', id ? 'PATCH' :
 // ---------- button profiles (docs/button-profiles.md) ----------
 export const saveButtons = (id, body) => act('buttons', id ? 'PATCH' : 'POST', '/button-profiles' + (id ? '/' + id : ''), body);
 export const removeButtons = (id) => act('buttons', 'DELETE', '/button-profiles/' + id);
+// ---------- console presets (docs/console-usb-plan.md) ----------
+export const saveConsolePreset = (id, body) => act('consoles', id ? 'PATCH' : 'POST', '/console-presets' + (id ? '/' + id : ''), body);
+export const resetConsolePreset = (id) => act('consoles', 'POST', '/console-presets/' + id + '/reset', {});
+export const removeConsolePreset = (id) => act('consoles', 'DELETE', '/console-presets/' + id);
 // ---------- automations (docs/automations.md) ----------
 export const saveAutomation = (id, body) => act('automation', id ? 'PATCH' : 'POST', '/automations' + (id ? '/' + id : ''), body);
 export const removeAutomation = (id) => act('automation', 'DELETE', '/automations/' + id);

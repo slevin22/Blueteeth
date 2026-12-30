@@ -9,7 +9,7 @@ import { closeResetAsk } from './tools.js';
 const NAV = [
   ['home', 'Home', '#/', 'M4 11 12 4l8 7v9h-5v-6H9v6H4z', [['home', 'Home']]],
   ['devices', 'Devices', '#/devices', 'M7 8h10a4 4 0 0 1 4 4v2a3 3 0 0 1-5.4 1.8L14.5 14h-5l-1.1 1.8A3 3 0 0 1 3 14v-2a4 4 0 0 1 4-4zM8 10v4M6 12h4M15.5 11h.01M17.5 13h.01', [['devices', 'All devices'], ['pair', 'Pair']]],
-  ['play', 'Play', '#/players', 'M6 8a3 3 0 1 0 6 0a3 3 0 1 0-6 0M3 20a6 6 0 0 1 12 0M16 5.5a2.6 2.6 0 0 1 0 5M17.5 14a5 5 0 0 1 3.5 6', [['players', 'Players'], ['quick', 'Quick switches'], ['buttons', 'Buttons'], ['automations', 'Automations']]],
+  ['play', 'Play', '#/players', 'M6 8a3 3 0 1 0 6 0a3 3 0 1 0-6 0M3 20a6 6 0 0 1 12 0M16 5.5a2.6 2.6 0 0 1 0 5M17.5 14a5 5 0 0 1 3.5 6', [['players', 'Players'], ['quick', 'Quick switches'], ['buttons', 'Buttons'], ['consoles', 'Consoles'], ['automations', 'Automations']]],
   ['nodes', 'Nodes', '#/nodes', 'M7 3h10v18H7zM10 7h4M12 17h.01M4 9v6M20 9v6', [['nodes', 'Nodes'], ['firmware', 'Firmware']]],
   ['diagnose', 'Diagnose', '#/diagnose', 'M3 12h4l3-8 4 16 3-8h4', [['diagnose', 'What happened'], ['test', 'Test'], ['signal', 'Signal'], ['radio', 'Radio'], ['log', 'Log']]],
   ['network', 'Network', '#/network', 'M2 9a15 15 0 0 1 20 0M5.5 12.5a10 10 0 0 1 13 0M9 16a5 5 0 0 1 6 0M12 19.5h.01', [['network', 'Servers'], ['wifi', 'Wi-Fi'], ['phones', 'Remote access']]],
@@ -20,7 +20,7 @@ const PAGES = NAV.flatMap((n) => n[4].map(([id]) => id));
 const partOf = (page) => NAV.find((n) => n[4].some(([id]) => id === page));
 // Each page's ? opens the guide's part about it (pages/guide.js SECTIONS).
 const HELP = { home: ['how', 'How Blueteeth works'], devices: ['add', 'Add a controller'], players: ['players', 'Players'], test: ['trouble', 'When something’s wrong'],
-  quick: ['computers', 'Other PCs and phones'], buttons: ['buttons', 'Button profiles'], automations: ['computers', 'Other PCs and phones'], diagnose: ['trouble', 'When something’s wrong'],
+  quick: ['computers', 'Other PCs and phones'], buttons: ['buttons', 'Button profiles'], consoles: ['console', 'Play on a console'], automations: ['computers', 'Other PCs and phones'], diagnose: ['trouble', 'When something’s wrong'],
   pair: ['add', 'Add a controller'], nodes: ['nodes', 'Nodes'], firmware: ['nodes', 'Nodes'], signal: ['rooms', 'Moving between nodes'], radio: ['trouble', 'When something’s wrong'],
   network: ['computers', 'Other PCs and phones'], wifi: ['nodes', 'Nodes'], phones: ['computers', 'Other PCs and phones'], settings: ['rooms', 'Moving between nodes'], log: ['trouble', 'When something’s wrong'] };
 const TITLES = Object.fromEntries(NAV.flatMap((n) => n[4].map(([id, label]) => [id, id === n[0] && n[0] !== 'network' ? n[1] : label])));

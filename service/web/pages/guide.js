@@ -10,7 +10,7 @@ export const SECTIONS = [
   ['players', 'Players'],
   ['buttons', 'Button profiles'],
   ['nodes', 'Nodes'],
-  ['console', 'Play on a Nintendo Switch'],
+  ['console', 'Play on a console'],
   ['computers', 'Other PCs and phones'],
   ['signin', 'Signing in with accounts'],
   ['trouble', 'When something’s wrong'],
@@ -187,7 +187,7 @@ function body(id) {
     case 'console': return [
       flow('Play on a Nintendo Switch: put a node on Wi-Fi. On its page set USB port to Console. On the Switch, turn on Pro Controller Wired Communication. Unplug the node and plug it into the Switch. Then choose the console under Plays on.',
         ['Put a node on Wi-Fi', 'Its page in Nodes: set USB port to Console', 'On the Switch: turn on Pro Controller Wired Communication', 'Unplug the node, and plug it into the Switch', 'Choose it under Plays on']),
-      p('A node plugged into a Switch by USB is up to four wired Pro Controllers to it. Any controller Blueteeth knows can play there, whichever node of the same server it’s connected through.'),
+      p('A node plugged into a Switch by USB is up to four wired Pro Controllers to it. Any controller Blueteeth knows can play there, whichever node it’s connected through. For other consoles, see the end of this page.'),
       ul(
         [b('The node'), ': a Pimoroni Pico Plus 2 W, with firmware 0.18 or newer. It must be on Wi-Fi: on a console, that’s the only way Blueteeth reaches it.'],
         [b('On the Switch'), ': turn on ', b('System Settings → Controllers and Sensors → Pro Controller Wired Communication'), '. It’s needed once.'],
@@ -196,10 +196,16 @@ function body(id) {
         [b('Play there'), ': on ', go('#/', 'Home'), ', click a controller and choose the console under ', b('Plays on'), ', or drag it onto the console’s node. The console goes by its node’s name. Then press a button. It can be connected through any node, also one on another server, as long as that server has this version too. A ', go('#/quick', 'quick switch'), ' can move a controller between a PC and the console: choose ', b('These, in order'), ' and tick both.'],
         [b('Still a node'), ': devices connect through it as through any other, and play on the console or on a PC. Dropping a controller on it on Home plays it on the console; to connect through it, use ', b('Connect through'), ' in the controller’s own choices.'],
         [b('Players'), ': four at once, and Joy-Cons used together count as one. A fifth waits until one leaves, and the window says so. The Switch gives the player numbers, and the controller’s lights show them where it can. Rumble works. So does motion, for Nintendo and PlayStation controllers; of Joy-Cons used together it’s the right one’s.'],
-        [b('Buttons'), ': whether an Xbox A is the Switch’s A, or the one in its place, is ', b('Other buttons on a Nintendo console'), ' in ', go('#/settings/controllers', 'Settings → Controller defaults'), '. The Share button of an Xbox controller takes a screenshot.'],
+        [b('What the console sees'), ': how many controllers, the colour of their grips, and whether an Xbox A is the Switch’s A or the one in its place, are in the console preset: ', go('#/consoles', 'Play → Consoles'), '. The Share button of an Xbox controller takes a screenshot.'],
         [b('Back to a PC'), ': set the node’s USB port to ', b('PC'), ' again, then plug it into one. Without Wi-Fi, hold its BOOTSEL button for 10 seconds: three quick flashes mean PC, five mean Console.'],
         ['When the Switch sleeps it can cut the node’s power. The node comes back by itself when the Switch wakes, and the controllers with it.'],
-        [b('Several servers'), ': a controller plays on the console only while its node is on the same server as the console’s. Give both nodes the same ', b('Home server'), '.']),
+        [b('Several servers'), ': a controller plays on the console whichever server its node is on, as long as that server has this version too.']),
+      h('h3', { class: 'h3' }, 'Other consoles'),
+      p('With node firmware 0.20 or newer, a node can show itself as other controllers. On its page, choose the ', b('Console'), ' under ', b('USB port'), '. In ', go('#/consoles', 'Play → Consoles'), ' you can change each preset, add your own, and put a changed one back.'),
+      ul(
+        [b('PC'), ': up to four Xbox 360 controllers, for a PC without Blueteeth.'],
+        [b('PlayStation 3, Wii U, the first Xbox and PlayStation Classic'), ': made from what other projects found, and not tried on a console yet. The Wii U’s works only in games that take the GameCube adapter, in practice Super Smash Bros. The others take one controller per node, and the first Xbox needs a cable from USB to its controller port.'],
+        [b('Can’t work'), ': Xbox 360, Xbox One, Xbox Series, PlayStation 4 and PlayStation 5. They only take controllers with their maker’s security chip.']),
     ];
     case 'computers': return [
       ul(

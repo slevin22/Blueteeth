@@ -2,6 +2,7 @@ import { store, emit, patchSettings, setNodeWifi, forgetNodeWifi, scanNodeWifi, 
 import { removeNode, borrowNode, setNodeSolo } from '../api.js';
 import { roomChoices, spent, h, mark, notice, num, triIcon, group, choose, field, slider, dbm, savedBadge, nodeOf, realNodes, badInput, inputNote, confirmBox, errorLine, saveFailed, refusal, nodeLabel, andList, progressBar, visibleDevices } from '../dom.js';
 import { consoleText } from '../places.js';
+import { presets, presetOf, presetText, presetLimit } from './consoles.js';
 import { wifiInfo, linkName, offlineText, isSoftware, seenLine, seenShort, typicalMs, delayTitle, recentStutter, stutterShort, stutterParagraphs } from '../wifi.js';
 
 export function newestFirmware(st) {
@@ -551,8 +552,20 @@ function homeRow(st, n, save) {
       : 'With a home server, a node on Wi-Fi goes back to it whenever that server is connected; its devices pause for about 15 s while it moves. If it can’t reach its home, it stays where it is and tries again in 10 minutes. Any server: it stays with whichever server it reached.'));
 }
 
-// What the node's USB port is for (tunnel §13 key 0x12): a PC, or a game console it's up to four controllers of.
+// What the node's USB port is for (tunnel §13 key 0x12): a PC, or a game console it's the controllers of.
 const USB_PORT_KEY = 18;
+const CONSOLE_KINDS_KEY = 19; // it takes a console preset
+function consolePreset(st, n, ns, save) {
+  const p = presetOf(st, n);
+  if (!p) return null;
+  const takes = (ns.keys || []).includes(CONSOLE_KINDS_KEY);
+  return h('div', null, h('label', { for: 'cpreset', class: 'lbl block' }, 'Console'),
+    choose({ id: 'cpreset', label: 'Console preset', value: p.id, disabled: !takes, onPick: (v) => save({ console_preset: v }), options: presets(st).map((x) => [x.id, x.name]) }),
+    takes ? h('p', { class: 'note' }, 'It shows itself as ' + presetText(p) + '. Another choice restarts the node; if the console doesn’t see the controllers then, unplug the node and plug it in again.')
+      : notice('It shows itself as 4 wired Pro Controllers. Other consoles need node firmware 0.20.0 — update it from the Firmware page.', 'info'),
+    takes && presetLimit(p) ? notice(presetLimit(p)) : null,
+    h('a', { class: 'link', href: '#/consoles' }, 'Console presets →'));
+}
 function usbPort(st, n, ns, save) {
   const value = ns.usb_port || 'computer';
   const onConsole = !!n.console?.connected; // what it started as: a change counts from its next start
@@ -565,10 +578,11 @@ function usbPort(st, n, ns, save) {
     store.ui.usbAsk === n.serial ? confirmBox({ id: 'usb-' + n.serial, title: 'Stop playing on this console?', why: (there === 1 ? 'The controller' : 'The ' + there + ' controllers') + ' playing there will play on a PC, or wait.', yes: 'Change to PC',
       onYes: () => { store.ui.usbAsk = null; save({ usb_port: 'computer' }); }, onNo: done }) : null,
     h('p', { class: 'note' }, 'What it’s plugged into. A change to Console counts from the next time the node is plugged in.'),
-    value === 'console' && !onConsole ? notice('Now unplug it and plug it into the console. On a Switch, turn on System Settings → Controllers and Sensors → Pro Controller Wired Communication first.', 'info') : null,
+    value === 'console' && !onConsole ? notice('Now unplug it and plug it into the console.' + (presetOf(st, n)?.shows_as === 'pro' ? ' On a Switch, turn on System Settings → Controllers and Sensors → Pro Controller Wired Communication first.' : ''), 'info') : null,
     value === 'console' && onConsole ? h('p', { class: 'note' }, consoleText(n.console) + '. Choose who plays there under Plays on, on Home or in Devices.') : null,
     h('p', { class: 'note' }, value === 'console' || wifi ? 'As a console’s node it can’t be reached by USB from a PC, only over Wi-Fi. To get it back without Wi-Fi, hold its BOOTSEL button for 10 seconds: three quick flashes mean PC, five mean Console.' : 'Console needs the node on Wi-Fi, as that’s then the only way to reach it. Set up its Wi-Fi first.'),
-    h('a', { class: 'link', href: '#/guide/console' }, 'Play on a Nintendo Switch →'));
+    value === 'console' ? consolePreset(st, n, ns, save) : null,
+    h('a', { class: 'link', href: '#/guide/console' }, 'Play on a console →'));
 }
 
 // Bluetooth off while no server uses the node: a device connected to it would reach nobody.

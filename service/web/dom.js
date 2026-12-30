@@ -429,7 +429,6 @@ export function playsElsewhere(st, d) {
 // ---------- game consoles (docs/console-usb-plan.md) ----------
 // A console is named by the node plugged into it; settings call it 'node:<serial>'.
 export const isConsole = (id) => String(id || '').startsWith('node:');
-const CONSOLE_SEATS = 4;
 // The consoles there are, listed as the cluster's PCs are: those a node is plugged into now, and those a device is set to.
 export function consoles(st) {
   const set = new Set(st.devices.map((d) => d.settings?.computer).filter(isConsole));
@@ -447,8 +446,8 @@ export function cantPlayOn(st, d, m) {
   return elsewhere && !node.any_console ? 'update ' + (node.held_by?.name || 'this PC') + ' first' : null;
 }
 export const placeName = (m) => (m.this ? 'This PC' : m.console ? m.name + ' (console)' : m.name);
-// It waits for one of the console's four places, or null.
-export const seatWait = (d) => (d.connected && d.console_full ? 'Waiting: ' + (d.plays_on_name || 'its console') + ' has ' + CONSOLE_SEATS + ' players already' : null);
+// It waits for one of the console's places, or null.
+export const seatWait = (d) => (d.connected && d.console_full ? 'Waiting: ' + (d.plays_on_name || 'its console') + ' has all the players it can take' : null);
 export function isPad(d) { return !/keyboard|mouse|master/i.test((d.family || '') + ' ' + (d.name || '')); }
 export function isJoyCon(d) { return /^Joy-Con/i.test(d.name || ''); }
 // Joy-Con halves merged into one controller show as one row (the L half is hidden).
