@@ -84,6 +84,9 @@ bool console_slots_used(const console_slots_t *slots);
 // Whether somebody plays, but the service has been silent for too long.
 bool console_slots_lost(const console_slots_t *slots, uint32_t now_ms);
 
+// Forgets the button changes that wait: no console looks. What is held stays.
+void console_slots_let_pass(console_slots_t *slots);
+
 // What slot `index` shows in the report about to be made. Each call takes one
 // button change that waits. Returns the number of the state shown, 0 if none.
 uint32_t console_slots_show(console_slots_t *slots, uint8_t index, uint32_t now_ms,

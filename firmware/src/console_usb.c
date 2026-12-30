@@ -297,6 +297,12 @@ static const pad_usb_events_t CONSOLE_USB_OTHERS = {
 // Every kind but the Pro Controller: a report whenever the last has gone.
 static void console_usb_others_task(void)
 {
+    // The host sleeps, starts again, or is gone while the board has power from
+    // elsewhere: it can't say that the rumble stops. The player lights stay.
+    for (size_t i = 0; !tud_ready() && i < CONSOLE_USB_PADS; i++) {
+        console_usb_wants[i].strong = 0;
+        console_usb_wants[i].weak   = 0;
+    }
     for (uint8_t i = 0; i < console_kinds_interfaces(&console_usb_kinds); i++) {
         if (!pad_usb_ready(i)) {
             continue;
@@ -380,17 +386,6 @@ void tud_mount_cb(void)
 void tud_umount_cb(void)
 {
     console_usb_reset();
-}
-
-// The host sleeps, or is gone while the board has power from elsewhere: it
-// can't say that the rumble stops any more. The player lights stay.
-void tud_suspend_cb(bool remote_wakeup_en)
-{
-    (void)remote_wakeup_en;
-    for (size_t i = 0; i < CONSOLE_USB_PADS; i++) {
-        console_usb_wants[i].strong = 0;
-        console_usb_wants[i].weak   = 0;
-    }
 }
 
 // =============================================================================

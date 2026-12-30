@@ -217,6 +217,13 @@ bool console_slots_lost(const console_slots_t *slots, uint32_t now_ms)
     return console_slots_used(slots) && console_silent(slots, now_ms);
 }
 
+void console_slots_let_pass(console_slots_t *slots)
+{
+    for (size_t i = 0; i < CONSOLE_SLOTS; i++) {
+        slots->slot[i].count = 0;
+    }
+}
+
 uint32_t console_slots_show(console_slots_t *slots, uint8_t index, uint32_t now_ms,
                             pro_pad_state_t *state)
 {

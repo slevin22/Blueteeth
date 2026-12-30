@@ -151,7 +151,7 @@ static void a_playstation_classic_controller(void)
     CHECK((report[0] | report[1] << 8) == (0x1400)); // the D-pad's middle
     states[0].buttons = PRO_PAD_UP | PRO_PAD_RIGHT | PRO_PAD_B | PRO_PAD_PLUS;
     make(CONSOLE_KIND_PS_CLASSIC, 0, 1);
-    CHECK((report[0] | report[1] << 8) == (0x0800 | 0x0004 | 0x0100));
+    CHECK((report[0] | report[1] << 8) == (0x0800 | 0x0004 | 0x0200));
 }
 
 int main(void)

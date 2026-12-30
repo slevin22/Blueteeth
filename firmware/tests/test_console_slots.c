@@ -279,6 +279,17 @@ static void motion_is_read_and_a_turn_ends_when_nothing_new_comes(void)
     CHECK(show(0, 110) == 3 && shown.accel[0] == 0 && shown.accel[2] == PRO_PAD_ONE_G);
 }
 
+static void presses_nobody_looked_at_are_not_shown_later(void)
+{
+    static const change_t TAP[2] = {{1, 0, PRO_PAD_HOME}, {0, 0, PRO_PAD_B}};
+    console_slots_init(&slots);
+    CHECK(take(1, 0, NULL, 0, 0));
+    CHECK(take(3, PRO_PAD_B, TAP, 2, 10));
+    console_slots_let_pass(&slots);
+    CHECK(show(0, 20) == 3 && shown.buttons == PRO_PAD_B); // still held
+    CHECK(show(0, 20) == 3 && shown.buttons == PRO_PAD_B);
+}
+
 int main(void)
 {
     RUN_TEST(nothing_is_shown_before_the_first_message);
@@ -291,5 +302,6 @@ int main(void)
     RUN_TEST(a_malformed_message_is_refused_and_changes_nothing);
     RUN_TEST(numbers_wrap_and_carry_on);
     RUN_TEST(motion_is_read_and_a_turn_ends_when_nothing_new_comes);
+    RUN_TEST(presses_nobody_looked_at_are_not_shown_later);
     return test_harness_summary();
 }

@@ -98,11 +98,13 @@ static const button_bit_t XBOX_BUTTONS[] = {
 static const uint32_t XBOX_PRESSED[] = {PRO_PAD_B, PRO_PAD_A, PRO_PAD_Y,
                                         PRO_PAD_X, PRO_PAD_R, PRO_PAD_L};
 
+// Select, then Start: as SDL's gamecontrollerdb and OGX-Mini have the real one
+// (GP2040-CE has them the other way round).
 static const button_bit_t PS_CLASSIC_BUTTONS[] = {
     {PRO_PAD_X, 1u << 0},  {PRO_PAD_A, 1u << 1},    {PRO_PAD_B, 1u << 2},
     {PRO_PAD_Y, 1u << 3},  {PRO_PAD_ZL, 1u << 4},   {PRO_PAD_ZR, 1u << 5},
-    {PRO_PAD_L, 1u << 6},  {PRO_PAD_R, 1u << 7},    {PRO_PAD_PLUS, 1u << 8},
-    {PRO_PAD_MINUS, 1u << 9},
+    {PRO_PAD_L, 1u << 6},  {PRO_PAD_R, 1u << 7},    {PRO_PAD_MINUS, 1u << 8},
+    {PRO_PAD_PLUS, 1u << 9},
 };
 
 #define BUTTONS(state, table) console_bits((state)->buttons, (table), sizeof(table) / sizeof *(table))

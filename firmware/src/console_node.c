@@ -234,6 +234,9 @@ bool console_node_played(void)
 void console_node_task(void)
 {
     console_usb_task();
+    if (!console_node_in_use()) {
+        console_slots_let_pass(&console_slots); // not to be pressed when it wakes
+    }
     uint32_t now_ms = console_now_ms();
     console_note_changes(now_ms);
     console_send_ack(now_ms);
