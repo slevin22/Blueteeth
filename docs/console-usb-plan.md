@@ -4,7 +4,7 @@ Status: step 1, the controller emulation on a Pimoroni, works: all four joined o
 (2026-12-29, [docs/tests/console-usb.md](tests/console-usb.md)). Steps 2 and 3 are built (firmware 0.17.0) and pass
 their tests on the PC, and **one controller played on the owner's Switch 2 through the server** (2026-12-29): typically
 18 ms from its node to the console. The console didn't see the node after the setting restarted it, until it was
-plugged in again: firmware 0.17.1 has a fix, not yet checked in the dock. Steps 4 to 8 are action items for afterwards.
+plugged in again: from firmware 0.17.2 the setting waits for the next start instead. Steps 4 to 8 are action items for afterwards.
 
 What step 1's test settled: unused slots can stay plugged in, as the Switch doesn't show them; the player lights
 tell which slots have a player; and USB must be up before Wi-Fi, since the node most likely restarts each time the
@@ -12,7 +12,7 @@ Switch sleeps or wakes.
 
 ## 1. Goal
 
-A node plugged into a Switch's dock is up to four wired Pro Controllers. Any controller Blueteeth knows,
+A node plugged into a Switch is up to four wired Pro Controllers. Any controller Blueteeth knows,
 connected through any node, can play there: the Switch is one more choice under **Plays on**.
 
 **Done when** two controllers of different makes play a game on the owner's Switch through one node for an
@@ -41,7 +41,7 @@ as a player, and what the Switch asks that a PC doesn't.
 ## 3. How it works
 
 ```text
-controller → any node → server → Wi-Fi → node in the dock → USB → Switch
+controller → any node → server → Wi-Fi → node on the Switch → USB → Switch
              (Bluetooth)          ←  rumble, player lights  ←
 ```
 
@@ -74,10 +74,12 @@ scales each controller to it, as it already does for a sideways Joy-Con.
 **Getting back to normal.** This matters most, since a node in console mode can't be reached by USB:
 
 1. The window, over Wi-Fi.
-2. BOOTSEL held for 10 s. Today 2 s cancels pairing and 5 s asks for Wi-Fi setup; both stay.
+2. BOOTSEL held for 10 s, which also makes a computer's node a console's. The light confirms it: three long flashes for
+   a computer, three times two quick ones for a console. Today 2 s cancels pairing and 5 s asks for Wi-Fi setup; both stay.
 3. BOOTSEL held while plugging it in, then the USB drive, as ever.
 
-The node refuses the change to *Console* unless it is linked over Wi-Fi at that moment.
+The node refuses the change to *Console* unless it is on Wi-Fi at that moment; it may be on a computer's USB port too.
+It becomes a console's at its next start (firmware 0.17.2), so it is chosen first and plugged into the console after.
 
 **Boards:** the Pimoroni Pico Plus 2 W, and the Pico 2 W untested. Not the Pico W at first: it has little memory
 left and takes no updates over Wi-Fi. Not the ATOM U: its USB port is a serial chip and can't be a controller.
@@ -162,9 +164,6 @@ Each ends with a commit. Step 1's four controllers joined (2026-12-29); the rest
 plays nowhere (`computers.when_away` doesn't count yet), and there's no rumble. Until step 5 the two settings are
 made through the API: `usb_port` of a node, and `computer` of a device.
 
-**For the next build** (owner, 2026-12-29): the 10 s hold of BOOTSEL that switches modes is confirmed by the light,
-with a blink of its own for computer mode and another for console mode.
-
 ### 4.1 Console presets
 
 Asked for by the owner (2026-12-29). A preset is what a console's node pretends to be. There is one for each console
@@ -196,7 +195,7 @@ anything.
 
 **What the owner does** ([steps](tests/console-usb.md)), about 5 minutes, on the Switch 2's Change Grip/Order screen:
 
-1. Turn on Pro Controller Wired Communication, and plug the node into the dock.
+1. Turn on Pro Controller Wired Communication, and plug the node into the Switch.
 2. Before pressing anything: how many controllers does the Switch show?
 3. Press BOOTSEL, and count the players that join.
 4. Put the Switch to sleep and wake it: do they come back?

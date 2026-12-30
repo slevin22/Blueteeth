@@ -85,6 +85,7 @@ void btstack_run_loop_add_timer(btstack_timer_source_t *t) { (void)t; }
 int  btstack_run_loop_remove_timer(btstack_timer_source_t *t) { (void)t; return 0; }
 void resets_note(uint8_t state) { (void)state; }
 void resets_planned(uint8_t why) { (void)why; }
+void wifi_leave_for_restart(void) {}
 // clang-format on
 
 static void *test_calloc(size_t count, size_t size)

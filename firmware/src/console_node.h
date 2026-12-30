@@ -15,6 +15,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "light_plan.h"
+
 // Reads the setting and gets the controllers ready. Call once, before USB
 // starts. Returns whether the port is a console's.
 bool console_node_init(void);
@@ -36,8 +38,15 @@ bool console_node_on_input(const uint8_t *payload, size_t length);
 // A service opened its session: nobody plays until it says so.
 void console_node_on_sync(void);
 
-// The button's way back (bootsel.c): the port is a computer's again, and the
-// node restarts. Nothing if it is one already.
-void console_node_leave(void);
+// The button, held 10 s (bootsel.c): switches the USB port between computer
+// and console, and has the light confirm it. A console's node restarts as a
+// computer's after that. A computer's becomes a console's the next time it
+// starts, so it can be unplugged and put in the console: one that had seen it
+// as a computer's node ignores it until it's unplugged. Refused, with a line in
+// the service's log, while Wi-Fi doesn't work.
+void console_node_switch(void);
+
+// Whether the light is confirming that switch: what it shows, and since when.
+bool console_node_confirming(light_show_t *show, uint32_t *since_ms);
 
 #endif

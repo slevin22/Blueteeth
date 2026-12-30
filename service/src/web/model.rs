@@ -782,6 +782,17 @@ impl Model {
         node.plugged_in.then_some((node.link, node.firmware))
     }
 
+    /// Whether a node here is on Wi-Fi: linked over it, or, linked over USB,
+    /// saying it's connected.
+    #[must_use]
+    pub fn node_on_wifi(&self, serial: &str) -> bool {
+        self.nodes.iter().any(|n| {
+            n.serial == serial
+                && n.plugged_in
+                && (n.link == Link::Wifi || n.wifi.as_ref().is_some_and(|w| w.link_status == 3))
+        })
+    }
+
     /// A node said which board it is (`NODE_BOARD`, after `HELLO`).
     pub fn node_board(&mut self, serial: &str, board: NodeBoard) {
         self.node_mut(serial).board = Some(board);
@@ -2771,6 +2782,28 @@ mod tests {
             model.device_json(&model.devices[0], &config, now)["identify"],
             false
         );
+    }
+
+    #[test]
+    fn a_node_on_usb_is_on_wifi_too_once_it_says_so() {
+        let mut m = Model::default();
+        m.node_found("N1", Link::Usb);
+        assert!(!m.node_on_wifi("N1"));
+        let mut status = WifiStatus {
+            configured: true,
+            link_status: 1,
+            rssi: -50,
+            ipv4: std::net::Ipv4Addr::new(192, 168, 1, 20),
+            net: 0,
+            ssid: "example".into(),
+            channel: 11,
+        };
+        m.node_wifi("N1", status.clone());
+        assert!(!m.node_on_wifi("N1"), "still joining");
+        status.link_status = 3;
+        m.node_wifi("N1", status);
+        assert!(m.node_on_wifi("N1"));
+        assert!(!m.node_on_wifi("N2"));
     }
 
     #[test]

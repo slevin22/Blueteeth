@@ -41,9 +41,11 @@ enum {
     LIGHT_NO_PIN     = 0xFF, // an unused pin entry
     LIGHT_FITTED_LEN = 5,    // kind, three pins, flags (key 0x0F)
 
-    LIGHT_LEVEL_MIN     = 5,   // brightness, % (key 0x10)
+    LIGHT_LEVEL_MIN     = 5, // brightness, % (key 0x10)
     LIGHT_LEVEL_MAX     = 100,
     LIGHT_LEVEL_DEFAULT = 100,
+
+    LIGHT_CONFIRM_MS = 3000,
 
     LIGHT_FRAME_MS = 20, // a pulse is drawn this often
 };
@@ -61,6 +63,10 @@ typedef enum {
     LIGHT_SHOW_JOINING,    // no Wi-Fi yet
     LIGHT_SHOW_SEARCHING,  // on Wi-Fi, no server yet
     LIGHT_SHOW_NO_CONSOLE, // a server, but the console isn't using it
+    // The button switched the USB port (bootsel.h), `now_ms` from then on, for
+    // LIGHT_CONFIRM_MS.
+    LIGHT_SHOW_TO_COMPUTER, // three long flashes
+    LIGHT_SHOW_TO_CONSOLE,  // three times two quick ones
 } light_show_t;
 
 typedef struct {

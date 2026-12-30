@@ -26,13 +26,6 @@
 // just before usb_link_start(): the console expects answers at once.
 void usb_link_init(void);
 
-// Lets go of the bus, so the host sees this device leave. A restart alone
-// doesn't show: the chip holds the USB pull-up as it was until the controller
-// is set up again, and then it's back within microseconds. A console that had
-// given up on the node as a computer's never looked again. Call before
-// usb_link_init(), at least 100 ms ahead.
-void usb_link_leave_bus(void);
-
 // Services USB until the serial console is open or timeout_ms passes, so the
 // boot messages reach a terminal that was already waiting.
 void usb_link_wait_for_console(uint32_t timeout_ms);

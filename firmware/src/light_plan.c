@@ -20,7 +20,10 @@ enum {
     PLAN_TRIPLE_ON_MS    = 150,
     PLAN_TRIPLE_GAP_MS   = 150,
     PLAN_TRIPLE_EVERY_MS = 2000,
-    PLAN_WINK_MS         = 150, // solid, but out this long every PLAN_TRIPLE_EVERY_MS
+    PLAN_WINK_MS         = 150,  // solid, but out this long every PLAN_TRIPLE_EVERY_MS
+    PLAN_CONFIRM_MS      = 1000, // one of three rounds: one long flash, or two quick ones
+    PLAN_CONFIRM_LONG_MS = 700,
+    PLAN_CONFIRM_FAST_MS = 120, // on, off, on
     PLAN_CHECK_MS        = 100, // a steady light looks at the state again this often
 
     // Brightness of 255 at 100 %: the ATOM U's (pulse doubled at the owner's
@@ -193,6 +196,26 @@ light_rgb_t light_frame(light_show_t show, bool quiet, uint32_t now_ms, uint8_t 
         } else {
             green = PLAN_GREEN_LEVEL;
             next  = PLAN_TRIPLE_EVERY_MS - at;
+        }
+        break;
+    }
+    case LIGHT_SHOW_TO_COMPUTER: {
+        uint32_t at = now_ms % PLAN_CONFIRM_MS;
+        if (at < PLAN_CONFIRM_LONG_MS) {
+            red = green = blue = PLAN_FLASH_LEVEL;
+            next               = PLAN_CONFIRM_LONG_MS - at;
+        } else {
+            next = PLAN_CONFIRM_MS - at;
+        }
+        break;
+    }
+    case LIGHT_SHOW_TO_CONSOLE: {
+        uint32_t at = now_ms % PLAN_CONFIRM_MS;
+        if (at < 3 * PLAN_CONFIRM_FAST_MS) {
+            green = (at / PLAN_CONFIRM_FAST_MS) % 2 == 0 ? PLAN_FLASH_LEVEL : 0;
+            next  = plan_until(at, PLAN_CONFIRM_FAST_MS);
+        } else {
+            next = PLAN_CONFIRM_MS - at;
         }
         break;
     }

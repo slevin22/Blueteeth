@@ -14,12 +14,14 @@
 #include "console_slots.h"
 #include "console_usb.h"
 #include "le.h"
+#include "net_link.h"
 #include "node_settings.h"
 #include "pico/time.h"
 #include "storage.h"
 #include "tunnel_msg.h"
 #include "tunnel_node.h"
 #include "tusb.h"
+#include "wifi.h"
 
 // =============================================================================
 // Constants
@@ -53,6 +55,9 @@ static bool     console_ack_soon;
 static tunnel_console_status_t console_said; // as the service last heard
 static bool                    console_was_lost;
 static bool                    console_malformed; // a message was, and that isn't logged yet
+static bool                    console_confirming; // the light says the port was switched:
+static light_show_t            console_confirm;
+static uint32_t                console_confirm_ms; // since then
 static uint32_t                console_usb_up_ms; // when the console first took the controllers
 
 // =============================================================================
@@ -230,13 +235,34 @@ void console_node_on_sync(void)
     console_log_status();
 }
 
-void console_node_leave(void)
+void console_node_switch(void)
 {
-    if (!console_on) {
+    bool to_console = node_settings_usb_port() != TUNNEL_USB_PORT_CONSOLE;
+    if (to_console && !(net_link_configured() && wifi_sta_link_up())) {
+        tunnel_node_log(TUNNEL_LOG_WARNING, "the button was held; the USB port stays a computer's: "
+                                            "a console's node needs Wi-Fi, and it isn't connected");
         return;
     }
-    node_settings_set_usb_port(TUNNEL_USB_PORT_COMPUTER);
-    tunnel_node_log(TUNNEL_LOG_WARNING,
-                    "console: the button was held; the USB port is a computer's again");
-    tunnel_node_restart_soon();
+    node_settings_set_usb_port(to_console ? TUNNEL_USB_PORT_CONSOLE : TUNNEL_USB_PORT_COMPUTER);
+    console_confirming = true;
+    console_confirm_ms = console_now_ms();
+    console_confirm    = to_console ? LIGHT_SHOW_TO_CONSOLE : LIGHT_SHOW_TO_COMPUTER;
+    tunnel_node_log(TUNNEL_LOG_INFO,
+                    to_console
+                        ? "the button was held; the USB port is a console's from the next start"
+                        : "the button was held; the USB port is a computer's again");
+    if (console_on) {
+        tunnel_node_restart_in(LIGHT_CONFIRM_MS);
+    }
+}
+
+bool console_node_confirming(light_show_t *show, uint32_t *since_ms)
+{
+    if (!console_confirming) {
+        return false;
+    }
+    *show              = console_confirm;
+    *since_ms          = console_now_ms() - console_confirm_ms;
+    console_confirming = *since_ms < LIGHT_CONFIRM_MS;
+    return console_confirming;
 }

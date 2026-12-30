@@ -139,8 +139,8 @@ int tunnel_node_device_list(tunnel_node_device_info_t *out, int max);
 // A line for the service's log (TUNNEL_LOG_*), if it's there to hear it.
 void tunnel_node_log(uint8_t level, const char *text);
 
-// Restarts the node once what was just sent has left.
-void tunnel_node_restart_soon(void);
+// Restarts the node `ms` from now (0.3 s at least, for what was just sent).
+void tunnel_node_restart_in(uint32_t ms);
 #endif
 
 #if BLUETEETH_PC

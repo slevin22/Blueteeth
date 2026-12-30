@@ -26,7 +26,7 @@ The image is `%USERPROFILE%\.cache\blueteeth\firmware\pimoroni\blueteeth_console
 1. Hold **BOOTSEL** on a Pimoroni, plug it into the PC, and copy the `.uf2` onto the `RP2350` drive. The drive goes and
    the LED blinks slowly or stays on. A node loses its firmware by this, not its pairings or Wi-Fi network.
 2. On the Switch: **System Settings → Controllers and Sensors → Pro Controller Wired Communication: On**.
-3. Open **Controllers → Change Grip/Order**, and plug the Pimoroni into the dock's USB port.
+3. Open **Controllers → Change Grip/Order**, and plug the Pimoroni into the Switch 2 itself.
    **Note:** does the LED stay on, and does the Switch show any controllers yet?
 4. Press **BOOTSEL** once, briefly. The LED blinks fast for 10 seconds.
    **Note:** how many controllers join? Their grips are blue, red, yellow and green.
@@ -42,7 +42,7 @@ The image is `%USERPROFILE%\.cache\blueteeth\firmware\pimoroni\blueteeth_console
 ## Reading what the Switch asked
 
 The image keeps what it was asked in flash, one log per start for the last 8 starts, 16 KB each. Unplug the
-Pimoroni from the dock, plug it into the PC with **BOOTSEL** held, then:
+Pimoroni from the Switch, plug it into the PC with **BOOTSEL** held, then:
 
 ```powershell
 picotool save -r 10C00000 10C20000 console-log.bin
@@ -59,7 +59,7 @@ Put the node's firmware back with **Flash Blueteeth** on the Firmware page, with
 2026-12-29, the owner's Switch 2: **all four joined.** The Switch showed none of them before they pressed
 anything. After sleep they joined again only at the next press of L and R.
 
-From the log, the same at both starts in the dock:
+From the log, the same at both starts on the Switch:
 
 - **Fast:** all four are set up within about 1.1 seconds of the board's start.
 - **Every question is asked once,** except input mode (0x03), asked twice on purpose, so no answer was refused.
@@ -72,8 +72,8 @@ From the log, the same at both starts in the dock:
 - **Motion** is asked for in the ordinary form (0x40 01) from the start.
 - **0x01 carries the console's Bluetooth address.** The answer (nothing to pair) satisfies it. Keep the address out of
   logs that are shared, and of this file.
-- **Sleep and wake:** the board started afresh between the two presses and never saw USB suspend, so the dock's port most
-  likely lost power.
+- **Sleep and wake:** the board started afresh between the two presses and never saw USB suspend, so the Switch's port
+  most likely lost power.
 
 ## Step 3: one controller, through the server
 
@@ -82,8 +82,9 @@ Needs a server and a node with firmware 0.17.0 or later, the node on Wi-Fi, and 
 Settings, until the window has them (step 5), as `POST` and `PATCH` to the server's API: the node's settings
 `{"usb_port": "console"}`, and the device's `{"computer": "node:<the node's serial>"}`.
 
-1. With the node on a charger or a PC and shown on **Wi-Fi**, make both settings. It restarts.
-2. Plug it into the Switch 2's dock, and open Change Grip/Order.
+1. With the node on a charger or a PC and on **Wi-Fi**, make both settings. (From firmware 0.17.2, holding BOOTSEL for
+   10 s makes the first one too, and the node no longer restarts.)
+2. Unplug it, plug it into the Switch 2, and open Change Grip/Order.
 3. With the controller, for about 10 seconds: hold L and R until it joins, then the D-pad each way, both sticks
    round once, and A.
 4. Hold BOOTSEL for 10 seconds: it is a computer's node again.
@@ -93,22 +94,24 @@ Passes when the controller joins, each press shows once and nothing stays held. 
 
 ### Result
 
-2026-12-29, an Xbox controller on another node, the console's node on Wi-Fi in the owner's Switch 2 dock: **it worked.**
+2026-12-29, an Xbox controller on another node, the console's node on Wi-Fi and plugged straight into the owner's
+Switch 2: **it worked.** No test so far has used a dock.
 From the controller's node to the console: typically 18 ms, 95 % within 70 ms, at worst 107 ms (33 changes in the
 first 10 s). Under 40 ms, so step 7 isn't needed before step 4; the slowest ones are worth a look.
 
-**Found:** after the setting made the node restart in the dock, the Switch didn't see it ("console: nothing on the USB
+**Found:** after the setting made the node restart on the Switch, the Switch didn't see it ("console: nothing on the USB
 port"), and opening Change Grip/Order again didn't help. Unplugged and plugged in again, it was seen 1.1 s after start.
-Cause not known yet.
 
-**Cause, very likely:** a restart doesn't unplug the node. The RP2350 holds its USB pull-up as it was until the
-controller is set up again, so a console that had given up on the computer's node never saw it leave. Restarting from
-Console to Console worked. Firmware 0.17.1 lets go of the bus first; to check in the dock.
+Firmware 0.17.1 let go of the USB bus as it started, on the guess that the Switch never saw the node leave. It didn't
+help: two restarts, and still nothing until it was unplugged. That code is out again. It looks as if the Switch, once it
+has seen a computer's node on the port, ignores the port until something is unplugged; the exact cause isn't known.
+So from 0.17.2 a node becomes a console's at its next start, not at once: choose it, unplug it, plug it into the Switch.
 
 ### Start-up time (firmware 0.17.1)
 
 Nearly all of it was joining Wi-Fi, on any Pico node. A start of 0.17.0 that took 54 s: it joined a weak access point
 that gave no address, waited 30 s, lost its next try to its own disconnecting, waited 10 s, then tried three security
 modes. 0.17.1 goes to the access point that last worked, signs off before a restart, repeats quickly, and asks for an
-address every 0.5 s. Five restarts on the PC: **5.2 to 8.0 s** to an address. Keeping Bluetooth off meanwhile didn't
+address every 0.5 s. Five restarts on the PC: **5.2 to 8.0 s** to an address. On the Switch,
+the server had it back 9 s after one restart and 6 s after another. Keeping Bluetooth off meanwhile didn't
 help, so it isn't done.

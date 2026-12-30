@@ -114,6 +114,9 @@ static void a_consoles_node_shows_its_phase(void)
     CHECK(flashes_of(LIGHT_SHOW_SEARCHING, &lit_ms) == 2 && lit_ms == 300);
     CHECK(flashes_of(LIGHT_SHOW_NO_CONSOLE, &lit_ms) == 1 && lit_ms == 1850); // out once
     CHECK(flashes_of(LIGHT_SHOW_CONNECTED, &lit_ms) == 0 && lit_ms == 2000);  // solid
+    // The switch of the USB port, over two of its three rounds.
+    CHECK(flashes_of(LIGHT_SHOW_TO_COMPUTER, &lit_ms) == 2 && lit_ms == 1400);
+    CHECK(flashes_of(LIGHT_SHOW_TO_CONSOLE, &lit_ms) == 4 && lit_ms == 480);
 }
 
 static void a_single_colour_light_and_brightness(void)

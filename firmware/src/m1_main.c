@@ -201,6 +201,27 @@ static void m1_on_led(btstack_timer_source_t *timer)
 {
     uint32_t next_ms;
     uint8_t  light = node_settings_light();
+#if BLUETEETH_CONSOLE_USB
+    light_show_t confirm;
+    uint32_t     since_ms;
+    if (console_node_confirming(&confirm, &since_ms)) { // with the light off too
+        bool        board = light_is_board();
+        light_rgb_t frame =
+            light_frame(confirm, false, since_ms,
+                        board ? LIGHT_LEVEL_MAX : node_settings_light_level(), !board, &next_ms);
+        if (board) {
+            m1_led_on = frame.red > 0;
+            cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, m1_led_on);
+            m1_led_shown   = m1_led_on;
+            m1_led_written = true;
+        } else {
+            light_put(frame);
+        }
+        btstack_run_loop_set_timer(timer, next_ms);
+        btstack_run_loop_add_timer(timer);
+        return;
+    }
+#endif
     if (!light_is_board()) {
         if (m1_led_written && m1_led_shown) {
             cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, false); // the board's LED stays dark
@@ -291,7 +312,6 @@ int main(void)
     as_console = console_node_init();
 #endif
     if (as_console) {
-        usb_link_leave_bus(); // Wi-Fi's firmware loads meanwhile, for about 1 s
 #if LIB_PICO_STDIO_UART
         stdio_uart_init(); // no serial console on USB
 #endif

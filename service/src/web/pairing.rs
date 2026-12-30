@@ -2427,14 +2427,11 @@ impl Shared {
         if !self.knows_node(serial) {
             return Err(refused(404, "There's no such node"));
         }
-        if port == Some(usb_port::CONSOLE) {
-            let link = self.model().node_link(serial).map(|(link, _)| link);
-            if link != Some(Link::Wifi) {
-                return Err(refused(
-                    409,
-                    "Connect this node over Wi-Fi first: on a console that's the only way to it",
-                ));
-            }
+        if port == Some(usb_port::CONSOLE) && !self.model().node_on_wifi(serial) {
+            return Err(refused(
+                409,
+                "Set up this node's Wi-Fi first: on a console that's the only way to it",
+            ));
         }
         let mut send = Vec::new();
         if let Some(port) = port {

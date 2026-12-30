@@ -663,25 +663,29 @@ static void tunnel_node_restart_later(void)
 }
 
 #if BLUETEETH_CONSOLE_USB
-void tunnel_node_restart_soon(void)
+void tunnel_node_restart_in(uint32_t ms)
 {
     tunnel_node_restart_later();
+    btstack_run_loop_remove_timer(&tunnel_node_restart_timer);
+    btstack_run_loop_set_timer(&tunnel_node_restart_timer, ms);
+    btstack_run_loop_add_timer(&tunnel_node_restart_timer);
 }
 
 // The USB port for a computer or a console. Returns whether to restart: only
-// if that changed. A console's node is reached over Wi-Fi alone, so it isn't
-// made one unless that works right now (docs/console-usb-plan.md §3.1).
+// a console's node made a computer's. A computer's is a console's from its
+// next start: see console_node_switch(). It's reached over Wi-Fi alone then, so
+// that has to work right now (docs/console-usb-plan.md §3.1).
 static bool tunnel_node_set_usb_port(uint8_t port)
 {
     if (port == node_settings_usb_port()) {
         return false;
     }
-    if (port == TUNNEL_USB_PORT_CONSOLE && !net_link_frame_from_wifi()) {
+    if (port == TUNNEL_USB_PORT_CONSOLE && !(net_link_configured() && wifi_sta_link_up())) {
         tunnel_node_send_log(TUNNEL_LOG_WARNING,
-                             "the USB port stays a computer's: connect this node over Wi-Fi first");
+                             "the USB port stays a computer's: it isn't connected to Wi-Fi");
         return false;
     }
-    return node_settings_set_usb_port(port);
+    return node_settings_set_usb_port(port) && console_node_on();
 }
 #endif
 

@@ -26,7 +26,7 @@ static int                     test_reads;
 static int                     test_starts;
 static int                     test_cancels;
 static int                     test_setups;
-static int                     test_leaves;
+static int                     test_switches;
 
 void btstack_run_loop_set_timer_handler(btstack_timer_source_t *timer,
                                         void (*process)(btstack_timer_source_t *timer))
@@ -77,9 +77,9 @@ bool node_page_setup_start(bool forced)
     return true;
 }
 
-void console_node_leave(void)
+void console_node_switch(void)
 {
-    test_leaves++;
+    test_switches++;
 }
 
 // =============================================================================
@@ -99,14 +99,14 @@ static void hold(bool pressed, uint32_t ms)
     }
 }
 
-static bool acted(int starts, int cancels, int setups, int leaves)
+static bool acted(int starts, int cancels, int setups, int switches)
 {
     bool as_expected = test_starts == starts && test_cancels == cancels && test_setups == setups &&
-                       test_leaves == leaves;
+                       test_switches == switches;
     test_starts      = 0;
     test_cancels     = 0;
     test_setups      = 0;
-    test_leaves      = 0;
+    test_switches    = 0;
     return as_expected;
 }
 
@@ -152,7 +152,7 @@ static void held_longer_it_asks_for_wifi_setup(void)
     CHECK(acted(0, 0, 0, 0));
 }
 
-static void held_ten_seconds_it_leaves_the_console_once(void)
+static void held_ten_seconds_it_switches_the_usb_port_once(void)
 {
     hold(true, 10000); // seen down 100 ms in: 9.9 s so far
     CHECK(acted(0, 1, 1, 0));
@@ -182,7 +182,7 @@ int main(void)
     RUN_TEST(a_short_press_pairs_once_let_go);
     RUN_TEST(a_long_press_cancels_while_held);
     RUN_TEST(held_longer_it_asks_for_wifi_setup);
-    RUN_TEST(held_ten_seconds_it_leaves_the_console_once);
+    RUN_TEST(held_ten_seconds_it_switches_the_usb_port_once);
     RUN_TEST(nothing_changes_while_it_cannot_be_read);
     return test_harness_summary();
 }
