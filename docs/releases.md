@@ -42,7 +42,8 @@ be set for the whole cluster or for one server. "Upgrade all servers" has each s
   The Dev channel only looks at the dev build: a server on it takes 0.9.7 once it's set to Releases, or goes on to
   the next dev build (`0.9.8-dev.N`).
 - **No way back by itself**: nothing older is ever installed, so a server set back to Releases keeps its dev
-  build until a newer release is out. To go back sooner, install the release by hand.
+  build until a newer release is out. To go back sooner, install the release by hand. 0.9.6 and older can't read
+  the settings of 0.9.7: they put the file aside and start with the defaults.
 - **Only from a version that has the setting**: 0.9.6 and older don't take a dev build's manifest, so the first
   one is installed by hand.
 - **The dev key** (owner, 2026-12-29): dev builds are signed with a key of their own, so that publishing one needs no

@@ -580,7 +580,11 @@ pub fn from_shared(doc: &Value, current: &Config, own_id: &str) -> Result<Config
                 *value = Value::String("this".into());
             }
         });
-        serde_json::from_value(doc).map_err(|e| e.to_string())
+        // A value out of range here would make the file unreadable at the next
+        // start.
+        let config: Config = serde_json::from_value(doc).map_err(|e| e.to_string())?;
+        config.check().map_err(|e| e.to_string())?;
+        Ok(config)
     };
     let own = share::flatten("", &to_shared(current, own_id));
     let mut fields: Fields = own
@@ -3146,5 +3150,26 @@ mod tests {
         let next = from_shared(&doc, &current, B).unwrap();
         assert_eq!(next.settings.controllers.rumble, 30);
         assert_eq!(next.settings.players.slots, 8, "as it was here");
+    }
+
+    #[test]
+    fn a_choice_from_a_newer_version_cant_spoil_the_settings_file() {
+        const PAD: &str = "28:CD:C1:00:00:A1";
+        let mut config = Config::default();
+        config
+            .patch_device(PAD, &json!({"name": "Den pad"}))
+            .unwrap();
+        let mut doc = to_shared(&config, A);
+        put(&mut doc, "controllers/rumble", json!(30));
+        put(&mut doc, "general/theme", json!("sepia"));
+        doc["devices"][PAD]["computer"] = json!("somewhere new");
+        let next = from_shared(&doc, &Config::default(), B).unwrap();
+        next.check().unwrap();
+        assert_eq!(next.settings.controllers.rumble, 30);
+        assert_eq!(next.device(PAD).name.as_deref(), Some("Den pad"));
+        assert_eq!(
+            next.device(PAD).computer,
+            Config::default().device(PAD).computer
+        );
     }
 }

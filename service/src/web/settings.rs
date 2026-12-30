@@ -1059,11 +1059,21 @@ impl Config {
     /// [`SettingsError::Parse`] or a value error.
     pub fn from_toml(text: &str) -> Result<Self, SettingsError> {
         let config: Self = toml::from_str(text).map_err(|e| SettingsError::Parse(e.to_string()))?;
-        config.settings.check()?;
-        for (address, device) in &config.devices {
+        config.check()?;
+        Ok(config)
+    }
+
+    /// Whether the settings and those of every device are in range, as a file
+    /// must be to be read.
+    ///
+    /// # Errors
+    /// The first value that isn't.
+    pub fn check(&self) -> Result<(), SettingsError> {
+        self.settings.check()?;
+        for (address, device) in &self.devices {
             device.check(address)?;
         }
-        Ok(config)
+        Ok(())
     }
 
     /// Writes the file, through a new temporary file so a crash can't
