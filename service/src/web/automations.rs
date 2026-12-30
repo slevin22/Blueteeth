@@ -1153,6 +1153,7 @@ impl Shared {
                     }
                     Ok(())
                 })?;
+                self.computers().share_now(); // before the devices go
             }
             Do::SendBack { devices } => {
                 self.edit_settings(|c| {
@@ -1167,6 +1168,7 @@ impl Shared {
                     }
                     Ok(())
                 })?;
+                self.computers().share_now();
             }
             Do::Player { device, number } => {
                 // With more PCs, only on the one it plays on.

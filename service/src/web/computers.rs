@@ -909,13 +909,14 @@ impl Shared {
 
 /// What only the server a device plays on knows of it: the halves of a
 /// Joy-Con pair are one there, and it reads and drives the device.
-const PLAYER_KNOWS: [&str; 6] = [
+const PLAYER_KNOWS: [&str; 7] = [
     "pair_with",
     "label",
     "family",
     "player_slot",
     "identify",
     "battery",
+    "console_full",
 ];
 
 /// Tells the listed `devices` what the servers they play on know of them
@@ -923,7 +924,10 @@ const PLAYER_KNOWS: [&str; 6] = [
 /// listed, so the servers' order makes no difference.
 fn tell_played(devices: &mut Value, remote: &[(String, String, Arc<Value>)], own_id: &str) {
     for device in devices.as_array_mut().into_iter().flatten() {
-        let Some(at) = super::plays::plays_at(device, own_id).filter(|at| at != own_id) else {
+        // On a console, the server that reads it for that.
+        let at = device["read_by"].as_str().map(str::to_owned);
+        let at = at.or_else(|| super::plays::plays_at(device, own_id));
+        let Some(at) = at.filter(|at| at != own_id) else {
             continue;
         };
         let theirs = remote

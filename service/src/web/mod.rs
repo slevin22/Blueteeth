@@ -461,6 +461,9 @@ impl Shared {
             .map(|o| o.keys().map(String::as_str).collect())
             .unwrap_or_default();
         log::info!("{who}: settings of {address} changed ({})", keys.join(", "));
+        if patch.get("computer").is_some() {
+            self.computers().share_now(); // before it goes there
+        }
         // Connected devices whose presentation changed are rebuilt now.
         self.presentation_changed();
         let device =
@@ -537,14 +540,17 @@ impl Shared {
 
     /// The console the device at `address` plays on: the one it's set to,
     /// unless that has been away for the grace period and it then plays here
-    /// (`computers.when_away`), as for a server that is.
+    /// (`computers.when_away`), as for a server that is. Another server's
+    /// console is that server's to judge.
     fn console_for(&self, address: &str) -> Option<String> {
         let (serial, falls_back) = {
             let config = self.config();
             let serial = crate::console::node_of(&config.device(address).computer)?.to_owned();
             (serial, config.settings.computers.when_away != "wait")
         };
-        let gone = falls_back
+        let elsewhere = self.computers().holder_of_console(&serial).is_some();
+        let gone = !elsewhere
+            && falls_back
             && self
                 .consoles
                 .is_away(&serial, self.grace_period(), Instant::now())

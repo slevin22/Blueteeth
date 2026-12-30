@@ -7105,6 +7105,105 @@ mod tests {
     }
 
     #[test]
+    fn a_pad_on_one_servers_node_plays_on_another_servers_console() {
+        const CONSOLE: &str = "28CDC10000A70001";
+        let main = Computer::new("cxmain", true);
+        let desk = Computer::new("cxdesk", true);
+        // Each tells the others its status once it has a window.
+        let window =
+            |c: &Computer| http::Window::new(c.options.shared.clone(), "t".repeat(32), 47_800);
+        let _windows = (window(&main), window(&desk));
+        let hub = |c: &Computer| c.shared().computers().clone();
+        let (code, _) = hub(&main).open_code().unwrap();
+        hub(&desk).join(main.listener.local_addr(), &code).unwrap();
+        let key = main.keys.key_or_new(CONSOLE).unwrap();
+        let console = FakeNode::connect_as(main.listener.local_addr(), CONSOLE, &key);
+        let linked = |c: &Computer, serial: &str| {
+            let link = c.shared().model().node_link(serial);
+            link.is_some_and(|(_, firmware)| firmware.is_some())
+        };
+        wait_until("the console's node", || linked(&main, CONSOLE));
+        console.give(Message::ConsoleStatus {
+            attached: true,
+            asleep: false,
+            asked: 1,
+        });
+        wait_until("the desk knows main's console", || {
+            hub(&desk).holder_of_console(CONSOLE) == Some(hub(&main).own_id())
+        });
+
+        let controller = pad(2, 0x09CC, "Pad");
+        let text = address(&controller.address);
+        let place = format!("node:{CONSOLE}");
+        patch_device(&desk.options, &controller, &json!({ "computer": place }));
+        wait_until("the choice on main", || {
+            main.shared().config().device(&text).computer == place
+        });
+        let key = desk.keys.key_or_new(NODE_SERIAL).unwrap();
+        let node = FakeNode::connect(desk.listener.local_addr(), &key);
+        wait_until("the pad's node", || linked(&desk, NODE_SERIAL));
+        node.give(Message::DevConnected(controller));
+        let shows = |buttons: u32| {
+            node.give(Message::InputReport {
+                dev: 2,
+                report: vec![1, 0x80, 0x80, 0x80, 0x80, 0x28, 0, 0, 0, 0],
+            });
+            let inputs = console.got.try_iter().filter_map(|message| match message {
+                Message::ConsoleInput(input) => input.slots[0],
+                _ => None,
+            });
+            inputs.last().is_some_and(|pad| pad.buttons == buttons)
+        };
+        wait_until("A on main's console", || {
+            shows(blueteeth::console::pro_button::A)
+        });
+
+        // The console's rumble, at the pad's own node.
+        let mut wants = [blueteeth::tunnel::message::ConsoleWants::default(); 4];
+        wants[0].rumble = [0, 0xC9, 0x40, 0x40, 0, 1, 0x40, 0x40];
+        console.give(Message::ConsoleOutput(wants));
+        wait_until("the rumble at the pad", || {
+            node.got.try_iter().any(|message| {
+                matches!(message, Message::OutputReport { dev: 2, report, .. }
+                    if report.get(6..8) == Some(&[255, 0]))
+            })
+        });
+
+        // Both windows say it plays there, and who reads it.
+        for (server, name) in [(&main, "main"), (&desk, "the desk")] {
+            wait_until(name, || {
+                let state = server.shared().state_now();
+                let devices = state["devices"].as_array().cloned().unwrap_or_default();
+                let shown = devices.iter().find(|d| d["address"] == text.as_str());
+                shown.is_some_and(|d| {
+                    d["plays_on"] == place.as_str()
+                        && d["plays_on_name"].is_string()
+                        && d["waiting"] != true
+                        && server.shared().device_read_at(&text) == Some(hub(&main).own_id())
+                })
+            });
+        }
+
+        // Back to a PC, and its slot is free.
+        patch_device(
+            &desk.options,
+            &pad(2, 0x09CC, "Pad"),
+            &json!({ "computer": "this" }),
+        );
+        wait_until("the slot free", || {
+            let inputs = console.got.try_iter().filter_map(|message| match message {
+                Message::ConsoleInput(input) => Some(input.slots),
+                _ => None,
+            });
+            inputs.last() == Some([None; 4])
+        });
+        drop(node);
+        drop(console);
+        main.close();
+        desk.close();
+    }
+
+    #[test]
     fn a_joycon_2_paired_from_the_window_stores_its_node_once() {
         let main = Computer::new("gen2-host", true);
         let key = main.keys.key_or_new(NODE_SERIAL).unwrap();

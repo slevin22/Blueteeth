@@ -312,9 +312,10 @@ impl Shared {
     }
 
     /// The server that reads and drives the device at `address`, by id: the
-    /// computer it plays on or, for one on a console, its node's server.
+    /// computer it plays on or, for one on a console, the server that holds
+    /// the console's node.
     /// `None` if it isn't connected.
-    pub(crate) fn device_read_at(&self, address: &str) -> Option<String> {
+    pub fn device_read_at(&self, address: &str) -> Option<String> {
         self.read_at_by(&self.state_now(), address)
     }
 
@@ -330,7 +331,10 @@ impl Shared {
         }
         let mut devices = plays::list(&state["devices"]).iter();
         let device = devices.find(|d| d["address"] == address)?;
-        let holder = device["held_by"]["id"].as_str().map(str::to_owned);
+        let holder = device["read_by"]
+            .as_str()
+            .or_else(|| device["held_by"]["id"].as_str())
+            .map(str::to_owned);
         Some(holder.unwrap_or_else(|| self.computers().own_id()))
     }
 
@@ -459,6 +463,8 @@ impl Shared {
         let (order, mut online) = computers(&switch, members, rooms.as_ref());
         // Consoles only if they're in its list.
         let consoles = self.consoles().connected().into_iter();
+        let others = self.computers().remote_consoles().into_iter();
+        let consoles = consoles.chain(others.map(|(serial, _)| serial));
         online.extend(consoles.map(|serial| format!("node:{serial}")));
         if order.is_empty() {
             let why = if rooms.is_some() {
@@ -490,6 +496,7 @@ impl Shared {
             devices.len()
         );
         self.show_popup(&switch, members, &order, from, &to);
+        self.computers().share_now(); // before the devices go
         self.presentation_changed();
         self.state_changed();
         Ok(json!({ "to": name }))
@@ -605,11 +612,16 @@ impl Shared {
             }
             pressed.to_owned()
         };
-        if self.device_plays_at(&device).as_deref() != Some(from) {
+        // On a console, `from` reads it there.
+        let state = self.state_now();
+        let at = self
+            .plays_at_by(&state, &device)
+            .filter(|_| self.read_at_by(&state, &device).as_deref() == Some(from));
+        let Some(at) = at else {
             warn!("quick switch {id}: {from} asked, but its device doesn't play there; ignored");
             return;
-        }
-        if let Err(e) = self.quick_move(id, from, Some(&device)) {
+        };
+        if let Err(e) = self.quick_move(id, &at, Some(&device)) {
             info!("quick switch {id}: nothing moved: {}", e.text);
         }
     }

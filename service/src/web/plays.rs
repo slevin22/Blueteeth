@@ -301,6 +301,7 @@ impl Shared {
         self.stolen().remove(address);
         self.loans().remove(address);
         log::info!("give back: {address} plays where it did before");
+        self.computers().share_now(); // before it goes
         self.presentation_changed();
         Ok(json!({}))
     }

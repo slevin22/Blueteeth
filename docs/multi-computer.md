@@ -117,7 +117,8 @@ What differs from the design above, and the decisions made while building it:
   (refused) and is never sent to a node. Device data never comes back from a joined computer.
 - **The joined side treats main as a node**, with these limits: no pairing, bonds, node settings
   or firmware updates are offered to or asked of it, and its devices are never routed on again
-  (no chains). `NET_SETUP` and `WIFI_SETUP` are sent only over USB links (checked:
+  (no chains). A console on one of the joined side's nodes is the exception: a controller set to it plays there
+  (docs/console-usb-plan.md). `NET_SETUP` and `WIFI_SETUP` are sent only over USB links (checked:
   `net_setup_for` needs a USB node, and the Wi-Fi setup route refuses non-USB nodes), so a
   computer link never gets them.
 - **Listener**: a computer used by a main, or showing a join code, listens on the node port even

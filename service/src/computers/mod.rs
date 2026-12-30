@@ -686,8 +686,7 @@ impl Computers {
         let spawned = thread::Builder::new()
             .name("sharing".into())
             .spawn(move || loop {
-                let parts = hub.sharing.tick(sharing::now_ms());
-                hub.share_out(&parts, None);
+                hub.share_now();
                 hub.cluster_tick();
                 hub.ask_nodes_for_slots();
                 thread::sleep(Duration::from_secs(1));
@@ -695,6 +694,16 @@ impl Computers {
         if let Err(e) = spawned {
             warn!("sharing: can't start its thread: {e}");
         }
+    }
+
+    /// Sends what changed here to the other servers now, not at the next look
+    /// up to a second later. For a device that moves: they must know where
+    /// it plays before it gets there. One moved on from there at once, by a
+    /// server that still had the old setting, was left behind (2026-12-29).
+    /// Not with the settings locked.
+    pub fn share_now(&self) {
+        let parts = self.sharing.tick(sharing::now_ms());
+        self.share_out(&parts, None);
     }
 
     /// The shared settings.
@@ -944,10 +953,14 @@ impl Computers {
             .device(&crate::web::model::address_text(owner))
             .computer;
         let default = &config.settings.computers.default;
-        if crate::console::node_of(&own).is_some() {
-            return Target::Here; // read here, for that node's console
-        }
-        let mut wanted = if own == DEFAULT { default.clone() } else { own };
+        let console = crate::console::node_of(&own).map(|serial| self.holder_of_console(serial));
+        // Read by the server that holds the console's node, which plays it there.
+        let mut wanted = match console {
+            Some(Some(holder)) => return self.reach(config, holder, true, now),
+            Some(None) => return Target::Here,
+            None if own == DEFAULT => default.clone(),
+            None => own,
+        };
         let idle = self.idle_servers();
         let own_id = self.own_id();
         let plays_here = !idle.contains(&own_id);
@@ -967,6 +980,12 @@ impl Computers {
                     .unwrap_or_else(|| THIS.to_owned());
             }
         }
+        self.reach(config, wanted, plays_here, now)
+    }
+
+    /// [`Self::target`] once it's settled that the device belongs on server
+    /// `wanted`: there, or what's done while that is away.
+    fn reach(&self, config: &Config, wanted: String, plays_here: bool, now: Instant) -> Target {
         if wanted == THIS {
             return Target::Here;
         }

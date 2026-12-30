@@ -189,9 +189,8 @@ fifth controller waiting were checked in the window's demo or by tests only. Nam
   plays there; connecting through that node is in the controller's own choices.
 - **Settings → Controller defaults:** "Other buttons on a Nintendo console" (`console_layout`).
 - **Guide:** "Play on a Nintendo Switch".
-- **Not as §3.3 has it:** the window offers the console whatever version the other servers have. Older ones do no harm
-  there: only the console's own server plays on it. A controller connected through another server's node can't be
-  sent there, and the window says why.
+- **Not as §3.3 has it:** the window offers the console whatever version the other servers have. An older one does no
+  harm there.
 
 **Step 6 is built** (2026-12-29, firmware 0.19.0), not tried in a game yet:
 
@@ -203,8 +202,13 @@ fifth controller waiting were checked in the window's demo or by tests only. Nam
 - **A gap:** a turn stops after 100 ms with nothing new, so aiming doesn't drift on.
 - The Test page shows what the console is told. The Joy-Con 2's gyro scale and directions are still unconfirmed.
 
-**Not there yet:** automations can't send a controller to a console, and a console whose node is on another server
-can't be played on.
+**From any server's node** (built 2026-12-29, not tried on hardware): a controller connected through one server plays on
+a console whose node another server holds. Its own server passes its reports on, as to a PC there, and the console's
+server plays it. The controller's server has to have this version too: until then the window says "update … first".
+The state has `any_console` for a node whose server can, and `read_by`, the server that reads a device for a console
+elsewhere.
+
+**Not there yet:** automations can't send a controller to a console.
 
 ### 4.1 Console presets
 

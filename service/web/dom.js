@@ -441,9 +441,10 @@ export function consoles(st) {
 export function cantPlayOn(st, d, m) {
   if (m.console && !isPlayer(d)) return 'controllers only';
   if (m.state !== 'this' && m.state !== 'connected') return 'offline';
-  // Only the server a console's node is on plays there.
-  const holder = d.connected ? nodeBySerial(st, nodeOf(d))?.held_by?.id || null : m.server;
-  return m.console && holder !== m.server ? 'on another server' : null;
+  // Its node's server passes it on to the console's: an older one can't.
+  const node = m.console && d.connected ? nodeBySerial(st, nodeOf(d)) : null;
+  const elsewhere = !!node && (node.held_by?.id || null) !== m.server;
+  return elsewhere && !node.any_console ? 'update ' + (node.held_by?.name || 'this PC') + ' first' : null;
 }
 export const placeName = (m) => (m.this ? 'This PC' : m.console ? m.name + ' (console)' : m.name);
 // It waits for one of the console's four places, or null.

@@ -622,15 +622,24 @@ impl Consoles {
         for node in state["nodes"].as_array_mut().into_iter().flatten() {
             let console = node["serial"].as_str().and_then(|serial| all.get(serial));
             node["console"] = console.map_or(Value::Null, |console| console.lock().json());
+            // Its devices can be sent to another server's console. A server
+            // that doesn't say so is too old.
+            node["any_console"] = json!(true);
         }
         for device in state["devices"].as_array_mut().into_iter().flatten() {
-            if device["connected"] != true || !device["plays_on"].is_null() {
+            if device["connected"] != true {
                 continue;
             }
             let address = device["address"].as_str().unwrap_or_default();
             let Some(serial) = playing_at(address) else {
                 continue;
             };
+            // Sent on to the server that holds the console's node.
+            if device["plays_on"].is_string() {
+                device["read_by"] = device["plays_on"].take();
+                device["plays_on"] = json!(format!("{NODE_PREFIX}{serial}"));
+                continue;
+            }
             let (away, full) = all.get(&serial).map_or((true, false), |console| {
                 let console = console.lock();
                 let mine = |key: &String| device["address"] == **key || device["busid"] == **key;

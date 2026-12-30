@@ -604,6 +604,17 @@ fn request(body: &Value) -> Vec<Message> {
         .collect()
 }
 
+/// The serials of the nodes in a server's `status` that it holds now and that
+/// are plugged into game consoles.
+fn consoles_in(status: &Value) -> Vec<String> {
+    let nodes = status["nodes"].as_array().map_or(&[][..], Vec::as_slice);
+    nodes
+        .iter()
+        .filter(|n| n["plugged_in"] == true && n["console"].is_object())
+        .filter_map(|n| n["serial"].as_str().map(str::to_owned))
+        .collect()
+}
+
 impl Computers {
     /// Where this computer's signing key is, and how to reach the nodes it
     /// holds. Run before sharing starts.
@@ -837,6 +848,29 @@ impl Computers {
     #[must_use]
     pub fn holder_of_node(&self, serial: &str) -> Option<String> {
         self.holder("nodes", "serial", serial, "plugged_in")
+    }
+
+    /// The other server holding node `serial` now, if one does and the node
+    /// is plugged into a game console.
+    #[must_use]
+    pub fn holder_of_console(&self, serial: &str) -> Option<String> {
+        self.remote_consoles()
+            .into_iter()
+            .find_map(|(console, holder)| (console == serial).then_some(holder))
+    }
+
+    /// The other servers' nodes that are plugged into game consoles, by
+    /// serial, each with the server holding it.
+    #[must_use]
+    pub fn remote_consoles(&self) -> Vec<(String, String)> {
+        let mut found = Vec::new();
+        for (id, status) in self.fresh_status() {
+            let consoles = consoles_in(&status);
+            if !consoles.is_empty() && self.current_member(&id).is_some() {
+                found.extend(consoles.into_iter().map(|serial| (serial, id.clone())));
+            }
+        }
+        found
     }
 
     /// The other server holding the node device `address` is connected
@@ -2530,7 +2564,12 @@ impl Computers {
                 let ahead = clock_ahead(&body, clock_ms());
                 body[CLOCK_AHEAD] = json!(ahead);
                 let kept = (Instant::now(), Arc::new(body));
+                let consoles = consoles_in(&kept.1);
                 let before = lock(&self.cluster).remote.insert(from.to_owned(), kept);
+                let had = before.as_ref().map(|(_, status)| consoles_in(status));
+                if had.unwrap_or_default() != consoles {
+                    self.bump(); // devices set to one play there now, or don't
+                }
                 let said = before.is_some_and(|(_, status)| !status[CLOCK_AHEAD].is_null());
                 if let Some(ahead) = ahead.filter(|_| !said) {
                     let name = self.name_of(from).unwrap_or_else(|| from.to_owned());
@@ -3284,6 +3323,35 @@ mod tests {
         assert_eq!(hub.holder_of_node(NODE).as_deref(), Some(FOR));
         let ids: Vec<String> = hub.remote_status().into_iter().map(|s| s.0).collect();
         assert_eq!(ids, [NEW, FOR]);
+    }
+
+    #[test]
+    fn a_device_set_to_a_console_plays_on_the_server_holding_its_node() {
+        const NODE: &str = "28CDC10000A1";
+        use crate::computers::Target;
+        const PAD: [u8; 6] = [0x28, 0xCD, 0xC1, 0, 0, 0xD3];
+        let hub = member_hub();
+        let status = |console: Value| json!({"nodes": [{"serial": NODE, "plugged_in": true, "console": console}]});
+        let mut config = crate::web::settings::Config::default();
+        let text = crate::web::model::address_text(&PAD);
+        config.devices.entry(text).or_default().computer = format!("node:{NODE}");
+        let target = || hub.target(&config, &PAD, Instant::now());
+        assert_eq!(target(), Target::Here, "nobody has it");
+        say_status(&hub, OTHER, &status(Value::Null));
+        assert_eq!(target(), Target::Here, "a PC's node");
+        let before = hub.epoch();
+        say_status(&hub, OTHER, &status(json!({"connected": true})));
+        assert_ne!(hub.epoch(), before, "devices are placed again");
+        assert_eq!(target(), Target::On(OTHER.into()));
+        let before = hub.epoch();
+        say_status(
+            &hub,
+            OTHER,
+            &status(json!({"connected": true, "playing": 1})),
+        );
+        assert_eq!(hub.epoch(), before, "nothing to move for");
+        say_status(&hub, OTHER, &json!({"nodes": []}));
+        assert_eq!(target(), Target::Here);
     }
 
     #[test]
