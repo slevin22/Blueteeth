@@ -1,7 +1,8 @@
 //! Rebalancing (docs/clustering.md, "Rebalance"): Wi-Fi nodes without a home
 //! server move, while nothing is connected to them, to the server that suits
 //! them best: the one their devices play on most, then one that is online
-//! most, then the one with the fewest nodes.
+//! most, then the one with the fewest nodes. A console's node goes where the
+//! nodes are that the controllers played on it connect through.
 //!
 //! The server that chooses rooms does it for the cluster
 //! ([`crate::computers::Computers::room_chooser`]). It notes every minute
@@ -131,9 +132,11 @@ struct Held {
     /// The server.
     by: String,
     wifi: bool,
-    /// On Wi-Fi with no home server, no console, and nobody updating it.
+    /// On Wi-Fi with no home server, and nobody updating it.
     may_move: bool,
-    /// Something is connected to it.
+    /// It has a home server: it stays there.
+    has_home: bool,
+    /// Something is connected to it, or plays on its console.
     in_use: bool,
 }
 
@@ -256,11 +259,14 @@ fn rests(noted: Option<&Value>, to: Option<&str>, now_ms: u64) -> bool {
 /// The nodes in the window's `state`, on the server `own`. `homes`: those
 /// with a home server.
 fn held(state: &Value, own: &str, homes: &BTreeSet<String>) -> Vec<Held> {
-    let in_use: BTreeSet<&str> = plays::list(&state["devices"])
-        .iter()
-        .filter(|d| d["connected"] == true)
-        .filter_map(node_of)
-        .collect();
+    let mut in_use: BTreeSet<String> = BTreeSet::new();
+    for device in plays::list(&state["devices"]) {
+        let Some(at) = plays::plays_at(device, own) else {
+            continue; // not connected
+        };
+        in_use.extend(crate::console::node_of(&at).map(str::to_owned));
+        in_use.extend(node_of(device).map(str::to_owned));
+    }
     plays::list(&state["nodes"])
         .iter()
         .filter(|n| n["plugged_in"] == true)
@@ -270,12 +276,12 @@ fn held(state: &Value, own: &str, homes: &BTreeSet<String>) -> Vec<Held> {
             let updating = n["update"]["state"].as_str();
             let updating =
                 updating.is_some_and(|s| ["sending", "verifying", "restarting"].contains(&s));
-            let console = n["settings"]["usb_port"] == "console" || n["console"].is_object();
             Some(Held {
                 serial: serial.to_owned(),
                 by: n["held_by"]["id"].as_str().unwrap_or(own).to_owned(),
                 wifi,
-                may_move: wifi && !console && !updating && !homes.contains(serial),
+                may_move: wifi && !updating && !homes.contains(serial),
+                has_home: homes.contains(serial),
                 in_use: in_use.contains(serial),
             })
         })
@@ -290,7 +296,9 @@ fn node_of(device: &Value) -> Option<&str> {
 }
 
 /// Counts one minute: the servers `online`, and where the devices of the
-/// `state` play. One on a console plays at the server holding its node.
+/// `state` play. For a console's node, that is the servers holding the nodes
+/// its players connect through. Those nodes follow the console instead only
+/// if it has a home: else each would go where the other was.
 fn count(day: &mut Day, state: &Value, online: &BTreeSet<String>, own: &str, nodes: &[Held]) {
     let mut minute = Day {
         all: 1,
@@ -301,9 +309,15 @@ fn count(day: &mut Day, state: &Value, online: &BTreeSet<String>, own: &str, nod
         let (Some(node), Some(at)) = (node_of(device), plays::plays_at(device, own)) else {
             continue;
         };
-        let at = match crate::console::node_of(&at) {
-            Some(console) => nodes.iter().find(|n| n.serial == console).map(|n| &n.by),
-            None => Some(&at),
+        let find = |serial: &str| nodes.iter().find(|n| n.serial == serial);
+        let (node, at) = match crate::console::node_of(&at) {
+            None => (node, Some(&at)),
+            // Straight to the console's node: every server is as good.
+            Some(console) if console == node => continue,
+            Some(console) => match find(console) {
+                Some(it) if it.has_home => (node, Some(&it.by)),
+                _ => (console, find(node).map(|n| &n.by)),
+            },
         };
         let Some(at) = at.filter(|at| online.contains(*at)) else {
             continue;
@@ -732,8 +746,9 @@ mod tests {
         let serials: Vec<&str> = all.iter().map(|n| n.serial.as_str()).collect();
         assert_eq!(serials, [NODE, OTHER, "C0", "U0"]);
         let may: Vec<bool> = all.iter().map(|n| n.may_move).collect();
-        assert_eq!(may, [true, true, false, false]);
-        assert!(all[0].in_use && !all[1].in_use);
+        assert_eq!(may, [true, true, true, false]);
+        let used: Vec<bool> = all.iter().map(|n| n.in_use).collect();
+        assert_eq!(used, [true, false, true, false], "played on: the console");
         assert_eq!((all[0].by.as_str(), all[1].by.as_str()), (TV, DESK));
         let homes = BTreeSet::from([OTHER.to_owned()]);
         assert!(!held(&state(), TV, &homes)[1].may_move);
@@ -743,7 +758,7 @@ mod tests {
     }
 
     #[test]
-    fn a_minute_is_counted_where_devices_play_a_consoles_included() {
+    fn a_minute_is_counted_where_devices_play_and_a_console_follows_its_players() {
         let nodes = held(&state(), TV, &BTreeSet::new());
         let online = BTreeSet::from([TV.to_owned(), DESK.to_owned()]);
         let mut day = Day::default();
@@ -751,8 +766,15 @@ mod tests {
         count(&mut day, &state(), &online, TV, &nodes);
         assert_eq!(day.all, 2);
         assert_eq!(day.on, map(&[(TV, 2), (DESK, 2)]));
-        assert_eq!(day.play.keys().collect::<Vec<_>>(), [NODE]);
-        assert_eq!(day.play[NODE], map(&[(DESK, 4)]));
+        assert_eq!(day.play.keys().collect::<Vec<_>>(), [NODE, "C0"]);
+        assert_eq!(day.play[NODE], map(&[(DESK, 2)]), "pad A only");
+        assert_eq!(day.play["C0"], map(&[(TV, 2)]), "where pad B's node is");
+        // With a home the console stays: its players' node goes there.
+        let nodes = held(&state(), TV, &BTreeSet::from(["C0".to_owned()]));
+        let mut homely = Day::default();
+        count(&mut homely, &state(), &online, TV, &nodes);
+        assert_eq!(homely.play.len(), 1);
+        assert_eq!(homely.play[NODE], map(&[(DESK, 2)]), "pads A and B");
         // It is what the shared item says, and comes back from it.
         assert_eq!(history([json!(day)].iter(), 0).play, day.play);
     }

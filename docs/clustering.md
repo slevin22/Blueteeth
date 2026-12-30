@@ -572,7 +572,10 @@ Off by default (Network → Wi-Fi → Rebalance nodes, one setting for the clust
   watched), which has the fewest nodes (by two). A node moves only if its server isn't among them.
 - By itself it looks every hour, moves a node after 15 minutes without a device, one at a time, at most once a day,
   and not for a week to a server the node couldn't reach. "Rebalance now" leaves those waits out, but not a node in use.
-- Left alone: nodes on USB, with a home server, plugged into a console, or being updated. Clients are never chosen.
+- A console's node goes to the server holding the nodes its players' controllers connect through (owner, 2026-12-30),
+  only while no device plays on the console. Those nodes follow the console instead only if it has a home server:
+  otherwise each would go where the other was. A controller connected straight to the console's node says nothing.
+- Left alone: nodes on USB, with a home server, or being updated. Clients are never chosen.
 - A node moves as to a home server, and is taken back if it doesn't arrive. Nothing moves until every connected
   server has a version that knows this.
 - Known limits: a mouse or keyboard that is always connected keeps its node from moving, and a PC that is often off
