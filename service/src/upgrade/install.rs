@@ -209,13 +209,16 @@ fn installed_version(kind: &str) -> Result<String, String> {
     } else {
         said("dpkg-query", &["-W", "-f", "${Version}", USER])?
     };
-    Ok(upstream(&version).to_owned())
+    Ok(upstream(&version))
 }
 
-/// A package's version without its packaging revision: `0.8.0` of `0.8.0-1`.
-fn upstream(version: &str) -> &str {
+/// A package's version as Blueteeth says it, without the packaging revision:
+/// `0.8.0` of `0.8.0-1`, `0.8.0-dev.3` of `0.8.0~dev.3-1` (to packages, `~`
+/// is what comes before the finished version).
+fn upstream(version: &str) -> String {
     let version = version.trim();
-    version.split_once('-').map_or(version, |(v, _)| v)
+    let version = version.split_once('-').map_or(version, |(v, _)| v);
+    version.replacen('~', "-", 1)
 }
 
 /// Whether the package says it is Blueteeth `version` for this kind of PC.
@@ -234,7 +237,7 @@ fn check_package(kind: &str, file: &Path, version: &str) -> Result<(), String> {
     let arch = if kind == RPM { "x86_64" } else { "amd64" };
     let mut words = says.split_whitespace();
     let ok = words.next() == Some(USER)
-        && words.next().map(upstream) == Some(version)
+        && words.next().map(upstream).as_deref() == Some(version)
         && words.next() == Some(arch);
     if ok {
         Ok(())
@@ -364,6 +367,7 @@ mod tests {
     fn versions_and_reasons_are_read_plainly() {
         assert_eq!(upstream("0.8.0-1\n"), "0.8.0");
         assert_eq!(upstream("0.8.0"), "0.8.0");
+        assert_eq!(upstream("0.8.0~dev.3-1"), "0.8.0-dev.3");
         assert_eq!(reason("a\n\n b \nc\nd\n"), "b; c; d");
         assert_eq!(reason(""), "it didn't say why");
         assert_eq!(reason(&"x".repeat(1000)).len(), MAX_REASON);

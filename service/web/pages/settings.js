@@ -77,6 +77,15 @@ function lock(rows, said = false) {
 }
 
 // How the last look for a new version went. A failed one is no problem: it's tried again by itself.
+// Which versions are looked for. An Update address of one's own (Advanced) goes before it.
+function channelRow(set, p) {
+  const own = scoped('advanced/update_url', set.advanced?.update_url || '', () => {}).value;
+  return perServer('general/update_channel', { label: 'Channel', mine: set.general.update_channel || 'release', setMine: (v) => p({ update_channel: v }),
+    hint: own ? 'Not used while there’s an Update address in Advanced.'
+      : 'Which versions to look for. Releases: finished versions. Dev (nightly): test builds with the newest changes, which may not work as they should. Back on Releases, a server keeps its dev build until a newer release is out: it never installs an older version.',
+    make: ({ value, onPick }) => group({ label: 'Channel', value, onPick, options: [['release', 'Releases'], ['dev', 'Dev (nightly)']], disabled: !!own }) });
+}
+
 function checkedText() {
   const u = store.state?.update;
   if (!u?.on) return '';
@@ -215,6 +224,7 @@ function sectionBody(sec, set) {
       G('window', 'Window opens in', [['app', 'Its own app window'], ['browser', 'My browser']], 'From the tray icon. Its own app window needs Microsoft Edge on Windows, or a Chromium browser on Linux; without one, your browser.'),
       G('theme', 'Look', [['dark', 'Dark'], ['light', 'Light'], ['system', 'Follow the system']], 'Follow the system: light or dark as this PC, phone or tablet is set. Changes at once.'),
       G('check_updates', 'Check for new versions of Blueteeth', ON_OFF, 'Once a day. Only a version signed by Blueteeth’s release key is shown, on Home and the Firmware page. Nothing is installed until you ask for it below.' + checkedText()),
+      channelRow(set, p),
       upgradeRow(store.state),
       ...notificationRows(g, p),
     ];

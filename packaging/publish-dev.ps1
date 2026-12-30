@@ -1,0 +1,128 @@
+﻿<#
+.SYNOPSIS
+Builds the dev channel's next version from the last commit and publishes it
+(docs/releases.md, "The dev channel").
+
+.DESCRIPTION
+The version is the last release's with one more in its last number, and
+-dev.N, N being the commits since that release: 0.9.7-dev.12 is 12 commits
+after 0.9.6. It is built from a checkout of its own, so uncommitted changes are
+never in it, signed with this PC's release key, and put on GitHub in the one
+pre-release called "dev", in place of the build before.
+
+Run it in a terminal of the PC that holds the release key.
+
+.PARAMETER NoPublish
+Build and sign only: nothing goes to GitHub.
+
+.PARAMETER NoLinux
+Without the .rpm and .deb: Linux servers then can't upgrade to it.
+
+.PARAMETER Distro
+The WSL distribution that builds the Linux packages.
+
+.EXAMPLE
+packaging\publish-dev.ps1
+#>
+[CmdletBinding()]
+param(
+    [switch]$NoPublish,
+    [switch]$NoLinux,
+    [string]$Distro = 'FedoraLinux-45'
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+$Repo = Split-Path -Parent $PSScriptRoot
+$GitHub = 'slevin22/Blueteeth'
+$Cache = Join-Path $env:USERPROFILE '.cache\blueteeth'
+$Tree = Join-Path $Cache 'dev-channel'
+
+# Runs a program and stops here if it fails.
+function Invoke-Checked([string]$Exe, [string[]]$Arguments) {
+    # Native programs write progress to stderr: not errors.
+    $ErrorActionPreference = 'Continue'
+    & $Exe @Arguments
+    if ($LASTEXITCODE -ne 0) { throw "$Exe $($Arguments[0]) failed ($LASTEXITCODE)" }
+}
+
+# --- Which version ----------------------------------------------------------------
+$commit = Invoke-Checked git @('-C', $Repo, 'rev-parse', 'HEAD')
+if (-not $NoPublish) {
+    # What is published has its source on GitHub (GPL).
+    Invoke-Checked git @('-C', $Repo, 'fetch', '--quiet', 'origin', 'main')
+    & git -C $Repo merge-base --is-ancestor $commit origin/main
+    if ($LASTEXITCODE -ne 0) { throw "commit $($commit.Substring(0, 7)) isn't on GitHub: push main first" }
+    Invoke-Checked gh @('auth', 'status') | Out-Null
+}
+$last = Invoke-Checked git @('-C', $Repo, 'describe', '--tags', '--abbrev=0', '--match', 'v[0-9]*')
+if ($last -notmatch '\Av(\d+)\.(\d+)\.(\d+)\z') { throw "the last release's tag, $last, isn't vN.N.N" }
+$next = '{0}.{1}.{2}' -f $Matches[1], $Matches[2], ([int]$Matches[3] + 1)
+$count = Invoke-Checked git @('-C', $Repo, 'rev-list', '--count', "$last..$commit")
+if ($count -eq '0') { throw "nothing is new since $last" }
+$Version = "$next-dev.$count"
+$OutDir = Join-Path $Cache "dist\$Version"
+Write-Host "Blueteeth $Version, from commit $($commit.Substring(0, 7))"
+
+# --- Build --------------------------------------------------------------------------
+if (Test-Path (Join-Path $Tree '.git')) {
+    Invoke-Checked git @('-C', $Tree, 'checkout', '--quiet', '--force', '--detach', $commit)
+} else {
+    Invoke-Checked git @('-C', $Repo, 'worktree', 'add', '--force', '--detach', $Tree, $commit)
+}
+& (Join-Path $Tree 'packaging\set-version.ps1') -Version $Version
+Invoke-Checked powershell @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
+    (Join-Path $Tree 'packaging\build-release.ps1'), '-OutDir', $OutDir, '-AllowMissingBoards')
+$setup = Join-Path $OutDir "Blueteeth-$Version-setup.exe"
+$installers = @($setup)
+if (-not $NoLinux) {
+    $linux = Join-Path $OutDir 'linux'
+    New-Item -ItemType Directory -Force $linux | Out-Null
+    $inWsl = { param($path) '/mnt/' + $path.Substring(0, 1).ToLower() + $path.Substring(2).Replace('\', '/') }
+    $script = "cd '$(& $inWsl $Tree)' && bash packaging/test-release.sh --no-test --firmware '$(& $inWsl (Join-Path $OutDir 'firmware'))' --out '$(& $inWsl $linux)'"
+    Invoke-Checked wsl @('-d', $Distro, '-u', 'root', '--', 'bash', '-c', $script)
+    $packages = @(Get-ChildItem -Recurse -File $linux -Include "blueteeth-$Version-*.x86_64.rpm", "blueteeth_$Version-*_amd64.deb")
+    if ($packages.Count -ne 2) { throw "expected a .rpm and a .deb of $Version in $linux, found $($packages.Count)" }
+    $installers += $packages.FullName
+}
+
+# --- Sign -----------------------------------------------------------------------------
+$manifest = Join-Path $OutDir 'release-manifest.json'
+$said = Invoke-Checked (Join-Path $OutDir 'stage\blueteeth-service.exe') (@('--sign-release-manifest', $manifest) + $installers)
+$said | Write-Host
+if ("$said" -match 'Not the key built into Blueteeth') {
+    throw 'signed with another key than the one built into Blueteeth: no server would take it. Run this in your own terminal, on the PC that holds the release key.'
+}
+if ($NoPublish) {
+    Write-Host "Built and signed, not published: $OutDir"
+    exit 0
+}
+
+# --- Publish --------------------------------------------------------------------------
+# The installers first, then the manifest that names them, and only then are the
+# old ones deleted: a server that looks meanwhile finds one build or the other.
+$notes = Join-Path $OutDir 'notes.md'
+$changes = Invoke-Checked git @('-C', $Repo, 'log', '--no-merges', '--format=- %s', "$last..$commit")
+$text = @("The newest test build, **$Version**, for servers on the Dev (nightly) channel (Settings, General). It may not work as it should.", '',
+    "Since $($last):", '') + $changes
+[IO.File]::WriteAllLines($notes, $text)
+$title = "Dev build $Version"
+$ErrorActionPreference = 'Continue'   # gh says on stderr that it isn't there yet
+& gh release view dev --repo $GitHub 2>&1 | Out-Null
+$there = $LASTEXITCODE -eq 0
+$ErrorActionPreference = 'Stop'
+if (-not $there) {
+    Invoke-Checked gh @('release', 'create', 'dev', '--repo', $GitHub, '--prerelease', '--target', $commit, '--title', $title, '--notes-file', $notes)
+}
+Invoke-Checked gh (@('release', 'upload', 'dev', '--repo', $GitHub, '--clobber') + $installers)
+Invoke-Checked gh @('release', 'upload', 'dev', '--repo', $GitHub, '--clobber', $manifest)
+Invoke-Checked gh @('api', '--silent', '-X', 'PATCH', "repos/$GitHub/git/refs/tags/dev", '-f', "sha=$commit", '-F', 'force=true')
+Invoke-Checked gh @('release', 'edit', 'dev', '--repo', $GitHub, '--prerelease', '--title', $title, '--notes-file', $notes)
+$keep = @($installers | ForEach-Object { Split-Path -Leaf $_ }) + 'release-manifest.json'
+$assets = Invoke-Checked gh @('release', 'view', 'dev', '--repo', $GitHub, '--json', 'assets', '--jq', '.assets[].name')
+foreach ($name in $assets) {
+    if ($keep -notcontains $name) { Invoke-Checked gh @('release', 'delete-asset', 'dev', $name, '--repo', $GitHub, '--yes') }
+}
+Write-Host "Published: https://github.com/$GitHub/releases/tag/dev"
+exit 0

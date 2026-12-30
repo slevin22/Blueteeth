@@ -625,7 +625,7 @@ pub fn start(shared: Arc<Shared>, tokens: Tokens, port: u16) -> io::Result<()> {
     let looked = window.updates.spawn(move || {
         let config = settings.config();
         let s = &config.settings;
-        let url = crate::updates::address(&s.advanced.update_url);
+        let url = crate::updates::address(&s.advanced.update_url, &s.general.update_channel);
         (s.general.check_updates, url.to_owned())
     });
     if let Err(e) = looked {
@@ -1874,7 +1874,7 @@ impl Window {
             let settings = &config.settings;
             (settings.general.check_updates, settings.network.lan_window)
         };
-        state["update"] = self.updates.json(looking);
+        state["update"] = self.updates.json(looking, &self.shared.update_url());
         state["update"]["upgrade"] = self.shared.upgrades().json();
         state["wifi_quiet"] = self.shared.wifi_quiet().json();
         let role = self.role(asker);

@@ -106,7 +106,7 @@ export function createBackend() {
   // The other server's (GET /computers/<id>/adapters): one it runs as a node.
   const otherAdapters = { supported: true, system: 'Linux', adapters: [{ key: 'b1c2d3e4f5a6', description: 'TP-Link UB500 Adapter', ready: true, driver: 'btusb', used: true, stopped: false, node: null, status: 'running', plugged_in: true }], job: null };
   const settings = {
-    general: { autostart: true, open_on_start: 'first_run', window: 'app', theme: 'dark', notifications: { on: false, connections: false, battery: false, update_failed: false, service_stopped: false, sign_ins: false, new_version: false }, check_updates: true },
+    general: { autostart: true, open_on_start: 'first_run', window: 'app', theme: 'dark', notifications: { on: false, connections: false, battery: false, update_failed: false, service_stopped: false, sign_ins: false, new_version: false }, check_updates: true, update_channel: 'release' },
     controllers: { presentation: 'native', nintendo_layout: 'label', console_layout: 'same', joycon: 'pair', deadzone: 0, rumble: 100, battery_warning: 20, idle_minutes: 15 },
     players: { slots: 4, on_leave: 'keep', pinned_away: 'hold' },
     quick_popup: { show_on: 'all', computers: [], corner: 'top' },
@@ -309,7 +309,7 @@ export function createBackend() {
     return { members, slots, shared_slot: in_cluster ? 7 : null, removed: false, in_cluster, per_server: in_cluster ? perServerView() : null };
   }
   // Clusters: settings that can differ per server (sharing.rs LOCAL): a cluster default, and each server's own.
-  const PER_SERVER = ['general/autostart', 'general/open_on_start', 'general/window', 'general/theme', 'general/notifications/on', 'general/notifications/connections', 'general/notifications/battery', 'general/notifications/update_failed', 'general/notifications/service_stopped', 'general/notifications/sign_ins', 'general/notifications/new_version', 'general/check_updates',
+  const PER_SERVER = ['general/autostart', 'general/open_on_start', 'general/window', 'general/theme', 'general/notifications/on', 'general/notifications/connections', 'general/notifications/battery', 'general/notifications/update_failed', 'general/notifications/service_stopped', 'general/notifications/sign_ins', 'general/notifications/new_version', 'general/check_updates', 'general/update_channel',
     'network/wifi_nodes', 'network/discovery', 'network/port', 'network/lan_window', 'network/quiet_wifi', 'advanced/usbip_port', 'advanced/window_port',
     'advanced/log_detail', 'advanced/keep_logs_days', 'advanced/update_url', 'advanced/tray_only'];
   const perServer = { defaults: {}, servers: { [DESK]: { 'general/theme': 'light', 'advanced/keep_logs_days': 30 } } };
@@ -589,7 +589,7 @@ export function createBackend() {
 
   // The service's defaults (settings.rs), for Reset settings to defaults.
   const defaults = () => ({
-    general: { autostart: true, open_on_start: 'first_run', window: 'app', theme: 'dark', notifications: { on: false, connections: false, battery: false, update_failed: false, service_stopped: false, sign_ins: false, new_version: false }, check_updates: true },
+    general: { autostart: true, open_on_start: 'first_run', window: 'app', theme: 'dark', notifications: { on: false, connections: false, battery: false, update_failed: false, service_stopped: false, sign_ins: false, new_version: false }, check_updates: true, update_channel: 'release' },
     controllers: { presentation: 'native', nintendo_layout: 'label', console_layout: 'same', joycon: 'pair', deadzone: 0, rumble: 100, battery_warning: 20, idle_minutes: 15 },
     players: { slots: 4, on_leave: 'keep', pinned_away: 'hold' },
     pairing: { scan_seconds: 20, bootsel_pairing: true, unknown: 'refuse', search_node: '' },

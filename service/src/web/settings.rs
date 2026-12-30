@@ -43,6 +43,9 @@ pub struct General {
     /// `advanced.update_url` (`crate::updates`). Nothing is installed until
     /// somebody asks for it (`crate::upgrade`).
     pub check_updates: bool,
+    /// Which versions are looked for while `advanced.update_url` is empty:
+    /// `release` or `dev` (test builds with the newest changes).
+    pub update_channel: String,
 }
 
 /// Which notifications the tray icon shows (owner, 2026-12-17): a master
@@ -822,6 +825,7 @@ impl Default for General {
             theme: "dark".into(),
             notifications: Notifications::default(),
             check_updates: true,
+            update_channel: crate::updates::RELEASE_CHANNEL.into(),
         }
     }
 }
@@ -1818,6 +1822,11 @@ impl Settings {
         self.access.oidc.check()?;
         self.access.ldap.check()?;
         self.access.roles.check()?;
+        one_of(
+            "general.update_channel",
+            &self.general.update_channel,
+            &[crate::updates::RELEASE_CHANNEL, crate::updates::DEV_CHANNEL],
+        )?;
         if !crate::updates::url_ok(&a.update_url) {
             return Err(SettingsError::Value {
                 field: "advanced.update_url".into(),
@@ -2502,6 +2511,7 @@ mod tests {
         let before = config.clone();
         for patch in [
             json!({"general": {"theme": "purple"}}),
+            json!({"general": {"update_channel": "beta"}}),
             json!({"general": {"colour": "red"}}),
             json!({"players": {"slots": 0}}),
             json!({"players": {"slots": "four"}}),

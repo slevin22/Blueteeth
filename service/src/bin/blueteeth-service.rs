@@ -3955,6 +3955,9 @@ fn sign_release_manifest(
         manifest.version,
         signing::fingerprint(&key.public())
     );
+    if updates::embedded_key() != Some(key.public()) {
+        println!("  Not the key built into Blueteeth: only servers that trust this one take it");
+    }
     for system in [updates::WINDOWS, updates::RPM, updates::DEB] {
         match manifest.installers.get(system) {
             Some(i) => println!("  {system}: {} ({} bytes, {})", i.file, i.size, i.sha256),

@@ -85,6 +85,16 @@ const FETCH_LIMIT: Duration = Duration::from_secs(30);
 pub const DEFAULT_URL: &str =
     "https://github.com/slevin22/Blueteeth/releases/latest/download/release-manifest.json";
 
+/// Where the dev channel's newest build is: one pre-release on GitHub whose
+/// files each new build replaces, which `latest` above never is.
+pub const DEV_URL: &str =
+    "https://github.com/slevin22/Blueteeth/releases/download/dev/release-manifest.json";
+
+/// The `general.update_channel` setting for finished versions.
+pub const RELEASE_CHANNEL: &str = "release";
+/// The one for test builds with the newest changes.
+pub const DEV_CHANNEL: &str = "dev";
+
 /// How often a manifest is fetched while checking is on.
 pub const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -111,7 +121,8 @@ const EMBEDDED_KEY: &str = include_str!("../../firmware/signing/firmware-signing
 /// A release manifest as fetched.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
-    /// The new version, `MAJOR.MINOR.PATCH`.
+    /// The new version: `MAJOR.MINOR.PATCH`, or a dev build of it,
+    /// `MAJOR.MINOR.PATCH-dev.N`.
     pub version: String,
     /// Its release notes, an `https://` address.
     pub notes_url: String,
@@ -283,17 +294,24 @@ pub fn describe_installer(path: &Path, version: &str) -> Result<(String, Install
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or_default();
-    let system = if file == format!("Blueteeth-{version}-setup.exe") {
+    // A dev build of this version starts the same way.
+    let is_dev = file.contains("-dev.") != version.contains("-dev.");
+    let system = if is_dev {
+        ""
+    } else if file == format!("Blueteeth-{version}-setup.exe") {
         WINDOWS
     } else if file.starts_with(&format!("blueteeth-{version}-")) && file.ends_with(".x86_64.rpm") {
         RPM
     } else if file.starts_with(&format!("blueteeth_{version}-")) && file.ends_with("_amd64.deb") {
         DEB
     } else {
+        ""
+    };
+    if system.is_empty() {
         return Err(format!(
             "{shown} isn't named as an installer of Blueteeth {version}"
         ));
-    };
+    }
     let mut source = File::open(path).map_err(|e| format!("{shown}: {e}"))?;
     let (size, sha256) = copy_hashed(&mut source, &mut io::sink(), MAX_INSTALLER)
         .map_err(|e| format!("{shown}: {e}"))?;
@@ -385,11 +403,22 @@ pub fn parse_version(text: &str) -> Option<[u32; 3]> {
     parts.next().is_none().then_some(out)
 }
 
-/// Whether `version` is newer than `current` (both `MAJOR.MINOR.PATCH`;
-/// anything else is never newer).
+/// A Blueteeth version in order: the numbers, then which dev build of it. The
+/// finished version comes after all of its dev builds.
+fn in_order(version: &str) -> Option<([u32; 3], u32)> {
+    let Some((numbers, dev)) = version.split_once("-dev.") else {
+        return Some((parse_version(version)?, u32::MAX));
+    };
+    let digits = !dev.is_empty() && dev.len() <= 9 && dev.bytes().all(|b| b.is_ascii_digit());
+    let plain = digits && (dev == "0" || !dev.starts_with('0'));
+    Some((parse_version(numbers)?, dev.parse().ok().filter(|_| plain)?))
+}
+
+/// Whether `version` is newer than `current` (both `MAJOR.MINOR.PATCH` or
+/// `MAJOR.MINOR.PATCH-dev.N`; anything else is never newer).
 #[must_use]
 pub fn newer(version: &str, current: &str) -> bool {
-    match (parse_version(version), parse_version(current)) {
+    match (in_order(version), in_order(current)) {
         (Some(a), Some(b)) => a.cmp(&b) == Ordering::Greater,
         _ => false,
     }
@@ -407,14 +436,16 @@ pub fn url_ok(url: &str) -> bool {
             && !url.chars().any(|c| c.is_whitespace() || c.is_control()))
 }
 
-/// The address to look at for the `advanced.update_url` setting: that, or
-/// [`DEFAULT_URL`] if it's empty.
+/// The address to look at for the `advanced.update_url` setting: that, or if
+/// it's empty, Blueteeth's own for `channel` (`general.update_channel`).
 #[must_use]
-pub fn address(setting: &str) -> &str {
-    if setting.is_empty() {
-        DEFAULT_URL
-    } else {
+pub fn address<'a>(setting: &'a str, channel: &str) -> &'a str {
+    if !setting.is_empty() {
         setting
+    } else if channel == DEV_CHANNEL {
+        DEV_URL
+    } else {
+        DEFAULT_URL
     }
 }
 
@@ -552,10 +583,18 @@ impl Checker {
 
     /// The `update` part of the state: `on` (checking with an address),
     /// the newer version if one is available, when it last checked and why
-    /// that failed.
+    /// that failed. Nothing found at another address than `url`: the channel
+    /// was changed, and the next look is within a minute.
     #[must_use]
-    pub fn json(&self, on: bool) -> Value {
-        let status = self.status();
+    pub fn json(&self, on: bool, url: &str) -> Value {
+        let inner = self.inner();
+        let same = inner.last.as_ref().is_some_and(|(at, ..)| at == url);
+        let status = if same {
+            inner.status.clone()
+        } else {
+            Status::default()
+        };
+        drop(inner);
         json!({
             "on": on,
             "current": VERSION,
@@ -793,8 +832,8 @@ fn check_fields(m: &Manifest) -> Result<(), ManifestError> {
             return field(format!("{name} has a line break or is too long"));
         }
     }
-    if parse_version(&m.version).is_none() {
-        return field("version must be MAJOR.MINOR.PATCH, such as 0.2.0".into());
+    if in_order(&m.version).is_none() {
+        return field("version must be MAJOR.MINOR.PATCH, such as 0.2.0, or a dev build of one, such as 0.2.0-dev.3".into());
     }
     if parse_version(&m.firmware_version).is_none() {
         return field("firmware_version must be MAJOR.MINOR.PATCH, such as 0.11.15".into());
@@ -1123,6 +1162,48 @@ mod tests {
     }
 
     #[test]
+    fn dev_builds_come_before_the_version_they_lead_to() {
+        for (newer_one, older) in [
+            ("0.9.7-dev.1", "0.9.6"),
+            ("0.9.7-dev.10", "0.9.7-dev.9"),
+            ("0.9.7", "0.9.7-dev.400"),
+            ("0.9.8-dev.1", "0.9.7"),
+        ] {
+            assert!(newer(newer_one, older), "{newer_one} after {older}");
+            assert!(!newer(older, newer_one), "{older} before {newer_one}");
+        }
+        assert!(!newer("0.9.7-dev.1", "0.9.7-dev.1"));
+        for bad in [
+            "0.9.7-dev",
+            "0.9.7-dev.",
+            "0.9.7-dev.x",
+            "0.9.7-dev.01",
+            "0.9.7-dev.1.2",
+            "0.9-dev.1",
+        ] {
+            assert!(!newer(bad, "0.0.1"), "{bad}");
+        }
+        let manifest = verify(&signed("99.0.0-dev.3"), &[key().public()]).unwrap();
+        assert_eq!(manifest.version, "99.0.0-dev.3");
+    }
+
+    #[test]
+    fn each_channel_has_its_address_and_forgets_the_others_find() {
+        assert_eq!(address("", RELEASE_CHANNEL), DEFAULT_URL);
+        assert_eq!(address("", DEV_CHANNEL), DEV_URL);
+        let own = "https://example.com/m.json";
+        assert_eq!(address(own, DEV_CHANNEL), own);
+        let checker = Checker::new(vec![key().public()]);
+        let found = signed("99.0.0-dev.3");
+        assert!(checker.tick(true, DEV_URL, Instant::now(), |_: &str| Ok(found.clone())));
+        assert_eq!(
+            checker.json(true, DEV_URL)["available"]["version"],
+            "99.0.0-dev.3"
+        );
+        assert!(checker.json(true, DEFAULT_URL)["available"].is_null());
+    }
+
+    #[test]
     fn update_addresses_must_be_https() {
         assert!(url_ok(""));
         assert!(url_ok("https://example.com/blueteeth/latest.json"));
@@ -1153,7 +1234,7 @@ mod tests {
         assert_eq!(calls.load(AtomicOrdering::SeqCst), 1);
         let found = checker.status().available.unwrap();
         assert_eq!(found.version, "99.0.0");
-        let state = checker.json(true);
+        let state = checker.json(true, "https://example.com/m.json");
         assert_eq!(state["available"]["version"], "99.0.0");
         assert_eq!(state["current"], VERSION);
         // A day later, or another address: again.
@@ -1214,9 +1295,11 @@ mod tests {
         assert!(checker.status().available.is_some(), "still known offline");
         assert!(checker.tick(true, "https://c.example/m", at + hour, down));
         assert!(url_ok(DEFAULT_URL));
-        assert_eq!(address(""), DEFAULT_URL);
-        assert_eq!(address("https://c.example/m"), "https://c.example/m");
-        assert_eq!(checker.json(true)["error"], "connection refused");
+        assert_eq!(address("", RELEASE_CHANNEL), DEFAULT_URL);
+        assert_eq!(
+            checker.json(true, "https://c.example/m")["error"],
+            "connection refused"
+        );
     }
 
     #[test]

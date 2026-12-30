@@ -41,13 +41,14 @@ fn block(key: &str, value: &[u8], text: bool, inner: &[Vec<u8>]) -> Vec<u8> {
 }
 
 /// The .res file for `program`, described as `description`, of `version`
-/// (`MAJOR.MINOR.PATCH`).
+/// (`MAJOR.MINOR.PATCH`, or `MAJOR.MINOR.PATCH-dev.N`: N is the fourth number).
 fn version_resource(program: &str, description: &str, version: &str) -> Vec<u8> {
     let number = |at: usize| -> u32 {
         let part = version.split('.').nth(at);
+        let part = part.and_then(|p| p.split('-').next());
         part.and_then(|p| p.parse().ok()).unwrap_or(0)
     };
-    let (high, low) = (number(0) << 16 | number(1), number(2) << 16);
+    let (high, low) = (number(0) << 16 | number(1), number(2) << 16 | number(3));
     let fixed: Vec<u8> = [
         0xFEEF_04BD, // signature
         0x0001_0000, // structure version

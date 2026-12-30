@@ -7,6 +7,11 @@
 ;   /DUsbipSetup=<its checked installer>  /DUsbipVersion=<x.y.z.w>
 ;   /DUsbipSha256=<its hash>
 ; Without UsbipSetup the setup only links to usbip-win2's releases page.
+; The version as four numbers at most, as Windows wants it: a dev build's
+; number is the fourth.
+#ifndef AppNumbers
+  #error AppNumbers isn't defined
+#endif
 #ifndef AppVersion
   #error Build this with packaging\build-release.ps1 (AppVersion isn't defined)
 #endif
@@ -53,7 +58,7 @@ AppPublisher=Blueteeth
 AppPublisherURL=https://github.com/slevin22/Blueteeth
 AppSupportURL=https://github.com/slevin22/Blueteeth
 AppUpdatesURL=https://github.com/slevin22/Blueteeth/releases
-VersionInfoVersion={#AppVersion}
+VersionInfoVersion={#AppNumbers}
 VersionInfoCompany=Blueteeth
 VersionInfoDescription=Blueteeth setup
 VersionInfoProductName=Blueteeth

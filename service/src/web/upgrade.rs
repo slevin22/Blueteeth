@@ -110,8 +110,10 @@ impl Shared {
     }
 
     /// The address new versions are looked for at.
-    fn update_url(&self) -> String {
-        crate::updates::address(&self.config().settings.advanced.update_url).to_owned()
+    pub(super) fn update_url(&self) -> String {
+        let config = self.config();
+        let s = &config.settings;
+        crate::updates::address(&s.advanced.update_url, &s.general.update_channel).to_owned()
     }
 
     /// Looks for a newer version and upgrades this server to it, whether or

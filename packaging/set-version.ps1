@@ -9,7 +9,7 @@
     written as UTF-8 without a BOM. The firmware keeps its own version.
 
 .PARAMETER Version
-    The new version, as N.N.N.
+    The new version, as N.N.N, or N.N.N-dev.N for a dev build.
 
 .PARAMETER WhatIf
     Only print what would change.
@@ -28,8 +28,8 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 # No leading zeros: cargo refuses them.
-if ($Version -notmatch '\A(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}\z') {
-    throw "'$Version' is not a version of the form N.N.N"
+if ($Version -notmatch '\A(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}(-dev\.(0|[1-9][0-9]*))?\z') {
+    throw "'$Version' is not a version of the form N.N.N or N.N.N-dev.N"
 }
 
 $Repo = Split-Path -Parent $PSScriptRoot

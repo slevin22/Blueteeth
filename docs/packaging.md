@@ -14,7 +14,7 @@ from `packaging/build-release.ps1` and `packaging/test-release.sh`. Nothing that
   same (both release scripts refuse to build otherwise). The installer, the packages, the release
   manifest and the update check all take it from there. For a release, run
   `packaging/set-version.ps1 -Version X.Y.Z`: it covers the service, platform and tray
-  `Cargo.toml` files and both lock files.
+  `Cargo.toml` files and both lock files. Dev builds are `X.Y.Z-dev.N` ([releases.md](releases.md), "The dev channel").
 - **The firmware** keeps its own version (`BLUETEETH_VERSION_*` in `firmware/CMakeLists.txt`): nodes
   and the service compare firmware versions, not app versions. A release bundles whatever
   firmware version the tree builds, and says so (manifest `firmware_version`).

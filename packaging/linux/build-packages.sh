@@ -33,6 +33,10 @@ if [[ $version != "$tray_version" ]]; then
     echo "service is $version but tray is $tray_version: give them the same version (docs/packaging.md)" >&2
     exit 1
 fi
+# A dev build, 0.9.7-dev.3, is 0.9.7~dev.3 to the packages: before 0.9.7, and
+# with no hyphen, which they don't allow. File names keep the hyphen: GitHub
+# would change a ~ in them, and they are signed.
+package_version=${version/-/\~}
 echo "== Blueteeth $version: building ($format)"
 
 bin="$work/bin"
@@ -96,7 +100,7 @@ deb)
         sed -n 's/^shlibs:Depends=//p')
     {
         echo "Package: blueteeth"
-        echo "Version: $version-1"
+        echo "Version: $package_version-1"
         echo "Architecture: amd64"
         echo "Maintainer: Blueteeth <packaging@blueteeth.invalid>"
         echo "Homepage: https://github.com/slevin22/Blueteeth"
@@ -139,12 +143,15 @@ rpm)
     done
     rpmbuild -bb \
         --define "_topdir $work/rpm" \
-        --define "blueteeth_version $version" \
+        --define "blueteeth_version $package_version" \
         --define "blueteeth_stage $stage" \
         --define "blueteeth_filelist $list" \
         --define "blueteeth_summary $summary" \
         "$here/blueteeth.spec"
-    find "$work/rpm/RPMS" -name '*.rpm' -exec cp {} "$out/" \;
+    find "$work/rpm/RPMS" -name '*.rpm' | while read -r built; do
+        name=$(basename "$built")
+        cp "$built" "$out/${name/\~/-}"
+    done
     file=$(ls "$out"/blueteeth-"$version"-*.rpm)
     ;;
 *)

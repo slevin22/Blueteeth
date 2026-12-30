@@ -341,7 +341,7 @@ if ($missing) { throw "missing before building:`n  - $($missing -join "`n  - ")"
 # it runs as root: then, and only then, the Linux run needs its upgrade test.
 # This release's own tag, if HEAD already has it, isn't the last release.
 $UpgradeTest = ''
-$since = & git -C $Repo describe --tags --abbrev=0 --exclude "v$Version"
+$since = & git -C $Repo describe --tags --abbrev=0 --match 'v[0-9]*' --exclude "v$Version"
 if ($since) {
     & git -C $Repo diff --quiet $since -- service/src/upgrade service/src/web/upgrade.rs service/src/updates.rs service/src/signing.rs `
         packaging/linux/blueteeth-upgrade.service packaging/linux/50-blueteeth-upgrade.rules `
@@ -623,7 +623,7 @@ if ($SkipInstaller) {
 
     Write-Host 'building the installer...'
     $ok = Invoke-Logged (Join-Path $Logs 'installer.log') $Repo $iscc @(
-        '/Q', "/DAppVersion=$Version", "/DStageDir=$Stage", "/DOutputDir=$OutDir",
+        '/Q', "/DAppVersion=$Version", "/DAppNumbers=$($Version -replace '-dev', '')", "/DStageDir=$Stage", "/DOutputDir=$OutDir",
         "/DUsbipSetup=$usbip", "/DUsbipVersion=$($lock.version)", "/DUsbipSha256=$($lock.sha256)",
         (Join-Path $Repo 'packaging\windows\blueteeth.iss'))
     $Setup = Join-Path $OutDir "Blueteeth-$Version-setup.exe"
@@ -648,7 +648,8 @@ $sums = $shipped | Sort-Object -Unique |
 Set-Content -Encoding ascii (Join-Path $OutDir 'SHA256SUMS.txt') $sums
 $manifest = [ordered]@{
     version          = $Version
-    notes_url        = "https://github.com/slevin22/Blueteeth/releases/tag/v$Version"
+    # Dev builds are all one pre-release (packaging\publish-dev.ps1).
+    notes_url        = "https://github.com/slevin22/Blueteeth/releases/tag/$(if ($Version -match '-dev\.') { 'dev' } else { "v$Version" })"
     service_sha256   = (Get-FileHash -Algorithm SHA256 (Join-Path $Stage 'blueteeth-service.exe')).Hash.ToLower()
     firmware_version = $FirmwareVersion
 }

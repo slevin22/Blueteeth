@@ -31,6 +31,28 @@ it when asked from the window (`service/src/upgrade/`).
   `{"on", "current", "available": {"version", "notes_url", "firmware_version"} | null, "checked", "error", "upgrade"}`;
   `upgrade` is below.
 
+## The dev channel
+
+Settings → General → **Channel** (`general.update_channel`, owner, 2026-12-29): **Releases** (the default)
+or **Dev (nightly)**, test builds with the newest changes. It says where to look while the Update address
+is empty (`updates::DEV_URL`); an address of one's own goes before it. Like the rest of General it can
+be set for the whole cluster or for one server. "Upgrade all servers" has each server look at its own channel.
+
+- **Versions**: `0.9.7-dev.12` is newer than 0.9.6 and every earlier dev build, and older than 0.9.7, so a
+  server on either channel goes on to 0.9.7 when it's out.
+- **No way back by itself**: nothing older is ever installed, so a server set back to Releases keeps its dev
+  build until a newer release is out. To go back sooner, install the release by hand.
+- **Only from a version that has the setting**: 0.9.6 and older don't take a dev build's manifest, so the first
+  one is installed by hand.
+- **Trusted as releases are**: the same key, checks and installers.
+- **Firmware**: nodes go by the firmware's own version, so a change to it needs a new one there too.
+
+`packaging/publish-dev.ps1`, in a terminal of the PC with the release key, builds the last commit on GitHub's
+main as the next dev version (N is the number of commits since the last release), signs it, and puts it on GitHub in
+place of the one before: one pre-release, tagged `dev`, which "latest release" never is. `-NoPublish` stops
+before GitHub. Nothing runs it by itself. In package versions the hyphen is `~` (`0.9.7~dev.12-1`),
+which sorts before the release; file names keep the hyphen.
+
 ## Upgrading from the window
 
 Settings → General, under the check (owner, 2026-12-24): **Check now and upgrade** for this server
@@ -84,7 +106,7 @@ drop for a moment while a server restarts.
 }
 ```
 
-- `version` and `firmware_version`: `MAJOR.MINOR.PATCH`.
+- `version` and `firmware_version`: `MAJOR.MINOR.PATCH`; `version` may be a dev build's, `0.9.7-dev.12`.
 - `notes_url`: `https://`, no spaces or line breaks.
 - `service_sha256`: a record of the program; nothing uses it.
 - `installers`: each system's installer. File names are letters, digits, `.`, `_` and `-` only; sizes
