@@ -173,6 +173,9 @@ impl Shared {
         let config = self.config();
         let mut state = self.model().state_json(&config, &json!({}), now);
         self.decorate_state(&mut state, &config, files, now);
+        drop(config); // `console_for` reads it
+        self.consoles
+            .decorate(&mut state, |address| self.console_for(address));
         state["firmware_available"] = json!(files.offered);
         state
     }

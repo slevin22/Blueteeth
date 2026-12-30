@@ -1,7 +1,7 @@
 // Network → Servers: the cluster (docs/clustering.md).
 import { store, patchSettings, emit, addComputer, removeComputer, openJoinCode, cancelJoinCode, pauseServer, setServerPlays, bringBack, leaveCluster, lostServer, newKeys, setServerAddress, setServerName, isAdmin, LAN, ONLY_HERE } from '../api.js';
 import { scopePicker, scoped } from '../scope.js';
-import { h, mark, group, badInput, inputNote, numberField, savedBadge, notice, num, mmss, confirmBox, errorLine, realNodes } from '../dom.js';
+import { h, mark, group, badInput, inputNote, numberField, savedBadge, notice, num, mmss, confirmBox, errorLine, realNodes, clockNotice } from '../dom.js';
 
 // A server's ⋯ menu closes when something else is clicked or tabbed to.
 const closeMenu = (e) => { if (store.ui.serverMenu && !e.target.closest?.('.srvmenu')) { store.ui.serverMenu = null; emit(); } };
@@ -287,7 +287,7 @@ function computers(st, set) {
       h('h2', { id: 'pc-h', class: 'h2' }, 'Servers in the cluster'),
       savedBadge(store, 'computers')),
     cl.removed ? notice('Another server removed this PC from the cluster. Leave the cluster to go on alone, then join again if you want it back.', 'warn') : null,
-    pausedNote(members, cl),
+    pausedNote(members, cl), clockNotice(st),
     !cl.removed ? null : asking({ id: 'removed' }) ? question('leave', { id: 'removed' })
       : h('button', { type: 'button', class: 'act danger self', disabled: LAN || busy({ id: c.this.id }), title: LAN ? ONLY_HERE : null, onclick: () => ask({ id: 'removed' }, 'leave') }, 'Leave the cluster…'),
     h('p', { class: 'sm' }, cl.in_cluster

@@ -311,9 +311,27 @@ impl Shared {
         self.plays_at_by(&self.state_now(), address)
     }
 
-    /// [`Self::device_plays_at`] up to a second ago, for who asks often.
-    pub(crate) fn device_played_lately_at(&self, address: &str) -> Option<String> {
-        self.plays_at_by(&self.recent_state(), address)
+    /// The server that reads and drives the device at `address`, by id: the
+    /// computer it plays on or, for one on a console, its node's server.
+    /// `None` if it isn't connected.
+    pub(crate) fn device_read_at(&self, address: &str) -> Option<String> {
+        self.read_at_by(&self.state_now(), address)
+    }
+
+    /// [`Self::device_read_at`] up to a second ago, for who asks often.
+    pub(crate) fn device_read_lately_at(&self, address: &str) -> Option<String> {
+        self.read_at_by(&self.recent_state(), address)
+    }
+
+    fn read_at_by(&self, state: &Value, address: &str) -> Option<String> {
+        let at = self.plays_at_by(state, address)?;
+        if node_of(&at).is_none() {
+            return Some(at);
+        }
+        let mut devices = plays::list(&state["devices"]).iter();
+        let device = devices.find(|d| d["address"] == address)?;
+        let holder = device["held_by"]["id"].as_str().map(str::to_owned);
+        Some(holder.unwrap_or_else(|| self.computers().own_id()))
     }
 
     fn plays_at_by(&self, state: &Value, address: &str) -> Option<String> {

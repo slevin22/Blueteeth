@@ -108,9 +108,8 @@ enum {
     NET_BEACON_CHECKS     = 256,
     NET_BEACON_PER_SOURCE = 16,
     NET_BEACON_SOURCES    = 8,
-    // A beacon further ahead of the last one accepted since start-up than
-    // this (plus the time since) is refused (§18 rule 3).
-    NET_REPLAY_SIZE = 4 + BEACON_NONCE_SIZE, // timestamp u32 LE, nonce
+    // Timestamp u32 LE, then 8 bytes that were its nonce before 0.18.1.
+    NET_REPLAY_SIZE = 4 + BEACON_NONCE_SIZE,
 };
 
 // The hello's magic, kept byte-for-byte from the project's old name
@@ -120,8 +119,8 @@ static const uint8_t NET_MAGIC[4] = {'R', 'M', 'B', 'A'};
 // Our TLV tag for the service's address, after a key ("Roam NET"). Before
 // key slots the key here was the node's only key; it moves to slot 0 once.
 #define NET_TAG (((uint32_t)'R' << 24) | ((uint32_t)'N' << 16) | ((uint32_t)'E' << 8) | 'T')
-// The last beacon accepted when the address was stored ("Roam Net Discovery
-// Beacon"): beacons older than it are refused after a restart too.
+// The newest beacon accepted when the address was stored ("Roam Net Discovery
+// Beacon"): much older ones are refused after a restart too.
 #define NET_REPLAY_TAG (((uint32_t)'R' << 24) | ((uint32_t)'N' << 16) | ((uint32_t)'D' << 8) | 'B')
 // One record per key slot: "BTs0" to "BTs7" (§20).
 #define NET_SLOT_TAG(slot) \
@@ -955,9 +954,8 @@ static void net_load_replay(void)
     uint8_t stored[NET_REPLAY_SIZE];
     memset(&net_replay, 0, sizeof net_replay);
     if (storage_get(NET_REPLAY_TAG, stored, sizeof stored) == (int)sizeof stored) {
-        net_replay.any       = true;
-        net_replay.timestamp = le_rd32(stored);
-        memcpy(net_replay.nonce, &stored[4], BEACON_NONCE_SIZE);
+        net_replay.any    = true;
+        net_replay.newest = le_rd32(stored);
     }
 }
 
@@ -972,9 +970,8 @@ static void net_store_move(void)
     net_store_due   = false;
     net_stored_once = true;
     net_stored_ms   = now;
-    uint8_t replay[NET_REPLAY_SIZE];
-    le_wr32(replay, net_replay.timestamp);
-    memcpy(&replay[4], net_replay.nonce, BEACON_NONCE_SIZE);
+    uint8_t replay[NET_REPLAY_SIZE] = {0};
+    le_wr32(replay, net_replay.newest);
     // The record of a node set up before key slots also holds its old key:
     // kept, so older firmware still finds it (§20).
     uint8_t record[NET_SETUP_SIZE] = {0};

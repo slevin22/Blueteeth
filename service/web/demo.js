@@ -1,6 +1,6 @@
 import { DEVICE_ICONS } from './icons.js';
 // Demo backend: fake data mirroring the mockup. PATCHes change the in-memory data.
-const A = '2307530000006681', B = '44F019C20B7E5D10', C = '9A0C0B7E5D100C7E', D = 'E66138935F2A4C27', E = '5B21C04D7A3E9F18';
+const A = '2307530000006681', B = '44F019C20B7E5D10', C = '9A0C0B7E5D100C7E', D = 'E66138935F2A4C27', E = '5B21C04D7A3E9F18', CONSOLE = '28CDC10000A17F20';
 const SHARED = '28:CD:C1:00:00:A1';
 const DESK = 'RC8A41F0C2D97E15'; // the other Blueteeth computer
 const COUCH = 'RC1B77D2095EC3A8'; // a client of the cluster
@@ -72,6 +72,7 @@ export function createBackend() {
     nodes: [
       { serial: A, name: 'TV shelf', radio: true, room_wanted: '0a0a0a01', plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: '0.11.18', identity: ident(SHARED, SHARED, 6), bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2, 14, 15, 16, 17], rest_after_s: 30, max_devices: 5, status_light: 'quiet', quiet_light: true, tx_power_dbm: null, light_fitted: { kind: 'ws2812', pins: [16], inverted: false, rgb_order: false }, light_level: 60 }, signal_offset_db: 0, protocol: 1, devices: 4, max_devices: 5, frames_per_s: 212, dropped: 0, round_trip_ms: 1.2, delay: { typical_ms: 1.4, worst_ms: 4.2, from: 'input' }, stutter: null },
       { serial: B, name: 'Bedroom', room_wanted: '0a0a0a02', newer_here: { version: '0.11.18', why_not: null }, firmware_available: '0.9.2', held_by: { id: DESK, name: 'DESK-PC' }, plugged_in: true, link: 'wifi', wifi: { configured: true, state: 'connected', ssid: 'HomeNet', ip: '192.168.1.40', rssi: -52, channel: 11, net: 'connected' }, firmware: '0.9.2', bluetooth: { enabled: true, wanted: true, supported: true }, pairing: false, settings: { supported: false, keys: [] }, signal_offset_db: 0, protocol: 1, devices: 2, max_devices: 5, frames_per_s: 139, dropped: 2, round_trip_ms: 6.2, delay: { typical_ms: 8.7, worst_ms: 41.3, from: 'input' }, stutter: { ago_s: 180, length_s: 9.8, stalls: 41, worst_ms: 155.2, cause: 'wifi_scan', ongoing: false } },
+      { serial: CONSOLE, name: 'Switch', radio: true, room_wanted: '0a0a0a01', plugged_in: true, link: 'wifi', wifi: { configured: true, state: 'connected', ssid: 'HomeNet', ip: '192.168.1.41', rssi: -49, channel: 11, net: 'connected' }, wifi_scan: null, firmware: '0.18.1', identity: ident(SHARED, SHARED, 6), bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2, 3, 17, 18], max_devices: 5, status_light: 'on', quiet_light: true, tx_power_dbm: 3, rest_after_s: 30, usb_port: 'console' }, console: { connected: true, on: true, playing: 0, waiting: 0 }, signal_offset_db: 0, protocol: 1, devices: 0, max_devices: 5, frames_per_s: 0, dropped: 0, round_trip_ms: 5.1 },
       { serial: C, name: 'Office', room_wanted: '0a0a0a03', plugged_in: false, link: 'wifi', last_seen: { at: new Date(Date.now() - 26 * 3600 * 1000).toISOString(), server: 'DESK-PC', this: false, link: 'wifi', where: '192.168.1.60:51234' }, wifi: null, firmware: '0.7.1', bluetooth: { enabled: null, wanted: true, supported: false }, pairing: false, settings: { supported: false, keys: [] }, signal_offset_db: 3, protocol: 1, devices: 0, max_devices: 5, frames_per_s: 0, dropped: 0, round_trip_ms: null, delay: null, stutter: null },
       { serial: E, name: 'Garage', radio: true, plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: '0.10.1', identity: ident('2C:CF:67:04:B1:3D', '2C:CF:67:04:B1:3D', 2), bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2], max_devices: 8, status_light: 'on', quiet_light: false, tx_power_dbm: null }, signal_offset_db: 0, protocol: 1, devices: 0, max_devices: 8, frames_per_s: 40, dropped: 0, round_trip_ms: 1.1, delay: { typical_ms: 1.3, worst_ms: 3.6, from: 'checks' }, stutter: null },
     ],
@@ -106,7 +107,7 @@ export function createBackend() {
   const otherAdapters = { supported: true, system: 'Linux', adapters: [{ key: 'b1c2d3e4f5a6', description: 'TP-Link UB500 Adapter', ready: true, driver: 'btusb', used: true, stopped: false, node: null, status: 'running', plugged_in: true }], job: null };
   const settings = {
     general: { autostart: true, open_on_start: 'first_run', window: 'app', theme: 'dark', notifications: { on: false, connections: false, battery: false, update_failed: false, service_stopped: false, sign_ins: false, new_version: false }, check_updates: true },
-    controllers: { presentation: 'native', nintendo_layout: 'label', joycon: 'pair', deadzone: 0, rumble: 100, battery_warning: 20, idle_minutes: 15 },
+    controllers: { presentation: 'native', nintendo_layout: 'label', console_layout: 'same', joycon: 'pair', deadzone: 0, rumble: 100, battery_warning: 20, idle_minutes: 15 },
     players: { slots: 4, on_leave: 'keep', pinned_away: 'hold' },
     quick_popup: { show_on: 'all', computers: [], corner: 'top' },
     pairing: { scan_seconds: 20, bootsel_pairing: true, unknown: 'refuse', search_node: '' },
@@ -256,10 +257,17 @@ export function createBackend() {
       const want = d.settings.computer === 'default' ? settings.computers.default : d.settings.computer;
       const peer = want !== 'this' && c.joined.find((x) => x.id === want);
       d.plays_on = null; d.waiting = false; d.plays_on_name = null;
+      const box = state.nodes.find((n) => want === 'node:' + n.serial && n.console?.connected && !d.held_by);
+      if (d.connected && box) { d.plays_on = want; d.plays_on_name = box.name; }
       if (!d.connected || !peer) continue;
       if (peer.state === 'connected') d.plays_on = peer.id;
       else if (settings.computers.when_away === 'wait') { d.plays_on = peer.id; d.waiting = true; }
       if (d.plays_on) { d.plays_on_name = peer.name; d.busid = null; }
+    }
+    for (const n of state.nodes) {
+      const here = state.devices.filter((d) => d.plays_on === 'node:' + n.serial);
+      here.forEach((d, i) => { d.console_full = i > 3; });
+      if (n.console) Object.assign(n.console, { playing: Math.min(4, here.length), waiting: Math.max(0, here.length - 4) });
     }
     for (const p of c.joined) p.devices = state.devices.filter((d) => d.plays_on === p.id && !d.waiting).length;
     c.this.role = c.joined.length && c.used_by.length ? 'both' : c.joined.length ? 'main' : c.used_by.length ? 'joined' : 'alone';
@@ -545,11 +553,11 @@ export function createBackend() {
     const keys = Object.keys(body);
     if (!keys.length) throw err(400, 'nothing to change');
     if ('room' in body) { nd.room_wanted = body.room; inRooms(); if (keys.length === 1) return { applies: 'now' }; }
-    const known = ['name', 'room', 'signal_offset_db', 'max_devices', 'status_light', 'tx_power_dbm', 'status_page', 'home', 'light_fitted', 'light_level', 'rest_after_s'];
+    const known = ['name', 'room', 'signal_offset_db', 'max_devices', 'status_light', 'tx_power_dbm', 'status_page', 'home', 'light_fitted', 'light_level', 'rest_after_s', 'usb_port'];
     if (keys.some((k) => !known.includes(k))) throw err(400, 'not a valid change: unknown field');
     if ('signal_offset_db' in body && !(body.signal_offset_db >= -20 && body.signal_offset_db <= 20)) throw err(400, 'Signal correction is -20 to 20 dB');
     if ('max_devices' in body && !(body.max_devices >= 1 && body.max_devices <= 8)) throw err(400, 'Most devices at once is 1 to 8');
-    const own = { max_devices: 1, status_light: 2, tx_power_dbm: 3, status_page: 12, light_fitted: 15, light_level: 16, rest_after_s: 17 };
+    const own = { max_devices: 1, status_light: 2, tx_power_dbm: 3, status_page: 12, light_fitted: 15, light_level: 16, rest_after_s: 17, usb_port: 18 };
     if ('light_fitted' in body) {
       const f = body.light_fitted, need = { board: 0, pin: 1, rgb_pins: 3, ws2812: 1 }[f && f.kind];
       if (need === undefined) throw err(400, 'not a valid change: light_fitted');
@@ -582,7 +590,7 @@ export function createBackend() {
   // The service's defaults (settings.rs), for Reset settings to defaults.
   const defaults = () => ({
     general: { autostart: true, open_on_start: 'first_run', window: 'app', theme: 'dark', notifications: { on: false, connections: false, battery: false, update_failed: false, service_stopped: false, sign_ins: false, new_version: false }, check_updates: true },
-    controllers: { presentation: 'native', nintendo_layout: 'label', joycon: 'pair', deadzone: 0, rumble: 100, battery_warning: 20, idle_minutes: 15 },
+    controllers: { presentation: 'native', nintendo_layout: 'label', console_layout: 'same', joycon: 'pair', deadzone: 0, rumble: 100, battery_warning: 20, idle_minutes: 15 },
     players: { slots: 4, on_leave: 'keep', pinned_away: 'hold' },
     pairing: { scan_seconds: 20, bootsel_pairing: true, unknown: 'refuse', search_node: '' },
     roaming: { by_signal: true, window_ms: 150, weak_wait_ms: 1500, weak_wait_dbm: -75, margin_db: 6, prefer_last: true, weak_dbm: -85, check_ms: 1500, deny_s: 10, handoff: false, handoff_dbm: -80, handoff_s: 3, handoff_cooldown_s: 30, handoff_mice: true, handoff_keyboards: true, handoff_controllers: true, handoff_other: true, grace_s: 5, wired_controllers: false, wired_controllers_dbm: -75, wired_mice: false, wired_mice_dbm: -75, wired_keyboards: false, wired_keyboards_dbm: -75, wired_other: false, wired_other_dbm: -75 },
@@ -1192,7 +1200,9 @@ export function createBackend() {
       if (nsm && method === 'POST') {
         const nd = nodeOf(decodeURIComponent(nsm[1]));
         if (!nd) throw err(404, 'No such node');
-        if (nsm[2] === 'settings') return nodeSettings(nd, body || {});
+        // On a console from the next time it's plugged in; back to a PC at once.
+        if (nsm[2] === 'settings' && body?.usb_port === 'computer') nd.console = null;
+        if (nsm[2] === 'settings') { const said = nodeSettings(nd, body || {}); recompute(); return said; }
         if (!nd.plugged_in) throw err(409, "The node isn't connected");
         if (!nd.settings || !nd.settings.supported) throw err(409, 'Needs node firmware 0.10 — update it from the Firmware page');
         if (nsm[2] === 'restart') {

@@ -423,6 +423,27 @@ const STATUS_EVERY: Duration = Duration::from_secs(2);
 /// How often a status goes, unchanged, to a server that keeps it: nothing
 /// depends on it, it only bounds how long a mistake here could last.
 const STATUS_AGAIN: Duration = Duration::from_secs(30);
+
+/// Servers' clocks this far apart are said, s: nodes hold their beacons
+/// against each other (`protocol/tunnel.md` §18), and logs don't line up.
+const CLOCKS_APART: i64 = 10;
+/// In a status: its server's clock as it was sent, ms since 1970; and as it's
+/// kept here, how far that is ahead of this PC's, s (from 0.9.7).
+const CLOCK: &str = "clock_ms";
+const CLOCK_AHEAD: &str = "clock_ahead_s";
+
+/// This PC's clock, ms since 1970.
+fn clock_ms() -> i64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    since.map_or(0, |t| i64::try_from(t.as_millis()).unwrap_or(i64::MAX))
+}
+
+/// How far the clock of the server that sent `status` is ahead, s, if it says
+/// and that's worth telling.
+fn clock_ahead(status: &Value, now_ms: i64) -> Option<i64> {
+    let ahead = status[CLOCK].as_i64()?.saturating_sub(now_ms) / 1000;
+    (ahead.unsigned_abs() >= CLOCKS_APART.unsigned_abs()).then_some(ahead)
+}
 /// In a status: this server keeps the sender's last status for as long as
 /// the link is up, so it need only be sent when it changes. Whether the
 /// other server is there is the link's to say (a link that hears nothing
@@ -919,6 +940,7 @@ impl Computers {
         if due.is_empty() {
             return;
         }
+        status[CLOCK] = json!(clock_ms()); // not a change worth sending
         let parts = request(&status);
         for id in due {
             if !self.send_to(&id, parts.clone()) {
@@ -1851,6 +1873,10 @@ impl Computers {
             let status = statuses.iter().find(|(from, _)| from == id);
             status.map_or(Value::Null, |(_, status)| status["version"].clone())
         };
+        let ahead_of = |id: &str| {
+            let status = statuses.iter().find(|(from, _)| from == id);
+            status.map_or(Value::Null, |(_, status)| status[CLOCK_AHEAD].clone())
+        };
         let members: Vec<Value> = all
             .values()
             .filter(|m| !m.removed)
@@ -1887,6 +1913,7 @@ impl Computers {
                     "unfit": paused.unfit.contains(&m.id),
                     "plays_devices": !idle.contains(&m.id),
                     "version": if this { json!(pause::VERSION) } else { version_of(&m.id) },
+                    "clock_ahead_s": if this { Value::Null } else { ahead_of(&m.id) },
                     "slot": m.slot,
                     "state": state,
                     "address": peer.map(|p| p.address.to_string()),
@@ -2499,9 +2526,16 @@ impl Computers {
                 Vec::new()
             }
             "status" => {
-                lock(&self.cluster)
-                    .remote
-                    .insert(from.to_owned(), (Instant::now(), Arc::new(body)));
+                let mut body = body;
+                let ahead = clock_ahead(&body, clock_ms());
+                body[CLOCK_AHEAD] = json!(ahead);
+                let kept = (Instant::now(), Arc::new(body));
+                let before = lock(&self.cluster).remote.insert(from.to_owned(), kept);
+                let said = before.is_some_and(|(_, status)| !status[CLOCK_AHEAD].is_null());
+                if let Some(ahead) = ahead.filter(|_| !said) {
+                    let name = self.name_of(from).unwrap_or_else(|| from.to_owned());
+                    warn!("cluster: the clock of {name} is {} s {} this PC's: one of them is wrong, and nodes can miss their home server", ahead.abs(), if ahead > 0 { "ahead of" } else { "behind" });
+                }
                 Vec::new()
             }
             "http" => {
@@ -3203,6 +3237,27 @@ mod tests {
         for part in request(&status) {
             hub.cluster_in(id, true, &part);
         }
+    }
+
+    #[test]
+    fn a_server_whose_clock_is_off_is_shown() {
+        let hub = member_hub();
+        let ahead = |status: Value| {
+            say_status(&hub, OTHER, &status);
+            let all = hub.cluster_json(Instant::now());
+            let members = all["members"].as_array().cloned().unwrap_or_default();
+            let member = members.into_iter().find(|m| m["id"] == OTHER);
+            member.map_or(json!("no member"), |m| m["clock_ahead_s"].clone())
+        };
+        assert_eq!(ahead(json!({})), Value::Null, "an older server doesn't say");
+        assert_eq!(ahead(json!({ CLOCK: clock_ms() + 2_000 })), Value::Null);
+        let slow = ahead(json!({ CLOCK: clock_ms() - 32_000 }));
+        assert!(slow.as_i64().is_some_and(|s| (-34..=-32).contains(&s)));
+        assert_eq!(
+            ahead(json!({ CLOCK: clock_ms() })),
+            Value::Null,
+            "put right"
+        );
     }
 
     #[test]

@@ -2086,7 +2086,7 @@ impl Window {
             Err(answer) => return answer,
         };
         // Asked five times a second while somebody listens: not built anew.
-        let Some(at) = self.shared.device_played_lately_at(address) else {
+        let Some(at) = self.shared.device_read_lately_at(address) else {
             return error(404, "That device isn't connected now. Wake it first.");
         };
         if at == self.shared.computers().own_id() {
@@ -2108,7 +2108,7 @@ impl Window {
         let own = self.shared.diagnose(address);
         // Read many times a second: the state others keep fresh will do.
         let own_id = self.shared.computers().own_id();
-        let plays_at = self.shared.device_played_lately_at(address);
+        let plays_at = self.shared.device_read_lately_at(address);
         let plays_at = plays_at.unwrap_or_else(|| own_id.clone());
         let holder = self.shared.device_elsewhere(address);
         let ask = |server: &str| self.ask_diagnose(server, address, may_see);

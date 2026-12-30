@@ -4,8 +4,8 @@ Status: step 1, the controller emulation on a Pimoroni, works: all four joined o
 (2026-12-29, [docs/tests/console-usb.md](tests/console-usb.md)). Steps 2 and 3 are built (firmware 0.17.0) and pass
 their tests on the PC, and **one controller played on the owner's Switch 2 through the server** (2026-12-29): typically
 18 ms from its node to the console. The console didn't see the node after the setting restarted it, until it was
-plugged in again: from firmware 0.17.2 the setting waits for the next start instead. Step 4 is built and partly tested (§4); 5 to 8 are
-action items for afterwards.
+plugged in again: from firmware 0.17.2 the setting waits for the next start instead. Step 4 is built and partly tested (§4), and so is step 5, the window, which the owner has yet to try.
+6 to 8 are action items for afterwards.
 
 What step 1's test settled: unused slots can stay plugged in, as the Switch doesn't show them; the player lights
 tell which slots have a player; and USB must be up before Wi-Fi, since the node most likely restarts each time the
@@ -167,7 +167,7 @@ game, and was moved to a PC and back from the service. **Not tried there yet:** 
 PlayStation controller, a Joy-Con pair, and the player lights. How it came out:
 
 - **Slots:** the first free one. A Joy-Con pair is one player. A controller that drops out keeps its slot for the
-  grace period; one that is moved gives it up at once. A fifth waits, and only the log says so until step 5.
+  grace period; one that is moved gives it up at once. A fifth waits, and the window says so.
 - **Rumble** is unpacked at the node, not in the service: most of what a Switch sends builds on the packet before
   (`docs/research/controllers-nintendo.md` §2.7), so "latest only" would have gone wrong.
 - **Lights:** a Nintendo controller shows the console's own pattern, an Xbox one its ring or nothing, a PlayStation
@@ -179,9 +179,21 @@ PlayStation controller, a Joy-Con pair, and the player lights. How it came out:
 - **Quick switches** take `node:<serial>` among their computers. "Every PC" is still PCs only. **Home Assistant**
   lists the console under Plays on, by its node's name.
 
-**Not there yet:** automations can't send a controller to a console; a console whose node is on
-another server can't be played on; and until step 5 the settings are made through the API: `usb_port` of a node,
-`computer` of a device, `console_layout`.
+**Step 5 is built** (2026-12-29), and checked in the window's demo only. Names and wording are the owner's choice:
+
+- **Nodes:** "USB port: PC / Console". Console can't be picked until the node is on Wi-Fi. Changing to PC asks first
+  while somebody plays there.
+- **The console goes by its node's name,** with "console" beside it, under Plays on (Home, Devices) and in quick switches.
+- **Home:** the node's own row says whether the console is on, and how many play and wait. A controller dropped on it
+  plays there; connecting through that node is in the controller's own choices.
+- **Settings → Controller defaults:** "Other buttons on a Nintendo console" (`console_layout`).
+- **Guide:** "Play on a Nintendo Switch".
+- **Not as §3.3 has it:** the window offers the console whatever version the other servers have. Older ones do no harm
+  there: only the console's own server plays on it. A controller connected through another server's node can't be
+  sent there, and the window says why.
+
+**Not there yet:** automations can't send a controller to a console, and a console whose node is on another server
+can't be played on.
 
 ### 4.1 Console presets
 

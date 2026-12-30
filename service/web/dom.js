@@ -211,6 +211,14 @@ export function folderNotice(st) {
 // Shown on Home and the Firmware page when the once-a-day check (Settings → General) found a newer Blueteeth
 // in a manifest signed by the release key (state.update.available; docs/releases.md). Installing it is asked for
 // in Settings → General (pages/upgrade.js); a client's window can't.
+// A server whose clock is off: nodes can miss their home server, and logs don't line up.
+export function clockNotice(st) {
+  const off = (st?.computers?.cluster?.members || []).filter((m) => m.clock_ahead_s && m.state === 'connected');
+  if (!off.length) return null;
+  const by = (s) => (Math.abs(s) < 120 ? Math.abs(s) + ' s' : Math.round(Math.abs(s) / 60) + ' min');
+  return notice(off.map((m) => m.name + '’s clock is ' + by(m.clock_ahead_s) + (m.clock_ahead_s > 0 ? ' ahead of' : ' behind') + ' this PC’s').join(', and ') + '. One of them is wrong. Set them right in each PC’s date and time settings: until then, nodes can miss their home server.', 'warn');
+}
+
 export function updateNotice(st) {
   const a = st?.update?.available;
   if (!a || typeof a.version !== 'string') return null;
@@ -415,8 +423,31 @@ export const playsAt = (st, d) => (!d.connected ? null : d.plays_on || d.held_by
 export function playsElsewhere(st, d) {
   const id = playsAt(st, d);
   if (!id || id === st.computers?.this?.id) return null;
+  if (isConsole(id)) return (d.plays_on_name || 'a removed node') + ' (console)';
   return d.plays_on ? d.plays_on_name || 'another PC' : d.held_by.name || 'another PC';
 }
+// ---------- game consoles (docs/console-usb-plan.md) ----------
+// A console is named by the node plugged into it; settings call it 'node:<serial>'.
+export const isConsole = (id) => String(id || '').startsWith('node:');
+const CONSOLE_SEATS = 4;
+// The consoles there are, listed as the cluster's PCs are: those a node is plugged into now, and those a device is set to.
+export function consoles(st) {
+  const set = new Set(st.devices.map((d) => d.settings?.computer).filter(isConsole));
+  return realNodes(st).filter((n) => n.console || (!n.plugged_in && n.settings?.usb_port === 'console') || set.has('node:' + n.serial)).map((n) => ({
+    id: 'node:' + n.serial, name: nodeLabel(n), console: true, state: n.console?.connected ? 'connected' : 'away',
+    room_name: n.room_name, server: n.held_by?.id || null }));
+}
+// Why a device can't be sent to a PC or a console now, in a word or two; null: it can.
+export function cantPlayOn(st, d, m) {
+  if (m.console && !isPlayer(d)) return 'controllers only';
+  if (m.state !== 'this' && m.state !== 'connected') return 'offline';
+  // Only the server a console's node is on plays there.
+  const holder = d.connected ? nodeBySerial(st, nodeOf(d))?.held_by?.id || null : m.server;
+  return m.console && holder !== m.server ? 'on another server' : null;
+}
+export const placeName = (m) => (m.this ? 'This PC' : m.console ? m.name + ' (console)' : m.name);
+// It waits for one of the console's four places, or null.
+export const seatWait = (d) => (d.connected && d.console_full ? 'Waiting: ' + (d.plays_on_name || 'its console') + ' has ' + CONSOLE_SEATS + ' players already' : null);
 export function isPad(d) { return !/keyboard|mouse|master/i.test((d.family || '') + ' ' + (d.name || '')); }
 export function isJoyCon(d) { return /^Joy-Con/i.test(d.name || ''); }
 // Joy-Con halves merged into one controller show as one row (the L half is hidden).

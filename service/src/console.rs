@@ -24,6 +24,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use log::{info, warn};
+use serde_json::{json, Value};
 
 use crate::host_player::switch_player;
 use crate::profile::switch::rumble::motors;
@@ -418,6 +419,10 @@ struct ConsoleState {
     gone: Option<Instant>,
     /// Whether it was [`Consoles::is_away`] when that was last looked at.
     was_away: bool,
+    /// Whether the console is on, once its node has said.
+    on: Option<bool>,
+    /// The keys of the devices all slots are taken for, once per device.
+    waiting: Vec<String>,
 }
 
 /// Who has a slot.
@@ -480,6 +485,31 @@ impl ConsoleState {
             return Vec::new();
         }
         self.asks(wants, now)
+    }
+
+    /// As the window's state has it ([`Consoles::decorate`]); null for a
+    /// node that has never been a console's.
+    fn json(&self) -> Value {
+        if self.links == 0 {
+            return Value::Null;
+        }
+        let playing = self.players.iter().flatten().filter(|p| p.hands > 0);
+        let mut waiting: Vec<&String> = self.waiting.iter().collect();
+        waiting.sort();
+        waiting.dedup(); // the halves of a pair are one player
+        json!({
+            "connected": self.link != 0,
+            "on": self.on.filter(|_| self.link != 0),
+            "playing": playing.count(),
+            "waiting": waiting.len(),
+        })
+    }
+
+    /// One of the devices `key` waits for a slot no longer.
+    fn waits_no_more(&mut self, key: &str) {
+        if let Some(at) = self.waiting.iter().position(|one| one == key) {
+            self.waiting.swap_remove(at);
+        }
     }
 
     fn away_for(&mut self, grace: Duration, now: Instant) -> bool {
@@ -574,6 +604,43 @@ impl Consoles {
         there.map(|(serial, _)| serial.clone()).collect()
     }
 
+    /// Adds what is known of the consoles to the window's `state`, of this
+    /// server's own nodes and devices. `playing_at`: the serial of the
+    /// console's node a device plays at, by its address.
+    ///
+    /// A console's node gets `console`: whether it's `connected` and the
+    /// console is `on` (null: not said yet), and how many are `playing` and
+    /// `waiting` for a free slot. A device there gets `plays_on` as its
+    /// setting has it, `waiting` if the node is away, and `console_full` if
+    /// it waits for a slot.
+    pub fn decorate(&self, state: &mut Value, playing_at: impl Fn(&str) -> Option<String>) {
+        let all: HashMap<String, Arc<Console>> = {
+            let all = self.all.lock().unwrap_or_else(PoisonError::into_inner);
+            all.clone()
+        };
+        for node in state["nodes"].as_array_mut().into_iter().flatten() {
+            let console = node["serial"].as_str().and_then(|serial| all.get(serial));
+            node["console"] = console.map_or(Value::Null, |console| console.lock().json());
+        }
+        for device in state["devices"].as_array_mut().into_iter().flatten() {
+            if device["connected"] != true || !device["plays_on"].is_null() {
+                continue;
+            }
+            let address = device["address"].as_str().unwrap_or_default();
+            let Some(serial) = playing_at(address) else {
+                continue;
+            };
+            let (away, full) = all.get(&serial).map_or((true, false), |console| {
+                let console = console.lock();
+                let mine = |key: &String| device["address"] == **key || device["busid"] == **key;
+                (console.link == 0, console.waiting.iter().any(mine))
+            });
+            device["plays_on"] = json!(format!("{NODE_PREFIX}{serial}"));
+            device["waiting"] = json!(away);
+            device["console_full"] = json!(full && !away);
+        }
+    }
+
     /// The device `key` plays on the console of node `serial`, whether or not
     /// that is connected now. What the console asks of it goes to `feel`.
     #[must_use]
@@ -607,6 +674,7 @@ impl Consoles {
         let held = state.sender.slots;
         state.sender = Sender::default();
         state.gone = None;
+        state.on = None;
         state.wants = Default::default();
         for (slot, pad) in held.into_iter().enumerate() {
             state.sender.set(slot, pad, None, Instant::now());
@@ -684,9 +752,10 @@ impl Playing {
             Some(slot) => slot,
             None => {
                 let Some(free) = state.free_slot(now) else {
-                    drop(state);
                     if !self.full {
                         self.full = true;
+                        state.waiting.push(self.key.clone());
+                        drop(state);
                         warn!("node {}: its console has four players already", self.serial);
                     }
                     return;
@@ -697,7 +766,6 @@ impl Playing {
                     hands: 0,
                     kept: None,
                 });
-                self.full = false;
                 info!(
                     "node {}: {} is controller {} of its console{}",
                     self.serial,
@@ -712,6 +780,9 @@ impl Playing {
                 free
             }
         };
+        if std::mem::take(&mut self.full) {
+            state.waits_no_more(&self.key);
+        }
         let comes = !std::mem::replace(&mut self.playing, true);
         if let Some(player) = state.players[slot].as_mut().filter(|_| comes) {
             player.hands += 1;
@@ -737,6 +808,9 @@ impl Playing {
 
 impl Drop for Playing {
     fn drop(&mut self) {
+        if self.full {
+            self.console.lock().waits_no_more(&self.key);
+        }
         if !self.playing {
             return;
         }
@@ -779,6 +853,15 @@ impl Drop for Playing {
 }
 
 impl Connection {
+    /// `CONSOLE_STATUS`: whether the console is on.
+    pub fn is_on(&self, on: bool) {
+        let mut state = self.console.lock();
+        if state.on.replace(on) != Some(on) {
+            let now = if on { "on" } else { "off or asleep" };
+            info!("node {}: its console is {now}", self.serial);
+        }
+    }
+
     /// `CONSOLE_OUTPUT`: what the console asks of each controller now.
     pub fn wants(&self, wants: [ConsoleWants; CONSOLE_SLOTS]) {
         let mut state = self.console.lock();
@@ -842,6 +925,62 @@ mod tests {
             buttons,
             ..pad_state(&State::default(), true)
         }
+    }
+
+    #[test]
+    fn the_window_is_told_who_plays_and_who_waits() {
+        const NODE: &str = "28CDC10000A1";
+        let consoles = Consoles::default();
+        let tell = || {
+            let device = |n: usize| {
+                json!({"address": n.to_string(), "busid": "9-9", "connected": true,
+                       "plays_on": null})
+            };
+            let mut state = json!({
+                "nodes": [{"serial": NODE}, {"serial": "28CDC10000A2"}],
+                "devices": (0..6).map(device).collect::<Vec<_>>(),
+            });
+            // The last one plays on this PC.
+            consoles.decorate(&mut state, |address| {
+                (address != "5").then(|| NODE.to_owned())
+            });
+            state
+        };
+        let state = tell();
+        assert_eq!(state["nodes"][0]["console"], Value::Null, "not a console's");
+        assert_eq!(state["devices"][0]["waiting"], true, "its node isn't there");
+
+        let (outputs, _sent) = mpsc::channel();
+        let connection = consoles.connect(NODE, outputs, None);
+        connection.is_on(true);
+        let mut players: Vec<Playing> = (0..5)
+            .map(|n| consoles.play(NODE, &n.to_string(), None))
+            .collect();
+        for player in &mut players {
+            player.hold(held(0), None);
+            player.hold(held(0), None);
+        }
+        let state = tell();
+        let console = json!({"connected": true, "on": true, "playing": 4, "waiting": 1});
+        assert_eq!(state["nodes"][0]["console"], console);
+        assert_eq!(state["nodes"][1]["console"], Value::Null);
+        let devices = &state["devices"];
+        assert_eq!(devices[0]["plays_on"], format!("node:{NODE}"));
+        assert_eq!(devices[0]["waiting"], false);
+        assert_eq!(devices[0]["console_full"], false);
+        assert_eq!(devices[4]["console_full"], true);
+        assert_eq!(devices[5]["plays_on"], Value::Null, "left as it was");
+
+        // One goes, and the fifth has its place.
+        players.remove(0);
+        players[3].hold(held(0), None);
+        let state = tell();
+        assert_eq!(state["nodes"][0]["console"]["waiting"], 0);
+        assert_eq!(state["nodes"][0]["console"]["playing"], 4);
+        drop(connection);
+        let console = &tell()["nodes"][0]["console"];
+        assert_eq!(console["connected"], false);
+        assert_eq!(console["on"], Value::Null);
     }
 
     #[test]

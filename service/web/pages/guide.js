@@ -10,6 +10,7 @@ export const SECTIONS = [
   ['players', 'Players'],
   ['buttons', 'Button profiles'],
   ['nodes', 'Nodes'],
+  ['console', 'Play on a Nintendo Switch'],
   ['computers', 'Other PCs and phones'],
   ['signin', 'Signing in with accounts'],
   ['trouble', 'When something’s wrong'],
@@ -182,6 +183,23 @@ function body(id) {
         [b('Its own page'), ': a node on Wi-Fi can show a small read-only page at its address, to anyone on your network. It is off until you turn on ', b('Status page'), ' on its Nodes page, where the link then is. With no working Wi-Fi, hold its BOOTSEL button 5 seconds: it opens the network ', b('Blueteeth-setup-<last 4 of its serial>'), ' for 10 minutes, where a phone can enter your Wi-Fi. Its password is on the node’s page, under ', b('Set up from a phone instead'), ' (nodes with firmware up to 0.15.0 open it without one). Setting up over USB is safer.'],
         [b('Updates'), ': the Firmware page shows each node’s version and an ', b('Update'), ' button. Updates are signed by this PC, and nodes take no others. Updating over USB is safest. A node on another server is offered that server’s firmware; if this PC has newer, it can take a node on Wi-Fi for the update and give it back.'],
         [b('Offline: <reason>'), ' means Blueteeth can’t reach a node. ', b('Offline: not plugged in'), ': check its cable. ', b('Offline: can’t reach it over Wi-Fi'), ': check it has power and your Wi-Fi works. On the Nodes page, an offline node also says when, by which server and where (its Wi-Fi address, or its USB port) it was last connected.']),
+    ];
+    case 'console': return [
+      flow('Play on a Nintendo Switch: put a node on Wi-Fi. On its page set USB port to Console. On the Switch, turn on Pro Controller Wired Communication. Unplug the node and plug it into the Switch. Then choose the console under Plays on.',
+        ['Put a node on Wi-Fi', 'Its page in Nodes: set USB port to Console', 'On the Switch: turn on Pro Controller Wired Communication', 'Unplug the node, and plug it into the Switch', 'Choose it under Plays on']),
+      p('A node plugged into a Switch by USB is up to four wired Pro Controllers to it. Any controller Blueteeth knows can play there, whichever node of the same server it’s connected through.'),
+      ul(
+        [b('The node'), ': a Pimoroni Pico Plus 2 W, with firmware 0.18 or newer. It must be on Wi-Fi: on a console, that’s the only way Blueteeth reaches it.'],
+        [b('On the Switch'), ': turn on ', b('System Settings → Controllers and Sensors → Pro Controller Wired Communication'), '. It’s needed once.'],
+        [b('Which port'), ': a USB port that also gives power. Tried on a Switch 2, plugged straight into the console. The ports of a dock should do too, but haven’t been tried.'],
+        [b('Set it up'), ': in ', go('#/nodes', 'Nodes'), ', open the node and set ', b('USB port'), ' to ', b('Console'), '. It counts from the next time it’s plugged in, so unplug it then and plug it into the Switch. If the Switch shows nothing, unplug it and plug it in again.'],
+        [b('Play there'), ': on ', go('#/', 'Home'), ', click a controller and choose the console under ', b('Plays on'), ', or drag it onto the console’s node. The console goes by its node’s name. Then press a button. A ', go('#/quick', 'quick switch'), ' can move a controller between a PC and the console: choose ', b('These, in order'), ' and tick both.'],
+        [b('Still a node'), ': devices connect through it as through any other, and play on the console or on a PC. Dropping a controller on it on Home plays it on the console; to connect through it, use ', b('Connect through'), ' in the controller’s own choices.'],
+        [b('Players'), ': four at once, and Joy-Cons used together count as one. A fifth waits until one leaves, and the window says so. The Switch gives the player numbers, and the controller’s lights show them where it can. Rumble works; motion doesn’t yet.'],
+        [b('Buttons'), ': whether an Xbox A is the Switch’s A, or the one in its place, is ', b('Other buttons on a Nintendo console'), ' in ', go('#/settings/controllers', 'Settings → Controller defaults'), '. The Share button of an Xbox controller takes a screenshot.'],
+        [b('Back to a PC'), ': set the node’s USB port to ', b('PC'), ' again, then plug it into one. Without Wi-Fi, hold its BOOTSEL button for 10 seconds: three quick flashes mean PC, five mean Console.'],
+        ['When the Switch sleeps it can cut the node’s power. The node comes back by itself when the Switch wakes, and the controllers with it.'],
+        [b('Several servers'), ': a controller plays on the console only while its node is on the same server as the console’s. Give both nodes the same ', b('Home server'), '.']),
     ];
     case 'computers': return [
       ul(

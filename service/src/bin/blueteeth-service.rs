@@ -2684,10 +2684,11 @@ fn run_session(
                 asked,
             }) if !computer => {
                 debug!("node {node}: console: attached {attached}, asleep {asleep}, asked for {asked:#x}");
-                console.get_or_insert_with(|| {
+                let console = console.get_or_insert_with(|| {
                     let consoles = options.shared.consoles();
                     consoles.connect(node, outputs.clone(), reader.road())
                 });
+                console.is_on(attached && !asleep);
             }
             Ok(Message::ConsoleOutput(wants)) => {
                 if let Some(console) = &console {

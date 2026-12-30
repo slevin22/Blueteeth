@@ -5,7 +5,7 @@ import { profiles, mapText } from './buttons.js';
 import { KIND, ROOM } from '../rooms.js';
 import { throughPick, wishLine } from '../places.js';
 import { deviceTable, closeButton } from './devtable.js';
-import { roomChoices, spent, batteryText, batteryMark, ownChoicePcs, playerOn, nodeOf, playsAt, playsElsewhere, h, s, group, choose, notice, savedBadge, mark, icon, dbm, pct, num, devLabel, nodeName, visibleDevices, slotOf, isJoyCon, weakPct, idleServers, weakLevel, realNodes, confirmBox, errorLine } from '../dom.js';
+import { roomChoices, spent, batteryText, batteryMark, ownChoicePcs, playerOn, nodeOf, playsAt, playsElsewhere, h, s, group, choose, notice, savedBadge, mark, icon, dbm, pct, num, devLabel, nodeName, visibleDevices, slotOf, isJoyCon, weakPct, idleServers, weakLevel, realNodes, confirmBox, errorLine, consoles, cantPlayOn, placeName, seatWait, isConsole } from '../dom.js';
 
 // In a cluster: which server the device connects through (its node's), when it isn't this one.
 function viaServer(st, d) {
@@ -18,10 +18,11 @@ function viaServer(st, d) {
 function playsOn(st, d) {
   const name = playsElsewhere(st, d);
   if (!name) return '';
+  if (seatWait(d)) return ' · ' + seatWait(d).replace('Waiting', 'waiting');
   return d.waiting ? ' · waiting for ' + name : ' · plays on ' + name;
 }
 
-// "Plays on": the default, this PC, or one of the PCs this one is main for.
+// "Plays on": the default, this PC, one of the PCs this one is main for, or a console.
 function computerBox(st, d, set) {
   const c = st.computers;
   const value = set.computer || 'default';
@@ -29,7 +30,11 @@ function computerBox(st, d, set) {
   const nameOf = (id) => (id === 'this' ? 'This PC' : (c.joined.find((x) => x.id === id) || {}).name || 'a removed PC');
   // A server that plays no devices is no choice, but shows if an older server chose it.
   const idle = idleServers(st).filter((id) => id !== value);
+  const places = consoles(st);
+  const chosen = places.find((m) => m.id === value);
   const now = !d.connected ? null
+    : seatWait(d) ? seatWait(d) + '. It plays there once one leaves.'
+    : chosen && !isConsole(playsAt(st, d)) ? 'Plays on ' + (playsElsewhere(st, d) || 'this PC') + ' now: the console is ' + (cantPlayOn(st, d, chosen) || 'offline') + '.'
     : d.waiting ? 'Waiting for ' + (d.plays_on_name || 'its PC') + ', which is offline: connected, but playing nowhere.'
       : 'Plays on ' + (playsElsewhere(st, d) || 'this PC') + ' now.';
   return h('div', { class: 'colc' },
@@ -37,7 +42,9 @@ function computerBox(st, d, set) {
     h('select', { id: 'pc', class: 'fld', 'data-limited': '', onchange: (e) => patchDevice(d.address, { computer: e.target.value }) },
       h('option', { value: 'default', selected: value === 'default' }, 'Default (' + nameOf(def) + ')'),
       idle.includes('this') ? null : h('option', { value: 'this', selected: value === 'this' }, 'This PC (' + c.this.name + ')'),
-      c.joined.filter((x) => !idle.includes(x.id)).map((x) => h('option', { value: x.id, selected: value === x.id }, x.name))),
+      c.joined.filter((x) => !idle.includes(x.id)).map((x) => h('option', { value: x.id, selected: value === x.id }, x.name)),
+      places.map((m) => { const why = cantPlayOn(st, d, m); return h('option', { value: m.id, selected: value === m.id, disabled: !!why && value !== m.id }, placeName(m) + (why ? ', ' + why : '')); }),
+      isConsole(value) && !chosen ? h('option', { value, selected: true }, 'A removed node (console)') : null),
     h('p', { class: 'note' }, (now ? now + ' ' : '') + (isJoyCon(d) && set.joycon !== 'single' ? 'Joy-Cons used together play where the right half’s setting says. ' : '') + 'Changes apply at once.' + (isLimited() ? '' : ' Add PCs under Network → Servers.')));
 }
 
@@ -430,7 +437,7 @@ function detail(st, d, features, weakDbm) {
     h('div', { class: 'cols' },
       !looksOnly() && realNodes(st).length > 1 ? h('div', { class: 'colc' }, throughPick(st, d), wishLine(d)) : null,
       moveBox(d, set),
-      features.computers && st.computers && st.computers.joined.length ? computerBox(st, d, set) : null,
+      features.computers && st.computers && (st.computers.joined.length || consoles(st).length) ? computerBox(st, d, set) : null,
       (st.rooms || []).length ? h('div', { class: 'colc' }, h('label', { for: 'hroom', class: 'lbl block' }, 'Home room'),
         h('select', { id: 'hroom', class: 'fld', onchange: (e) => patchDevice(d.address, { room: e.target.value || null }) },
           h('option', { value: '', selected: !set.room }, 'None'), roomChoices(st).map(([id, name]) => h('option', { value: id, selected: id === set.room }, name))),

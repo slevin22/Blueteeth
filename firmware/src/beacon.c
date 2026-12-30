@@ -88,20 +88,52 @@ bool beacon_tag_matches(const beacon_t *beacon, const uint8_t mac[BEACON_TAG_SIZ
     return difference == 0;
 }
 
+static bool beacon_remembered(const beacon_last_t *server, const beacon_t *beacon)
+{
+    return server->any && server->slot == beacon->slot &&
+           memcmp(server->address, beacon->address, sizeof server->address) == 0;
+}
+
+// Where the beacon's server is remembered, else where it would be.
+static size_t beacon_server_at(const beacon_replay_t *last, const beacon_t *beacon)
+{
+    size_t spare = 0;
+    for (size_t i = 0; i < BEACON_SERVERS; i++) {
+        const beacon_last_t *server = &last->servers[i];
+        if (beacon_remembered(server, beacon)) {
+            return i;
+        }
+        const beacon_last_t *other = &last->servers[spare];
+        if (other->any && (!server->any || server->timestamp < other->timestamp)) {
+            spare = i;
+        }
+    }
+    return spare;
+}
+
 bool beacon_fresh(const beacon_replay_t *last, const beacon_t *beacon)
 {
-    if (!last->any) {
-        return true;
+    const beacon_last_t *server = &last->servers[beacon_server_at(last, beacon)];
+    if (!beacon_remembered(server, beacon)) {
+        return !last->any || beacon->timestamp >= last->newest ||
+               last->newest - beacon->timestamp <= BEACON_CLOCKS_APART;
     }
-    if (beacon->timestamp != last->timestamp) {
-        return beacon->timestamp > last->timestamp;
+    if (beacon->timestamp != server->timestamp) {
+        return beacon->timestamp > server->timestamp;
     }
-    return memcmp(beacon->nonce, last->nonce, BEACON_NONCE_SIZE) != 0;
+    return memcmp(beacon->nonce, server->nonce, BEACON_NONCE_SIZE) != 0;
 }
 
 void beacon_accept(beacon_replay_t *last, const beacon_t *beacon)
 {
-    last->any       = true;
-    last->timestamp = beacon->timestamp;
-    memcpy(last->nonce, beacon->nonce, BEACON_NONCE_SIZE);
+    beacon_last_t *server = &last->servers[beacon_server_at(last, beacon)];
+    server->any           = true;
+    server->slot          = beacon->slot;
+    server->timestamp     = beacon->timestamp;
+    memcpy(server->address, beacon->address, sizeof server->address);
+    memcpy(server->nonce, beacon->nonce, BEACON_NONCE_SIZE);
+    if (!last->any || beacon->timestamp > last->newest) {
+        last->newest = beacon->timestamp;
+    }
+    last->any = true;
 }

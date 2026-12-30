@@ -1,7 +1,7 @@
 // Diagnose → What happened (docs/rooms.md, Pages): what's wrong now with advice, and one timeline of connections, weak
 // links, moves and stutters, told from the service's log.
 import { store, emit, isAdmin } from '../api.js';
-import { h, triIcon, checkIcon, mark, group, hhmmss, dbm, devLabel, batteryOf, halves, sideOf, weakest, nodeName, nodeLabel, nodeOf, realNodes, visibleDevices, weakLevel } from '../dom.js';
+import { h, triIcon, checkIcon, mark, group, hhmmss, dbm, devLabel, batteryOf, halves, sideOf, weakest, nodeName, nodeLabel, nodeOf, realNodes, visibleDevices, weakLevel, seatWait } from '../dom.js';
 import { offlineText, recentStutter, stutterParagraphs, typicalMs } from '../wifi.js';
 import { bluetoothInfo } from './nodes.js';
 import { runList } from './automations.js';
@@ -43,6 +43,7 @@ function findings(st, weakDbm) {
   for (const d of visibleDevices(st)) {
     if (!d.connected) continue;
     const to = '#/devices/' + d.address;
+    if (seatWait(d)) add(devLabel(d) + ' waits for a place', d.plays_on_name + ' has four players already. It plays there once one leaves, or choose another place for it on Home.', '#/', 'Home', { device: d.address });
     if (d.waiting) add(devLabel(d) + ' plays nowhere', 'It waits for ' + (d.plays_on_name || 'its PC') + ', which is offline. Choose another PC for it on Home.', '#/', 'Home', { device: d.address });
     const pair = halves(st, d), low = weakest(st, d);
     const flat = pair.filter((x) => x.connected && x.battery != null).sort((a, b) => a.battery - b.battery)[0];

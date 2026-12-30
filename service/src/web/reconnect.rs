@@ -137,10 +137,10 @@ impl Shared {
     }
 
     /// The server to replug or identify the device at `address` on: the one
-    /// it plays on, if that isn't this one.
+    /// that reads it, if that isn't this one.
     #[must_use]
     pub fn played_elsewhere(&self, address: &str) -> Option<String> {
-        self.device_plays_at(address)
+        self.device_read_at(address)
             .filter(|id| *id != self.computers().own_id())
     }
 

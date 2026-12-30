@@ -1,7 +1,7 @@
 // The Devices page's table (docs/gui-plan.md): every device a row, with search, filters and sorting by column. A row
 // opens the device's details beside it; the table then keeps its first three columns.
 import { store, emit } from '../api.js';
-import { roomsAround, roomWithin, roomChoices, h, group, choose, mark, icon, dbm, devLabel, nodeName, nodeOf, playsAt, slotOf, weakPct, batteries, batteryMark, weakest } from '../dom.js';
+import { roomsAround, roomWithin, roomChoices, h, group, choose, mark, icon, dbm, devLabel, nodeName, nodeOf, playsAt, slotOf, weakPct, batteries, batteryMark, weakest, cantPlayOn, placeName, seatWait } from '../dom.js';
 import { deviceIcon } from '../icons.js';
 import { choices, asSetting, playOn, wishLine } from '../places.js';
 
@@ -60,7 +60,7 @@ function row(st, d, weakDbm) {
   const server = d.connected && st.computers?.cluster?.in_cluster ? d.via?.server || d.held_by?.name || '' : '';
   const rssi = d.connected ? weakest(st, d)?.rssi ?? null : null;
   const weak = rssi != null && rssi <= weakDbm;
-  const status = !d.connected ? 'Asleep' : d.waiting ? 'Waiting for ' + (d.plays_on_name || 'its PC') : 'Connected';
+  const status = !d.connected ? 'Asleep' : seatWait(d) ? seatWait(d) : d.waiting ? 'Waiting for ' + (d.plays_on_name || 'its PC') : 'Connected';
   const around = room ? roomsAround(st, room.id).map((r) => r.name).join(' ') : '';
   return { d, pc, room, around, node, server, rssi, weak, status, name: devLabel(d), battery: lowest(st, d), slot: slotOf(st, d) };
 }
@@ -82,7 +82,7 @@ function shows(r, f) {
 // ---------- order ----------
 const byName = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
 const text = (of) => (a, b) => of(a).localeCompare(of(b), undefined, { numeric: true, sensitivity: 'base' });
-const rank = (r) => (!r.d.connected ? 2 : r.d.waiting ? 1 : 0);
+const rank = (r) => (!r.d.connected ? 2 : r.d.waiting || r.d.console_full ? 1 : 0);
 // [column, heading, what is sorted (null, '' and NaN last either way), how]
 const COLUMNS = [
   ['name', 'Device', (r) => r.name, byName],
@@ -120,7 +120,7 @@ function heading([key, label]) {
 function playCell(st, r) {
   const all = choices(st);
   return choose({ label: 'Where ' + r.name + ' plays', value: r.pc?.id ?? null, onPick: (id) => { const m = all.find((x) => x.id === id); if (m) playOn(st, r.d, m); },
-    options: [...(r.pc ? [] : [[null, '—']]), ...all.map((m) => [m.id, m.this ? 'This PC' : m.name, m.state !== 'this' && m.state !== 'connected' ? m.name + ' is offline' : null])] });
+    options: [...(r.pc ? [] : [[null, '—']]), ...all.map((m) => { const why = cantPlayOn(st, r.d, m); return [m.id, placeName(m), why ? m.name + ': ' + why : null]; })] });
 }
 
 function line(st, r, cur, weakDbm, withPcs) {
@@ -162,7 +162,7 @@ function tools(st, rows, f, any) {
     h('div', { class: 'dfine' + (view.open ? ' open' : '') },
       types.length > 1 ? pick('Type', 'type', 'Any type', types) : null,
       (st.rooms || []).length ? pick('Room', 'room', 'Any room', roomChoices(st)) : null,
-      pcs.length > 1 ? pick('Plays on', 'pc', 'Any PC', pcs.map((m) => [m.id, m.this ? 'This PC' : m.name])) : null,
+      pcs.length > 1 ? pick('Plays on', 'pc', 'Any PC', pcs.map((m) => [m.id, placeName(m)])) : null,
       h('button', { type: 'button', class: 'act dlow', 'data-view': '', 'aria-pressed': f.low ? 'true' : 'false', title: LOW + ' % or less, or was when last known', onclick: () => set({ low: !f.low }) }, 'Low battery'),
       any ? h('button', { type: 'button', class: 'link', 'data-view': '', onclick: clear }, 'Clear') : null));
 }

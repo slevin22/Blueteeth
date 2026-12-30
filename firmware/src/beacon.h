@@ -29,6 +29,10 @@ enum {
     BEACON_BODY_SIZE_2 = 24, // version 2: one byte more, the slot
     BEACON_SIZE_2      = BEACON_BODY_SIZE_2 + BEACON_TAG_SIZE,
     BEACON_MAX_SIZE    = BEACON_SIZE_2,
+    BEACON_SERVERS     = 8, // whose last beacon is remembered
+    // A server not remembered may be dated this far before the newest beacon
+    // accepted, as servers' clocks differ, s.
+    BEACON_CLOCKS_APART = 3600,
     // What the tag is made over: the node's serial, then the body.
     BEACON_MAC_INPUT_SIZE   = BEACON_SERIAL_SIZE + BEACON_BODY_SIZE,
     BEACON_MAC_INPUT_SIZE_2 = BEACON_SERIAL_SIZE + BEACON_BODY_SIZE_2,
@@ -56,11 +60,21 @@ typedef struct {
     uint8_t  tag[BEACON_TAG_SIZE];
 } beacon_t;
 
-// The last beacon accepted, for the replay rule.
+// The last beacon accepted from one server, told by its slot and address:
+// servers can share a slot.
 typedef struct {
     bool     any;
+    uint8_t  slot;
+    uint8_t  address[4];
     uint32_t timestamp;
     uint8_t  nonce[BEACON_NONCE_SIZE];
+} beacon_last_t;
+
+// The beacons accepted, for the replay rule.
+typedef struct {
+    beacon_last_t servers[BEACON_SERVERS];
+    bool          any;
+    uint32_t      newest; // the latest timestamp of any server
 } beacon_replay_t;
 
 // =============================================================================
@@ -82,11 +96,13 @@ size_t beacon_mac_input(const char serial[BEACON_SERIAL_SIZE], const uint8_t *da
 // worked out, in constant time.
 bool beacon_tag_matches(const beacon_t *beacon, const uint8_t mac[BEACON_TAG_SIZE]);
 
-// Whether the beacon is fresh against the last one accepted: a timestamp at
-// least as new and, at the same timestamp, another nonce.
+// Whether the beacon is fresh against the last one accepted from its server:
+// a timestamp at least as new and, at the same timestamp, another nonce. From
+// a server not remembered: at most BEACON_CLOCKS_APART before the newest.
 bool beacon_fresh(const beacon_replay_t *last, const beacon_t *beacon);
 
-// Records an accepted beacon as the last one.
+// Records an accepted beacon as its server's last one, in place of the server
+// dated furthest back if too many are remembered.
 void beacon_accept(beacon_replay_t *last, const beacon_t *beacon);
 
 #endif // BEACON_H

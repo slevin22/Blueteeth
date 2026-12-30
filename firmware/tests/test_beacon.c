@@ -364,6 +364,44 @@ static void test_old_replay_gives_way(void)
     CHECK(!beacon_fresh(&last, &old));
 }
 
+// Servers whose clocks differ don't keep each other's beacons out: each is
+// held against its own last one.
+static void test_clocks_apart(void)
+{
+    beacon_replay_t last;
+    memset(&last, 0, sizeof last);
+    beacon_t ahead  = {.address = {192, 168, 1, 2}, .timestamp = 100032, .nonce = {1}};
+    beacon_t behind = {.address = {192, 168, 1, 3}, .timestamp = 100000, .nonce = {2}};
+    beacon_accept(&last, &ahead);
+    CHECK(beacon_fresh(&last, &behind));
+    beacon_accept(&last, &behind);
+    CHECK(!beacon_fresh(&last, &behind)); // replayed
+    CHECK(!beacon_fresh(&last, &ahead));
+    behind.timestamp++;
+    CHECK(beacon_fresh(&last, &behind));
+
+    // Another slot is another server, though the address is the same.
+    beacon_t slot = behind;
+    slot.slot     = 1;
+    slot.timestamp -= 10;
+    CHECK(beacon_fresh(&last, &slot));
+
+    // Out of the blue and far behind the newest: an old one replayed.
+    beacon_t old = {.address = {192, 168, 1, 4}, .timestamp = 100032 - BEACON_CLOCKS_APART};
+    CHECK(beacon_fresh(&last, &old));
+    old.timestamp--;
+    CHECK(!beacon_fresh(&last, &old));
+
+    // More servers than are remembered: the one furthest back makes room.
+    for (uint8_t i = 0; i < BEACON_SERVERS; i++) {
+        beacon_t more = {.address = {192, 168, 1, (uint8_t)(10 + i)}, .timestamp = 100100u + i};
+        CHECK(beacon_fresh(&last, &more));
+        beacon_accept(&last, &more);
+        CHECK(!beacon_fresh(&last, &more));
+    }
+    CHECK(last.newest == 100100 + BEACON_SERVERS - 1);
+}
+
 static void test_parse_rejects_null_and_sizes(void)
 {
     beacon_t beacon;
@@ -380,6 +418,7 @@ int main(void)
     RUN_TEST(test_slot_vectors);
     RUN_TEST(test_replay);
     RUN_TEST(test_old_replay_gives_way);
+    RUN_TEST(test_clocks_apart);
     RUN_TEST(test_parse_rejects_null_and_sizes);
     return test_harness_summary();
 }

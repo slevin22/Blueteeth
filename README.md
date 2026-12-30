@@ -205,8 +205,9 @@ themselves: see [docs/rename.md](docs/rename.md).
   Bluetooth library's licence).
 - **The PC-adapter node** works only with Realtek RTL8761B adapters. On Linux it has only been
   tested with an emulated adapter.
-- **It doesn't pass devices on to other Bluetooth receivers**, such as Joy-Cons to a Switch. That
-  is being researched: [docs/bt-passthrough.md](docs/bt-passthrough.md).
+- **It doesn't pass devices on to other Bluetooth receivers** ([docs/bt-passthrough.md](docs/bt-passthrough.md)).
+  Controllers reach a Switch by USB instead, through a node plugged into it (from the next version:
+  [docs/console-usb-plan.md](docs/console-usb-plan.md)).
 - **Security trade-offs:** phone access opens an HTTPS port on your network, and nodes on Wi-Fi
   talk to the PC over your network (encrypted). Both are off until you turn them on.
 

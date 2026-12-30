@@ -1062,10 +1062,13 @@ try after 1.5 s), checks each datagram on port
    that isn't `0.x.x.x`, `127.x.x.x`, or `224.0.0.0` and up (multicast, reserved, broadcast).
 2. Its tag matches the one the node works out with its own key and serial (compared in
    constant time).
-3. It is fresh: its timestamp is at least that of the last beacon the node accepted, and, at
-   the same timestamp, its nonce is a different one. The node keeps the last accepted
-   timestamp and nonce in RAM, and in flash with every address it stores, so beacons from
-   before the last move are refused after a restart too. A `NET_SETUP` forgets them (the next
+3. It is fresh: its timestamp is at least that of the last beacon the node accepted **from that
+   server** (told by its slot and the address in the beacon; the last 8 are remembered), and, at
+   the same timestamp, its nonce is a different one. From a server it doesn't remember, at most
+   an hour before the newest timestamp accepted from any. The newest is kept in flash with every
+   address stored, so older beacons are refused after a restart too. (Before firmware 0.18.1
+   there was one last timestamp for all servers, so one whose clock was behind another's was
+   refused for as long as it was behind.) A `NET_SETUP` forgets them (the next
    service's clock may be behind). There is no limit on how far ahead a beacon is dated. (Firmware
    0.11.12 to 0.11.36 refused one dated more than a day ahead of the last; an old beacon replayed
    just after a restart then kept the genuine ones out for as long as it was old.) A beacon dated
@@ -1299,7 +1302,7 @@ port, address, timestamp and nonce as in version 1 (each one byte further on), a
 tag: the first 16 bytes of HMAC-SHA256(K_disc, serial ‖ bytes 0–23), with K_disc =
 HMAC-SHA256(that slot's link key, `blueteeth discovery`). A node checks a version 2 beacon only
 against the slot it names, which must be in use: one HMAC per beacon, as before. Freshness
-(timestamp and nonce, §18 rule 3) is per node, across all slots. A version 1 beacon is checked
+(timestamp and nonce, §18 rule 3) is per server: per slot and address. A version 1 beacon is checked
 against slot 0's link key with version 1's K_disc, so a service from before 0.12.0 can still
 move a node.
 

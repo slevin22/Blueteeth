@@ -886,13 +886,24 @@ impl Shared {
                 }
             }
         }
+        let nodes = state["nodes"].take();
+        let console_name = |serial: &str| {
+            let node = super::plays::list(&nodes)
+                .iter()
+                .find(|n| n["serial"] == serial)?;
+            node["name"].as_str().map(str::to_owned)
+        };
         if let Some(devices) = state["devices"].as_array_mut() {
             for device in devices {
-                if let Some(id) = device["plays_on"].as_str().map(str::to_owned) {
-                    device["plays_on_name"] = json!(self.computers.name_of(&id));
+                if let Some(id) = device["plays_on"].as_str() {
+                    device["plays_on_name"] = json!(match crate::console::node_of(id) {
+                        Some(serial) => console_name(serial),
+                        None => self.computers.name_of(id),
+                    });
                 }
             }
         }
+        state["nodes"] = nodes;
     }
 }
 

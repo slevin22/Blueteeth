@@ -66,6 +66,7 @@ const NODE: &[&str] = &[
     "signal_offset_db",
     "home",
     "computer",
+    "console",
     "held_by",
     "room",
 ];

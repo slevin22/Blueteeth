@@ -1,6 +1,7 @@
 import { store, emit, patchSettings, setNodeWifi, forgetNodeWifi, scanNodeWifi, showSetupNetwork, updateNode, setNodeBluetooth, setNodeSettings, nodeAction, useSharedIdentity, isLimited, isAdmin, LAN, wantAdapters, useAdapter, removeAdapter, adapterRun } from '../api.js';
 import { removeNode, borrowNode, setNodeSolo } from '../api.js';
 import { roomChoices, spent, h, mark, notice, num, triIcon, group, choose, field, slider, dbm, savedBadge, nodeOf, realNodes, badInput, inputNote, confirmBox, errorLine, saveFailed, refusal, nodeLabel, andList, progressBar, visibleDevices } from '../dom.js';
+import { consoleText } from '../places.js';
 import { wifiInfo, linkName, offlineText, isSoftware, seenLine, seenShort, typicalMs, delayTitle, recentStutter, stutterShort, stutterParagraphs } from '../wifi.js';
 
 export function newestFirmware(st) {
@@ -550,6 +551,26 @@ function homeRow(st, n, save) {
       : 'With a home server, a node on Wi-Fi goes back to it whenever that server is connected; its devices pause for about 15 s while it moves. If it can’t reach its home, it stays where it is and tries again in 10 minutes. Any server: it stays with whichever server it reached.'));
 }
 
+// What the node's USB port is for (tunnel §13 key 0x12): a PC, or a game console it's up to four controllers of.
+const USB_PORT_KEY = 18;
+function usbPort(st, n, ns, save) {
+  const value = ns.usb_port || 'computer';
+  const onConsole = !!n.console?.connected; // what it started as: a change counts from its next start
+  const wifi = n.link === 'wifi' || n.wifi?.state === 'connected';
+  const there = st.devices.filter((d) => d.connected && d.plays_on === 'node:' + n.serial).length;
+  const pick = (v) => { if (v === 'computer' && there) { store.ui.usbAsk = n.serial; emit(); } else save({ usb_port: v }); };
+  const done = () => { store.ui.usbAsk = null; emit(); };
+  return h('div', null, h('p', { class: 'lbl' }, 'USB port'),
+    group({ label: 'USB port', value, onPick: pick, options: [['computer', 'PC'], ['console', 'Console', !wifi && value !== 'console' ? 'Needs Wi-Fi' : null]] }),
+    store.ui.usbAsk === n.serial ? confirmBox({ id: 'usb-' + n.serial, title: 'Stop playing on this console?', why: (there === 1 ? 'The controller' : 'The ' + there + ' controllers') + ' playing there will play on a PC, or wait.', yes: 'Change to PC',
+      onYes: () => { store.ui.usbAsk = null; save({ usb_port: 'computer' }); }, onNo: done }) : null,
+    h('p', { class: 'note' }, 'What it’s plugged into. A change to Console counts from the next time the node is plugged in.'),
+    value === 'console' && !onConsole ? notice('Now unplug it and plug it into the console. On a Switch, turn on System Settings → Controllers and Sensors → Pro Controller Wired Communication first.', 'info') : null,
+    value === 'console' && onConsole ? h('p', { class: 'note' }, consoleText(n.console) + '. Choose who plays there under Plays on, on Home or in Devices.') : null,
+    h('p', { class: 'note' }, value === 'console' || wifi ? 'As a console’s node it can’t be reached by USB from a PC, only over Wi-Fi. To get it back without Wi-Fi, hold its BOOTSEL button for 10 seconds: three quick flashes mean PC, five mean Console.' : 'Console needs the node on Wi-Fi, as that’s then the only way to reach it. Set up its Wi-Fi first.'),
+    h('a', { class: 'link', href: '#/guide/console' }, 'Play on a Nintendo Switch →'));
+}
+
 // Bluetooth off while no server uses the node: a device connected to it would reach nobody.
 const REST_AFTER_KEY = 17;
 function restAfter(n, ns, save) {
@@ -600,6 +621,7 @@ function settingsSection(st, n, f) {
           fmt: (v) => (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v) + ' dB', onCommit: (v) => save({ signal_offset_db: v }) }),
         h('p', { class: 'note' }, 'Added to what this node hears when Blueteeth picks the node that pairs a device. Raise it for a node tucked behind a TV; lower it for one that hears the next room too.')),
       homeRow(st, n, save),
+      on && has(USB_PORT_KEY) ? usbPort(st, n, ns, save) : null,
       on && has(1) ? h('div', null, h('p', { class: 'lbl' }, 'Most devices at once'),
         choose({ label: 'Most devices at once', value: ns.max_devices, onPick: (v) => save({ max_devices: v }), options: [1, 2, 3, 4, 5, 6, 7, 8].map((x) => [x, String(x)]) }),
         h('p', { class: 'note' }, 'Over this, new connections are refused here; the device tries another node.')) : null,
