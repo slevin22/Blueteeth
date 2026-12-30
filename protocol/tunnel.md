@@ -970,8 +970,8 @@ range is skipped like an unknown key):
   each node"); that part doesn't depend on key `0x09`. Held 10 s (firmware 0.17.0) on a node
   whose USB port is a console's (§13 key `0x12`), it makes it a computer's again, and the node
   restarts; from firmware 0.17.2 it also makes a computer's a console's, as the key does. The light
-  confirms it, even when it's off: out for 1 s, two long flashes for a computer or five quick ones for
-  a console, out for 1 s (0.17.2 had others). Nothing if it was refused. The node also sends its settings. The shorter holds still happen on the way. The light blinks fast
+  confirms it, even when it's off: out for 1 s, three quick flashes for a computer or five for
+  a console, out for at least 1 s (from 0.17.4). Nothing if it was refused. The node also sends its settings. The shorter holds still happen on the way. The light blinks fast
   while it looks and pairs, even when the status light is off. A press does nothing with key
   `0x09` off, with Bluetooth off, at the device limit, or while a pairing runs. A scan the service
   started stops (`SCAN_DONE` 1), and a `PAIR` arriving while the button looks stops the looking

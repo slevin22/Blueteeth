@@ -68,8 +68,8 @@ typedef enum {
     LIGHT_SHOW_NO_CONSOLE, // a server, but the console isn't using it
     // The button switched the USB port (bootsel.h), `now_ms` from then on, for
     // LIGHT_CONFIRM_MS.
-    LIGHT_SHOW_TO_COMPUTER, // two long flashes
-    LIGHT_SHOW_TO_CONSOLE,  // five quick ones
+    LIGHT_SHOW_TO_COMPUTER, // three quick flashes
+    LIGHT_SHOW_TO_CONSOLE,  // five
 } light_show_t;
 
 typedef struct {

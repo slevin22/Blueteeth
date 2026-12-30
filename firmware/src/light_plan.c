@@ -23,11 +23,9 @@ enum {
     PLAN_WINK_MS         = 150, // solid, but out this long every PLAN_TRIPLE_EVERY_MS
     // Out before the flashes and after them, so they stand apart from what the
     // light shows otherwise. All of it takes LIGHT_CONFIRM_MS.
-    PLAN_CONFIRM_DARK_MS     = 1000,
-    PLAN_CONFIRM_SLOW_MS     = 1000,
-    PLAN_CONFIRM_SLOW_GAP_MS = 500,
-    PLAN_CONFIRM_FAST_MS     = 200,
-    PLAN_CONFIRM_FAST_GAP_MS = 300,
+    PLAN_CONFIRM_DARK_MS  = 1000,
+    PLAN_CONFIRM_ON_MS    = 200,
+    PLAN_CONFIRM_EVERY_MS = 500,
     // A dimmable light on a console's node that is starting: it climbs from out
     // to bright, again and again, faster once it's on Wi-Fi.
     PLAN_CLIMB_SLOW_MS = 2000,
@@ -65,21 +63,20 @@ static uint32_t plan_until(uint32_t now_ms, uint32_t every_ms)
 
 // A confirmation of `flashes` flashes: whether the light is on `at` ms into
 // it, and how long that lasts.
-static bool plan_confirm(uint32_t at, uint32_t flashes, uint32_t on_ms, uint32_t off_ms,
-                         uint32_t *next)
+static bool plan_confirm(uint32_t at, uint32_t flashes, uint32_t *next)
 {
     if (at < PLAN_CONFIRM_DARK_MS) {
         *next = PLAN_CONFIRM_DARK_MS - at;
         return false;
     }
     at -= PLAN_CONFIRM_DARK_MS;
-    if (at >= flashes * (on_ms + off_ms)) {
+    if (at >= flashes * PLAN_CONFIRM_EVERY_MS) {
         *next = PLAN_CHECK_MS; // out until it ends
         return false;
     }
-    at %= on_ms + off_ms;
-    bool on = at < on_ms;
-    *next   = on ? on_ms - at : on_ms + off_ms - at;
+    at %= PLAN_CONFIRM_EVERY_MS;
+    bool on = at < PLAN_CONFIRM_ON_MS;
+    *next   = (on ? PLAN_CONFIRM_ON_MS : PLAN_CONFIRM_EVERY_MS) - at;
     return on;
 }
 
@@ -251,21 +248,10 @@ light_rgb_t light_frame(light_show_t show, light_look_t look, uint32_t now_ms, u
         next = blink ? PLAN_WINK_MS - at : PLAN_TRIPLE_EVERY_MS - at;
         break;
     }
-    case LIGHT_SHOW_TO_COMPUTER: {
-        console = false;
-        bool on = plan_confirm(now_ms, 2, PLAN_CONFIRM_SLOW_MS, PLAN_CONFIRM_SLOW_GAP_MS, &next);
-        value   = on ? PLAN_FLASH_LEVEL : 0;
-        if (on && fades) { // up and down again
-            value = plan_breath(PLAN_CONFIRM_SLOW_MS - next, PLAN_CONFIRM_SLOW_MS, 1, value);
-            next  = LIGHT_FRAME_MS;
-        }
-        break;
-    }
+    case LIGHT_SHOW_TO_COMPUTER:
     case LIGHT_SHOW_TO_CONSOLE:
-        console = true;
-        if (plan_confirm(now_ms, 5, PLAN_CONFIRM_FAST_MS, PLAN_CONFIRM_FAST_GAP_MS, &next)) {
-            value = PLAN_FLASH_LEVEL;
-        }
+        console = show == LIGHT_SHOW_TO_CONSOLE; // the mode it switches to
+        value   = plan_confirm(now_ms, console ? 5 : 3, &next) ? PLAN_FLASH_LEVEL : 0;
         break;
     case LIGHT_SHOW_STANDBY:
         if (quiet) {

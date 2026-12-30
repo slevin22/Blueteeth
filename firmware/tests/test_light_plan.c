@@ -149,7 +149,7 @@ static bool confirms(light_show_t show, int flashes, int lit_ms)
 
 static void the_button_s_switch_is_confirmed(void)
 {
-    CHECK(confirms(LIGHT_SHOW_TO_COMPUTER, 2, 2000));
+    CHECK(confirms(LIGHT_SHOW_TO_COMPUTER, 3, 600));
     CHECK(confirms(LIGHT_SHOW_TO_CONSOLE, 5, 1000));
 }
 
@@ -212,7 +212,7 @@ static void a_consoles_node_is_purple_and_moves(void)
     CHECK(drops[0] == 2 && drops[1] == 9);
     // The switch: in the colour of the mode it switches to.
     light_look_t colour = {LIGHT_CAN_COLOUR, 100, false, true};
-    light_rgb_t  c      = light_frame(LIGHT_SHOW_TO_COMPUTER, colour, 1500, &next);
+    light_rgb_t  c      = light_frame(LIGHT_SHOW_TO_COMPUTER, colour, 1100, &next);
     CHECK(c.blue > 0 && c.red == 0 && c.green == 0);
     colour.console = false;
     c              = light_frame(LIGHT_SHOW_TO_CONSOLE, colour, 1100, &next);
