@@ -4,7 +4,7 @@ Status: step 1, the controller emulation on a Pimoroni, works: all four joined o
 (2026-12-29, [docs/tests/console-usb.md](tests/console-usb.md)). Steps 2 and 3 are built (firmware 0.17.0) and pass
 their tests on the PC, and **one controller played on the owner's Switch 2 through the server** (2026-12-29): typically
 18 ms from its node to the console. The console didn't see the node after the setting restarted it, until it was
-plugged in again: from firmware 0.17.2 the setting waits for the next start instead. Step 4 is built and partly tested (§4), and so is step 5, the window, which the owner has yet to try.
+plugged in again: from firmware 0.17.2 the setting waits for the next start instead. Step 4 is built and partly tested (§4), and step 5, the window, is done: the owner set the console up from it alone.
 6 to 8 are action items for afterwards.
 
 What step 1's test settled: unused slots can stay plugged in, as the Switch doesn't show them; the player lights
@@ -179,7 +179,8 @@ PlayStation controller, a Joy-Con pair, and the player lights. How it came out:
 - **Quick switches** take `node:<serial>` among their computers. "Every PC" is still PCs only. **Home Assistant**
   lists the console under Plays on, by its node's name.
 
-**Step 5 is built** (2026-12-29), and checked in the window's demo only. Names and wording are the owner's choice:
+**Step 5 is done** (2026-12-29): the owner set the console up from the window alone. Quick switches to the console and a
+fifth controller waiting were checked in the window's demo or by tests only. Names and wording are the owner's choice:
 
 - **Nodes:** "USB port: PC / Console". Console can't be picked until the node is on Wi-Fi. Changing to PC asks first
   while somebody plays there.
