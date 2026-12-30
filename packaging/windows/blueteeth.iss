@@ -62,7 +62,8 @@ VersionInfoVersion={#AppNumbers}
 VersionInfoCompany=Blueteeth
 VersionInfoDescription=Blueteeth setup
 VersionInfoProductName=Blueteeth
-VersionInfoProductVersion={#AppVersion}
+VersionInfoProductVersion={#AppNumbers}
+VersionInfoProductTextVersion={#AppVersion}
 ; For the whole PC: Program Files, and the Blueteeth Windows service (registered
 ; by blueteeth-service.exe --install-service). Until 2026-12-17 it installed per
 ; user in %LOCALAPPDATA%\Programs\Blueteeth (0.2.0 and before). Setup runs and

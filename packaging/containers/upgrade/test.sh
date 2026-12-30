@@ -54,7 +54,7 @@ wait_for() {
 expect_ok() { if [[ $status == 200 ]]; then pass "$1"; else fail "$1 (HTTP $status: $body)"; fi; }
 installed() {
     on "$1" bash -c 'if command -v rpm >/dev/null && rpm -q blueteeth >/dev/null 2>&1; then rpm -q --qf "%{VERSION}" blueteeth
-        else dpkg-query -W -f "\${Version}" blueteeth | cut -d- -f1; fi'
+        else dpkg-query -W -f "\${Version}" blueteeth | cut -d- -f1; fi' | sed 's/~/-/' # a dev build's, as Blueteeth says it
 }
 still_old() {
     local now
@@ -81,7 +81,7 @@ trap cleanup EXIT
 rpm_old=$(basename "$dir"/old/*.rpm)
 rpm_new=$(basename "$dir"/new/*.rpm)
 deb_new=$(basename "$dir"/new/*.deb)
-version_in() { sed -E 's/^blueteeth-([0-9.]+)-.*/\1/' <<<"$1"; }
+version_in() { sed -E 's/^blueteeth-([0-9.]+(-dev\.[0-9]+)?)-.*/\1/' <<<"$1"; }
 old=$(version_in "$rpm_old")
 new=$(version_in "$rpm_new")
 echo "== from $old to $new"

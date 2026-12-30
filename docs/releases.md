@@ -47,10 +47,10 @@ be set for the whole cluster or for one server. "Upgrade all servers" has each s
 - **Trusted as releases are**: the same key, checks and installers.
 - **Firmware**: nodes go by the firmware's own version, so a change to it needs a new one there too.
 
-`packaging/publish-dev.ps1`, in a terminal of the PC with the release key, builds the last commit on GitHub's
+`packaging/publish-dev.ps1`, run as an administrator on the PC with the release key, builds the last commit on GitHub's
 main as the next dev version (N is the number of commits since the last release), signs it, and puts it on GitHub in
-place of the one before: one pre-release, tagged `dev`, which "latest release" never is. `-NoPublish` stops
-before GitHub. Nothing runs it by itself. In package versions the hyphen is `~` (`0.9.7~dev.12-1`),
+place of the one before: one pre-release, tagged `dev`, which "latest release" never is. `-NoPublish` only
+builds. Nothing runs it by itself. In package versions the hyphen is `~` (`0.9.7~dev.12-1`),
 which sorts before the release; file names keep the hyphen.
 
 ## Upgrading from the window

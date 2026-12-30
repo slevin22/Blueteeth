@@ -10,10 +10,11 @@ after 0.9.6. It is built from a checkout of its own, so uncommitted changes are
 never in it, signed with this PC's release key, and put on GitHub in the one
 pre-release called "dev", in place of the build before.
 
-Run it in a terminal of the PC that holds the release key.
+Run it as an administrator on the PC that holds the release key, which only an
+administrator can read.
 
 .PARAMETER NoPublish
-Build and sign only: nothing goes to GitHub.
+Build only: nothing is signed or goes to GitHub, and no administrator is needed.
 
 .PARAMETER NoLinux
 Without the .rpm and .deb: Linux servers then can't upgrade to it.
@@ -45,6 +46,14 @@ function Invoke-Checked([string]$Exe, [string[]]$Arguments) {
     $ErrorActionPreference = 'Continue'
     & $Exe @Arguments
     if ($LASTEXITCODE -ne 0) { throw "$Exe $($Arguments[0]) failed ($LASTEXITCODE)" }
+}
+
+if (-not $NoPublish) {
+    # Before a build of several minutes, not after it.
+    $me = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+    if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        throw 'run this in a terminal opened as administrator: only then can the release key be read (or -NoPublish, to only build)'
+    }
 }
 
 # --- Which version ----------------------------------------------------------------
@@ -87,16 +96,17 @@ if (-not $NoLinux) {
     $installers += $packages.FullName
 }
 
+if ($NoPublish) {
+    Write-Host "Built, not signed or published: $OutDir"
+    exit 0
+}
+
 # --- Sign -----------------------------------------------------------------------------
 $manifest = Join-Path $OutDir 'release-manifest.json'
 $said = Invoke-Checked (Join-Path $OutDir 'stage\blueteeth-service.exe') (@('--sign-release-manifest', $manifest) + $installers)
 $said | Write-Host
 if ("$said" -match 'Not the key built into Blueteeth') {
     throw 'signed with another key than the one built into Blueteeth: no server would take it. Run this in your own terminal, on the PC that holds the release key.'
-}
-if ($NoPublish) {
-    Write-Host "Built and signed, not published: $OutDir"
-    exit 0
 }
 
 # --- Publish --------------------------------------------------------------------------
