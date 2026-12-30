@@ -106,6 +106,8 @@ Firmware 0.17.1 let go of the USB bus as it started, on the guess that the Switc
 help: two restarts, and still nothing until it was unplugged. That code is out again. It looks as if the Switch, once it
 has seen a computer's node on the port, ignores the port until something is unplugged; the exact cause isn't known.
 So from 0.17.2 a node becomes a console's at its next start, not at once: choose it, unplug it, plug it into the Switch.
+**Checked (0.17.3):** Console chosen on the PC with the 10 s hold, then moved to the Switch: seen the first time, 1.1 s
+after it got power. An update over Wi-Fi while it was on the Switch (to 0.17.5) also worked, in 47 s.
 
 ### Start-up time (firmware 0.17.1)
 

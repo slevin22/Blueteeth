@@ -522,6 +522,15 @@ them meanwhile was on and couldn't reach its home: whoever gets it keeps it for 
 trying again, so a home that can't reach the node never strands it. One that was only off is sent home
 as soon as it calls (from the version after 0.9.6; before, it was kept for the 10 minutes too).
 
+**Open, set aside for later (owner, 2026-12-29):** a node that was off for over 30 s can still end up on
+another server. Seen three times, with the home server on Wi-Fi and the others still on 0.9.6. The node's
+calls to its home don't get through for several seconds after it joins Wi-Fi: firmware 0.17.5 tries every
+2 s, and four calls between 9 and 15 s after its start all failed with "can't reach the service"; after a
+restart of a few seconds the second call worked. Then it follows another server's beacon, which from 0.9.6
+keeps it for 10 minutes. The cause isn't known; not checked: whether the home server's PC sees the calls or
+the node's ARP requests at all. Not tried: the new version on the other servers, which should send the node
+home as soon as it calls them.
+
 Pairing from any window (owner, 2026-12-17: every window works the same): a search uses every
 node of the cluster, or the one picked, whichever server holds it; each server starts its own
 nodes' search (passed on like node actions), and sends its own search, pairing and unknown-device
