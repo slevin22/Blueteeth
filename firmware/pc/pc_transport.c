@@ -19,6 +19,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "bluetooth.h"
+#include "bt_capture.h"
 #include "btstack_run_loop.h"
 #include "pc_adapter.h"
 #include "pc_hearing.h"
@@ -43,6 +45,7 @@ static void pc_transport_note_command(const uint8_t *command, uint32_t length)
     }
     pc_transport_commands_sent++;
     radio_counts_command(command, length);
+    bt_capture_packet(HCI_COMMAND_DATA_PACKET, 0, command, length);
     if (pc_transport_usb_log) {
         char stamp[16];
         pc_os_time_of_day(stamp, sizeof stamp);
@@ -239,6 +242,7 @@ static void pc_transport_check_read(const uint8_t *packet, uint16_t size)
             }
         }
         pc_hearing_event(piece, length, pieces > 0, pc_os_ticks_ms());
+        bt_capture_packet(HCI_EVENT_PACKET, 1, piece, length);
         radio_counts_event(piece, length, pieces > 0, btstack_run_loop_get_time_ms());
         // BTstack passes some of these on to nobody.
         if (length >= 13 && piece[0] == HCI_EVENT_CONNECTION_COMPLETE && piece[2] != ERROR_CODE_SUCCESS) {
@@ -303,6 +307,7 @@ static void pc_transport_logging_handler(uint8_t packet_type, uint8_t *packet, u
     }
     if (packet_type == HCI_ACL_DATA_PACKET) {
         radio_counts_acl(false, packet, size);
+        bt_capture_packet(HCI_ACL_DATA_PACKET, 1, packet, size);
     }
     if (!pc_transport_upper_handler) {
         return;
@@ -341,6 +346,7 @@ static int pc_transport_send(uint8_t packet_type, uint8_t *packet, int size)
     // Before it goes: BTstack may have the buffer back afterwards.
     if (packet_type == HCI_ACL_DATA_PACKET && size > 0) {
         radio_counts_acl(true, packet, (uint32_t)size);
+        bt_capture_packet(HCI_ACL_DATA_PACKET, 0, packet, (uint32_t)size);
     }
     return pc_transport_lower_send(packet_type, packet, size);
 }

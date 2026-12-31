@@ -10,6 +10,7 @@
 #include <stdbool.h>
 #include <string.h>
 
+#include "bt_capture.h"
 #include "btstack.h"
 #include "hci_dump.h"
 #include "hid_le.h"
@@ -48,6 +49,7 @@ static uint32_t                               radio_watch_until; // when it stop
 static btstack_packet_callback_registration_t radio_watch_events;
 static btstack_timer_source_t                 radio_watch_timer;
 static bool                                   radio_watch_running;
+static bool                                   radio_watch_tapped; // bt_capture.c wants the packets
 
 // =============================================================================
 // Helpers
@@ -115,6 +117,7 @@ static void radio_watch_ask_map(void)
 #if !BLUETEETH_PC && !BLUETEETH_TRACE_HID_START && !BLUETEETH_HCI_TRACE && !BLUETEETH_DEBUG_HCI_DUMP
 static void radio_watch_packet(uint8_t type, uint8_t in, uint8_t *packet, uint16_t length)
 {
+    bt_capture_packet(type, in, packet, length);
     if (type == HCI_ACL_DATA_PACKET) {
         radio_counts_acl(in == 0, packet, length);
     } else if (type == HCI_EVENT_PACKET && in != 0) {
@@ -131,19 +134,16 @@ static void radio_watch_message(int level, const char *format, va_list args)
     (void)args;
 }
 
-static void radio_watch_hook(bool on)
+static void radio_watch_hook(void)
 {
     static const hci_dump_t log = {
         .log_packet  = &radio_watch_packet,
         .log_message = &radio_watch_message,
     };
-    hci_dump_init(on ? &log : NULL);
+    hci_dump_init(radio_watch_running || radio_watch_tapped ? &log : NULL);
 }
 #else
-static void radio_watch_hook(bool on)
-{
-    (void)on;
-}
+static void radio_watch_hook(void) {}
 #endif
 
 static void radio_watch_stop(void)
@@ -151,7 +151,7 @@ static void radio_watch_stop(void)
     radio_watch_running = false;
     btstack_run_loop_remove_timer(&radio_watch_timer);
     hci_remove_event_handler(&radio_watch_events);
-    radio_watch_hook(false);
+    radio_watch_hook();
     radio_counts_stop();
 }
 
@@ -201,6 +201,12 @@ static void radio_watch_tick(btstack_timer_source_t *timer)
 // Public API
 // =============================================================================
 
+void radio_watch_tap(bool on)
+{
+    radio_watch_tapped = on;
+    radio_watch_hook();
+}
+
 void radio_watch(uint8_t seconds)
 {
     if (seconds == 0) {
@@ -219,7 +225,7 @@ void radio_watch(uint8_t seconds)
     radio_counts_scan_t scan;
     scan.listening = hid_le_scanning(&scan.interval, &scan.window);
     radio_counts_start(now, &scan);
-    radio_watch_hook(true);
+    radio_watch_hook();
     radio_watch_events.callback = &radio_watch_on_event;
     hci_add_event_handler(&radio_watch_events);
     btstack_run_loop_set_timer_handler(&radio_watch_timer, &radio_watch_tick);

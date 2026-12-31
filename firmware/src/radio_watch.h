@@ -13,9 +13,13 @@
 #ifndef BLUETEETH_RADIO_WATCH_H
 #define BLUETEETH_RADIO_WATCH_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 // Send RADIO_STATS for the next `seconds`; 0 stops.
 void radio_watch(uint8_t seconds);
+
+// The packets are for bt_capture.c too, which is running or not.
+void radio_watch_tap(bool on);
 
 #endif // BLUETEETH_RADIO_WATCH_H

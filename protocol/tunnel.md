@@ -133,6 +133,8 @@ than its layout is an error.
 | `0x29` | `SETUP_NETWORK` | node → service | 1 (firmware after 0.15.0, §8) |
 | `0x2A` | `WIFI_CHANGE` | service → node | 1 (firmware 0.21.0, §8) |
 | `0x2B` | `WIFI_CHANGE_STATE` | node → service | 1 (firmware 0.21.0, §8) |
+| `0x2C` | `CAPTURE_START` | service → node | 1 (firmware 0.21.3, §11.1) |
+| `0x2D` | `CAPTURE_STEP` | node → service | 1 (firmware 0.21.3, §11.1) |
 | `0x60` | `GET_REPORT` | service → node | 1 (firmware 0.5) |
 | `0x61` | `REPORT_REPLY` | node → service | 1 (firmware 0.5) |
 | `0x30`–`0x3F` | identity, bonds, pairing | | reserved (M6) |
@@ -628,6 +630,21 @@ from firmware 0.15.0 only.
 
 A map is read from one device a second in turn (`HCI_LE_Read_Channel_Map`,
 `HCI_Read_AFH_Channel_Map`).
+
+### 11.1 Capturing connections (firmware 0.21.3)
+
+`CAPTURE_START` (0x2C), service → node: seconds u16. The node sends `CAPTURE_STEP` for every step of a
+Bluetooth connection for that long, from now; 0 stops it. The service sends it again to a node that
+connects while a capture runs, and to nodes from firmware 0.21.3 only.
+
+`CAPTURE_STEP` (0x2D), node → service: ago u16 (ms since it happened), lost u8 (steps before it that
+didn't fit), kind u8, then its bytes, at most 24. Kind 1: an HCI event; 2: an HCI command; 3 and 4: an
+L2CAP signal from and to the device, after the connection's handle (u16).
+
+Which steps are sent is a fixed list (`firmware/src/bt_steps.c`): connection requests and their answers,
+connections made, failed and ended, roles, authentication, encryption, whether devices can call, and the
+opening of channels. Never a key, a passkey, a name, an advert or input: a step that carries a key is cut
+off before it.
 
 ## 12. Pairing from the window (firmware 0.10)
 

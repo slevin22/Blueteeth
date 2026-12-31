@@ -34,6 +34,7 @@
 #include "pico/unique_id.h"
 #include "radio.h"
 #include "radio_watch.h"
+#include "bt_capture.h"
 #include "room.h"
 #include "switch2.h"
 #include "usb_link.h"
@@ -1493,6 +1494,13 @@ void tunnel_node_on_frame(const tunnel_frame_t *frame)
     case TUNNEL_TYPE_RADIO_WATCH:
         if (frame->length >= 1) {
             radio_watch(frame->payload[0]);
+        } else {
+            tunnel_node_send_error(TUNNEL_ERROR_TOO_SHORT, frame);
+        }
+        break;
+    case TUNNEL_TYPE_CAPTURE_START:
+        if (frame->length >= 2) {
+            bt_capture(little_endian_read_16(frame->payload, 0));
         } else {
             tunnel_node_send_error(TUNNEL_ERROR_TOO_SHORT, frame);
         }

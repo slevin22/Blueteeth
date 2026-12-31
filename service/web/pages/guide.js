@@ -255,6 +255,7 @@ function body(id) {
         [b('Live view'), ', on a device’s page in Devices, shows what Blueteeth knows about it and what the PC gets from it.'],
         ['The ', go('#/test', 'Test'), ' page shows any connected controller, keyboard or mouse, whichever PC it plays on: its buttons or keys, sticks, movement and touchpad, with its node, connection and signal.'],
         ['The ', go('#/radio', 'Radio'), ' page shows, live, how a node’s Bluetooth radio spends its time, how well it hears, and which channels it avoids because of interference.'],
+        ['A controller won’t connect or come back? On ', go('#/capture', 'Capture'), ', choose ', b('Start capture'), ', wake the controller, and see what became of each try, on every server and node. ', b('Save'), ' downloads it as a text file. It holds no keys and nothing you press or type.'],
         ['The ', go('#/log', 'Log'), ' page lists what happened; choose ', b('Problems'), ' to see only those. ', b('Save diagnostics'), ' there downloads a text file, from any server or all of them at once, to send with a bug report.'],
         ['If Home says ', b('driver not found'), ': Blueteeth needs it to hand controllers to the PC. On Windows, install usbip-win2, then restart the PC. On Linux, install the ', b('usbip'), ' package (', b('linux-tools-generic'), ' on Ubuntu).']),
     ];

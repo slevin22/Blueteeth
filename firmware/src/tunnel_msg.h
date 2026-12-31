@@ -103,6 +103,9 @@ enum {
     // Over Wi-Fi too (firmware 0.21.0, wifi_change.h).
     TUNNEL_TYPE_WIFI_CHANGE       = 0x2A, // service → node: id[4], flags, then as WIFI_SETUP
     TUNNEL_TYPE_WIFI_CHANGE_STATE = 0x2B, // node → service: id[4], state u8, why i8
+    // Capture of connection steps (§11.1, firmware 0.21.3, bt_capture.h).
+    TUNNEL_TYPE_CAPTURE_START = 0x2C, // service → node: seconds u16 (0 stop)
+    TUNNEL_TYPE_CAPTURE_STEP  = 0x2D, // node → service: ago u16 ms, lost u8, kind u8, bytes
     TUNNEL_TYPE_WIFI_SCAN        = 0x75, // service → node: no payload
     TUNNEL_TYPE_WIFI_SCAN_RESULT = 0x76, // node → service: see protocol/tunnel.md §8
 

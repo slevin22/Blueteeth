@@ -218,6 +218,8 @@ set(M4_SOURCES
     src/tunnel_node.c
     src/radio_counts.c
     src/radio_watch.c
+    src/bt_capture.c
+    src/bt_steps.c
     src/pairing.c
     src/room.c
     src/hid_kind.c

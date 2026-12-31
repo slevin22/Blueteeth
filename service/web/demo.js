@@ -48,6 +48,18 @@ function dev(address, name, o) {
   }, o);
 }
 
+// The Capture page's run: a controller whose first call comes to nothing and whose second works.
+function demoCapture(seconds, node, address) {
+  const started = Date.now(), at = (ms) => started + ms;
+  const steps = [[1500, 'The device calls this node'], [1501, 'The node accepts, asking to be central'],
+    [9800, 'The device calls this node'], [9801, 'The node accepts, staying peripheral'], [9990, 'Link up'], [10010, 'The adapter asks for its key'], [10011, 'The node gives its stored key'],
+    [10060, 'Its key was accepted'], [10090, 'Encrypted'], [10140, 'The device opens the control channel'], [10160, 'The device opens the input channel']]
+    .map(([ms, text], i) => ({ number: i + 1, at_ms: at(ms), node, address, text, bad: false, raw: '1:040a' }));
+  return { started, until: at(seconds * 1000), steps, attempts: [
+    { node, address, at_ms: at(1500), called: true, le: false, outcome: 'nothing came of it, and another followed', good: false },
+    { node, address, at_ms: at(9800), called: true, le: false, outcome: 'connected', good: true }] };
+}
+
 export function createBackend() {
   const started = new Date(Date.now() - 3 * 3600 * 1000).toISOString();
   const asked = new URLSearchParams(location.search);
@@ -699,6 +711,7 @@ export function createBackend() {
     return { p, q: new URLSearchParams(q || '') };
   };
 
+  let capture = { started: null, until: 0, steps: [], attempts: [] };
   const radioStart = Math.floor(Date.now() / 1000) - 300; // the demo's adapter has reported for five minutes
   return {
     seedHistory() {
@@ -745,6 +758,14 @@ export function createBackend() {
       if (p === '/log' && q.get('server') && q.get('server') !== state.computers.this.id) {
         const its = [{ seq: 1, time: ago(12), level: 'info', source: 'Service', text: 'Blueteeth service started.' }, { seq: 2, time: ago(11), level: 'info', source: 'Service', text: 'computers: linked to the other servers' }];
         return { lines: its.filter((l) => l.seq > Number(q.get('after') || 0)), last: 2 };
+      }
+      if (p === '/capture') {
+        const now = Date.now(), run = capture, here = !q.get('server');
+        const steps = here ? run.steps.filter((x) => x.at_ms <= now) : [];
+        return { started_ms: run.started, until_ms: run.until, running: now < run.until, left_ms: Math.max(0, run.until - now), last: steps.length, lost: 0,
+          steps: steps.filter((x) => x.number > Number(q.get('after') || 0)), attempts: here ? run.attempts.filter((a) => a.at_ms <= now) : [],
+          nodes: here ? state.nodes.filter((n) => !n.computer).map((n, i) => ({ serial: n.serial, connected: n.plugged_in, takes_part: i !== 1 })) : [],
+          log: here && run.started && !Number(q.get('log')) ? [{ seq: 9001, time: new Date(run.started).toISOString(), level: 'info', source: 'Service', text: 'capture: connections are captured for 600 s' }] : [], log_last: run.started ? 9001 : 0 };
       }
       if (p === '/logs') return { days: [{ date: new Date().toISOString().slice(0, 10), bytes: 60 }] };
       if (p.startsWith('/logs/')) return { text: 'a line of the day’s log file (demo)\n', next: null };
@@ -1335,6 +1356,11 @@ export function createBackend() {
         // Any passphrase with "wrong" in it acts as a wrong one.
         if (/wrong/i.test(body.passphrase || '')) throw err(400, 'Wrong passphrase, or not a Blueteeth pairings file');
         return { added: 1, replaced: 2, unchanged: 5, identity: 'kept' };
+      }
+      if (path.split('?')[0] === '/capture') {
+        const d = state.devices.find((x) => x.transport === 'classic') || state.devices[0];
+        if (!path.includes('server=')) capture = body.seconds ? demoCapture(body.seconds, d.node || state.nodes[0].serial, d.address) : { ...capture, until: Date.now() };
+        return {};
       }
       if (path.split('?')[0] === '/diagnostics' && method === 'POST') {
         const t = new Date().toISOString();

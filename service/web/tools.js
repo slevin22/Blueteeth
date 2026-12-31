@@ -205,7 +205,7 @@ async function saveDiagnostics(which) {
 }
 
 // Hands a text to the browser as a file to download.
-function download(name, text) {
+export function download(name, text) {
   const url = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
   const a = h('a', { href: url, download: name });
   document.body.appendChild(a);

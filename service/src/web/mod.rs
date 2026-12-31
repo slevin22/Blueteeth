@@ -62,6 +62,7 @@ pub mod batteries;
 pub mod boards;
 mod buttons;
 pub mod caller;
+pub mod capture;
 pub mod cluster_pairing;
 pub mod computers;
 pub mod console_presets;
@@ -304,6 +305,8 @@ pub struct Shared {
     pub config_path: Option<PathBuf>,
     /// The kept log lines.
     pub logs: Arc<LogRing>,
+    /// The last capture of connections.
+    capture: capture::Capture,
     /// When the service started.
     pub started: SystemTime,
     /// Several Blueteeth computers: this one's joins and routed devices.
@@ -421,6 +424,7 @@ impl Shared {
             config: Mutex::new(config),
             config_path,
             logs,
+            capture: capture::Capture::default(),
             started: SystemTime::now(),
             computers: Arc::default(),
             node_stopper: Mutex::new(None),

@@ -77,6 +77,11 @@ target_include_directories(test_radio_counts PRIVATE ${FIRMWARE_SRC} ${CMAKE_CUR
 target_compile_options(test_radio_counts PRIVATE ${TEST_WARNINGS})
 add_test(NAME radio_counts COMMAND test_radio_counts)
 
+add_executable(test_bt_steps test_bt_steps.c ${FIRMWARE_SRC}/bt_steps.c)
+target_include_directories(test_bt_steps PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
+target_compile_options(test_bt_steps PRIVATE ${TEST_WARNINGS})
+add_test(NAME bt_steps COMMAND test_bt_steps)
+
 add_executable(test_link_room test_link_room.c ${FIRMWARE_SRC}/tunnel_frame.c)
 target_include_directories(test_link_room PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
 target_compile_options(test_link_room PRIVATE ${TEST_WARNINGS})

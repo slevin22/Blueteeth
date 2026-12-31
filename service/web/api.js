@@ -608,6 +608,12 @@ export async function fetchSignal(address) {
 // What a node's radio heard and carried, each second after number `after`; it reports while this is asked for.
 export const fetchRadio = (node, after) => backend.get('/radio?node=' + encodeURIComponent(node) + '&after=' + after);
 
+// A capture of connections on one server (id '' is this PC): what's new after a step's number and a log line's, and
+// starting one (seconds 0: stop). Both throw what the service answers.
+const onServer = (id) => (id ? '&server=' + encodeURIComponent(id) : '');
+export const readCapture = (id, after, log) => backend.get('/capture?after=' + after + '&log=' + log + onServer(id));
+export const setCapture = (id, seconds) => backend.send('POST', '/capture' + onServer(id).replace('&', '?'), { seconds });
+
 // A connected device's live facts and controls, from the server it plays on.
 export const readControls = (address) => backend.get('/devices/' + address + '/diagnose');
 

@@ -55,6 +55,8 @@ pub mod kind {
     pub const SETUP_NETWORK: u8 = 0x29;
     pub const WIFI_CHANGE: u8 = 0x2A;
     pub const WIFI_CHANGE_STATE: u8 = 0x2B;
+    pub const CAPTURE_START: u8 = 0x2C;
+    pub const CAPTURE_STEP: u8 = 0x2D;
     pub const GET_REPORT: u8 = 0x60;
     pub const REPORT_REPLY: u8 = 0x61;
     pub const NET_SETUP: u8 = 0x70;
@@ -979,6 +981,23 @@ pub enum Message {
         /// How long, unless asked again.
         seconds: u8,
     },
+    /// Service → node: send `CAPTURE_STEP` for `seconds` (0: stop)
+    /// (firmware 0.21.3, §11.1).
+    CaptureStart {
+        /// How long, unless asked again.
+        seconds: u16,
+    },
+    /// Node → service: one step of a Bluetooth connection (§11.1).
+    CaptureStep {
+        /// How long ago it was, ms.
+        ago_ms: u16,
+        /// Steps before it that were lost.
+        lost: u8,
+        /// What `bytes` are (`web::capture`).
+        kind: u8,
+        /// Its first bytes; never a key.
+        bytes: Vec<u8>,
+    },
     /// Service → node: look for devices to pair for `seconds` (1–60; 0 is
     /// the node's default, 20) (firmware 0.10, §12).
     ScanStart {
@@ -1798,6 +1817,8 @@ impl Message {
             Self::LinkQuality { .. } => kind::LINK_QUALITY,
             Self::RadioStats(_) => kind::RADIO_STATS,
             Self::RadioWatch { .. } => kind::RADIO_WATCH,
+            Self::CaptureStart { .. } => kind::CAPTURE_START,
+            Self::CaptureStep { .. } => kind::CAPTURE_STEP,
             Self::NodeBoard { .. } => kind::NODE_BOARD,
             Self::ScanStart { .. } => kind::SCAN_START,
             Self::ScanStop => kind::SCAN_STOP,
@@ -2108,6 +2129,13 @@ impl Message {
             },
             kind::RADIO_STATS => Self::RadioStats(RadioStats::decode(&mut c)?),
             kind::RADIO_WATCH => Self::RadioWatch { seconds: c.u8()? },
+            kind::CAPTURE_START => Self::CaptureStart { seconds: c.u16()? },
+            kind::CAPTURE_STEP => Self::CaptureStep {
+                ago_ms: c.u16()?,
+                lost: c.u8()?,
+                kind: c.u8()?,
+                bytes: c.rest_nonempty()?,
+            },
             kind::SCAN_START => Self::ScanStart { seconds: c.u8()? },
             kind::SCAN_STOP => Self::ScanStop,
             kind::SCAN_RESULT => {
@@ -2670,6 +2698,17 @@ impl Message {
                 out.extend_from_slice(&rssi.to_le_bytes());
             }
             Self::RadioStats(stats) => stats.encode(&mut out)?,
+            Self::CaptureStart { seconds } => out.extend_from_slice(&seconds.to_le_bytes()),
+            Self::CaptureStep {
+                ago_ms,
+                lost,
+                kind,
+                bytes,
+            } => {
+                out.extend_from_slice(&ago_ms.to_le_bytes());
+                out.extend_from_slice(&[*lost, *kind]);
+                out.extend_from_slice(bytes);
+            }
             Self::ScanStart { seconds } | Self::RadioWatch { seconds } => out.push(*seconds),
             Self::ScanStop | Self::BondsGet | Self::IdentityGet => {}
             Self::ScanResult(result) => {

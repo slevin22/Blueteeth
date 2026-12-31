@@ -340,6 +340,10 @@ pub enum Route {
     /// `POST /api/v1/devices/<address>/play-here`: "Steal device", from the
     /// computer it plays on to this one ([`super::plays`]).
     PlayHere(String),
+    /// `GET /api/v1/capture?after=<number>&log=<number>` ([`super::capture`]).
+    Capture(u64, u64),
+    /// `POST /api/v1/capture` `{"seconds"}`: starts one, or stops it (0).
+    StartCapture,
     /// `GET /api/v1/radio?node=<serial>&after=<number>`: what a node's
     /// radio heard and carried, each second after that one; keeps it reporting.
     Radio(String, u64),
@@ -1741,6 +1745,22 @@ impl Window {
             Route::Events => return Reply::Events,
             Route::Signal(Some(address)) => self.signal(&address, passed_on),
             Route::Radio(node, after) => self.radio(&node, after),
+            Route::Capture(after, log) => {
+                ok(&self.shared.capture_json(after, log, SystemTime::now()))
+            }
+            Route::StartCapture => {
+                let seconds = serde_json::from_slice::<Value>(&request.body)
+                    .ok()
+                    .and_then(|b| b["seconds"].as_u64())
+                    .and_then(|s| u16::try_from(s).ok());
+                match seconds {
+                    Some(seconds) if seconds <= super::capture::MAX_SECONDS => {
+                        self.shared.capture_start(seconds, SystemTime::now());
+                        ok(&json!({}))
+                    }
+                    _ => error(400, "give the seconds, 0 to 3600"),
+                }
+            }
             Route::Signal(None) => error(400, "give the device: ?device=AA:BB:CC:DD:EE:FF"),
             Route::SetNodeWifi(serial) => self.set_node_wifi(&serial, &request.body),
             Route::ForgetNodeWifi(serial) => self.send_wifi(
@@ -2659,6 +2679,16 @@ pub fn route(method: &str, url: &str) -> Route {
                 let after = query_param(query, "after").and_then(|a| a.parse().ok());
                 only("GET", Route::Log(after.unwrap_or(0)))
             }
+            ["capture"] => {
+                let number = |name| query_param(query, name).and_then(|a| a.parse().ok());
+                match method {
+                    "GET" => {
+                        Route::Capture(number("after").unwrap_or(0), number("log").unwrap_or(0))
+                    }
+                    "POST" => Route::StartCapture,
+                    _ => Route::WrongMethod,
+                }
+            }
             ["logs"] => only("GET", Route::LogDays),
             ["logs", date] if super::logs::valid_date(date) => {
                 let from = query_param(query, "from").and_then(|a| a.parse().ok());
@@ -3034,12 +3064,17 @@ fn percent_decode(text: &str) -> Option<String> {
 }
 
 /// A node serial as the URL gives it: 1 to 32 ASCII letters and digits.
-/// Whether a request reads a server's log, log files or diagnostics.
+/// Whether a request reads a server's log, log files or diagnostics, or is
+/// about its capture, which has log lines too.
 fn about_logs(method: &str, url: &str) -> bool {
     (method, path_of(url)) == ("POST", "/api/v1/diagnostics")
         || matches!(
             route(method, url),
-            Route::Log(_) | Route::LogDays | Route::LogDay(..)
+            Route::Log(_)
+                | Route::LogDays
+                | Route::LogDay(..)
+                | Route::Capture(..)
+                | Route::StartCapture
         )
 }
 
@@ -6106,6 +6141,18 @@ mod tests {
         let (status, said) = w.forwarded("POST", "/api/v1/diagnostics", Vec::new());
         assert_eq!(status, 200);
         assert!(String::from_utf8_lossy(&said).contains("== Log"));
+        // A capture is started and read the same way.
+        let ten = br#"{"seconds":600}"#.to_vec();
+        assert_eq!(w.forwarded("POST", "/api/v1/capture", ten).0, 200);
+        w.shared.logs.push("info", "during it".into());
+        w.shared
+            .capture_step("N1", 0, 0, 1, &[4, 10, 5, 4, 3, 2, 1, 2, 8, 0x25, 0, 1]);
+        let (status, said) = w.forwarded("GET", "/api/v1/capture?after=0&log=0", Vec::new());
+        assert_eq!(status, 200);
+        let said: Value = serde_json::from_slice(&said).unwrap();
+        assert_eq!(said["running"], true);
+        assert_eq!(said["attempts"][0]["address"], "02:01:02:03:04:05");
+        assert!(said["log"].to_string().contains("during it"));
         assert_eq!(w.forwarded("GET", "/api/v1/settings", Vec::new()).0, 403);
         // Another server's: asked, not answered from here.
         let get = |url: &str| answer(w.handle(&request("GET", url, &[AUTH], "")));

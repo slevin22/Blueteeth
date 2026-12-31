@@ -2920,6 +2920,14 @@ fn run_session(
                     routing.forward(options, dev, Message::DevDropped { address, status });
                 }
             }
+            Ok(Message::CaptureStep {
+                ago_ms,
+                lost,
+                kind,
+                bytes,
+            }) => options
+                .shared
+                .capture_step(node, ago_ms, lost, kind, &bytes),
             Ok(Message::RadioStats(stats)) => {
                 options
                     .shared

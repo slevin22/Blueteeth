@@ -1669,6 +1669,7 @@ impl Shared {
     pub fn radio_hello(&self, serial: &str, firmware: [u8; 3]) {
         self.radio().hello(serial, firmware);
         self.room_hello(serial, firmware);
+        self.capture_hello(serial, firmware);
         if firmware < PAIRING_FIRMWARE {
             return;
         }
