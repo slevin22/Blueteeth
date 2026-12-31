@@ -312,11 +312,13 @@ const tasks=[
 ['wait','A controller no longer keeps rumbling after the Switch stops it: a node lost the stop when rumble changed quickly. Fixed, to be tried on the Switch (firmware 0.21.1)'],
 ['wait','Saving a Wi-Fi: pick it from a scan by a node you choose, also one on Wi-Fi: built, to be tried on nodes (firmware 0.21.1)'],
 ['wait','Rebalance: idle Wi-Fi nodes without a home server move to the server they play on most, then the one online most, then the one with fewest nodes. Console nodes follow their controllers: built, to be tried (next version)'],
+['wait','Nodes have an icon and a colour, and a controller’s colour can be a gradient with its own direction: built, not on main yet'],
 ['wait','Try 0.9.0 on real PCs: pop-ups over a full-screen game, automations, dragging to a node'],
 ['wait','Try 0.8.0 on real PCs, and a first upgrade from the window on Windows']];
 const tests=[
 ['Rumble that stops (firmware 0.21.1)','On the Switch’s Change Grip/Order screen, pick the controller a few times: each buzz ends by itself'],
 ['Scanning with a node (firmware 0.21.1)','Network → Wi-Fi → Saved Wi-Fi: scan with a node on Wi-Fi: networks appear within about 5 seconds and the node stays connected'],
+['Node colours and gradients (next version)','Give a node an icon and a colour, and a controller a gradient: another server’s window shows the same'],
 ['Rebalance (next version)','With every server on that version: Network → Wi-Fi → Rebalance now. An idle node without a home server moves within about 30 seconds, or it says that none needed to'],
 ['Wi-Fi for many nodes (next version)','Network → Wi-Fi: change one node with a wrong password: it is back on its old network within about 2 minutes and says why. Then a real change, and a new node plugged in by USB with a Wi-Fi saved'],
 ['Way back from Console (next version)','Hold BOOTSEL for 10 s on a console’s node: it is a computer’s node again'],
