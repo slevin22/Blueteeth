@@ -505,6 +505,12 @@ impl Run {
                 result("Paired", "Pairing failed", *status),
                 *status != 0,
             ),
+            // How a node changes which LE devices it waits for: nothing failed.
+            (EVENT, [0x3E, _, 0x01 | 0x0A | 0x29, 0x02, ..]) => told(
+                None,
+                "The node stopped waiting for LE devices".into(),
+                false,
+            ),
             (EVENT, [0x3E, _, 0x01 | 0x0A | 0x29, status, _, _, _, _, rest @ ..]) => told(
                 address(rest),
                 result("LE link up", "LE connection failed", *status),
@@ -641,6 +647,9 @@ fn handle(low: u8, high: u8) -> u16 {
 /// The address `bytes` start with, as sent: the last byte first.
 fn address(bytes: &[u8]) -> Option<String> {
     let mut address: [u8; 6] = bytes.get(..6)?.try_into().ok()?;
+    if address == [0; 6] {
+        return None; // no device: an LE connection the node gave up itself
+    }
     address.reverse();
     Some(address_text(&address))
 }
@@ -790,6 +799,26 @@ mod tests {
         let said = outcomes(&run, 20_000).remove(1);
         assert!(said.0.starts_with("connected for 7.0 s"), "{}", said.0);
         assert_eq!(said.1, true);
+    }
+
+    #[test]
+    fn a_node_that_stops_waiting_is_no_failed_try() {
+        let mut run = run();
+        let mut given_up = [0; 21];
+        given_up[..4].copy_from_slice(&[0x3E, 19, 1, 2]);
+        run.record("N", 1, 0, EVENT, &given_up);
+        assert!(outcomes(&run, 9).is_empty());
+        assert_eq!(run.json(0, 9)["steps"][0]["bad"], false);
+        // One that does connect.
+        let link = [
+            &[0x3E, 19, 1, 0, 0x42, 0, 0, 0][..],
+            &PAD,
+            &[6, 0, 0, 0, 0x48, 0, 0],
+        ]
+        .concat();
+        run.record("N", 2, 0, EVENT, &link);
+        run.record("N", 3, 0, EVENT, &[8, 4, 0, 0x42, 0, 1]);
+        assert_eq!(outcomes(&run, 9), [("connected".into(), true.into())]);
     }
 
     #[test]
