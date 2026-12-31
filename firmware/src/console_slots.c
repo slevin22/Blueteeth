@@ -22,6 +22,7 @@ enum {
     INPUT_SLOT    = 11, // buttons u24, four sticks u16; more may follow:
     INPUT_MOTION  = 23, // ...accelerometer and gyroscope, X, Y, Z i16 each
     INPUT_PULLED  = 25, // ...and how far the triggers are pulled, u8 each
+    INPUT_MOUSE   = 30, // ...and how far a mouse has gone, X, Y u16, wheel u8
     INPUT_CHANGE  = 6,  // behind u16, slot u8, buttons u24
     INPUT_STICK   = 3,  // where a slot's sticks start
     STICK_HIGHEST = 0xFFF,
@@ -80,6 +81,30 @@ static bool console_same_state(const pro_pad_state_t *a, const pro_pad_state_t *
            console_same_motion(a, b);
 }
 
+// The mouse goes on by what its totals grew, across their wraps. A lost
+// message so loses nothing.
+static void console_move_mouse(console_mouse_t *mouse, console_slot_t *slot, const uint8_t *in)
+{
+    uint16_t x = le_rd16(&in[INPUT_PULLED]), y = le_rd16(&in[INPUT_PULLED + 2]);
+    uint8_t  wheel = in[INPUT_PULLED + 4];
+    if (slot->mouse_known) {
+        mouse->x += (int16_t)(uint16_t)(x - slot->mouse_x);
+        mouse->y += (int16_t)(uint16_t)(y - slot->mouse_y);
+        mouse->wheel += (int8_t)(uint8_t)(wheel - slot->mouse_wheel);
+    }
+    slot->mouse_known = true;
+    slot->mouse_x     = x;
+    slot->mouse_y     = y;
+    slot->mouse_wheel = wheel;
+}
+
+static int32_t console_part(int32_t *rest, int32_t most)
+{
+    int32_t part = *rest > most ? most : *rest < -most ? -most : *rest;
+    *rest -= part;
+    return part;
+}
+
 static void console_add_change(console_slot_t *slot, uint32_t number, uint32_t buttons)
 {
     if (slot->count == CONSOLE_SLOTS_WAITING) {
@@ -130,7 +155,8 @@ bool console_slots_take(console_slots_t *slots, const uint8_t *payload, size_t l
     }
     // All of it is checked before any of it counts.
     pro_pad_state_t state[CONSOLE_SLOTS];
-    size_t          at = INPUT_FIXED;
+    const uint8_t  *mouse[CONSOLE_SLOTS] = {NULL};
+    size_t          at                   = INPUT_FIXED;
     for (size_t i = 0; i < CONSOLE_SLOTS; i++) {
         state[i] = PRO_PAD_NEUTRAL;
         if ((used >> i & 1) == 0) {
@@ -140,6 +166,7 @@ bool console_slots_take(console_slots_t *slots, const uint8_t *payload, size_t l
             !console_read_state(&payload[at + 1], payload[at], &state[i])) {
             return false;
         }
+        mouse[i] = payload[at] >= INPUT_MOUSE ? &payload[at + 1] : NULL;
         at += 1u + payload[at];
     }
     const size_t changes = at;
@@ -183,6 +210,9 @@ bool console_slots_take(console_slots_t *slots, const uint8_t *payload, size_t l
         if (!console_same_motion(&slot->latest, &state[i])) {
             slot->moved_ms = now_ms;
         }
+        if (mouse[i] != NULL) {
+            console_move_mouse(&slots->mouse, slot, mouse[i]);
+        }
         if (!console_same_state(&slot->latest, &state[i])) {
             slot->latest = state[i];
             slot->number = number;
@@ -217,8 +247,17 @@ bool console_slots_lost(const console_slots_t *slots, uint32_t now_ms)
     return console_slots_used(slots) && console_silent(slots, now_ms);
 }
 
+bool console_slots_mouse(console_slots_t *slots, int16_t *x, int16_t *y, int8_t *wheel)
+{
+    *x     = (int16_t)console_part(&slots->mouse.x, INT16_MAX);
+    *y     = (int16_t)console_part(&slots->mouse.y, INT16_MAX);
+    *wheel = (int8_t)console_part(&slots->mouse.wheel, INT8_MAX);
+    return *x != 0 || *y != 0 || *wheel != 0;
+}
+
 void console_slots_let_pass(console_slots_t *slots)
 {
+    memset(&slots->mouse, 0, sizeof slots->mouse);
     for (size_t i = 0; i < CONSOLE_SLOTS; i++) {
         slots->slot[i].count = 0;
     }

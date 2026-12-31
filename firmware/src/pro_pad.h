@@ -58,6 +58,9 @@ enum {
 #define PRO_PAD_LEFT    (1u << 19)
 #define PRO_PAD_L       (1u << 22)
 #define PRO_PAD_ZL      (1u << 23)
+// Two bits nothing but a Joy-Con uses: the left and right button of the mouse
+// that a computer's controllers come with.
+#define PRO_PAD_MOUSE_SHIFT 4
 
 // =============================================================================
 // Types

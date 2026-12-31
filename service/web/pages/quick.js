@@ -33,6 +33,7 @@ export function buttonName(b, mouse) {
   if (kind === 'key') return keyName(name);
   if (kind === 'media') return MEDIA[name] || 'Media key ' + name;
   if (kind === 'button') return (mouse && MOUSE[name]) || 'Button ' + name;
+  if (kind === 'swipe') return 'Two-finger swipe ' + name.toLowerCase();
   return PAD[name] || name;
 }
 // Modifiers first, as people say them.
@@ -253,7 +254,7 @@ function form(st, f) {
           h('option', { value: '', selected: !f.device }, 'Choose a device'),
           devs.map((d) => h('option', { value: is(d, f.device) ? f.device : d.address, selected: is(d, f.device) }, devLabel(d) + (d.connected ? '' : ' (asleep)'))),
           f.device && !devs.some((d) => is(d, f.device)) ? h('option', { value: f.device, selected: true }, nameOf(st, f.device)) : null),
-        h('p', { class: 'note' }, 'A controller, keyboard or mouse. Sticks, movement and the wheel don’t count.')),
+        h('p', { class: 'note' }, 'A controller, keyboard or mouse. Sticks, movement and the wheel don’t count. On a PlayStation controller’s touchpad, a two-finger swipe does.')),
       buttonsBox(st, f)),
     h('div', null,
       h('p', { class: 'lbl' }, 'Hold'),

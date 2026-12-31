@@ -290,8 +290,48 @@ static void presses_nobody_looked_at_are_not_shown_later(void)
     CHECK(show(0, 20) == 3 && shown.buttons == PRO_PAD_B);
 }
 
+static void a_mouse_goes_by_what_its_totals_grew(void)
+{
+    // One player's totals follow the triggers, 25 bytes in.
+    int16_t x, y;
+    int8_t  wheel;
+    console_slots_init(&slots);
+    const struct {
+        uint16_t x, y;
+        uint8_t  wheel;
+        int16_t  went_x, went_y;
+        int8_t   went_wheel;
+    } STEPS[] = {
+        {500, 65530, 3, 0, 0, 0}, // where it starts
+        {510, 4, 1, 10, 10, -2},
+        {400, 4, 1, -110, 0, 0},
+    };
+    uint32_t number = 1;
+    for (size_t i = 0; i < sizeof STEPS / sizeof STEPS[0]; i++) {
+        pro_pad_state_t state  = held(0);
+        size_t          length = build(number++, 1, &state, 30, NULL, 0);
+        size_t          at     = put(5 + 1 + 25, STEPS[i].x, 2);
+        put(put(at, STEPS[i].y, 2), STEPS[i].wheel, 1);
+        CHECK(console_slots_take(&slots, message, length, 0));
+        CHECK(console_slots_take(&slots, message, length, 0)); // again: no further
+        bool moved = console_slots_mouse(&slots, &x, &y, &wheel);
+        CHECK(moved == (i != 0));
+        CHECK(x == STEPS[i].went_x && y == STEPS[i].went_y && wheel == STEPS[i].went_wheel);
+        CHECK(!console_slots_mouse(&slots, &x, &y, &wheel));
+    }
+    // More than a report holds goes in several.
+    slots.mouse.wheel = 200;
+    CHECK(console_slots_mouse(&slots, &x, &y, &wheel) && wheel == 127);
+    CHECK(console_slots_mouse(&slots, &x, &y, &wheel) && wheel == 73);
+    // Nobody looks.
+    slots.mouse.x = 5;
+    console_slots_let_pass(&slots);
+    CHECK(!console_slots_mouse(&slots, &x, &y, &wheel));
+}
+
 int main(void)
 {
+    RUN_TEST(a_mouse_goes_by_what_its_totals_grew);
     RUN_TEST(nothing_is_shown_before_the_first_message);
     RUN_TEST(a_press_and_its_release_are_each_shown_once_in_order);
     RUN_TEST(a_repeated_or_older_message_presses_nothing_again);

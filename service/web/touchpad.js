@@ -1,0 +1,43 @@
+// What a PlayStation controller's touchpad does while it isn't presented as itself (docs/touchpad.md): the choices in
+// Settings → Controllers, and a device's own.
+import { store } from './api.js';
+import { h, choose, row, slider } from './dom.js';
+import { buttonLabel, BUTTON_IDS } from './pages/buttons.js';
+
+const USES = [['mouse', 'Mouse'], ['stick', 'Right stick'], ['corners', 'A button in each corner'], ['swipes', 'Swipes press buttons'], ['button', 'One button (View, −)'], ['off', 'Nothing']];
+const onConsole = USES.filter(([v]) => v !== 'mouse');
+const useName = (v) => (USES.find(([u]) => u === v) || [v, v])[1];
+const CORNERS = [['top_left', 'top left'], ['top_right', 'top right'], ['bottom_left', 'bottom left'], ['bottom_right', 'bottom right']];
+const WAYS = [['up', 'up'], ['down', 'down'], ['left', 'left'], ['right', 'right']];
+
+const targets = () => [...BUTTON_IDS.map((b) => [b, buttonLabel(b)]), ['Share', 'Capture'], ['none', 'Nothing']];
+const picks = (title, names, chosen, save) => h('div', { class: 'tpads' }, names.map(([key, name]) =>
+  h('label', { class: 'tpad' }, h('span', { class: 'sm muted' }, name[0].toUpperCase() + name.slice(1)),
+    choose({ label: title + ', ' + name, value: chosen[key] || 'none', options: targets(), onPick: (v) => save({ [key]: v }) }))));
+
+// The rows in Settings. `save` patches controllers.touchpad.
+export function touchpadRows(t, save) {
+  if (!t) return []; // an older service
+  const own = (store.state?.devices || []).flatMap((d) => [d.settings?.touchpad, d.settings?.touchpad_console]);
+  const used = (v) => t.computer === v || t.console === v || own.includes(v);
+  return [
+    row({ label: 'Touchpad on a computer', control: choose({ label: 'Touchpad on a computer', value: t.computer, options: USES, onPick: (v) => save({ computer: v }) }), hint: 'For PlayStation controllers shown as Xbox 360, on a PC or a node set up as a PC’s controllers. As themselves, games get the touchpad as it is. Mouse: slide to move, tap or press to click, two fingers to right-click and scroll. Some games switch between mouse and controller hints as you use both. As a mouse on a node it needs node firmware 0.23.0; before that it’s the right stick.' }),
+    row({ label: 'Touchpad on a console', control: choose({ label: 'Touchpad on a console', value: t.console, options: onConsole, onPick: (v) => save({ console: v }) }), hint: 'For a Switch and other consoles. Right stick: slide to move the camera; it stops when your finger does. Pressing the touchpad is − (View), except with buttons in the corners.' }),
+    used('mouse') || used('stick') ? row({ label: 'Touchpad speed', forId: 's-tps', control: slider({ id: 's-tps', label: 'Touchpad speed', min: 1, max: 10, value: t.speed, fmt: String, onCommit: (v) => save({ speed: v }) }), hint: 'Of the pointer and the right stick.' }) : null,
+    used('corners') ? row({ label: 'Touchpad corners', control: picks('Touchpad corner', CORNERS, t.corners, (o) => save({ corners: o })), hint: 'What pressing the touchpad there does. For just left and right, give both corners of a side the same. Capture works on consoles only.' }) : null,
+    used('swipes') ? row({ label: 'Touchpad swipes', control: picks('Swipe', WAYS, t.swipes, (o) => save({ swipes: o })), hint: 'Each swipe with one finger presses the button once.' }) : null,
+    row({ label: 'Two-finger swipe', control: h('a', { class: 'link', href: '#/quick' }, 'Quick switches'), hint: 'Swipe with two fingers to move a controller to another PC or console. Add a quick switch and swipe when it asks for buttons. Works whatever the touchpad does, except up and down on a mouse, which scroll.' }),
+  ];
+}
+
+// A device's own, on its page. `save` patches the device.
+export function touchpadTune(d, set, save, ctl) {
+  const t = ctl.touchpad;
+  if (!t) return null;
+  const one = (key, label, usual, options) => h('div', { class: 'trow' }, h('span', null, label),
+    h('select', { class: 'fld tsel', 'aria-label': label, onchange: (e) => save({ [key]: e.target.value || null }) },
+      h('option', { value: '', selected: !set[key] }, 'Default (' + useName(usual) + ')'),
+      options.map(([v, name]) => h('option', { value: v, selected: set[key] === v }, name))));
+  return [one('touchpad', 'Touchpad on a computer', t.computer, USES), one('touchpad_console', 'Touchpad on a console', t.console, onConsole),
+    set.presentation === 'native' ? h('p', { class: 'note' }, 'On a computer it’s shown as itself now, so games get the touchpad as it is. The first choice counts when it’s shown as Xbox 360.') : null];
+}

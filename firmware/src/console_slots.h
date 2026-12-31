@@ -53,12 +53,26 @@ typedef struct {
     console_change_t waiting[CONSOLE_SLOTS_WAITING];
     uint8_t          first;
     uint8_t          count;
+    // How far its mouse has gone in all, as last heard; the first is only
+    // where it starts.
+    bool     mouse_known;
+    uint16_t mouse_x;
+    uint16_t mouse_y;
+    uint8_t  mouse_wheel;
 } console_slot_t;
+
+// How far the mouse, one for all players, has yet to go.
+typedef struct {
+    int32_t x;     // right
+    int32_t y;     // down
+    int32_t wheel; // away from the hand
+} console_mouse_t;
 
 typedef struct {
     console_slot_t slot[CONSOLE_SLOTS];
     uint32_t       number;   // of the last state taken; 0: none yet
     uint32_t       heard_ms; // when the service last sent one
+    console_mouse_t mouse;
 } console_slots_t;
 
 // =============================================================================
@@ -84,7 +98,12 @@ bool console_slots_used(const console_slots_t *slots);
 // Whether somebody plays, but the service has been silent for too long.
 bool console_slots_lost(const console_slots_t *slots, uint32_t now_ms);
 
-// Forgets the button changes that wait: no console looks. What is held stays.
+// Takes as much of the mouse's way as one report holds: 16 bits right and
+// down, 8 of the wheel. False if it hasn't moved.
+bool console_slots_mouse(console_slots_t *slots, int16_t *x, int16_t *y, int8_t *wheel);
+
+// Forgets the button changes that wait and the mouse's way: no console looks.
+// What is held stays.
 void console_slots_let_pass(console_slots_t *slots);
 
 // What slot `index` shows in the report about to be made. Each call takes one

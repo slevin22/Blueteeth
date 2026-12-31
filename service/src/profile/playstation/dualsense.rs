@@ -57,6 +57,7 @@ use crate::device::{DeviceHandler, ReportType, VirtualDevice};
 use crate::passthrough;
 use crate::profile::remap::PlayStationLayout;
 use crate::profile::tuning::TuningCell;
+use crate::touchpad::Pad;
 use crate::tunnel::message::{DevConnected, IdSource, Message, PadMotion, ReplyStatus};
 use crate::xbox360::{self, Output};
 
@@ -142,6 +143,9 @@ const TOUCH_POINTS_AT: [usize; 2] = [33, 37];
 const STATUS_AT: usize = 53;
 /// Where the USB report has its gyroscope, then its accelerometer.
 const MOTION_AT: usize = 16;
+/// Where it has the two fingers, and how tall the touchpad is, in its units.
+const TOUCHES_AT: usize = 33;
+const TOUCHPAD_HEIGHT: f32 = 1080.0;
 /// Bluetooth CRC at the end of feature answers: cleared for USB.
 const CRC_LEN: usize = 4;
 
@@ -237,6 +241,8 @@ pub struct Converter {
     status: u8,
     /// How it moved in its last report, if that said.
     motion: Option<PadMotion>,
+    /// Where its touchpad is touched, as last said.
+    touchpad: Pad,
 }
 
 /// The virtual Xbox 360 controller's rumble, for a DualSense presented as
@@ -357,6 +363,7 @@ impl Converter {
             xbox360,
             status: STATUS_UNKNOWN,
             motion: None,
+            touchpad: Pad::default(),
         };
         converter.switch_to_full_reports(Instant::now());
         converter
@@ -406,11 +413,18 @@ impl Converter {
                 self.status = usb[STATUS_AT];
                 self.motion =
                     pad_motion(&usb[MOTION_AT..], lock(&self.shared).calibration.as_deref());
+                self.touchpad = Pad::read(
+                    usb.get(TOUCHES_AT..TOUCHES_AT + 8),
+                    TOUCHPAD_HEIGHT,
+                    usb[10] & 2 != 0,
+                    usb[9] & 0x10 != 0,
+                );
                 usb
             }
             (&report::BT_REDUCED, len) if len >= report::BT_REDUCED_LEN => {
                 self.switch_to_full_reports(now);
                 self.motion = None;
+                self.touchpad = Pad::default();
                 reduced_to_usb(bt, self.status)
             }
             _ => return None,
@@ -432,6 +446,11 @@ impl Converter {
     /// How the pad moves, for a console.
     pub fn motion(&self) -> Option<PadMotion> {
         self.motion
+    }
+
+    /// Its touchpad, as last said.
+    pub fn touchpad(&self) -> Pad {
+        self.touchpad
     }
 
     /// Reports to read from the pad at connect: firmware, then calibration.

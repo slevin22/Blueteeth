@@ -48,6 +48,7 @@ use crate::device::{DeviceHandler, ReportType, VirtualDevice};
 use crate::passthrough;
 use crate::profile::remap::PlayStationLayout;
 use crate::profile::tuning::TuningCell;
+use crate::touchpad::Pad;
 use crate::tunnel::message::{DevConnected, IdSource, Message, PadMotion, ReplyStatus};
 use crate::xbox360::{self, Output};
 
@@ -114,6 +115,8 @@ const STATUS_DISCONNECTED: u8 = 0x04;
 const STATUS_AT: usize = 30;
 /// Where the USB report has its gyroscope, then its accelerometer.
 const MOTION_AT: usize = 13;
+/// How tall the touchpad is, in its units.
+const TOUCHPAD_HEIGHT: f32 = 942.0;
 /// USB input offsets of the tracking bytes of both touch points in each of
 /// the 3 touch frames.
 const TOUCH_POINTS_AT: [usize; 6] = [35, 39, 44, 48, 53, 57];
@@ -201,6 +204,8 @@ pub struct Converter {
     status: u8,
     /// How it moved in its last report, if that said.
     motion: Option<PadMotion>,
+    /// Where its touchpad is touched, as last said.
+    touchpad: Pad,
     /// The pad has just come back: the host's output goes out again once
     /// the player number has been shown, so its light bar still wins.
     host_output_due: bool,
@@ -283,6 +288,7 @@ pub fn build(
         lightbar: DEFAULT_LIGHTBAR,
         status: STATUS_UNKNOWN,
         motion: None,
+        touchpad: Pad::default(),
         host_output_due: false,
     };
     converter.switch_to_full_reports(Instant::now());
@@ -324,6 +330,7 @@ pub fn build_xbox360(
         lightbar: DEFAULT_LIGHTBAR,
         status: STATUS_UNKNOWN,
         motion: None,
+        touchpad: Pad::default(),
         host_output_due: false,
     };
     converter.switch_to_full_reports(Instant::now());
@@ -345,6 +352,7 @@ impl Converter {
             lightbar: self.lightbar,
             status: self.status,
             motion: None,
+            touchpad: Pad::default(),
             host_output_due: true,
         };
         converter.switch_to_full_reports(Instant::now());
@@ -372,11 +380,27 @@ impl Converter {
                 let calibration = lock(&self.shared).calibration;
                 let calibration = calibration.as_ref().map(|c| &c[..]);
                 self.motion = super::pad_motion(&usb[MOTION_AT..], calibration);
+                // The newest of its frames. Without one, nothing changed.
+                let frames = usize::from(usb[33]);
+                let at = 26 + 9 * frames;
+                let touches = usb.get(at..at + 8).filter(|_| frames > 0);
+                let pad = Pad::read(
+                    touches,
+                    TOUCHPAD_HEIGHT,
+                    usb[7] & 2 != 0,
+                    usb[6] & 0x10 != 0,
+                );
+                self.touchpad = if frames > 0 {
+                    pad
+                } else {
+                    self.touchpad.with_buttons_of(pad)
+                };
                 usb
             }
             (&report::BT_REDUCED, len) if len >= report::BT_REDUCED_LEN => {
                 self.switch_to_full_reports(Instant::now());
                 self.motion = None;
+                self.touchpad = Pad::default();
                 reduced_to_usb(bt, self.status)
             }
             _ => return None,
@@ -398,6 +422,11 @@ impl Converter {
     /// How the pad moves, for a console.
     pub fn motion(&self) -> Option<PadMotion> {
         self.motion
+    }
+
+    /// Its touchpad, as last said.
+    pub fn touchpad(&self) -> Pad {
+        self.touchpad
     }
 
     /// Short name of the presentation, for logs.

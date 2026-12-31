@@ -22,6 +22,7 @@ use crate::automation::{Active, Automation, PlayedBefore};
 use crate::console::presets::{self, ConsolePreset};
 use crate::profile::remap::{self, ButtonMap};
 use crate::profile::tuning::Tuning;
+use crate::touchpad::{self, Target, TouchTuning, Use};
 use crate::traits::{Rule, Traits};
 
 // =============================================================================
@@ -138,7 +139,34 @@ pub struct Controllers {
     /// controller's ([`DeviceSettings::color`]), else the usual one.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub player_colours: BTreeMap<String, String>,
+    /// What a PlayStation controller's touchpad does.
+    pub touchpad: Touchpad,
 }
+
+/// What the touchpad of a PlayStation controller does while it isn't
+/// presented as itself (docs/touchpad.md).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Touchpad {
+    /// On a computer, and on a node that is a computer's controllers: one of
+    /// [`TOUCHPAD_USES`] or `mouse`.
+    pub computer: String,
+    /// On any other console: one of [`TOUCHPAD_USES`].
+    pub console: String,
+    /// How fast the pointer and the right stick go, 1 to 10.
+    pub speed: u8,
+    /// The button each corner presses, for `corners`: `top_left`,
+    /// `top_right`, `bottom_left` and `bottom_right`.
+    pub corners: BTreeMap<String, String>,
+    /// The button a swipe `up`, `down`, `left` or `right` presses, for
+    /// `swipes`.
+    pub swipes: BTreeMap<String, String>,
+}
+
+/// What a touchpad can do anywhere (`crate::touchpad::Use`).
+const TOUCHPAD_USES: &[&str] = &["button", "stick", "corners", "swipes", "off"];
+/// ...and on a computer.
+const TOUCHPAD_USES_COMPUTER: &[&str] = &["button", "stick", "mouse", "corners", "swipes", "off"];
 
 /// Player numbers.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -497,6 +525,13 @@ pub struct DeviceSettings {
     /// overriding `controllers.idle_minutes`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub idle_minutes: Option<u16>,
+    /// What its touchpad does on a computer, overriding
+    /// `controllers.touchpad.computer`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub touchpad: Option<String>,
+    /// What it does on a console, overriding `controllers.touchpad.console`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub touchpad_console: Option<String>,
     /// Where it plays: `default` (`computers.default`), `this`, or a
     /// joined computer's id. Only written when not `default`.
     #[serde(skip_serializing_if = "is_default_computer")]
@@ -896,7 +931,54 @@ impl Default for Controllers {
             battery_warning: 20,
             idle_minutes: 15,
             player_colours: BTreeMap::new(),
+            touchpad: Touchpad::default(),
         }
+    }
+}
+
+impl Default for Touchpad {
+    fn default() -> Self {
+        let named = |names: [&str; 4], buttons: [&str; 4]| {
+            let pairs = names.into_iter().zip(buttons);
+            pairs.map(|(n, b)| (n.to_owned(), b.to_owned())).collect()
+        };
+        Self {
+            computer: "mouse".into(),
+            console: "stick".into(),
+            speed: touchpad::USUAL_SPEED,
+            corners: named(
+                touchpad::CORNERS,
+                ["Back", touchpad::SHARE, "Back", touchpad::SHARE],
+            ),
+            swipes: named(touchpad::WAYS, ["Up", "Down", "Left", "Right"]),
+        }
+    }
+}
+
+impl Touchpad {
+    fn check(&self) -> Result<(), SettingsError> {
+        one_of(
+            "controllers.touchpad.computer",
+            &self.computer,
+            TOUCHPAD_USES_COMPUTER,
+        )?;
+        one_of("controllers.touchpad.console", &self.console, TOUCHPAD_USES)?;
+        let (slowest, fastest) = touchpad::SPEEDS;
+        within("controllers.touchpad.speed", self.speed, slowest, fastest)?;
+        for (field, names, buttons) in [
+            ("corners", touchpad::CORNERS, &self.corners),
+            ("swipes", touchpad::WAYS, &self.swipes),
+        ] {
+            for (name, button) in buttons {
+                if !names.contains(&name.as_str()) || Target::of_name(button).is_none() {
+                    return Err(SettingsError::Value {
+                        field: format!("controllers.touchpad.{field}"),
+                        problem: format!("must have a button's name for each of {names:?}"),
+                    });
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1021,6 +1103,8 @@ impl Default for DeviceSettings {
             deadzone: None,
             rumble: None,
             idle_minutes: None,
+            touchpad: None,
+            touchpad_console: None,
             computer: crate::computers::DEFAULT.into(),
             handoff: "default".into(),
             room: None,
@@ -1086,6 +1170,20 @@ impl Config {
                 .and_then(|id| self.button_profiles.get(id))
                 .map(|p| ButtonMap::new(&p.buttons))
                 .unwrap_or_default(),
+            touch: {
+                let t = &c.touchpad;
+                let chosen = |own: Option<&String>, usual: &String| {
+                    Use::of_name(own.unwrap_or(usual)).unwrap_or_default()
+                };
+                TouchTuning {
+                    computer: chosen(own.and_then(|d| d.touchpad.as_ref()), &t.computer),
+                    console: chosen(own.and_then(|d| d.touchpad_console.as_ref()), &t.console),
+                    speed: t.speed,
+                    corners: TouchTuning::targets(&touchpad::CORNERS, &t.corners),
+                    swipes: TouchTuning::targets(&touchpad::WAYS, &t.swipes),
+                    now: Use::Button,
+                }
+            },
         }
     }
 
@@ -1991,6 +2089,7 @@ impl Settings {
         within("controllers.rumble", c.rumble, 0, 100)?;
         within("controllers.battery_warning", c.battery_warning, 0, 50)?;
         within("controllers.idle_minutes", c.idle_minutes, 0, 120)?;
+        c.touchpad.check()?;
         for (player, colour) in &c.player_colours {
             if player == "auto"
                 || !PLAYERS.contains(&player.as_str())
@@ -2186,6 +2285,12 @@ impl DeviceSettings {
         }
         if let Some(idle) = self.idle_minutes {
             within("idle_minutes", idle, 0, 120)?;
+        }
+        if let Some(does) = &self.touchpad {
+            one_of("touchpad", does, TOUCHPAD_USES_COMPUTER)?;
+        }
+        if let Some(does) = &self.touchpad_console {
+            one_of("touchpad_console", does, TOUCHPAD_USES)?;
         }
         if self.computer != crate::computers::THIS
             && crate::console::node_of(&self.computer).is_none()
@@ -2453,7 +2558,7 @@ fn settings_applies(patch: &Value) -> Applies {
                     | (
                         "controllers",
                         "presentation" | "joycon" | "deadzone" | "rumble" | "nintendo_layout"
-                        | "idle_minutes" | "battery_warning" | "player_colours",
+                        | "idle_minutes" | "battery_warning" | "player_colours" | "touchpad",
                     )
                     | ("advanced", "log_detail" | "keep_logs_days")
                     | ("network", "latency_warn_ms")
@@ -2763,6 +2868,7 @@ mod tests {
     fn tuning_takes_each_devices_own_values_over_the_defaults() {
         let mut config = Config::default();
         let me = "AA:BB:CC:DD:EE:FF";
+        let touch = config.tuning(me, "").touch; // its own test follows
         assert_eq!(
             config.tuning(me, ""),
             Tuning {
@@ -2771,6 +2877,7 @@ mod tests {
                 by_label: true,
                 console_by_label: true,
                 idle_minutes: 15,
+                touch,
                 ..Tuning::default()
             }
         );
@@ -2787,11 +2894,54 @@ mod tests {
                 rumble: 40,
                 by_label: false,
                 idle_minutes: 0,
+                touch,
                 ..Tuning::default()
             }
         );
         assert_eq!(config.tuning("11:22:33:44:55:66", "").rumble, 100);
         assert!(!config.tuning(me, "").by_label);
+    }
+
+    #[test]
+    fn a_touchpad_is_a_mouse_or_a_stick_until_told_otherwise() {
+        let mut config = Config::default();
+        let me = "AA:BB:CC:DD:EE:FF";
+        let touch = |config: &Config| {
+            let touch = config.tuning(me, "").touch;
+            (touch.computer, touch.console, touch.speed)
+        };
+        assert_eq!(touch(&config), (Use::Mouse, Use::Stick, 5));
+        config
+            .patch_settings(&json!({"controllers": {"touchpad": {"console": "corners",
+                "speed": 8, "corners": {"top_right": "RT"}}}}))
+            .unwrap();
+        config
+            .patch_device(me, &json!({"touchpad": "swipes"}))
+            .unwrap();
+        assert_eq!(touch(&config), (Use::Swipes, Use::Corners, 8));
+        let corners = config.tuning(me, "").touch.corners;
+        assert_eq!(
+            corners.map(Some),
+            ["Back", "RT", "Back", "Share"].map(Target::of_name)
+        );
+        config
+            .patch_device(me, &json!({"touchpad": null, "touchpad_console": "off"}))
+            .unwrap();
+        assert_eq!(touch(&config), (Use::Mouse, Use::Off, 8));
+        let text = toml::to_string_pretty(&config).unwrap();
+        assert_eq!(Config::from_toml(&text).unwrap(), config);
+        for bad in [
+            json!({"console": "mouse"}),
+            json!({"speed": 0}),
+            json!({"speed": 11}),
+            json!({"swipes": {"up": "Q"}}),
+            json!({"corners": {"middle": "A"}}),
+        ] {
+            let patch = json!({"controllers": {"touchpad": bad}});
+            assert!(config.patch_settings(&patch).is_err(), "{patch}");
+        }
+        let bad = json!({"touchpad_console": "mouse"});
+        assert!(config.patch_device(me, &bad).is_err());
     }
 
     #[test]

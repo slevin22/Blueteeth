@@ -31,9 +31,11 @@ use crate::host_player::switch_player;
 use crate::profile::playstation::lightbar;
 use crate::profile::switch::rumble::{frame, motors};
 use crate::profile::switch::NEUTRAL_RUMBLE;
+use crate::touchpad::MouseMove;
 use crate::tunnel::input::Road;
 use crate::tunnel::message::{
-    ConsoleChange, ConsoleInput, ConsoleWants, Message, PadState, CONSOLE_SLOTS, MAX_NODE_SERIAL,
+    ConsoleChange, ConsoleInput, ConsoleWants, Message, MouseTotal, PadState, CONSOLE_SLOTS,
+    MAX_NODE_SERIAL,
 };
 use crate::xbox360::{self, button, State};
 
@@ -78,6 +80,9 @@ const NEXT_SUMMARY: Duration = Duration::from_secs(300);
 /// (`firmware/src/pro_pad.h`).
 const STICK_CENTRE: i32 = 0x800;
 const STICK_REACH: i32 = 0x600;
+/// The first firmware whose node is a mouse too, as a computer's controllers.
+pub const MOUSE_FIRMWARE: [u8; 3] = [0, 23, 0];
+
 /// ZL and ZR are buttons: pressed from this far on (of 255).
 const TRIGGER_PRESSED: u8 = 128;
 
@@ -215,7 +220,15 @@ pub fn pad_state(controls: &State, faces: Faces) -> PadState {
         // A Pro Controller's are buttons.
         triggers: (faces.kind != Kind::Pro)
             .then_some([controls.left_trigger, controls.right_trigger]),
+        mouse: None,
     }
+}
+
+/// Bits of [`PadState::buttons`] for the buttons of the mouse a touchpad is:
+/// no controller but a Joy-Con has a button there.
+#[must_use]
+pub fn mouse_buttons(buttons: u8) -> u32 {
+    u32::from(buttons & 3) << 4
 }
 
 /// A stick axis on the node's 12 bits.
@@ -251,12 +264,16 @@ struct Sender {
     /// When each state's report arrived at its node, on this PC's clock.
     arrivals: VecDeque<(u32, i64)>,
     shown: u32,
+    /// How far each slot's mouse has gone, for a node that is one too.
+    mice: Option<[MouseTotal; CONSOLE_SLOTS]>,
 }
 
 impl Sender {
     /// `slot` holds `pad` (`None`: nobody plays there); its report arrived
     /// at `arrived` ([`Playing::hold`]).
     fn set(&mut self, slot: usize, pad: Option<PadState>, arrived: Option<i64>, now: Instant) {
+        let mouse = self.mice.map(|mice| mice[slot]);
+        let pad = pad.map(|pad| PadState { mouse, ..pad });
         if self.slots[slot] == pad {
             return;
         }
@@ -284,6 +301,16 @@ impl Sender {
                 self.arrivals.pop_front();
             }
             self.arrivals.push_back((self.number, arrived));
+        }
+    }
+
+    /// The mouse of `slot` goes on, with the next state.
+    fn moved(&mut self, slot: usize, by: MouseMove) {
+        if let Some(mice) = &mut self.mice {
+            let mouse = &mut mice[slot];
+            mouse.x = mouse.x.wrapping_add_signed(by.x);
+            mouse.y = mouse.y.wrapping_add_signed(by.y);
+            mouse.wheel = mouse.wheel.wrapping_add_signed(by.wheel);
         }
     }
 
@@ -742,6 +769,22 @@ impl Consoles {
         }
     }
 
+    /// Whether the console's node `serial` can be a mouse too, by its
+    /// firmware ([`MOUSE_FIRMWARE`]).
+    pub fn set_mouse(&self, serial: &str, can: bool) {
+        let console = self.console(serial);
+        let mut state = console.lock();
+        if state.sender.mice.is_some() != can {
+            state.sender.mice = can.then(Default::default);
+        }
+    }
+
+    /// Whether it can, as last said.
+    #[must_use]
+    pub fn has_mouse(&self, serial: &str) -> bool {
+        self.console(serial).lock().sender.mice.is_some()
+    }
+
     /// The console's node `serial` is `most` controllers. If that is another
     /// number than before, everyone there takes a slot anew.
     pub fn set_most(&self, serial: &str, most: usize) {
@@ -806,7 +849,10 @@ impl Consoles {
         let link = state.link;
         // The node starts afresh, and so do the numbers.
         let held = state.sender.slots;
-        state.sender = Sender::default();
+        state.sender = Sender {
+            mice: state.sender.mice,
+            ..Sender::default()
+        };
         state.gone = None;
         state.on = None;
         state.wants = Default::default();
@@ -888,6 +934,11 @@ impl Playing {
     /// What it holds now. `arrived`: when that report came to its node, µs on
     /// this PC's clock, for the delay.
     pub fn hold(&mut self, pad: PadState, arrived: Option<i64>) {
+        self.hold_and_move(pad, MouseMove::default(), arrived);
+    }
+
+    /// The same, and how far the mouse its touchpad is went meanwhile.
+    pub fn hold_and_move(&mut self, pad: PadState, moved: MouseMove, arrived: Option<i64>) {
         let now = Instant::now();
         let mut state = self.console.lock();
         if state.dealt != self.dealt {
@@ -941,6 +992,7 @@ impl Playing {
         }
         let lights = ConsoleOutput::Lights(state.wants[slot].lights, state.colour(slot));
         let lit = state.wants[slot].lights != 0;
+        state.sender.moved(slot, moved);
         state.sender.set(slot, Some(pad), arrived, now);
         drop(state);
         self.console.changed.notify_all();
@@ -1439,6 +1491,37 @@ mod tests {
         assert_eq!(consoles.connected(), ["A1"]);
         drop(connection);
         assert!(!consoles.is_away("A1", grace, Instant::now()));
+    }
+
+    #[test]
+    fn a_mouse_goes_on_from_where_it_was() {
+        const NODE: &str = "28CDC10000A1";
+        let consoles = Consoles::default();
+        let mut playing = consoles.play(NODE, "one", None);
+        let by = |x, y, wheel| MouseMove {
+            x,
+            y,
+            wheel,
+            buttons: 0,
+        };
+        let total = || consoles.console(NODE).lock().sender.slots[0].unwrap().mouse;
+        playing.hold_and_move(held(0), by(5, 5, 1), None);
+        assert_eq!(total(), None, "an older node");
+        assert!(!consoles.has_mouse(NODE));
+
+        consoles.set_mouse(NODE, true);
+        playing.hold_and_move(held(0), by(300, -2, -1), None);
+        consoles.set_mouse(NODE, true);
+        playing.hold_and_move(held(0), by(-1, 1, 0), None);
+        let expected = MouseTotal {
+            x: 299,
+            y: u16::MAX,
+            wheel: u8::MAX,
+        };
+        assert_eq!(total(), Some(expected));
+        playing.hold(held(1), None);
+        assert_eq!(total(), Some(expected));
+        assert_eq!(mouse_buttons(3), 0x30);
     }
 
     #[test]

@@ -342,6 +342,9 @@ button.dev{width:100%}
 .bigicon.off>*{filter:grayscale(1);opacity:.45}
 .pcolour{display:inline-block;width:14px;height:14px;border-radius:50%;margin-left:8px;vertical-align:middle;border:1px solid var(--edge)}
 .pcolours{margin-top:20px}
+.tpads{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 12px}
+.tpad{display:grid;gap:4px;min-width:0}
+.tpad select{width:100%;min-width:0}
 .baseline{height:3px;background:var(--edge);box-shadow:0 6px 0 var(--line)}
 .putbox{margin-top:28px}
 .kv{display:grid;grid-template-columns:140px 1fr;gap:8px 14px;font-size:13px}

@@ -29,6 +29,7 @@ use std::time::{Duration, Instant};
 
 use super::remap::ButtonMap;
 use crate::console::presets::Kind;
+use crate::touchpad::TouchTuning;
 use crate::xbox360::{button, State};
 
 // =============================================================================
@@ -63,6 +64,8 @@ pub struct Tuning {
     pub idle_minutes: u8,
     /// What each button does ([`super::remap`]).
     pub buttons: ButtonMap,
+    /// What its touchpad does, if it has one.
+    pub touch: TouchTuning,
 }
 
 /// A device's [`Tuning`], shared between threads and changed in place.
@@ -75,6 +78,7 @@ pub struct TuningCell(Arc<Packed>);
 struct Packed {
     rest: AtomicU32,
     buttons: [AtomicU64; 2],
+    touch: AtomicU64,
 }
 
 /// When a device's controls last changed, for disconnecting it when idle.
@@ -98,6 +102,7 @@ impl Default for Tuning {
             console: Kind::Pro,
             idle_minutes: 0,
             buttons: ButtonMap::default(),
+            touch: TouchTuning::default(),
         }
     }
 }
@@ -112,7 +117,7 @@ impl Tuning {
             | u32::from(self.idle_minutes) << 24
     }
 
-    fn unpack(bits: u32, buttons: ButtonMap) -> Self {
+    fn unpack(bits: u32, buttons: ButtonMap, touch: TouchTuning) -> Self {
         let byte = |shift: u32| u8::try_from((bits >> shift) & 0xFF).unwrap_or(0);
         Self {
             deadzone: byte(0),
@@ -122,6 +127,7 @@ impl Tuning {
             console: Kind::of_number(byte(18) & 7),
             idle_minutes: byte(24),
             buttons,
+            touch,
         }
     }
 
@@ -145,6 +151,7 @@ impl TuningCell {
         Self(Arc::new(Packed {
             rest: AtomicU32::new(tuning.pack()),
             buttons: tuning.buttons.pack().map(AtomicU64::new),
+            touch: AtomicU64::new(tuning.touch.pack()),
         }))
     }
 
@@ -154,7 +161,8 @@ impl TuningCell {
         let [one, two] = &self.0.buttons;
         let halves = [one.load(Ordering::Relaxed), two.load(Ordering::Relaxed)];
         let rest = self.0.rest.load(Ordering::Relaxed);
-        Tuning::unpack(rest, ButtonMap::unpack(halves))
+        let touch = TouchTuning::unpack(self.0.touch.load(Ordering::Relaxed));
+        Tuning::unpack(rest, ButtonMap::unpack(halves), touch)
     }
 
     /// Changes it for everything sharing the cell.
@@ -163,6 +171,7 @@ impl TuningCell {
         for (cell, half) in self.0.buttons.iter().zip(tuning.buttons.pack()) {
             cell.store(half, Ordering::Relaxed);
         }
+        self.0.touch.store(tuning.touch.pack(), Ordering::Relaxed);
     }
 }
 
@@ -268,6 +277,11 @@ impl Activity {
         true
     }
 
+    /// It's in use in another way: its touchpad is touched.
+    pub fn used(&mut self, now: Instant) {
+        self.since = now;
+    }
+
     /// How long the controls have been still.
     #[must_use]
     pub fn idle_for(&self, now: Instant) -> Duration {
@@ -313,6 +327,10 @@ mod tests {
             console: Kind::PsClassic,
             idle_minutes: 120,
             buttons: ButtonMap::new(&[("A".to_owned(), "RT".to_owned())].into()),
+            touch: TouchTuning {
+                speed: 9,
+                ..TouchTuning::default()
+            },
         };
         other.set(tuning);
         assert_eq!(cell.get(), tuning);

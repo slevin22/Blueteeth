@@ -86,6 +86,8 @@ pub mod stall;
 mod sync;
 pub mod test_data;
 pub mod tls_client;
+pub mod touch_mouse;
+pub mod touchpad;
 pub mod traits;
 pub mod tunnel;
 pub mod updates;

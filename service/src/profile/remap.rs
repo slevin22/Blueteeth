@@ -51,7 +51,9 @@ const RT: usize = 16;
 /// What a button that does nothing is said to do.
 pub const NOTHING: &str = "none";
 /// The same in a [`ButtonMap`].
-const NOWHERE: u8 = 31;
+pub(crate) const NOWHERE: u8 = 31;
+/// A touchpad's only (`crate::touchpad::SHARE`), past the buttons'.
+pub(crate) const SHARE: u8 = 30;
 
 /// A trigger pulled this far (of 255) presses the button it does the work of.
 const TRIGGER_DOWN: u8 = 128;
@@ -138,6 +140,23 @@ pub fn is_button(name: &str) -> bool {
     BUTTONS.iter().any(|(known, _)| *known == name)
 }
 
+/// `name`'s number, as a [`ButtonMap`] has it.
+pub(crate) fn number_of(name: &str) -> Option<u8> {
+    if name == NOTHING {
+        return Some(NOWHERE);
+    }
+    let at = BUTTONS.iter().position(|(known, _)| *known == name)?;
+    u8::try_from(at).ok()
+}
+
+/// What pressing button `number` does to an Xbox 360 controller: its bit,
+/// and whether it pulls the left and the right trigger.
+pub(crate) fn work_of(number: u8) -> (u16, bool, bool) {
+    let at = usize::from(number);
+    let bit = BUTTONS.get(at).map_or(0, |(_, bit)| *bit);
+    (bit, at == LT, at == RT)
+}
+
 impl ButtonMap {
     /// From the settings' text: button name to the name of the one whose
     /// work it does. Names there aren't change nothing.
@@ -146,12 +165,7 @@ impl ButtonMap {
         let index = |name: &str| BUTTONS.iter().position(|(known, _)| *known == name);
         let mut map = Self::default();
         for (from, to) in buttons {
-            let target = if to == NOTHING {
-                Some(NOWHERE)
-            } else {
-                index(to).and_then(|i| u8::try_from(i).ok())
-            };
-            if let (Some(from), Some(to)) = (index(from), target) {
+            if let (Some(from), Some(to)) = (index(from), number_of(to)) {
                 map.0[from] = to;
             }
         }

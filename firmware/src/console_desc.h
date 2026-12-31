@@ -25,8 +25,9 @@ const uint8_t *console_desc_configuration(void);
 // The text of string `index` (1 on), or NULL if it has none.
 const char *console_desc_string(uint8_t index);
 
-// The HID report descriptor; NULL for a kind that isn't HID.
-const uint8_t *console_desc_reports(size_t *length);
+// The HID report descriptor of USB interface `index`; NULL for one that isn't
+// HID. After the Xbox 360 controllers comes a mouse, for touchpads.
+const uint8_t *console_desc_reports(uint8_t index, size_t *length);
 
 // The BOS descriptor and the Microsoft OS 2.0 set it names; NULL for a kind
 // without. `CONSOLE_DESC_MS_REQUEST` and index 7 ask for the set.

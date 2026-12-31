@@ -12,6 +12,7 @@ const BUTTONS = [
   ['LS', 'Left stick click', 'L3'], ['RS', 'Right stick click', 'R3'],
   ['Up', 'D-pad up', ''], ['Down', 'D-pad down', ''], ['Left', 'D-pad left', ''], ['Right', 'D-pad right', ''],
 ];
+export const BUTTON_IDS = BUTTONS.map(([b]) => b);
 export const buttonLabel = (id) => (BUTTONS.find(([b]) => b === id) || [id, id])[1];
 export const profiles = (st) => (st.button_profiles || []).slice().sort((a, b) => a.name.localeCompare(b.name));
 

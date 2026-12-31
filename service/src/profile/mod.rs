@@ -53,6 +53,7 @@ use crate::console::presets::Faces;
 use crate::descriptors::DescriptorError;
 use crate::device::VirtualDevice;
 use crate::passthrough;
+use crate::touchpad::Pad;
 use crate::tunnel::message::{DevConnected, IdSource, Message, PadMotion, ReplyStatus};
 use crate::xbox360;
 use tuning::{Tuning, TuningCell};
@@ -160,6 +161,14 @@ impl Converter {
     pub fn input(&mut self, report: Vec<u8>, tuning: Tuning) -> Option<(u8, Vec<u8>)> {
         let (endpoint, mut out) = self.convert(report)?;
         if self.presents_xbox360() {
+            // Pressing the touchpad came as View.
+            let pressed = self.touchpad().is_some_and(|pad| pad.only_click);
+            if pressed && !tuning.touch.now.press_is_back() {
+                if let Some(mut state) = xbox360::State::parse(&out) {
+                    state.buttons &= !xbox360::button::BACK;
+                    out = state.report().to_vec();
+                }
+            }
             let nintendo = matches!(self, Self::Switch(_) | Self::Wii(_));
             if tuning.deadzone > 0 || (nintendo && tuning.by_label) {
                 if let Some(mut state) = xbox360::State::parse(&out) {
@@ -280,6 +289,17 @@ impl Converter {
             Self::Ds4(converter) => converter.motion(),
             Self::DualSense(converter) => converter.motion(),
             Self::Switch(converter) => converter.motion(),
+            _ => None,
+        }
+    }
+
+    /// Its touchpad in its latest report, if it's a controller with one
+    /// that's read ([`crate::touchpad`]).
+    #[must_use]
+    pub fn touchpad(&self) -> Option<Pad> {
+        match self {
+            Self::Ds4(converter) => Some(converter.touchpad()),
+            Self::DualSense(converter) => Some(converter.touchpad()),
             _ => None,
         }
     }
@@ -886,6 +906,45 @@ mod tests {
         let presented = presented(&keyboard, true);
         assert!(matches!(presented.converter, Converter::Passthrough));
         assert_eq!(ids(&presented), (0x046D, 0xB35B));
+    }
+
+    #[test]
+    fn a_dualsenses_touchpad_is_read_and_its_press_is_view_only_where_it_should_be() {
+        use crate::touchpad::{TouchTuning, Use};
+        let pad = dev(0x054C, 0x0CE6, "DualSense Wireless Controller", &GAMEPAD);
+        let choices = Choices {
+            xbox360: true,
+            ..Choices::default()
+        };
+        let mut converter = build(&pad, mpsc::channel().0, &choices).unwrap().converter;
+        for (now, create, view) in [
+            (Use::Button, 0, true),
+            (Use::Stick, 0, true),
+            (Use::Mouse, 0, false),
+            (Use::Mouse, 0x10, true),
+            (Use::Off, 0, false),
+        ] {
+            let mut report = vec![0u8; 78];
+            report[0] = 0x31;
+            // Byte 1 on is a byte further on than by USB.
+            report[2..6].fill(128);
+            (report[9], report[10], report[11]) = (8, create, 2);
+            report[34..42].copy_from_slice(&[5, 0xC0, 3, 0, 0x80, 0, 0, 0]);
+            let tuning = Tuning {
+                touch: TouchTuning {
+                    now,
+                    ..TouchTuning::default()
+                },
+                ..Tuning::default()
+            };
+            let (_, out) = converter.input(report, tuning).unwrap();
+            let state = xbox360::State::parse(&out).unwrap();
+            let held = state.buttons & xbox360::button::BACK != 0;
+            assert_eq!(held, view, "{now:?} {create}");
+            let touches = [5, 0xC0, 3, 0, 0x80, 0, 0, 0];
+            let read = Pad::read(Some(&touches), 1080.0, true, create != 0);
+            assert_eq!(converter.touchpad(), Some(read));
+        }
     }
 
     #[test]

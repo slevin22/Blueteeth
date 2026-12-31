@@ -30,6 +30,9 @@ typedef struct {
     bool (*on_load)(uint8_t pad, pro_pad_state_t *state);
     // The console has taken a report.
     void (*on_sent)(uint8_t pad);
+    // How far the mouse beside Xbox 360 controllers goes in the report about
+    // to be made. False if it doesn't.
+    bool (*on_mouse)(int16_t *x, int16_t *y, int8_t *wheel);
 } console_usb_events_t;
 
 // Gets the controllers ready, as `kinds` says; the caller starts TinyUSB after

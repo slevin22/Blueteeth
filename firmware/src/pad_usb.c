@@ -98,7 +98,7 @@ static bool pad_usb_on_control(uint8_t rhport, uint8_t stage, const tusb_control
     const uint8_t type = tu_u16_high(request->wValue), id = tu_u16_low(request->wValue);
     if (!class) {
         size_t         length  = 0;
-        const uint8_t *reports = pad_usb_events->reports(&length);
+        const uint8_t *reports = pad_usb_events->reports(pad, &length);
         if (reports == NULL || request->bRequest != TUSB_REQ_GET_DESCRIPTOR ||
             type != HID_DESC_TYPE_REPORT) {
             return false;

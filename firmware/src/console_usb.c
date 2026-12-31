@@ -164,6 +164,8 @@ static uint8_t         console_usb_taken; // the host has read a report: bit per
 static uint8_t         console_usb_last[CONSOLE_USB_PADS][CONSOLE_KINDS_REPORT_SIZE];
 static size_t          console_usb_length;
 static uint8_t         console_usb_page = DUALSHOCK3_PAGE;
+static uint8_t         console_usb_mouse_held[CONSOLE_USB_PADS]; // the buttons, by player
+static uint8_t         console_usb_mouse_sent;                   // ...and as the host has them
 
 // =============================================================================
 // Helpers
@@ -179,6 +181,7 @@ static void console_usb_reset(void)
     memset(console_usb_wants, 0, sizeof console_usb_wants);
     console_usb_taken = 0;
     console_usb_page  = DUALSHOCK3_PAGE;
+    console_usb_mouse_sent = 0;
     for (size_t i = 0; i < CONSOLE_USB_PADS; i++) {
         pro_pad_reset(&console_usb_pads[i]);
     }
@@ -208,8 +211,17 @@ static uint8_t console_usb_pads_of(uint8_t index)
         : (uint8_t)(1u << index);
 }
 
+// Whether USB interface `index` is the mouse, not a controller.
+static bool console_usb_is_mouse(uint8_t index)
+{
+    return index >= console_kinds_interfaces(&console_usb_kinds);
+}
+
 static void console_usb_on_sent(uint8_t index)
 {
+    if (console_usb_is_mouse(index)) {
+        return;
+    }
     uint8_t pads = console_usb_pads_of(index);
     console_usb_taken |= pads;
     for (uint8_t i = 0; i < CONSOLE_USB_PADS; i++) {
@@ -222,6 +234,9 @@ static void console_usb_on_sent(uint8_t index)
 static void console_usb_on_output(uint8_t index, bool control, uint8_t type, uint8_t id,
                                   const uint8_t *report, size_t length)
 {
+    if (console_usb_is_mouse(index)) {
+        return;
+    }
     if (control && type == HID_REPORT_TYPE_FEATURE) {
         if (id == 0xEF && length > DUALSHOCK3_PAGE_SENT) {
             // With its ID in front it's one further on.
@@ -278,6 +293,9 @@ static size_t console_usb_dualshock3(uint8_t id, uint8_t *answer)
 
 static size_t console_usb_on_asked(uint8_t index, uint8_t type, uint8_t id, uint8_t *answer)
 {
+    if (console_usb_is_mouse(index)) {
+        return 0;
+    }
     if (type == HID_REPORT_TYPE_INPUT) {
         memcpy(answer, console_usb_last[index], console_usb_length);
         return console_usb_length;
@@ -293,6 +311,30 @@ static const pad_usb_events_t CONSOLE_USB_OTHERS = {
     .on_asked  = &console_usb_on_asked,
     .reports   = &console_desc_reports,
 };
+
+// The mouse says something only when it moves or a button changes.
+static void console_usb_mouse_task(void)
+{
+    const uint8_t index = console_usb_kinds.count;
+    if (console_usb_kinds.kind != CONSOLE_KIND_XBOX360 || console_usb_events->on_mouse == NULL ||
+        !pad_usb_ready(index)) {
+        return;
+    }
+    uint8_t held = 0;
+    for (size_t i = 0; i < CONSOLE_USB_PADS; i++) {
+        held |= console_usb_mouse_held[i];
+    }
+    int16_t x, y;
+    int8_t  wheel;
+    bool    moved = console_usb_events->on_mouse(&x, &y, &wheel);
+    if (!moved && held == console_usb_mouse_sent) {
+        return;
+    }
+    const uint8_t report[] = {held, U16_TO_U8S_LE((uint16_t)x), U16_TO_U8S_LE((uint16_t)y),
+                              (uint8_t)wheel};
+    pad_usb_send(index, report, sizeof report);
+    console_usb_mouse_sent = held;
+}
 
 // Every kind but the Pro Controller: a report whenever the last has gone.
 static void console_usb_others_task(void)
@@ -315,11 +357,16 @@ static void console_usb_others_task(void)
                 console_usb_events->on_load(pad, &states[pad])) {
                 used |= (uint8_t)(1u << pad);
             }
+            if ((pads >> pad & 1) != 0) {
+                console_usb_mouse_held[pad] =
+                    (uint8_t)(states[pad].buttons >> PRO_PAD_MOUSE_SHIFT & 3);
+            }
         }
         console_usb_length = console_kinds_report(console_usb_kinds.kind, i, states, used,
                                                   console_usb_last[i]);
         pad_usb_send(i, console_usb_last[i], console_usb_length);
     }
+    console_usb_mouse_task();
 }
 
 // =============================================================================

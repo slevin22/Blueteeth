@@ -139,6 +139,7 @@ const todo=[
 ["low", "2026-12-17", "RGB and dimmable lights on ESP32 boards"]];
 // [day, 1 if it waits to be tried, what]
 const done=[
+["2026-12-31", 1, "The touchpad of a DualSense or DualShock 4 shown as Xbox 360 or on a console: a mouse on a computer, the right stick on a console, or buttons in its corners or by swiping. A two-finger swipe can be a quick switch. A mouse on a node that is a PC’s controllers needs firmware 0.23.0"],
 ["2026-12-31", 1, "Players’ colours, on the Players page: on the light of a DualSense or DualShock 4 and on a Switch’s picture of the controller. Without one, the controller’s own colour counts"],
 ["2026-12-31", 1, "The Players page shows each player’s device icon: in colour while it’s connected, greyed out while it’s away"],
 ["2026-12-31", 1, "A tap of + (Options, Menu) wakes the Switch 2 too, not only HOME; and the wake-up can be set up and used while the console’s node is off"],
@@ -637,6 +638,9 @@ addEventListener('hashchange',tab);tab();
 // Newest first. An id never changes: the log and deletions are kept under it. why: what Claude is needed for; claude: Claude
 // can do it without the owner, and how.
 const tests=[
+{"id": "touchpad-0-9-8-dev-52", "title": "Touchpad as a mouse and a stick (0.9.8-dev.52)", "how": "On the Switch, slide a finger on the DualSense’s touchpad in a game with a camera: it should turn and stop with the finger. On a PC, show the DualSense as Xbox 360 on its device page: slide moves the pointer, a tap clicks, two fingers scroll. Tell Claude if either is too fast or too slow at speed 5"},
+{"id": "touchpad-swipe-0-9-8-dev-52", "title": "Two-finger swipe between PC and Switch (0.9.8-dev.52)", "how": "Add a quick switch for the DualSense and swipe left with two fingers when it asks for buttons. The same swipe should then move it from the PC to the Switch and back"},
+{"id": "touchpad-pc-node-0-9-8-dev-52", "title": "Mouse on a node that is a PC’s controllers (0.9.8-dev.52)", "how": "Update a node set to the PC preset to firmware 0.23.0. The PC should still show its controllers, and the DualSense’s touchpad should move the PC’s pointer"},
 {"id": "player-colours-0-9-8-dev-51", "title": "Player colours (0.9.8-dev.51)", "how": "On Play → Players choose player 1, then a colour. A DualSense playing as player 1 should light up in it at once. With the Switch on, open its Controllers screen after the console’s node has restarted: the first controller’s grips and the light of the DualSense playing there should have that colour"},
 {"id": "wake-with-plus-0-9-8-dev-50", "title": "Wake the Switch 2 with + (0.9.8-dev.50)", "how": "With the Switch asleep, connect a controller that plays there with one short press, then tap + (Options, Menu) once without holding it. The Switch should start in about 7 seconds. Also open the console node’s page while the Switch sleeps: Wake now should be there"},
 {"id": "wake-switch-2-0-9-8-dev-47", "title": "Wake the Switch 2 (0.9.8-dev.47)", "how": "Update a node near the Switch, other than the one plugged into it, to firmware 0.22.0. On the console’s node: Wake the Switch 2 → Set up, then press HOME on a Joy-Con 2 paired with the Switch while it sleeps. Put the Switch to sleep and press Wake now; then once more with HOME on a controller that plays there"},

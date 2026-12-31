@@ -49,6 +49,8 @@ const PAD_BUTTONS: [(u16, &str); 15] = [
     (button::DPAD_LEFT, "Left"),
     (button::DPAD_RIGHT, "Right"),
 ];
+/// Swipes with two fingers on a controller's touchpad (`crate::touchpad`).
+const SWIPES: [&str; 4] = ["Up", "Down", "Left", "Right"];
 const LEFT_TRIGGER: &str = "LT";
 const RIGHT_TRIGGER: &str = "RT";
 
@@ -77,8 +79,9 @@ const RELEASED_BY_ZEROS: [(u16, u16); 6] = [
 // =============================================================================
 
 /// One button or key. Its text is what the settings hold: `pad:LB`,
-/// `key:E0` (a keyboard usage, hex), `media:00E9` (a consumer usage, hex)
-/// or `button:4` (a mouse's, or a controller's passed through as it is).
+/// `key:E0` (a keyboard usage, hex), `media:00E9` (a consumer usage, hex),
+/// `button:4` (a mouse's, or a controller's passed through as it is) or
+/// `swipe:Left`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Button {
     /// A controller's, by its Xbox name.
@@ -89,6 +92,8 @@ pub enum Button {
     Media(u16),
     /// A numbered one, from 1.
     Numbered(u8),
+    /// Two fingers swiped across a touchpad, until they let go.
+    Swipe(&'static str),
 }
 
 /// Buttons held together.
@@ -176,6 +181,7 @@ impl fmt::Display for Button {
             Self::Key(usage) => write!(f, "key:{usage:02X}"),
             Self::Media(usage) => write!(f, "media:{usage:04X}"),
             Self::Numbered(n) => write!(f, "button:{n}"),
+            Self::Swipe(way) => write!(f, "swipe:{way}"),
         }
     }
 }
@@ -195,6 +201,10 @@ impl FromStr for Button {
                 .map(Self::Pad),
             "key" => button_of(page::KEYBOARD, hex()?),
             "media" => button_of(page::CONSUMER, hex()?),
+            "swipe" => SWIPES
+                .iter()
+                .find(|way| **way == name)
+                .map(|w| Self::Swipe(w)),
             "button" => button_of(page::BUTTON, name.parse().map_err(|_| ())?),
             _ => None,
         };

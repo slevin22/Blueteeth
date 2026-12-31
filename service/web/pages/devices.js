@@ -1,6 +1,7 @@
 import { store, patchDevice, forgetDevice, dropForgotten, deviceAction, watchDiagnose, stopDiagnose, emit, looksOnly, isLimited } from '../api.js';
 import { deviceIcon } from '../icons.js';
 import { deviceLookBox } from '../looks.js';
+import { touchpadTune } from '../touchpad.js';
 import { roomLine, roomEvents } from './signal.js';
 import { profiles, mapText } from './buttons.js';
 import { KIND, ROOM } from '../rooms.js';
@@ -231,6 +232,7 @@ function tuningBox(st, d, set, pres) {
   const nintendo = /Switch|Joy-Con|Wii U/i.test((d.family || '') + ' ' + (d.name || ''));
   return [
     TUNE.map((t) => h('div', { class: 'trow' }, h('span', null, t[1]), tuneSelect(d, set, save, ctl, t))),
+    d.vendor_id === 0x054c && SONY_PADS[d.product_id] ? touchpadTune(d, set, save, ctl) : null,
     nintendo ? h('div', { class: 'trow muted' }, h('span', null, 'Face buttons as Xbox 360'), h('span', null, ctl.nintendo_layout === 'label' ? 'by label' : 'by position')) : null,
     h('div', { class: 'trow muted' }, h('span', null, 'Warn at battery'), h('span', null, batteryWarning(ctl))),
     through

@@ -88,7 +88,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use blueteeth::computers::{self, Route, Target};
-use blueteeth::console::{pad_state, Connection, Feel, Playing};
+use blueteeth::console::{mouse_buttons, pad_state, Connection, Feel, Playing, MOUSE_FIRMWARE};
 use blueteeth::grace::{self, GraceBook, Relay};
 use blueteeth::hex::{address_text as address, encode as hex};
 use blueteeth::hid_kind::{self, Kind};
@@ -102,12 +102,16 @@ use blueteeth::profile::switch::partners::{Member, Partners};
 use blueteeth::profile::switch::Role;
 use blueteeth::profile::tuning::Activity;
 use blueteeth::profile::{self, Choices, Converter};
-use blueteeth::quick_switch::{pad_held, release_reports, Held as HeldButtons, Keys, Watch};
+use blueteeth::quick_switch::{
+    pad_held, release_reports, Button, Held as HeldButtons, Keys, Watch,
+};
 use blueteeth::report_requests::{Asked, ReportRequests};
 use blueteeth::server::{DeviceHandle, Server};
 use blueteeth::signing::{self, SLOTS_FIRMWARE};
 use blueteeth::stall::{self, Cause};
 use blueteeth::test_data::{self, Mover};
+use blueteeth::touch_mouse::{self, TouchMouse};
+use blueteeth::touchpad::{self, MouseMove};
 use blueteeth::traits::Traits;
 use blueteeth::tunnel::bonds::BOND_FILE;
 use blueteeth::tunnel::child;
@@ -128,6 +132,7 @@ use blueteeth::web::serial_flash::Probe;
 use blueteeth::web::settings::{self, Config};
 use blueteeth::web::{http, token, Shared, LAST_OPEN_SETUP_FIRMWARE};
 use blueteeth::wifi_scan::{ScanSource, SystemScans};
+use blueteeth::xbox360::State;
 use log::{debug, error, info, trace, warn};
 
 // =============================================================================
@@ -215,6 +220,8 @@ struct Attach {
     /// Virtual devices waiting to be attached ([`run_attacher`]) or removed
     /// ([`run_unplugger`]).
     plugs: Arc<Plugs<Unplug>>,
+    /// The mouse that controllers' touchpads are.
+    mouse: Arc<TouchMouse>,
 }
 
 /// A virtual device to remove, and whose it was.
@@ -464,6 +471,31 @@ fn run_attacher(attach: &Attach, shared: &Shared) {
             .next_attach(Instant::now(), |busid| shared.player_slot_of_busid(busid))
         {
             attach.attach_now(&busid);
+        }
+        if let Some(handle) = attach.mouse.tidy(Instant::now()) {
+            info!("no controller's touchpad is a mouse any more; removing it");
+            let gone = Unplug {
+                node: "touchpad".to_owned(),
+                dev: 0,
+                handle: handle.clone(),
+            };
+            attach.plugs.unplug(handle.busid(), gone);
+        }
+    }
+}
+
+/// Exports the mouse that controllers' touchpads are, and attaches it.
+fn plug_mouse(server: &Server, attach: &Attach) -> Option<DeviceHandle> {
+    let device = touch_mouse::build().map_err(|e| e.to_string());
+    match device.and_then(|d| server.add_device(d).map_err(|e| e.to_string())) {
+        Ok(handle) => {
+            info!("a controller's touchpad is a mouse, as {}", handle.busid());
+            attach.start(handle.busid());
+            Some(handle)
+        }
+        Err(e) => {
+            error!("a controller's touchpad can't be a mouse: {e}");
+            None
         }
     }
 }
@@ -859,6 +891,8 @@ struct Presenting {
     /// The buttons that wake a console each holds, and when it first sent
     /// something.
     waking: HashMap<u8, (u16, Instant)>,
+    /// What each one's touchpad is doing.
+    touching: HashMap<u8, touchpad::Reader>,
 }
 
 impl Presenting {
@@ -912,12 +946,14 @@ impl Presenting {
 
     /// What `dev` holds goes to its console. A Joy-Con pair is one player:
     /// it goes by the virtual device, which both halves have.
+    #[allow(clippy::too_many_arguments)] // what one report says
     fn hold_on_console(
         &mut self,
         shared: &Shared,
         dev: u8,
         serial: &str,
         pad: PadState,
+        moved: MouseMove,
         arrived: Option<i64>,
     ) {
         let Some(key) = self.console_key(dev) else {
@@ -952,7 +988,7 @@ impl Presenting {
                 )
             })
             .0
-            .hold(pad, arrived);
+            .hold_and_move(pad, moved, arrived);
     }
 
     /// Presents a device that has just connected (and isn't back from its
@@ -2623,6 +2659,7 @@ fn run_session(
                 presenting.release(server, options, node, dev.dev); // announced again
                 presenting.announced.remove(&dev.dev);
                 presenting.waking.remove(&dev.dev);
+                presenting.touching.remove(&dev.dev);
                 routing.take(options, dev.dev, 0x08);
                 waiting.remove(&dev.dev);
                 if !computer && profile::switch::gen2::is_gen2(&dev) {
@@ -2758,6 +2795,7 @@ fn run_session(
                     // Also of a node whose firmware has only the usual ones.
                     let shows = options.shared.config().console_options(node);
                     consoles.set_colours(node, shows.rgb());
+                    consoles.set_mouse(node, node_firmware >= MOUSE_FIRMWARE);
                     consoles.connect(node, outputs.clone(), reader.road())
                 });
                 console.is_on(attached && !asleep);
@@ -2784,6 +2822,13 @@ fn run_session(
                         .shared_tuning()
                         .or_else(|| announced.map(|(_, choices)| choices.tuning.get()))
                         .unwrap_or_default();
+                    let mut tuning = tuning;
+                    if converter.touchpad().is_some() {
+                        let at = announced.and_then(|(_, choices)| choices.console.as_deref());
+                        let mouse = at.is_some_and(|at| options.shared.consoles().has_mouse(at));
+                        tuning.touch = tuning.touch.settle(at.map(|_| tuning.console), mouse);
+                    }
+                    let mut touch = touchpad::Effects::default();
                     let mut controls = None;
                     let pressed = quick.watch.raw(dev, &report);
                     let testing = testers.device(options, presenting.announced.get(&dev));
@@ -2794,6 +2839,17 @@ fn run_session(
                         // As pressed: quick switches and idle go by those.
                         controls = converter.controls(&report);
                         converter.remap(&mut report, &tuning);
+                        if let Some(pad) = converter.touchpad() {
+                            let own = !converter.presents_xbox360();
+                            let reader = presenting.touching.entry(dev).or_default();
+                            touch = reader.read(pad, &tuning.touch, own, timestamp);
+                            if !touch.leaves_controls() {
+                                if let Some(mut state) = State::parse(&report) {
+                                    touch.apply(&mut state);
+                                    report = state.report().to_vec();
+                                }
+                            }
+                        }
                         if let Some((address, announced)) = &testing {
                             let (motion, touches) = test_data::of_report(announced, &report);
                             // What a console is told, for one playing there.
@@ -2817,7 +2873,11 @@ fn run_session(
                             }
                         }
                     }
-                    let pressed = pressed.or_else(|| controls.as_ref().map(pad_held));
+                    let pressed = pressed.or_else(|| {
+                        let mut held = controls.as_ref().map(pad_held)?;
+                        held.extend(touch.swipe.map(|way| Button::Swipe(way.name())));
+                        Some(held)
+                    });
                     if let Some(held) = pressed {
                         quick.held(options, dev, &held, last_frame);
                     }
@@ -2834,24 +2894,45 @@ fn run_session(
                     let battery = converter.battery();
                     let now = Instant::now();
                     let controls = controls.map(|controls| {
-                        let changed = idle
+                        let activity = idle
                             .activity
                             .entry(dev)
-                            .or_insert_with(|| Activity::new(now))
-                            .input(&controls, now);
-                        (converter.remapped(&controls, &tuning), changed)
+                            .or_insert_with(|| Activity::new(now));
+                        let changed = activity.input(&controls, now);
+                        if touch.touched {
+                            activity.used(now);
+                        }
+                        let mut held = converter.remapped(&controls, &tuning);
+                        touch.apply(&mut held);
+                        (held, changed || touch.touched)
                     });
                     let faces = converter.console_faces(&tuning);
                     let serial = presenting
                         .announced
                         .get(&dev)
                         .and_then(|(_, choices)| choices.console.clone());
+                    if let (Some(moved), None) = (touch.mouse, &serial) {
+                        if let Some((device, _)) = presenting.announced.get(&dev) {
+                            let plug = || plug_mouse(server, &options.attach);
+                            let owner = address(&device.address);
+                            options.attach.mouse.moved(&owner, moved, now, plug);
+                        }
+                    }
                     if let (Some(serial), Some((held, _))) = (serial, &controls) {
-                        let pad = PadState {
+                        let moved = touch.mouse.unwrap_or_default();
+                        let mut pad = PadState {
                             motion: converter.motion(),
                             ..pad_state(held, faces)
                         };
-                        presenting.hold_on_console(&options.shared, dev, &serial, pad, arrived);
+                        pad.buttons |= mouse_buttons(moved.buttons);
+                        presenting.hold_on_console(
+                            &options.shared,
+                            dev,
+                            &serial,
+                            pad,
+                            moved,
+                            arrived,
+                        );
                     }
                     let buttons = controls.as_ref().map(|(held, _)| held.buttons);
                     if buttons.is_some_and(|held| presenting.wakes_console(dev, held, now)) {
@@ -3860,6 +3941,7 @@ fn parse_options(shared: Arc<Shared>) -> Result<Options, String> {
             helper,
             ports: Arc::default(),
             plugs: Arc::default(),
+            mouse: Arc::default(),
         },
         stats,
         read_reports,
@@ -4311,6 +4393,7 @@ mod tests {
                 helper: false,
                 ports: Arc::default(),
                 plugs: Arc::default(),
+                mouse: Arc::default(),
             },
             stats: false,
             read_reports: false,
@@ -7275,6 +7358,63 @@ mod tests {
         assert!(shared.config().console_wake.contains_key(NODE_SERIAL));
         shared.change_node(NODE_SERIAL, &forget).unwrap();
         assert!(shared.wake_switch2_asked(&asked, false).is_err());
+    }
+
+    #[test]
+    fn a_pads_touchpad_is_a_mouse_on_a_pcs_node_and_a_stick_on_an_older_one() {
+        for (firmware, mouse) in [([0, 23, 0], true), ([0, 22, 0], false)] {
+            let main = Computer::new("touchpad", true);
+            let key = main.keys.key_or_new(NODE_SERIAL).unwrap();
+            let node = FakeNode::connect(main.listener.local_addr(), &key);
+            let controller = pad(2, 0x09CC, "Pad");
+            let there = json!({ "computer": format!("node:{NODE_SERIAL}") });
+            patch_device(&main.options, &controller, &there);
+            main.shared().config().set_node_console(NODE_SERIAL, "pc");
+            wait_until("the node", || {
+                let link = main.shared().model().node_link(NODE_SERIAL);
+                link.is_some_and(|(_, firmware)| firmware.is_some())
+            });
+            node.give(Message::Hello(Hello {
+                protocol_version: 1,
+                firmware,
+                max_devices: 7,
+                max_payload: 2048,
+            }));
+            node.give(Message::ConsoleStatus {
+                attached: true,
+                asleep: false,
+                asked: 1,
+            });
+            node.give(Message::DevConnected(controller));
+            // A full report with the touchpad pressed and a finger on it that
+            // goes on to the right.
+            let mut x = 300u16;
+            let mut seen = None;
+            wait_until("the finger's way", || {
+                x = if x > 1700 { 300 } else { x + 40 };
+                let mut report = vec![0u8; 78];
+                report[..10].copy_from_slice(&[0x11, 0xC0, 0, 128, 128, 128, 128, 8, 0, 2]);
+                let [low, high] = x.to_le_bytes();
+                report[35..45].copy_from_slice(&[1, 0, 5, low, high, 32, 0x80, 0, 0, 0]);
+                node.give(Message::InputReport { dev: 2, report });
+                for message in node.got.try_iter() {
+                    if let Message::ConsoleInput(input) = message {
+                        seen = input.slots[0].or(seen);
+                    }
+                }
+                seen.is_some_and(|pad| {
+                    if mouse {
+                        pad.mouse.is_some_and(|m| m.x > 0) && pad.buttons == mouse_buttons(1)
+                    } else {
+                        pad.mouse.is_none()
+                            && pad.right_x > 0x800
+                            && pad.buttons == blueteeth::console::pro_button::MINUS
+                    }
+                })
+            });
+            drop(node);
+            main.close();
+        }
     }
 
     #[test]

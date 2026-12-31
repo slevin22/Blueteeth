@@ -25,6 +25,7 @@ enum {
     DESC_XBOX_CONFIG    = 9 + 9 + 7 + 7,
     DESC_XBOX360_PAD    = 9 + 16 + 7 + 7,
     DESC_XBOX360_PACKET = 32,
+    DESC_MOUSE          = 9 + 9 + 7,
 
     // Sizes of the Microsoft OS 2.0 set's parts, as in usb_descriptors.c.
     DESC_MS_HEADER        = 10,
@@ -49,7 +50,7 @@ enum {
 // Windows remembers a set by these IDs, so its version says how many
 // controllers there are (console_desc_init).
 static const tusb_desc_device_t DEVICES[CONSOLE_KINDS] = {
-    [CONSOLE_KIND_XBOX360]    = DEVICE(0x0210, 0x1209, 0x0003, 0x0100, 2), // pid.codes, a test ID
+    [CONSOLE_KIND_XBOX360]    = DEVICE(0x0210, 0x1209, 0x0003, 0x0200, 2), // pid.codes, a test ID
     [CONSOLE_KIND_DUALSHOCK3] = DEVICE(0x0200, 0x054C, 0x0268, 0x0100, 2),
     [CONSOLE_KIND_GAMECUBE]   = DEVICE(0x0200, 0x057E, 0x0337, 0x0100, 3),
     [CONSOLE_KIND_XBOX]       = DEVICE(0x0110, 0x045E, 0x0289, 0x0121, 0),
@@ -167,6 +168,15 @@ static const uint8_t XBOX360_PADS[] = {
     XBOX360_PAD(0), XBOX360_PAD(1), XBOX360_PAD(2), XBOX360_PAD(3),
 };
 TU_VERIFY_STATIC(sizeof XBOX360_PADS == CONSOLE_KINDS_PADS * DESC_XBOX360_PAD, "a pad's length");
+
+// A mouse after the Xbox 360 controllers, for touchpads: two buttons, X and Y
+// of 16 bits, a wheel.
+static const uint8_t MOUSE_REPORTS[] = {
+    0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x09, 0x01, 0xA1, 0x00, 0x05, 0x09, 0x19, 0x01, 0x29, 0x02,
+    0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x02, 0x81, 0x02, 0x95, 0x06, 0x81, 0x03, 0x05, 0x01,
+    0x09, 0x30, 0x09, 0x31, 0x16, 0x01, 0x80, 0x26, 0xFF, 0x7F, 0x75, 0x10, 0x95, 0x02, 0x81, 0x06,
+    0x09, 0x38, 0x15, 0x81, 0x25, 0x7F, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06, 0xC0, 0xC0,
+};
 // clang-format on
 
 // =============================================================================
@@ -175,7 +185,7 @@ TU_VERIFY_STATIC(sizeof XBOX360_PADS == CONSOLE_KINDS_PADS * DESC_XBOX360_PAD, "
 
 static console_kinds_t    desc_kinds;
 static tusb_desc_device_t desc_device;
-static uint8_t            desc_xbox360[TUD_CONFIG_DESC_LEN + sizeof XBOX360_PADS];
+static uint8_t            desc_xbox360[TUD_CONFIG_DESC_LEN + sizeof XBOX360_PADS + DESC_MOUSE];
 static uint8_t            desc_ms[DESC_MS_MOST];
 static size_t             desc_ms_length;
 static uint8_t            desc_bos[DESC_BOS];
@@ -192,35 +202,38 @@ static uint8_t *desc_put(uint8_t *to, const uint8_t *from, size_t length)
 
 static void desc_init_xbox360(uint8_t count)
 {
-    const uint16_t config   = (uint16_t)(TUD_CONFIG_DESC_LEN + count * DESC_XBOX360_PAD);
-    const uint8_t  header[] = {CONFIG(count, config, 0)};
-    memcpy(desc_put(desc_xbox360, header, sizeof header), XBOX360_PADS,
-           (size_t)count * DESC_XBOX360_PAD);
+    const uint16_t config   = (uint16_t)(TUD_CONFIG_DESC_LEN + count * DESC_XBOX360_PAD + DESC_MOUSE);
+    const uint8_t  header[] = {CONFIG(count + 1, config, 0)};
+    const uint8_t  mouse[]  = {
+        INTERFACE(count, 1, TUSB_CLASS_HID, 0, 0),
+        HID(0x0111, MOUSE_REPORTS),
+        ENDPOINT(0x80 | (count + 1), 8, 4),
+    };
+    TU_VERIFY_STATIC(sizeof mouse == DESC_MOUSE, "the mouse's length");
+    uint8_t *to = desc_put(desc_xbox360, header, sizeof header);
+    to          = desc_put(to, XBOX360_PADS, (size_t)count * DESC_XBOX360_PAD);
+    desc_put(to, mouse, sizeof mouse);
 
-    // Windows splits a device into functions only if it has several.
+    // Each controller is a function of its own. Windows knows a mouse by itself.
     const uint16_t functions =
         (uint16_t)(DESC_MS_CONFIG_HEADER + count * (DESC_MS_FUNCTION + DESC_MS_COMPATIBLE_ID));
     const uint16_t total =
-        (uint16_t)(DESC_MS_HEADER + (count > 1 ? functions : DESC_MS_COMPATIBLE_ID));
+        (uint16_t)(DESC_MS_HEADER + functions);
     static const uint8_t COMPATIBLE_ID[DESC_MS_COMPATIBLE_ID] = {
         U16_TO_U8S_LE(DESC_MS_COMPATIBLE_ID), U16_TO_U8S_LE(MS_OS_20_FEATURE_COMPATBLE_ID),
         'X', 'U', 'S', 'B', '1', '0'};
     const uint8_t set[] = {U16_TO_U8S_LE(DESC_MS_HEADER), U16_TO_U8S_LE(MS_OS_20_SET_HEADER_DESCRIPTOR),
                            U32_TO_U8S_LE(0x06030000), U16_TO_U8S_LE(total)}; // Windows 8.1 on
     uint8_t *at = desc_put(desc_ms, set, sizeof set);
-    if (count > 1) {
-        const uint8_t subset[] = {U16_TO_U8S_LE(DESC_MS_CONFIG_HEADER),
-                                  U16_TO_U8S_LE(MS_OS_20_SUBSET_HEADER_CONFIGURATION), 0, 0,
-                                  U16_TO_U8S_LE(functions)};
-        at = desc_put(at, subset, sizeof subset);
-        for (uint8_t i = 0; i < count; i++) {
-            const uint8_t function[] = {U16_TO_U8S_LE(DESC_MS_FUNCTION),
-                                        U16_TO_U8S_LE(MS_OS_20_SUBSET_HEADER_FUNCTION), i, 0,
-                                        U16_TO_U8S_LE(DESC_MS_FUNCTION + DESC_MS_COMPATIBLE_ID)};
-            at = desc_put(at, function, sizeof function);
-            at = desc_put(at, COMPATIBLE_ID, sizeof COMPATIBLE_ID);
-        }
-    } else {
+    const uint8_t subset[] = {U16_TO_U8S_LE(DESC_MS_CONFIG_HEADER),
+                              U16_TO_U8S_LE(MS_OS_20_SUBSET_HEADER_CONFIGURATION), 0, 0,
+                              U16_TO_U8S_LE(functions)};
+    at = desc_put(at, subset, sizeof subset);
+    for (uint8_t i = 0; i < count; i++) {
+        const uint8_t function[] = {U16_TO_U8S_LE(DESC_MS_FUNCTION),
+                                    U16_TO_U8S_LE(MS_OS_20_SUBSET_HEADER_FUNCTION), i, 0,
+                                    U16_TO_U8S_LE(DESC_MS_FUNCTION + DESC_MS_COMPATIBLE_ID)};
+        at = desc_put(at, function, sizeof function);
         at = desc_put(at, COMPATIBLE_ID, sizeof COMPATIBLE_ID);
     }
     desc_ms_length = (size_t)(at - desc_ms);
@@ -278,9 +291,12 @@ const char *console_desc_string(uint8_t index)
     return index >= 1 && index <= 3 ? STRINGS[desc_kinds.kind][index - 1] : NULL;
 }
 
-const uint8_t *console_desc_reports(size_t *length)
+const uint8_t *console_desc_reports(uint8_t index, size_t *length)
 {
     switch (desc_kinds.kind) {
+    case CONSOLE_KIND_XBOX360:
+        *length = index == desc_kinds.count ? sizeof MOUSE_REPORTS : 0;
+        return index == desc_kinds.count ? MOUSE_REPORTS : NULL;
     case CONSOLE_KIND_DUALSHOCK3:
         *length = sizeof DUALSHOCK3_REPORTS;
         return DUALSHOCK3_REPORTS;

@@ -1616,7 +1616,7 @@ Service → node: what every slot holds now, and the button changes not yet conf
 0   4  number      from 1, one more for each new state, wrapping, never 0
 4   1  used        bit per slot, bit 0 slot 0; other bits are refused
 then for each used slot, in ascending order:
-0   1  length      at least 11, 23 with motion, 25 with triggers; what else follows is skipped, so fields can be added
+0   1  length      at least 11, 23 with motion, 25 with triggers, 30 with a mouse; what else follows is skipped, so fields can be added
 1   3  buttons     u24, the button bits of firmware/src/pro_pad.h
 4   2  left x      u16, 12 bits, centre 0x800; up and right the larger
 6   2  left y
@@ -1625,6 +1625,8 @@ then for each used slot, in ascending order:
 12  6  accel       X, Y, Z, i16; 1 g is 4096 (only if length is at least 23, from firmware 0.19.0)
 18  6  gyro        X, Y, Z, i16; 1 °/s is 13371 / 936
 24  2  triggers    how far the left and right are pulled, u8 (only if length is at least 25, from 0.20.0)
+26  5  mouse       how far a mouse has gone in all: X (right) and Y (down) u16, wheel (away) u8, all wrapping
+                   (only if length is at least 30, from 0.23.0)
 then, until the end, each button change not yet confirmed, oldest first:
 0   2  behind      how far the number of the state that made it is behind `number`
 2   1  slot
@@ -1639,6 +1641,9 @@ sent to a node whose USB port is a computer's.
 - Each button change is shown to the console for one USB report at least, in turn, so a press and its
   release that arrive together are both seen. At most 16 wait per slot; the oldest go first.
 - Of the sticks and the motion only the latest counts.
+- The mouse, one for all slots, is only there with Xbox 360 controllers (kind 1). It moves by what a slot's totals grew
+  since the last message; the first after a slot is taken only says where they start. Button bits 4 and 5 are its left
+  and right button. Such a node has one more USB interface than controllers.
 - Motion is a Pro Controller's: X to its top, Y to its left, Z up. A slot without it lies flat and still. When a
   slot's motion hasn't changed for 100 ms its gyro is taken as zero, so a turn doesn't go on through a gap.
 - A number at or below the last one taken (across the wrap) is only a sign of life.

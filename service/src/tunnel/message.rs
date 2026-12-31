@@ -214,6 +214,8 @@ const CONSOLE_SLOT: usize = 11;
 const CONSOLE_SLOT_MOTION: usize = 23;
 /// ...and with how far the triggers are pulled.
 const CONSOLE_SLOT_TRIGGERS: usize = 25;
+/// ...and with how far a mouse has gone.
+const CONSOLE_SLOT_MOUSE: usize = 30;
 /// A slot in a `CONSOLE_OUTPUT`: 8 bytes of rumble, the lights.
 const CONSOLE_OUTPUT_SLOT: usize = 9;
 /// ...and with two motors.
@@ -548,6 +550,9 @@ pub struct PadState {
     /// How far the left and right triggers are pulled, for a node that shows
     /// itself as controllers other than Pro ones.
     pub triggers: Option<[u8; 2]>,
+    /// How far the mouse its touchpad is has gone, only together with
+    /// `triggers`, for a node from firmware 0.23.0.
+    pub mouse: Option<MouseTotal>,
 }
 
 /// How a controller moves, as a Pro Controller has it (§23.1): X to its top,
@@ -558,6 +563,16 @@ pub struct PadMotion {
     pub accel: [i16; 3],
     /// 13371 / 936 is 1 °/s.
     pub gyro: [i16; 3],
+}
+
+/// How far a mouse has gone in all, right, down and wheel, wrapping: a lost
+/// message loses no movement.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[allow(missing_docs)] // the names are the documentation
+pub struct MouseTotal {
+    pub x: u16,
+    pub y: u16,
+    pub wheel: u8,
 }
 
 impl Default for PadMotion {
@@ -1713,7 +1728,9 @@ impl ConsoleInput {
             let motion = pad
                 .motion
                 .or_else(|| pad.triggers.map(|_| PadMotion::default()));
+            let mouse = pad.mouse.filter(|_| pad.triggers.is_some());
             let length = match (motion, pad.triggers) {
+                _ if mouse.is_some() => CONSOLE_SLOT_MOUSE,
                 (_, Some(_)) => CONSOLE_SLOT_TRIGGERS,
                 (Some(_), None) => CONSOLE_SLOT_MOTION,
                 (None, None) => CONSOLE_SLOT,
@@ -1729,6 +1746,11 @@ impl ConsoleInput {
                 }
             }
             out.extend_from_slice(pad.triggers.as_ref().map_or(&[], |t| t));
+            if let Some(mouse) = mouse {
+                out.extend_from_slice(&mouse.x.to_le_bytes());
+                out.extend_from_slice(&mouse.y.to_le_bytes());
+                out.push(mouse.wheel);
+            }
         }
         for change in &self.changes {
             out.extend_from_slice(&change.behind.to_le_bytes());
@@ -1763,6 +1785,7 @@ impl ConsoleInput {
                 right_y: c.u16()?,
                 motion: None,
                 triggers: None,
+                mouse: None,
             };
             let mut more = length - CONSOLE_SLOT;
             if length >= CONSOLE_SLOT_MOTION {
@@ -1776,6 +1799,14 @@ impl ConsoleInput {
             if length >= CONSOLE_SLOT_TRIGGERS {
                 pad.triggers = Some(c.array()?);
                 more = length - CONSOLE_SLOT_TRIGGERS;
+            }
+            if length >= CONSOLE_SLOT_MOUSE {
+                pad.mouse = Some(MouseTotal {
+                    x: c.u16()?,
+                    y: c.u16()?,
+                    wheel: c.u8()?,
+                });
+                more = length - CONSOLE_SLOT_MOUSE;
             }
             c.take(more)?;
             *slot = Some(pad);
@@ -3039,6 +3070,37 @@ mod tests {
     }
 
     #[test]
+    fn a_consoles_mouse_follows_the_triggers() {
+        let pad = PadState {
+            buttons: 0x10,
+            left_x: 0x800,
+            left_y: 0x800,
+            right_x: 0x800,
+            right_y: 0x800,
+            motion: None,
+            triggers: Some([1, 2]),
+            mouse: Some(MouseTotal {
+                x: 0x0102,
+                y: 0xFFFE,
+                wheel: 7,
+            }),
+        };
+        let input = Message::ConsoleInput(Box::new(ConsoleInput {
+            number: 1,
+            slots: [Some(pad), None, None, None],
+            changes: Vec::new(),
+        }));
+        let bytes = input.encode().unwrap();
+        assert_eq!((bytes.len(), bytes[5]), (5 + 1 + 30, 30));
+        assert_eq!(bytes[29..], [1, 2, 2, 1, 0xFE, 0xFF, 7]);
+        let Message::ConsoleInput(read) = Message::decode(kind::CONSOLE_INPUT, &bytes).unwrap()
+        else {
+            panic!("another message");
+        };
+        assert_eq!(read.slots[0].unwrap().mouse, pad.mouse);
+    }
+
+    #[test]
     fn console_messages_survive_the_wire() {
         let pad = PadState {
             buttons: 0x80_0008,
@@ -3048,6 +3110,7 @@ mod tests {
             right_y: 0x801,
             motion: None,
             triggers: None,
+            mouse: None,
         };
         let input = Message::ConsoleInput(Box::new(ConsoleInput {
             number: 0x0102,

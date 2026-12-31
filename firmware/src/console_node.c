@@ -85,6 +85,11 @@ static bool console_on_load(uint8_t pad, pro_pad_state_t *state)
     return console_slots.slot[pad].used;
 }
 
+static bool console_on_mouse(int16_t *x, int16_t *y, int8_t *wheel)
+{
+    return console_slots_mouse(&console_slots, x, y, wheel);
+}
+
 static void console_on_sent(uint8_t pad)
 {
     uint32_t number = console_loaded[pad];
@@ -208,6 +213,7 @@ bool console_node_init(void)
         static const console_usb_events_t EVENTS = {
             .on_load = &console_on_load,
             .on_sent = &console_on_sent,
+            .on_mouse = &console_on_mouse,
         };
         console_slots_init(&console_slots);
         const console_kinds_t kinds = node_settings_console_kinds();

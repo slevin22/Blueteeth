@@ -20,7 +20,7 @@
 
 #include "tusb.h"
 
-enum { PAD_USB_PADS = 4, PAD_USB_PACKET = 64 };
+enum { PAD_USB_PADS = 5, PAD_USB_PACKET = 64 }; // four controllers, a mouse
 
 typedef struct {
     // The host has taken a report of interface `pad`.
@@ -32,8 +32,8 @@ typedef struct {
     // The answer to a control request for a report, at most PAD_USB_PACKET
     // bytes. Returns its length, 0 to refuse.
     size_t (*on_asked)(uint8_t pad, uint8_t type, uint8_t id, uint8_t *answer);
-    // The HID report descriptor, NULL if there's none.
-    const uint8_t *(*reports)(size_t *length);
+    // The HID report descriptor of interface `pad`, NULL if there's none.
+    const uint8_t *(*reports)(uint8_t pad, size_t *length);
 } pad_usb_events_t;
 
 // Takes over the interfaces. Call before USB starts; `events` must stay.
