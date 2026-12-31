@@ -20,12 +20,17 @@ export function touchpadRows(t, save) {
   if (!t) return []; // an older service
   const own = (store.state?.devices || []).flatMap((d) => [d.settings?.touchpad, d.settings?.touchpad_console]);
   const used = (v) => t.computer === v || t.console === v || own.includes(v);
+  // From before each use had its own (0.9.8-dev.52, on another server): nothing to show.
+  const felt = (key, label, hint) => (t.sensitivity ? row({ label, forId: 's-tp-' + key, hint,
+    control: slider({ id: 's-tp-' + key, label, min: 5, max: 100, step: 5, value: t.sensitivity[key], fmt: (v) => v + ' %', onCommit: (v) => save({ sensitivity: { [key]: v } }) }) }) : null);
   return [
     row({ label: 'Touchpad on a computer', control: choose({ label: 'Touchpad on a computer', value: t.computer, options: USES, onPick: (v) => save({ computer: v }) }), hint: 'For PlayStation controllers shown as Xbox 360, on a PC or a node set up as a PC’s controllers. As themselves, games get the touchpad as it is. Mouse: slide to move, tap or press to click, two fingers to right-click and scroll. Some games switch between mouse and controller hints as you use both. As a mouse on a node it needs node firmware 0.23.0; before that it’s the right stick.' }),
     row({ label: 'Touchpad on a console', control: choose({ label: 'Touchpad on a console', value: t.console, options: onConsole, onPick: (v) => save({ console: v }) }), hint: 'For a Switch and other consoles. Right stick: slide to move the camera; it stops when your finger does. Pressing the touchpad is − (View), except with buttons in the corners.' }),
-    used('mouse') || used('stick') ? row({ label: 'Touchpad speed', forId: 's-tps', control: slider({ id: 's-tps', label: 'Touchpad speed', min: 1, max: 10, value: t.speed, fmt: String, onCommit: (v) => save({ speed: v }) }), hint: 'Of the pointer and the right stick.' }) : null,
+    used('mouse') ? felt('mouse', 'Mouse sensitivity', 'How far the pointer goes for the same slide.') : null,
+    used('stick') ? felt('stick', 'Right stick sensitivity', 'How fast the camera turns for the same slide.') : null,
     used('corners') ? row({ label: 'Touchpad corners', control: picks('Touchpad corner', CORNERS, t.corners, (o) => save({ corners: o })), hint: 'What pressing the touchpad there does. For just left and right, give both corners of a side the same. Capture works on consoles only.' }) : null,
     used('swipes') ? row({ label: 'Touchpad swipes', control: picks('Swipe', WAYS, t.swipes, (o) => save({ swipes: o })), hint: 'Each swipe with one finger presses the button once.' }) : null,
+    used('swipes') ? felt('swipes', 'Swipe sensitivity', 'Higher: a shorter swipe counts. Two-finger swipes stay as they are.') : null,
     row({ label: 'Two-finger swipe', control: h('a', { class: 'link', href: '#/quick' }, 'Quick switches'), hint: 'Swipe with two fingers to move a controller to another PC or console. Add a quick switch and swipe when it asks for buttons. Works whatever the touchpad does, except up and down on a mouse, which scroll.' }),
   ];
 }

@@ -146,21 +146,46 @@ pub struct Controllers {
 /// What the touchpad of a PlayStation controller does while it isn't
 /// presented as itself (docs/touchpad.md).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(from = "TouchpadRead")]
 pub struct Touchpad {
     /// On a computer, and on a node that is a computer's controllers: one of
     /// [`TOUCHPAD_USES`] or `mouse`.
     pub computer: String,
     /// On any other console: one of [`TOUCHPAD_USES`].
     pub console: String,
-    /// How fast the pointer and the right stick go, 1 to 10.
-    pub speed: u8,
+    /// How sensitive it is, for the uses that go by how the finger moves.
+    pub sensitivity: Sensitivity,
     /// The button each corner presses, for `corners`: `top_left`,
     /// `top_right`, `bottom_left` and `bottom_right`.
     pub corners: BTreeMap<String, String>,
     /// The button a swipe `up`, `down`, `left` or `right` presses, for
     /// `swipes`.
     pub swipes: BTreeMap<String, String>,
+}
+
+/// How sensitive a touchpad is, percent: 5 to 100 in steps of 5.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Sensitivity {
+    /// How fast the pointer goes.
+    pub mouse: u8,
+    /// How fast the right stick is pushed all the way.
+    pub stick: u8,
+    /// How short a swipe with one finger may be.
+    pub swipes: u8,
+}
+
+/// [`Touchpad`] as it's read: 0.9.8-dev.52 had a `speed` of 1 to 10 for the
+/// mouse and the stick together.
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct TouchpadRead {
+    computer: String,
+    console: String,
+    speed: Option<u8>,
+    sensitivity: Option<Sensitivity>,
+    corners: BTreeMap<String, String>,
+    swipes: BTreeMap<String, String>,
 }
 
 /// What a touchpad can do anywhere (`crate::touchpad::Use`).
@@ -945,12 +970,57 @@ impl Default for Touchpad {
         Self {
             computer: "mouse".into(),
             console: "stick".into(),
-            speed: touchpad::USUAL_SPEED,
+            sensitivity: Sensitivity::default(),
             corners: named(
                 touchpad::CORNERS,
                 ["Back", touchpad::SHARE, "Back", touchpad::SHARE],
             ),
             swipes: named(touchpad::WAYS, ["Up", "Down", "Left", "Right"]),
+        }
+    }
+}
+
+impl Default for Sensitivity {
+    fn default() -> Self {
+        Self {
+            mouse: touchpad::USUAL_SENSITIVITY,
+            stick: touchpad::USUAL_SENSITIVITY,
+            swipes: touchpad::USUAL_SENSITIVITY,
+        }
+    }
+}
+
+impl Default for TouchpadRead {
+    fn default() -> Self {
+        let usual = Touchpad::default();
+        Self {
+            computer: usual.computer,
+            console: usual.console,
+            speed: None,
+            sensitivity: None,
+            corners: usual.corners,
+            swipes: usual.swipes,
+        }
+    }
+}
+
+impl From<TouchpadRead> for Touchpad {
+    fn from(read: TouchpadRead) -> Self {
+        let from_speed = || {
+            let percent = read.speed.map(|speed| speed.clamp(1, 10) * 10);
+            let usual = Sensitivity::default();
+            Sensitivity {
+                mouse: percent.unwrap_or(usual.mouse),
+                stick: percent.unwrap_or(usual.stick),
+                ..usual
+            }
+        };
+        Self {
+            computer: read.computer,
+            console: read.console,
+            sensitivity: read.sensitivity.unwrap_or_else(from_speed),
+            corners: read.corners,
+            swipes: read.swipes,
         }
     }
 }
@@ -963,8 +1033,21 @@ impl Touchpad {
             TOUCHPAD_USES_COMPUTER,
         )?;
         one_of("controllers.touchpad.console", &self.console, TOUCHPAD_USES)?;
-        let (slowest, fastest) = touchpad::SPEEDS;
-        within("controllers.touchpad.speed", self.speed, slowest, fastest)?;
+        let (least, most) = touchpad::SENSITIVITY;
+        let own = &self.sensitivity;
+        for (field, percent) in [
+            ("controllers.touchpad.sensitivity.mouse", own.mouse),
+            ("controllers.touchpad.sensitivity.stick", own.stick),
+            ("controllers.touchpad.sensitivity.swipes", own.swipes),
+        ] {
+            within(field, percent, least, most)?;
+            if percent % touchpad::SENSITIVITY_STEP != 0 {
+                return Err(SettingsError::Value {
+                    field: field.to_owned(),
+                    problem: format!("must be a multiple of {}", touchpad::SENSITIVITY_STEP),
+                });
+            }
+        }
         for (field, names, buttons) in [
             ("corners", touchpad::CORNERS, &self.corners),
             ("swipes", touchpad::WAYS, &self.swipes),
@@ -1178,7 +1261,9 @@ impl Config {
                 TouchTuning {
                     computer: chosen(own.and_then(|d| d.touchpad.as_ref()), &t.computer),
                     console: chosen(own.and_then(|d| d.touchpad_console.as_ref()), &t.console),
-                    speed: t.speed,
+                    mouse: t.sensitivity.mouse,
+                    stick: t.sensitivity.stick,
+                    swipe: t.sensitivity.swipes,
                     corners: TouchTuning::targets(&touchpad::CORNERS, &t.corners),
                     swipes: TouchTuning::targets(&touchpad::WAYS, &t.swipes),
                     now: Use::Button,
@@ -2908,17 +2993,18 @@ mod tests {
         let me = "AA:BB:CC:DD:EE:FF";
         let touch = |config: &Config| {
             let touch = config.tuning(me, "").touch;
-            (touch.computer, touch.console, touch.speed)
+            (touch.computer, touch.console, touch.stick)
         };
-        assert_eq!(touch(&config), (Use::Mouse, Use::Stick, 5));
+        assert_eq!(touch(&config), (Use::Mouse, Use::Stick, 50));
         config
             .patch_settings(&json!({"controllers": {"touchpad": {"console": "corners",
-                "speed": 8, "corners": {"top_right": "RT"}}}}))
+                "sensitivity": {"stick": 80}, "corners": {"top_right": "RT"}}}}))
             .unwrap();
         config
             .patch_device(me, &json!({"touchpad": "swipes"}))
             .unwrap();
-        assert_eq!(touch(&config), (Use::Swipes, Use::Corners, 8));
+        assert_eq!(touch(&config), (Use::Swipes, Use::Corners, 80));
+        assert_eq!(config.tuning(me, "").touch.mouse, 50, "its own");
         let corners = config.tuning(me, "").touch.corners;
         assert_eq!(
             corners.map(Some),
@@ -2927,19 +3013,25 @@ mod tests {
         config
             .patch_device(me, &json!({"touchpad": null, "touchpad_console": "off"}))
             .unwrap();
-        assert_eq!(touch(&config), (Use::Mouse, Use::Off, 8));
+        assert_eq!(touch(&config), (Use::Mouse, Use::Off, 80));
         let text = toml::to_string_pretty(&config).unwrap();
         assert_eq!(Config::from_toml(&text).unwrap(), config);
         for bad in [
             json!({"console": "mouse"}),
-            json!({"speed": 0}),
-            json!({"speed": 11}),
+            json!({"sensitivity": {"mouse": 0}}),
+            json!({"sensitivity": {"stick": 105}}),
+            json!({"sensitivity": {"swipes": 52}}),
+            json!({"sensitivity": {"corners": 50}}),
             json!({"swipes": {"up": "Q"}}),
             json!({"corners": {"middle": "A"}}),
         ] {
             let patch = json!({"controllers": {"touchpad": bad}});
             assert!(config.patch_settings(&patch).is_err(), "{patch}");
         }
+        // As 0.9.8-dev.52 wrote it.
+        let old = Config::from_toml("[controllers.touchpad]\nspeed = 7\n").unwrap();
+        let now = &old.settings.controllers.touchpad.sensitivity;
+        assert_eq!((now.mouse, now.stick, now.swipes), (70, 70, 50));
         let bad = json!({"touchpad_console": "mouse"});
         assert!(config.patch_device(me, &bad).is_err());
     }

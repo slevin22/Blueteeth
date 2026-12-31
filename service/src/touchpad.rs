@@ -49,14 +49,14 @@ const SWIPE_HELD: u64 = 90_000;
 
 /// The stick goes by how fast the finger was over this long, µs.
 const SPEED_OVER: u64 = 50_000;
-/// This fast, in units a second, pushes the stick all the way at the middle
-/// speed setting; slower than the other, not at all.
+/// This fast, in units a second, pushes the stick all the way at the usual
+/// sensitivity; slower than the other, not at all.
 const FULL_SPEED: f32 = 3200.0;
 const STILL_SPEED: f32 = 50.0;
 /// The least a moving finger pushes it: past the dead zone games have.
 const LEAST_PUSH: f32 = 0.24;
 
-/// Pointer steps per unit at the middle speed, slow and fast, and the speed
+/// Pointer steps per unit at the usual sensitivity, slow and fast, and the speed
 /// from which it's fast.
 const POINTER_SLOW: f32 = 0.45;
 const POINTER_FAST: f32 = 1.5;
@@ -64,10 +64,14 @@ const POINTER_FAST_FROM: f32 = 5000.0;
 /// Units two fingers move for one step of the wheel.
 const WHEEL_STEP: f32 = 90.0;
 
-/// The slowest and fastest settings, and the middle one.
-pub const SPEEDS: (u8, u8) = (1, 10);
-/// The usual speed.
-pub const USUAL_SPEED: u8 = 5;
+/// The least and most sensitive settings, percent, and the steps between.
+pub const SENSITIVITY: (u8, u8) = (5, 100);
+/// Settings are a multiple of this.
+pub const SENSITIVITY_STEP: u8 = 5;
+/// The usual sensitivity, for which the figures above are.
+pub const USUAL_SENSITIVITY: u8 = 50;
+/// The most a low sensitivity lengthens a swipe: it must fit on the pad.
+const LONGEST_SWIPE: f32 = 3.5;
 
 /// The button only a touchpad can be given: an Xbox controller's Share, a
 /// Switch's Capture.
@@ -133,8 +137,12 @@ pub struct TouchTuning {
     pub computer: Use,
     /// On any other console.
     pub console: Use,
-    /// How fast the pointer and the stick go, 1 to 10.
-    pub speed: u8,
+    /// How sensitive it is, percent, as a mouse, a stick and for swipes.
+    pub mouse: u8,
+    /// As [`Self::mouse`].
+    pub stick: u8,
+    /// As [`Self::mouse`]: how short a swipe may be.
+    pub swipe: u8,
     /// What each of [`CORNERS`] presses.
     pub corners: [Target; 4],
     /// What a swipe each of [`WAYS`] presses.
@@ -286,7 +294,9 @@ impl Default for TouchTuning {
         Self {
             computer: Use::Button,
             console: Use::Button,
-            speed: USUAL_SPEED,
+            mouse: USUAL_SENSITIVITY,
+            stick: USUAL_SENSITIVITY,
+            swipe: USUAL_SENSITIVITY,
             corners: [nothing; 4],
             swipes: [nothing; 4],
             now: Use::Button,
@@ -322,8 +332,11 @@ impl TouchTuning {
     pub(crate) fn pack(self) -> u64 {
         let targets = self.corners.iter().chain(&self.swipes);
         let packed = targets.fold(0, |all, t| all << 5 | u64::from(t.0 & 0x1F));
-        packed << 10
-            | u64::from(self.speed & 0xF) << 6
+        let steps = |percent: u8| u64::from((percent / SENSITIVITY_STEP) & 0x1F);
+        packed << 21
+            | steps(self.mouse) << 16
+            | steps(self.stick) << 11
+            | steps(self.swipe) << 6
             | (self.console as u64) << 3
             | self.computer as u64
     }
@@ -331,16 +344,25 @@ impl TouchTuning {
     /// From [`Self::pack`].
     pub(crate) fn unpack(bits: u64) -> Self {
         #[allow(clippy::cast_possible_truncation)] // five bits
-        let target = |i: usize| Target((bits >> (10 + 5 * (7 - i)) & 0x1F) as u8);
+        let target = |i: usize| Target((bits >> (21 + 5 * (7 - i)) & 0x1F) as u8);
+        #[allow(clippy::cast_possible_truncation)] // five bits
+        let percent = |at: u32| (bits >> at & 0x1F) as u8 * SENSITIVITY_STEP;
         Self {
             computer: Use::of_number(bits & 7),
             console: Use::of_number(bits >> 3 & 7),
-            speed: u8::try_from(bits >> 6 & 0xF).unwrap_or(USUAL_SPEED),
+            mouse: percent(16),
+            stick: percent(11),
+            swipe: percent(6),
             corners: [0, 1, 2, 3].map(target),
             swipes: [4, 5, 6, 7].map(target),
             now: Use::Button,
         }
     }
+}
+
+/// How much a sensitivity multiplies what the finger does: 1 at the usual one.
+fn times(percent: u8) -> f32 {
+    f32::from(percent.clamp(SENSITIVITY.0, SENSITIVITY.1)) / f32::from(USUAL_SENSITIVITY)
 }
 
 impl Pad {
@@ -453,10 +475,9 @@ impl Reader {
         };
         self.follow(&pad);
         self.press(&pad, does, tuning);
-        let speed = f32::from(tuning.speed.clamp(SPEEDS.0, SPEEDS.1)) / f32::from(USUAL_SPEED);
         match does {
-            Use::Mouse => self.point(&pad, speed, &mut effects),
-            Use::Stick => effects.stick = self.push(&pad, speed),
+            Use::Mouse => self.point(&pad, times(tuning.mouse), &mut effects),
+            Use::Stick => effects.stick = self.push(&pad, times(tuning.stick)),
             _ => {}
         }
         self.swipe(&pad, does, tuning);
@@ -651,14 +672,20 @@ impl Reader {
         let went: Vec<(f32, f32)> = from
             .filter_map(|from| pad.same(from.id).map(|to| (to.x - from.x, to.y - from.y)))
             .collect();
+        // One finger's. Two fingers' are the same in every mode.
+        let longer = if stroke.fingers == 1 {
+            (1.0 / times(tuning.swipe)).min(LONGEST_SWIPE)
+        } else {
+            1.0
+        };
         let way = |(x, y): &(f32, f32)| {
-            if x.abs() >= SWIPE_ACROSS && x.abs() > 2.0 * y.abs() {
+            if x.abs() >= SWIPE_ACROSS * longer && x.abs() > 2.0 * y.abs() {
                 Some(if *x > 0.0 {
                     Direction::Right
                 } else {
                     Direction::Left
                 })
-            } else if y.abs() >= SWIPE_ALONG && y.abs() > 2.0 * x.abs() {
+            } else if y.abs() >= SWIPE_ALONG * longer && y.abs() > 2.0 * x.abs() {
                 Some(if *y > 0.0 {
                     Direction::Down
                 } else {
@@ -830,7 +857,9 @@ mod tests {
         let tuning = TouchTuning {
             computer: Use::Off,
             console: Use::Swipes,
-            speed: 10,
+            mouse: 5,
+            stick: 100,
+            swipe: 65,
             corners: ["RT", SHARE, "none", "A"].map(target),
             swipes: ["Right", "LT", "Guide", "Back"].map(target),
             now: Use::Button,
@@ -929,6 +958,39 @@ mod tests {
         assert_eq!(press(1800.0, 100.0), (button::SHARE, 0));
         assert_eq!(press(100.0, 1000.0), (0, 255));
         assert_eq!(press(1800.0, 1000.0), (0, 0), "nothing");
+    }
+
+    #[test]
+    fn each_mode_goes_by_its_own_sensitivity() {
+        let at = |does: Use, percent: u8| {
+            let mut hand = hand(does);
+            match does {
+                Use::Mouse => hand.tuning.mouse = percent,
+                Use::Stick => hand.tuning.stick = percent,
+                _ => hand.tuning.swipe = percent,
+            }
+            hand
+        };
+        let pointer = |percent| -> i32 {
+            let all = at(Use::Mouse, percent).slide(&[(600.0, 540.0)], (600.0, 0.0), 50);
+            all.iter()
+                .filter_map(|e| e.mouse)
+                .map(|m| i32::from(m.x))
+                .sum()
+        };
+        let usual = pointer(USUAL_SENSITIVITY);
+        assert!((pointer(100) - 2 * usual).abs() <= 2 && (pointer(25) - usual / 2).abs() <= 2);
+        let pushed = |percent| {
+            let all = at(Use::Stick, percent).slide(&[(600.0, 540.0)], (300.0, 0.0), 50);
+            all.last().and_then(|e| e.stick).unwrap().0
+        };
+        assert!(pushed(100) > pushed(50) && pushed(50) > pushed(5));
+        let swipes = |percent, by| {
+            let all = at(Use::Swipes, percent).slide(&[(600.0, 540.0)], (0.0, by), 30);
+            all.iter().any(|e| e.buttons == button::DPAD_DOWN)
+        };
+        assert!(swipes(100, 130.0) && !swipes(50, 130.0));
+        assert!(swipes(50, 300.0) && !swipes(25, 300.0) && swipes(5, 800.0));
     }
 
     #[test]

@@ -328,7 +328,7 @@ mod tests {
             idle_minutes: 120,
             buttons: ButtonMap::new(&[("A".to_owned(), "RT".to_owned())].into()),
             touch: TouchTuning {
-                speed: 9,
+                stick: 90,
                 ..TouchTuning::default()
             },
         };

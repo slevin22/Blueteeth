@@ -20,6 +20,12 @@ Controllers, and for one controller on its device page.
   the PC to the Switch and back. That works whatever else the touchpad does, also on a controller shown as itself. On
   a mouse only left and right count, as up and down scroll.
 
+## Sensitivity
+
+The mouse, the right stick and the swipes each have their own, 50 % until told otherwise. At 100 % the pointer goes
+twice as far for the same slide, the stick is pushed twice as easily, and half as long a swipe counts. Corners and the
+one button are pressed, so they have none. Two-finger swipes are the same at every setting.
+
 ## Limits
 
 - **Games and the mouse:** some games change between mouse and controller prompts, or ignore one while the other is in
@@ -39,6 +45,7 @@ computer: one for all controllers, plugged in with the first that uses it and ou
 To a console's node the mouse's movement goes as running totals in `CONSOLE_INPUT` (protocol/tunnel.md §23.1), so a lost
 message loses no movement, and its buttons as two button bits no other controller uses.
 
-In the settings: `[controllers.touchpad]` with `computer`, `console`, `speed` (1 to 10), and the tables `corners`
+In the settings: `[controllers.touchpad]` with `computer`, `console`, the table `sensitivity` (`mouse`, `stick` and
+`swipes`, 5 to 100 percent in steps of 5; 50 is usual), and the tables `corners`
 (`top_left`, `top_right`, `bottom_left`, `bottom_right`) and `swipes` (`up`, `down`, `left`, `right`), whose values are
 button names (docs/button-profiles.md), `Share` for Capture, or `none`. Per device: `touchpad` and `touchpad_console`.
