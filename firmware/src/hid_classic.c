@@ -38,6 +38,8 @@ enum {
     // How long an unknown device let in (§17) has to ask to pair before
     // its link is dropped.
     HID_CLASSIC_UNKNOWN_WAIT_MS = 20000,
+    // The same call and answer is in the service's log at most this often.
+    HID_CLASSIC_SAY_AGAIN_MS = 60000,
 };
 
 // Device ID profile 1.3 attributes (PnP Information record).
@@ -331,7 +333,8 @@ static void hid_classic_on_sdp_event(uint8_t packet_type, uint16_t channel, uint
         return;
     }
     switch (hci_event_packet_get_type(packet)) {
-    case SDP_EVENT_QUERY_ATTRIBUTE_BYTE: {
+    // One byte of a value; the getters are named after the event's old name.
+    case SDP_EVENT_QUERY_ATTRIBUTE_VALUE: {
         if (sdp_event_query_attribute_byte_get_record_id(packet) != 0) {
             break; // only the primary record
         }
@@ -546,6 +549,30 @@ static bool hid_classic_hold(const bd_addr_t address, uint8_t what, uint32_t val
 // Callbacks (run on the BTstack run loop; must not block)
 // =============================================================================
 
+// A device called this node. Nodes share an address, so the one that answers
+// may not be the one it's expected on: the service's log says which it was,
+// once a minute for the same device and answer.
+static void hid_classic_say_call(const bd_addr_t address, const char *answer)
+{
+    static bd_addr_t   last_address;
+    static const char *last_answer;
+    static uint32_t    last_ms;
+    char               text[80];
+    snprintf(text, sizeof text, "%s called: %s", bd_addr_to_str(address), answer);
+    printf("[classic] %s\n", text);
+    uint32_t now = btstack_run_loop_get_time_ms();
+    if (last_answer == answer && memcmp(last_address, address, BD_ADDR_LEN) == 0 &&
+        now - last_ms < HID_CLASSIC_SAY_AGAIN_MS) {
+        return;
+    }
+    memcpy(last_address, address, BD_ADDR_LEN);
+    last_answer = answer;
+    last_ms     = now;
+#if BLUETEETH_USB_LINK
+    tunnel_node_log(TUNNEL_LOG_INFO, text);
+#endif
+}
+
 static int hid_classic_accept_connection(bd_addr_t address, hci_link_type_t link_type)
 {
     if (link_type != HCI_LINK_TYPE_ACL) {
@@ -569,7 +596,7 @@ static int hid_classic_accept_connection(bd_addr_t address, hci_link_type_t link
     // which case it's let in and held when it asks to pair.
     bool unknown = !hid_classic_is_bonded(address) && !hid_classic_expects(address);
     if (unknown && !pairing_unknown_may_ask(address)) {
-        printf("[classic] %s: refused, not paired here\n", bd_addr_to_str(address));
+        hid_classic_say_call(address, "refused, not paired here");
         return 0;
     }
     if (!classic_pending_add(&hid_classic_incoming, address, unknown,
@@ -577,7 +604,7 @@ static int hid_classic_accept_connection(bd_addr_t address, hci_link_type_t link
         printf("[classic] %s: refused, too many connections starting\n", bd_addr_to_str(address));
         return 0;
     }
-    printf("[classic] %s is calling; let in\n", bd_addr_to_str(address));
+    hid_classic_say_call(address, "let in");
     return 1;
 }
 

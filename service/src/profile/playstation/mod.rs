@@ -83,7 +83,7 @@ const EDGE_NAME: &str = "DualSense Edge";
 // =============================================================================
 
 /// `dev`, with a PlayStation controller's IDs filled in if it came without
-/// any: nodes before firmware 0.21.2 lost every Classic device's. It's told
+/// any: nodes before firmware 0.21.3 lost every Classic device's. It's told
 /// by its reports, as its name can be missing too.
 pub fn with_ids(mut dev: DevConnected) -> DevConnected {
     const GAME_PAD: (u16, u16) = (page::GENERIC_DESKTOP, super::pad::usage::GAME_PAD);

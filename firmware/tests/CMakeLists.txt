@@ -283,6 +283,7 @@ if(NOT MSVC)
         ${BLUETEETH_BTSTACK_PATH}/src/btstack_util.c
         ${BLUETEETH_BTSTACK_PATH}/src/ble/le_device_db_tlv.c
         ${BLUETEETH_BTSTACK_PATH}/src/classic/btstack_link_key_db_tlv.c
+        ${BLUETEETH_BTSTACK_PATH}/src/classic/sdp_util.c
         ${BLUETEETH_BTSTACK_PATH}/3rd-party/rijndael/rijndael.c)
     set_source_files_properties(${BTSTACK_PARTS} PROPERTIES COMPILE_OPTIONS -w)
     add_executable(test_bluetooth test_bluetooth.c fake_btstack.c ${BTSTACK_PARTS}
