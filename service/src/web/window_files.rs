@@ -5,9 +5,11 @@
 //! `POST /api/v1/window-files` `{"on": true}` makes the folder ([`FOLDER`])
 //! with the files built in, for whoever turns it on to change; `{"on": false}`
 //! turns it off and leaves the folder; `{"open": true}` has the tray icon open
-//! it. Files there that nobody changed are brought up to date with a new
-//! version, the others kept ([`fill`]). `advanced.window_files` can also name
-//! a folder of one's own, which nothing is written to.
+//! it. After an upgrade its files become the new version's, as the service
+//! starts; one that somebody changed is moved aside if the new version has
+//! another ([`fill`]), and the window says so until `{"seen": true}`.
+//! `advanced.window_files` can also name a folder of one's own, which nothing
+//! is written to.
 //!
 //! Whoever can change those files controls Blueteeth through the window of
 //! whoever opens it, so:
@@ -18,7 +20,7 @@
 //!   other devices have the files built in.
 //! - The folder is refused if somebody who isn't an administrator could
 //!   change it, a file in it, or a folder above it ([`check`]). It's looked at
-//!   when it's set and once after the service starts.
+//!   when it's set and once as the service starts.
 //! - Only files the window has built in are given out: a new one shows once
 //!   it's in [`super::assets`].
 //!
@@ -42,6 +44,7 @@ use super::assets::ASSETS;
 use super::pairing::{refused, Refused};
 use super::Shared;
 use crate::private_files;
+use crate::updates::VERSION;
 
 // =============================================================================
 // Constants
@@ -53,8 +56,9 @@ pub const API: &str = "/api/v1/window-files";
 /// The folder it makes, beside the data folder.
 const FOLDER: &str = "Blueteeth Window";
 
-/// What was written to the folder: each file's SHA-256. It also marks the
-/// folder as one it made.
+/// What was written to the folder: `version`, each file's SHA-256, and
+/// `upgraded` (`{"version", "moved"}`) until somebody has seen it. It also
+/// marks the folder as one it made.
 const WRITTEN: &str = "built-in.json";
 
 /// How long `/?built-in` holds.
@@ -146,25 +150,25 @@ Show-Finding 'done' $root.FullName
 struct Checked {
     setting: String,
     found: Result<PathBuf, String>,
-    /// The files changed there that are of an older version.
-    old: Vec<&'static str>,
+    /// What [`WRITTEN`] says; null for a folder of one's own.
+    written: Value,
     at: Instant,
 }
 
 impl Checked {
     /// `sid`: an account known to be an administrator's.
     fn now(setting: &str, sid: Option<&str>) -> Self {
-        let mut old = Vec::new();
+        let mut written = Value::Null;
         let found = check(setting, sid).and_then(|root| {
             if root.join(WRITTEN).is_file() {
-                old = fill(&root)?;
+                written = fill(&root)?;
             }
             Ok(root)
         });
         Self {
             setting: setting.to_owned(),
             found,
-            old,
+            written,
             at: Instant::now(),
         }
     }
@@ -218,6 +222,11 @@ impl Shared {
             }
             return Ok(json!({}));
         }
+        if asked["seen"] == true {
+            self.upgrade_seen()
+                .map_err(|e| refused(500, format!("Can't write to the folder: {e}")))?;
+            return Ok(json!({}));
+        }
         let folder = match asked["on"].as_bool() {
             Some(true) => {
                 let root = self.window_folder().ok_or_else(|| {
@@ -260,6 +269,21 @@ impl Shared {
         Ok(folder)
     }
 
+    /// The note about the upgraded files has been seen.
+    fn upgrade_seen(&self) -> io::Result<()> {
+        let mut checked = lock(&self.window_files.checked);
+        let Some(checked) = checked.as_mut() else {
+            return Ok(());
+        };
+        if let (Ok(root), Some(written)) = (&checked.found, checked.written.as_object_mut()) {
+            if written.remove("upgraded").is_some() {
+                let text = checked.written.to_string();
+                private_files::write_private(&root.join(WRITTEN), text.as_bytes())?;
+            }
+        }
+        Ok(())
+    }
+
     fn take_window_files(&self, folder: &str, sid: Option<&str>) -> Result<(), String> {
         let checked = Checked::now(folder, sid);
         checked.found.as_ref().map_err(Clone::clone)?;
@@ -273,6 +297,30 @@ impl Shared {
         *lock(&self.window_files.paused) = Some(Instant::now());
     }
 
+    /// Looks at the folder as the service starts, so that its files are this
+    /// version's before anybody opens the window or the folder.
+    pub fn start_window_files(self: &std::sync::Arc<Self>) {
+        let folder = self.config().settings.advanced.window_files.clone();
+        if !folder.is_empty() {
+            let shared = self.clone();
+            std::thread::spawn(move || drop(shared.checked_window_files(&folder)));
+        }
+    }
+
+    /// What is known of `folder`, looked at first if need be.
+    fn checked_window_files(&self, folder: &str) -> std::sync::MutexGuard<'_, Option<Checked>> {
+        // Held while it's looked at: a page asks for 40 files at once.
+        let mut checked = lock(&self.window_files.checked);
+        if !checked.as_ref().is_some_and(|c| c.holds(folder)) {
+            let now = Checked::now(folder, None);
+            if let Err(why) = &now.found {
+                warn!("the window's files are those built in: {why}");
+            }
+            *checked = Some(now);
+        }
+        checked
+    }
+
     /// The window's file `path` (as [`super::assets::Asset::path`]) from the
     /// folder; `None`: the one built in counts.
     ///
@@ -284,15 +332,7 @@ impl Shared {
         if folder.is_empty() || self.window_files_paused() {
             return None;
         }
-        // Held while it's looked at: a page asks for 40 files at once.
-        let mut checked = lock(&self.window_files.checked);
-        if !checked.as_ref().is_some_and(|c| c.holds(&folder)) {
-            let now = Checked::now(&folder, None);
-            if let Err(why) = &now.found {
-                warn!("the window's files are those built in: {why}");
-            }
-            *checked = Some(now);
-        }
+        let checked = self.checked_window_files(&folder);
         let root = checked.as_ref()?.found.as_ref().ok()?.clone();
         drop(checked);
         Some(read(&root.join(path.trim_start_matches('/'))))
@@ -314,7 +354,8 @@ impl Shared {
         json!({
             "paused": self.window_files_paused(),
             "problem": known.and_then(|c| c.found.as_ref().err()),
-            "old": known.map(|c| &c.old),
+            "made": known.is_some_and(|c| !c.written.is_null()),
+            "upgraded": known.map(|c| &c.written["upgraded"]),
         })
     }
 
@@ -356,10 +397,11 @@ fn hash(bytes: &[u8]) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Writes the files built in to `root`: those missing, and those that are
-/// still as an earlier version wrote them. One changed there is kept; the
-/// answer is those of them that are of an older version.
-fn fill(root: &Path) -> Result<Vec<&'static str>, String> {
+/// Brings the files in `root` to those built in and gives what [`WRITTEN`]
+/// then says. A file changed there is kept while the one built in is as it
+/// was; if that is another by now, the changed one is moved to a folder of
+/// its own ([`set_aside`]), as the window's files only work together.
+fn fill(root: &Path) -> Result<Value, String> {
     let failed = |path: &Path, e: &io::Error| format!("can't write {}: {e}", path.display());
     let pages = root.join("pages");
     if !pages.exists() {
@@ -372,41 +414,71 @@ fn fill(root: &Path) -> Result<Vec<&'static str>, String> {
         }
     }
     let list = root.join(WRITTEN);
+    let first = !list.exists();
     let before: Value = read(&list)
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
-    let mut written = serde_json::Map::new();
-    let mut old = Vec::new();
+    let mut written = json!({ "version": VERSION });
+    let mut moved = Vec::new();
     for asset in ASSETS {
-        let path = root.join(asset.path.trim_start_matches('/'));
+        let name = asset.path.trim_start_matches('/');
+        let path = root.join(name);
         let new = hash(asset.body.as_bytes());
-        let was = before[asset.path].as_str().unwrap_or(&new);
+        written[asset.path] = json!(new);
         let there = match read(&path) {
             Ok(bytes) => Some(hash(&bytes)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(format!("can't read {}: {e}", path.display())),
         };
-        let kept = there.is_some_and(|there| there != new && there != was);
-        if kept {
-            if was != new {
-                old.push(asset.path);
-            }
-            written.insert(asset.path.into(), was.into());
+        if there.as_ref() == Some(&new) {
             continue;
         }
-        if read(&path).map_or(true, |bytes| bytes != asset.body.as_bytes()) {
-            private_files::write_private(&path, asset.body.as_bytes())
-                .map_err(|e| failed(&path, &e))?;
+        let was = before[asset.path].as_str();
+        if there.is_some() && there.as_deref() != was {
+            if first || was == Some(&new) {
+                continue; // changed there, not here
+            }
+            moved.push(set_aside(root, name).map_err(|e| failed(&path, &e))?);
         }
-        written.insert(asset.path.into(), new.into());
+        private_files::write_private(&path, asset.body.as_bytes())
+            .map_err(|e| failed(&path, &e))?;
     }
-    let written = Value::Object(written);
+    // Said in the window until somebody has seen it.
+    let unseen = &before["upgraded"];
+    if !first && (before["version"] != VERSION || !moved.is_empty()) {
+        let mut all = unseen["moved"].as_array().cloned().unwrap_or_default();
+        all.extend(moved.into_iter().map(Value::from));
+        written["upgraded"] = json!({ "version": VERSION, "moved": all });
+    } else if !unseen.is_null() {
+        written["upgraded"] = unseen.clone();
+    }
     if written != before {
         private_files::write_private(&list, written.to_string().as_bytes())
             .map_err(|e| failed(&list, &e))?;
     }
-    Ok(old)
+    Ok(written)
+}
+
+/// Moves the file `name` in `root` to `Changed before <version>` there,
+/// never over one that is there already. Its new path in `root`.
+fn set_aside(root: &Path, name: &str) -> io::Result<String> {
+    for n in 1..=99 {
+        let folder = match n {
+            1 => format!("Changed before {VERSION}"),
+            n => format!("Changed before {VERSION} ({n})"),
+        };
+        let to = root.join(&folder).join(name);
+        if std::fs::symlink_metadata(&to).is_ok() {
+            continue;
+        }
+        if let Some(dir) = to.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::rename(root.join(name), &to)?;
+        return Ok(format!("{folder}/{name}"));
+    }
+    Err(io::Error::other("too many set aside already"))
 }
 
 /// `C:\…` for Windows' `\\?\C:\…`; `None` for a network path.
@@ -506,11 +578,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_files_are_written_and_what_was_changed_is_kept() {
+    fn an_upgrade_brings_every_file_up_to_date_and_loses_no_change() {
         let dir = std::env::temp_dir().join(format!("bt-window-fill-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        assert_eq!(fill(&dir), Ok(vec![]));
+        let first = fill(&dir).unwrap();
+        assert!(first.get("upgraded").is_none(), "new, not upgraded");
         for asset in ASSETS {
             let path = dir.join(asset.path.trim_start_matches('/'));
             assert_eq!(std::fs::read(path).unwrap(), asset.body.as_bytes());
@@ -519,20 +592,38 @@ mod tests {
         // Changed by hand, and one removed.
         std::fs::write(dir.join("looks.js"), "mine").unwrap();
         std::fs::remove_file(dir.join("app.css")).unwrap();
-        assert_eq!(fill(&dir), Ok(vec![]), "changed, but of this version");
+        assert_eq!(fill(&dir).unwrap(), first, "the same version");
         assert_eq!(text("looks.js"), "mine");
         assert!(!text("app.css").is_empty());
-        // As an older version left it: its files, and one of them changed.
-        std::fs::write(dir.join("dom.js"), "older").unwrap();
-        let mut written: Value = serde_json::from_str(&text(WRITTEN)).unwrap();
-        written["/dom.js"] = hash(b"older").into();
-        written["/looks.js"] = hash(b"older too").into();
-        std::fs::write(dir.join(WRITTEN), written.to_string()).unwrap();
-        for _ in 0..2 {
-            assert_eq!(fill(&dir), Ok(vec!["/looks.js"]), "said until it's gone");
+        // As an older version left it, with two files changed: dom.js is the
+        // same in both versions, pages/home.js isn't.
+        let older = |written: &mut Value| {
+            written["version"] = "0.0.1".into();
+            for file in ["/api.js", "/pages/home.js"] {
+                written[file] = hash(b"older").into();
+            }
+            std::fs::write(dir.join(WRITTEN), written.to_string()).unwrap();
+        };
+        older(&mut first.clone());
+        std::fs::write(dir.join("api.js"), "older").unwrap();
+        std::fs::write(dir.join("pages/home.js"), "my home").unwrap();
+        let now = fill(&dir).unwrap();
+        let aside = format!("Changed before {VERSION}/pages/home.js");
+        let said = json!({ "version": VERSION, "moved": [aside] });
+        assert_eq!(now["upgraded"], said);
+        assert_eq!(text(&aside), "my home");
+        for asset in ASSETS.iter().filter(|a| a.path != "/looks.js") {
+            assert_eq!(text(asset.path.trim_start_matches('/')), asset.body);
         }
-        assert_ne!(text("dom.js"), "older");
-        assert_eq!(text("looks.js"), "mine");
+        assert_eq!(text("looks.js"), "mine", "still fits");
+        assert_eq!(fill(&dir).unwrap(), now, "said until it's seen");
+        // The same again: the one set aside first isn't written over.
+        older(&mut now.clone());
+        std::fs::write(dir.join("pages/home.js"), "my second").unwrap();
+        let moved = fill(&dir).unwrap()["upgraded"]["moved"].clone();
+        assert_eq!(moved.as_array().unwrap().len(), 2);
+        assert_eq!(text(&aside), "my home");
+        assert_eq!(text(moved[1].as_str().unwrap()), "my second");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -551,7 +642,23 @@ mod tests {
         });
         std::fs::write(dir.join("app.js"), "mine").unwrap();
         assert_eq!(shared.window_file("/app.js").unwrap().unwrap(), b"mine");
-        assert_eq!(shared.window_files_json()["problem"], Value::Null);
+        let state = shared.window_files_json();
+        assert_eq!(
+            (&state["problem"], &state["made"]),
+            (&Value::Null, &json!(true))
+        );
+        // After an upgrade, until it's seen.
+        let list = dir.join(WRITTEN);
+        let was = std::fs::read_to_string(&list).unwrap();
+        std::fs::write(&list, was.replace(VERSION, "0.0.1")).unwrap();
+        *lock(&shared.window_files.checked) = None;
+        shared.window_file("/app.js").unwrap().unwrap();
+        assert_eq!(shared.window_files_json()["upgraded"]["version"], VERSION);
+        shared
+            .window_files_asked(br#"{"seen": true}"#, &|| None)
+            .unwrap();
+        assert!(shared.window_files_json()["upgraded"].is_null());
+        assert_eq!(std::fs::read_to_string(&list).unwrap(), was);
         let asked = shared.window_files_asked(br#"{"open": true}"#, &|| None);
         assert!(asked.is_err(), "no tray icon");
         let _ = shared.popup_after(None); // one asks

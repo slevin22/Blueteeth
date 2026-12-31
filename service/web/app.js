@@ -1,4 +1,4 @@
-import { store, init, subscribe, LAN, signIn, signInAccount, signOut, retryNow, reopenFromTray, emit, upgradeRestarts, refreshSettings, role, isLimited, ASK_ADMIN } from './api.js';
+import { store, windowFiles, init, subscribe, LAN, signIn, signInAccount, signOut, retryNow, reopenFromTray, emit, upgradeRestarts, refreshSettings, role, isLimited, ASK_ADMIN } from './api.js';
 import { h, s, morph, icon, triIcon } from './dom.js';
 import { askBanner, automationAsk } from './ask.js';
 import { pausedStrip } from './paused.js';
@@ -157,15 +157,25 @@ function clientStrip() {
     h('span', null, h('b', null, 'This PC is a Blueteeth client. '), 'It plays controllers and runs its nodes, but changes are made from one of the cluster’s servers.'));
 }
 
+// As a browser's hard refresh, which an app window has no button for: every file is fetched anew, then the page.
+async function hardReload() {
+  const files = performance.getEntriesByType('resource').map((r) => r.name).filter((u) => u.startsWith(location.origin + '/') && !u.includes('/api/'));
+  await Promise.allSettled([location.origin + '/', ...new Set(files)].map((u) => fetch(u, { cache: 'reload' })));
+  location.reload();
+}
+
 // The window's files come from a folder (Settings → Advanced): said on every page, so it isn't left on by accident.
 function filesStrip() {
   const f = store.state?.service?.window_files;
   if (!f) return null;
-  return h('div', { class: 'notice' + (f.problem || f.old?.length ? ' warn' : ' info'), role: 'note', 'data-key': 'files' },
+  const up = !f.problem && !f.paused && f.upgraded;
+  return h('div', { class: 'notice' + (f.problem || up?.moved.length ? ' warn' : ' info'), role: 'note', 'data-key': 'files' },
     h('span', null, h('b', null, f.problem ? 'The window’s folder isn’t used. ' : f.paused ? 'Built-in window files for now. ' : 'Window files from a folder. '),
-      f.problem ? f.problem + '. These are the built-in files. ' : f.paused ? 'The folder’s are back 10 minutes after you asked for these. ' : 'Reload to see a change. ',
-      !f.problem && !f.paused && f.old?.length ? 'You changed these in an older version, so they may not fit this one: ' + f.old.map((x) => x.slice(1)).join(', ') + '. To get the new ones, delete them and turn this off and on. ' : null,
-      h('a', { class: 'link', href: '#/settings/advanced' }, 'Settings')));
+      f.problem ? f.problem + '. These are the built-in files. ' : f.paused ? 'The folder’s are back 10 minutes after you asked for these. ' : [h('button', { type: 'button', class: 'linkbtn', onclick: hardReload }, 'Reload'), ' to see a change. '],
+      up ? 'Its files were upgraded to Blueteeth ' + up.version + '. ' : null,
+      up?.moved.length ? 'The new version replaces files you had changed. Yours are kept in the folder, to copy your changes from: ' + up.moved.join(', ') + '. ' : null,
+      h('a', { class: 'link', href: '#/settings/advanced' }, 'Settings')),
+    up ? h('button', { type: 'button', class: 'act sm', onclick: () => windowFiles({ seen: true }) }, 'OK') : null);
 }
 
 // Signed in with a role that can't change this page: there as long as the page is, so it may push the rest down.

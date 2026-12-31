@@ -4199,6 +4199,7 @@ fn serve(logs: Arc<LogRing>) -> Result<(), Box<dyn Error>> {
     Shared::start_rooms(&shared);
     shared.take_quick_requests();
     shared.take_popups();
+    shared.start_window_files();
     Shared::start_automations(&shared);
     Shared::start_batteries(&shared);
 

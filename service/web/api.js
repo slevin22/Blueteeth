@@ -558,7 +558,7 @@ export async function patchSettings(partial, key = 'settings') {
   }
 }
 
-// The window's files from a folder (service: src/web/window_files.rs): { on } makes the folder or turns it off, { open } opens it.
+// The window's files from a folder (service: src/web/window_files.rs): { on } makes the folder or turns it off, { open } opens it, { seen } takes the upgrade's note away.
 export const windowFiles = (body) => act('settings', 'POST', '/window-files', body,
   { applies: 'on' in body ? 'now' : false, after: () => Promise.all([refreshSettings(), refreshState()]) });
 

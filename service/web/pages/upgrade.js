@@ -50,9 +50,13 @@ function ask(which, members) {
   const text = all
     ? 'Each server, then each client, checks for a new version and installs it, one at a time and this server last. It stops at the first that fails, and skips any that is offline or too old for this. '
     : 'If there is a new version, it is downloaded and installed, and Blueteeth restarts. ';
+  // Settings → Advanced, "Window files from a folder" (service: src/web/window_files.rs).
+  const files = store.state.service?.window_files;
+  const folder = !files ? null : files.made ? ' The window’s files in your folder are upgraded too. If the new version replaces a file you changed, yours is kept in a folder beside it.'
+    : ' The window’s files come from a folder of your own, which isn’t upgraded: they may not fit the new version.';
   const close = () => { store.ui.upgradeAsk = null; };
   return confirmBox({ id: 'upgrade', title, yes: all ? 'Upgrade all servers' : 'Upgrade',
-    why: [text + DROPS + '.', all && members.length ? ' Besides this server: ' + members.map((m) => m.name + (m.role === 'client' ? ' (client)' : '')).join(', ') + '.' : null],
+    why: [text + DROPS + '.', all && members.length ? ' Besides this server: ' + members.map((m) => m.name + (m.role === 'client' ? ' (client)' : '')).join(', ') + '.' : null, folder],
     onYes: () => { close(); upgrade(all); }, onNo: () => { close(); emit(); } });
 }
 

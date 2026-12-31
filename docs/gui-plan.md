@@ -47,8 +47,10 @@ DNS rebinding:
   the answer (an image or a link firing a GET).
 - **Window files from a folder** (`advanced.window_files`, off by default, each server for itself only): the window on
   this PC gets its files from a folder, read at each load, to try a change without a build. Turning it on makes
-  `%ProgramData%\Blueteeth Window` with the built-in files, for administrators and whoever turned it on to change; a
-  new version updates the files nobody changed and names the changed ones that are older. Another folder, such as
+  `%ProgramData%\Blueteeth Window` with the built-in files, for administrators and whoever turned it on to change.
+  An upgrade brings every file there to the new version as the service starts (owner, 2026-12-31): one that was changed
+  and that the new version replaces is moved to `Changed before <version>` in the folder. "Upgrade…" says so before,
+  and a note in the window after. Another folder, such as
   `service/web`, can be typed in; nothing is written to it. "Open folder in Explorer" goes through the tray icon. A
   folder that anyone but an administrator can change is refused. `/?built-in` uses the built-in files for 10 minutes. A new file
   has to be in `assets.rs` first (`service/src/web/window_files.rs`).

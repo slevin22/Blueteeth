@@ -671,7 +671,8 @@ export function createBackend() {
     const u = state.update.upgrade;
     upgradeSteps(from, asked.has('upgradefails'), (s, more) => {
       u.one = { id: 'demo', from, state: s, at: nowS(), ...more };
-      if (s === 'done') { state.update.current = NEWER; state.update.available = null; versions[state.computers.this.id] = NEWER; }
+      if (s === 'done') { state.update.current = NEWER; state.update.available = null; versions[state.computers.this.id] = NEWER;
+        if (state.service.window_files) state.service.window_files.upgraded = { version: NEWER, moved: ['Changed before ' + NEWER + '/looks.js', 'Changed before ' + NEWER + '/pages/home.js'] }; }
     }, end);
   }
   function upgradeAll() {
@@ -868,9 +869,10 @@ export function createBackend() {
       }
       // window_files.rs
       if (method === 'POST' && path === '/window-files') {
+        if (body.seen) { state.service.window_files.upgraded = null; return {}; }
         if (body.open) throw err(409, 'The Blueteeth tray icon isn’t running. Open ' + settings.advanced.window_files + ' yourself');
         settings.advanced.window_files = body.on ? 'C:\\ProgramData\\Blueteeth Window' : '';
-        state.service.window_files = body.on ? { paused: false, problem: null, old: [] } : null;
+        state.service.window_files = body.on ? { paused: false, problem: null, made: true, upgraded: null } : null;
         return {};
       }
       if (method === 'PATCH' && path === '/settings') {
