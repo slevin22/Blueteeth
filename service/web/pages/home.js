@@ -1,6 +1,6 @@
 import { store, looksOnly, isAdmin, isLimited } from '../api.js';
 import { roomsPanel } from '../places.js';
-import { bluetoothInfo, updatable } from './nodes.js';
+import { bluetoothInfo, ownAddressNotice, updatable } from './nodes.js';
 import { h, s, checkIcon, triIcon, updateNotice, clockNotice, hhmm, devLabel, visibleDevices, liveSlots, realNodes, weakLevel } from '../dom.js';
 
 function ring(taken, total) {
@@ -112,6 +112,6 @@ export default function home({ chip }) {
     lines.length ? lines.map((l) => h('div', { class: 'ev' }, h('span', { class: 'mono muted' }, hhmm(l.time)), h('span', null, l.text))) : h('p', { class: 'sm muted' }, 'Nothing yet.'),
     h('a', { class: 'link', href: '#/diagnose' }, 'What happened →'));
 
-  return h('main', { class: 'main' }, header, updateNotice(st), clockNotice(st), firmware,
+  return h('main', { class: 'main' }, header, updateNotice(st), clockNotice(st), ownAddressNotice(st), firmware,
     h('div', { class: 'row grow' + (setup ? ' insetup' : '') }, h('div', { class: 'col grow2 homemain' }, setup, setup && !boards.length ? null : rooms), h('aside', { class: 'col side homeside' }, players, recent)));
 }

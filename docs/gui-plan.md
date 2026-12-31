@@ -123,7 +123,7 @@ stored values don't change with them (`joycon: pair|single`, `players.pinned_awa
 | **Bluetooth LE** / **Classic Bluetooth** | The two kinds of Bluetooth. | "LE", "Low Energy", "BLE", "classic" |
 | **Remote access** | Opening the window from another PC, a phone or a tablet on the network (owner, 2026-12-25: it isn't only phones): Network → Remote access, setting "Open this window from other PCs, phones and tablets", list "Signed-in devices". | "Phones", "Phone access" |
 | **PC** | Another PC running Blueteeth: "Plays on", "a removed PC". **This PC** is this one's name. | "computer", "machine" for another one |
-| **shared Bluetooth address** | The address every node uses, so "Your controllers see all nodes as one Bluetooth adapter." A node without it shows **Own address**. | "identity" |
+| **shared Bluetooth address** | The address every node uses, so "Your controllers see all nodes as one Bluetooth adapter." A node without it shows **Own address**, and Home a notice with a link to it. | "identity" |
 | **On / Off** | Every two-way setting. | "Yes / No" |
 
 Room-choosing settings have one set of labels (`service/web/rooms.js`), used by both Signal and
@@ -905,7 +905,8 @@ The Network page and node "Connection" setting above are its UI.
     shared, or the service has none). `IDENTITY_PUSHED` 3 (busy pairing) is pushed again after
     that node's `PAIR_RESULT`; 1 shows "takes it when its Bluetooth is switched on".
   - State: `shared_identity` (address or null), each node's `identity: {address, factory,
-    shared (null while the service has none), imported, keys_ready, own_bonds, pushing, push:
+    shared (null while the service has none), own_address (on another one for 15 s: logged as a
+    warning, and Home shows a notice), imported, keys_ready, own_bonds, pushing, push:
     {status: applied|stored|refused|busy, text}}`, null for nodes before 0.10.1;
     `features.identity`. The Nodes page shows the address on the card ("Own address" when it isn't the shared one) and a
     "Bluetooth address" box; the Firmware page's step 5 is now "It joins automatically".

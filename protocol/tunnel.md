@@ -900,7 +900,8 @@ answer these with `ERROR` (unknown type). Addresses are 6 bytes, most significan
   `BOND_DELETED` or `BOND_RECORD`; changes made on the console show at the next SYNC).
   - `active`: the address the node's Bluetooth uses when it's on: the imported shared
     address, or the factory one if none was imported. Reported the same while Bluetooth is
-    switched off or restarting.
+    switched off or restarting. A software node reports the address its adapter really has: its
+    own for the first seconds after a start, and for as long as the adapter won't take the shared one.
   - `factory`: the board's own address (its Wi-Fi MAC + 1), which it uses with no identity
     imported.
   - `flags` bit 0: a shared identity is imported (stored on the node), even one equal to
@@ -921,7 +922,8 @@ answer these with `ERROR` (unknown type). Addresses are 6 bytes, most significan
   - Bluetooth not started yet (a SYNC answered during start-up): stored, and start-up uses
     it. Status 0.
   - Pushing the identity the node already uses (same `active` address, IR and ER) changes
-    nothing: status 0, no restart.
+    nothing: status 0, no restart. A software node whose adapter still has another address
+    (`active` says so) tries to change it again.
   - Status 2: shorter than 38 bytes, or an all-zero address; nothing stored. Also used if
     flash refuses the write (a `LOG` error says so).
   - Status 3: a `PAIR` is running; nothing stored. Push again after its `PAIR_RESULT`.

@@ -10,19 +10,24 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "btstack_chipset_realtek.h"
 #include "btstack_tlv.h"
 #include "fake_btstack.h"
 #include "identity.h"
 #include "radio.h"
 #include "test_harness.h"
 
+// BTstack's own loader, in here so the test sees which settings it would load.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Weverything"
+#include "btstack_chipset_realtek.c"
+#pragma GCC diagnostic pop
+
 // =============================================================================
 // Stand-ins
 // =============================================================================
 
 static const uint8_t SHARED[6] = {0x28, 0xCD, 0xC1, 0x00, 0x00, 0xB0};
-static const char    STOCK[]   = "stock_config";
+static const char    STOCK[]   = "address_stock/rtl8761bu_config";
 
 static bool test_radio_on; // the owner's switch
 static int  test_power_on;
@@ -38,6 +43,11 @@ int hci_power_control(HCI_POWER_MODE mode)
     return 0;
 }
 
+void hci_remove_event_handler(btstack_packet_callback_registration_t *handler)
+{
+    (void)handler;
+}
+
 bool radio_enabled(void)
 {
     return test_radio_on;
@@ -48,10 +58,6 @@ void identity_address(uint8_t out[6])
     memcpy(out, SHARED, 6);
 }
 
-void btstack_chipset_realtek_set_config_file_path(const char *path)
-{
-    (void)path;
-}
 
 // The adapter's settings file, with no address in it.
 static void write_stock(void)
@@ -84,6 +90,19 @@ static void start_changing(void)
     pc_address_recheck();
 }
 
+// The settings BTstack loads at the radio's next start, or 0 if it can't.
+static size_t loaded_settings(uint8_t *out, size_t size)
+{
+    btstack_chipset_realtek_instance()->init(NULL);
+    FILE *file = fopen(config_file_path, "rb");
+    if (file == NULL) {
+        return 0;
+    }
+    size_t length = fread(out, 1, size, file);
+    fclose(file);
+    return length;
+}
+
 // =============================================================================
 // Tests
 // =============================================================================
@@ -96,6 +115,22 @@ static void changing_the_address_restarts_the_radio(void)
     fake_radio_state(HCI_STATE_OFF);
     fake_pass(1000);
     CHECK(test_power_on == 1);
+}
+
+// A newer BTstack ignored the changed settings: the node kept the adapter's own address for good.
+static void the_radio_starts_again_with_the_shared_address_in_its_settings(void)
+{
+    static const uint8_t entry[] = {0x30, 0x00, 0x06, 0xB0, 0x00, 0x00, 0xC1, 0xCD, 0x28};
+    uint8_t              settings[64];
+    btstack_chipset_realtek_set_product_id(0x8771);
+    btstack_chipset_realtek_set_config_folder_path("address_stock");
+    CHECK(loaded_settings(settings, sizeof settings) == 10);
+    start_changing();
+    fake_pass(400);
+    fake_radio_state(HCI_STATE_OFF);
+    fake_pass(1000);
+    CHECK(loaded_settings(settings, sizeof settings) == 10 + sizeof entry);
+    CHECK(memcmp(&settings[10], entry, sizeof entry) == 0);
 }
 
 static void switched_off_during_the_restart_the_radio_stays_off(void)
@@ -129,6 +164,7 @@ static void switched_off_before_the_restart_the_radio_stays_off(void)
 int main(void)
 {
     RUN_TEST(changing_the_address_restarts_the_radio);
+    RUN_TEST(the_radio_starts_again_with_the_shared_address_in_its_settings);
     RUN_TEST(switched_off_during_the_restart_the_radio_stays_off);
     RUN_TEST(switched_off_before_the_restart_the_radio_stays_off);
     return test_harness_summary();

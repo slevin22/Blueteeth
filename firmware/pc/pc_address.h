@@ -14,8 +14,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-// Where the stock settings file is, and where the changed copy is written (the data folder). Call before
-// pc_address_init().
+// Where the stock settings file is, and where the changed copy is written, under the same name (the data folder,
+// which must be another one). Call before pc_address_init().
 void pc_address_set_paths(const char *stock_config_path, const char *data_folder);
 
 // Registers for the radio's state. Whenever it comes up with an address other than the wanted one, the change

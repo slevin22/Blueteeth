@@ -59,7 +59,9 @@ typedef enum {
 // =============================================================================
 
 static char                                   pc_address_stock[PC_STORAGE_PATH_MAX];
+static char                                   pc_address_stock_folder[PC_STORAGE_PATH_MAX];
 static char                                   pc_address_changed[PC_STORAGE_PATH_MAX];
+static char                                   pc_address_changed_folder[PC_STORAGE_PATH_MAX];
 static pc_address_phase_t                     pc_address_phase;
 static int                                    pc_address_send_tries;
 static bd_addr_t                              pc_address_active;       // what the radio had at its last start
@@ -214,6 +216,9 @@ static void pc_address_check(void)
         printf("[addr] the address after the change is NOT equal to the wanted one\n");
         printf("[addr] the adapter still has another address after the change; leaving it (unplug it and plug it "
                "in again to reset it)\n");
+#if defined(BLUETEETH_USB_LINK) && BLUETEETH_USB_LINK
+        tunnel_node_log_info("the adapter kept its own Bluetooth address after the change to the shared one");
+#endif
         return;
     }
     pc_address_tried = true;
@@ -225,7 +230,9 @@ static void pc_address_check(void)
         printf("[addr] cannot make the changed settings (is the stock settings file there and as expected?)\n");
         return;
     }
-    btstack_chipset_realtek_set_config_file_path(own_wanted ? pc_address_stock : pc_address_changed);
+    // The folder, not the file: BTstack makes the file's path again from it at every start of the radio (since 1.8;
+    // a path set for the file alone is lost, and the stock settings loaded instead).
+    btstack_chipset_realtek_set_config_folder_path(own_wanted ? pc_address_stock_folder : pc_address_changed_folder);
     printf("[addr] changing the adapter's address (%s)\n", own_wanted ? "back to its own" : "to the shared one");
     pc_address_phase = PC_ADDRESS_DROPPING;
     // Not inside the state event: BTstack cannot send a command there (status 0x0c), so try from a timer.
@@ -276,7 +283,18 @@ static void pc_address_on_event(uint8_t packet_type, uint16_t channel, uint8_t *
 void pc_address_set_paths(const char *stock_config_path, const char *data_folder)
 {
     snprintf(pc_address_stock, sizeof pc_address_stock, "%s", stock_config_path);
-    snprintf(pc_address_changed, sizeof pc_address_changed, "%s" PC_OS_SEPARATOR "address_config", data_folder);
+    // The copy has the stock file's name, which is the one BTstack looks for in the folder it is given.
+    const char *name = stock_config_path;
+    for (const char *at = stock_config_path; *at != '\0'; at++) {
+        if (*at == '/' || *at == PC_OS_SEPARATOR[0]) {
+            name = at + 1;
+        }
+    }
+    int folder = name > stock_config_path ? (int)(name - stock_config_path) - 1 : 0;
+    snprintf(pc_address_stock_folder, sizeof pc_address_stock_folder, "%.*s", folder > 0 ? folder : 1,
+             folder > 0 ? stock_config_path : ".");
+    snprintf(pc_address_changed_folder, sizeof pc_address_changed_folder, "%s", data_folder);
+    snprintf(pc_address_changed, sizeof pc_address_changed, "%s" PC_OS_SEPARATOR "%s", data_folder, name);
 }
 
 void pc_address_init(void)

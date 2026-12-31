@@ -5,7 +5,7 @@ const SHARED = '28:CD:C1:00:00:A1';
 const DESK = 'RC8A41F0C2D97E15'; // the other Blueteeth computer
 const COUCH = 'RC1B77D2095EC3A8'; // a client of the cluster
 // A node's Bluetooth identity (tunnel §15): its address, the board's own, and whether it's the shared one.
-const ident = (address, factory, bonds, o) => Object.assign({ address, factory, shared: address === SHARED, imported: address !== factory, keys_ready: true, own_bonds: bonds, pushing: false, push: null }, o);
+const ident = (address, factory, bonds, o) => Object.assign({ address, factory, shared: address === SHARED, own_address: address !== SHARED, imported: address !== factory, keys_ready: true, own_bonds: bonds, pushing: false, push: null }, o);
 
 // The console presets as the service lists them (service/src/console/presets.rs): `own` are changed or added ones.
 const GRIPS = ['#0089eb', '#e63946', '#f6c945', '#2ecc71'];
@@ -1101,7 +1101,7 @@ export function createBackend() {
         setTimeout(() => {
           const own = '2C:CF:67:11:6A:05';
           const fresh = ident(own, own, 0, { pushing: true });
-          setTimeout(() => { Object.assign(fresh, { address: SHARED, shared: true, imported: true, pushing: false, push: { status: 'applied', text: 'now uses the shared Bluetooth address' } }); }, 2500);
+          setTimeout(() => { Object.assign(fresh, { address: SHARED, shared: true, own_address: false, imported: true, pushing: false, push: { status: 'applied', text: 'now uses the shared Bluetooth address' } }); }, 2500);
           state.nodes.push({ serial: D, name: 'Node 4C27', plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: version, identity: fresh, bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2], max_devices: 5, status_light: 'on', quiet_light: false, tx_power_dbm: null }, signal_offset_db: 0, protocol: 1, devices: 0, max_devices: 5, frames_per_s: 40, dropped: 0, round_trip_ms: 1.0, delay: { typical_ms: 1.2, worst_ms: 3.1, from: 'checks' }, stutter: null });
           joinBondSync();
           Object.assign(b, { state: 'done', serial: D });
@@ -1302,7 +1302,7 @@ export function createBackend() {
         if (!nd.identity) throw err(409, 'Needs node firmware 0.10.1 — update it from the Firmware page');
         if (nd.identity.shared) throw err(409, 'This node already uses the shared Bluetooth address');
         nd.identity.pushing = true;
-        setTimeout(() => { Object.assign(nd.identity, { address: SHARED, shared: true, imported: true, pushing: false, push: { status: 'applied', text: 'now uses the shared Bluetooth address' } }); }, 2500);
+        setTimeout(() => { Object.assign(nd.identity, { address: SHARED, shared: true, own_address: false, imported: true, pushing: false, push: { status: 'applied', text: 'now uses the shared Bluetooth address' } }); }, 2500);
         return { sent: true };
       }
       const nsm = path.match(/^\/nodes\/([^/]+)\/(settings|identify|restart)$/);

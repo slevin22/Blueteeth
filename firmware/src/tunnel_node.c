@@ -882,6 +882,7 @@ static uint8_t                tunnel_node_identity_bonds;
 #if BLUETEETH_PC
 // pc_address.c: fills `address` with the address the radio has, if that is known; false if not.
 extern bool pc_address_actual(uint8_t address[6]);
+extern void pc_address_recheck(void);
 #endif
 
 // Read afresh each time (SYNC can come before any start-up code has run).
@@ -975,7 +976,10 @@ static uint8_t tunnel_node_identity_push(const tunnel_frame_t *frame)
     if (pairing_busy()) {
         status = TUNNEL_IDENTITY_PAIRING;
     } else if (identity_current(&current) && memcmp(&pushed, &current, sizeof pushed) == 0) {
-        status = TUNNEL_IDENTITY_APPLIED; // already in use: nothing to do
+        status = TUNNEL_IDENTITY_APPLIED; // already stored: nothing to do
+#if BLUETEETH_PC
+        pc_address_recheck(); // but the adapter may have another address still: try again
+#endif
     } else if (!identity_import(&pushed)) {
         tunnel_node_send_log(TUNNEL_LOG_ERROR, "couldn't store the pushed identity");
         status = TUNNEL_IDENTITY_MALFORMED;

@@ -72,6 +72,10 @@ pub const PUSHED_BUSY: u8 = 3;
 /// with another, wait this long from the first report before taking one.
 pub const SETTLE: Duration = Duration::from_secs(10);
 
+/// A node on another address than the shared one for this long is said to be:
+/// a software node takes a few seconds to change it at every start.
+pub const OWN_WAIT: Duration = Duration::from_secs(15);
+
 /// An `IDENTITY_GET` with no answer this long is asked again.
 const GET_RETRY: Duration = Duration::from_secs(5);
 
@@ -93,6 +97,11 @@ struct NodeEntry {
     retry_after_pair: bool,
     /// The last `IDENTITY_PUSHED` status.
     status: Option<u8>,
+    /// Since when it's on another address than the shared one, with no push
+    /// on its way.
+    own_since: Option<Instant>,
+    /// That lasted [`OWN_WAIT`]: logged, and shown in the window.
+    own_address: bool,
 }
 
 /// What a change means: frames to send (node serial, message), and whether
@@ -103,6 +112,8 @@ pub struct Outcome {
     pub sends: Vec<(String, Message)>,
     /// The shared identity was taken just now.
     pub changed: bool,
+    /// A node is now known to be on its own address, or no longer is.
+    pub noticed: bool,
 }
 
 /// Why the owner's "Use the shared identity" wasn't sent.
@@ -156,7 +167,7 @@ pub enum IdentityFileError {
 #[must_use]
 pub fn pushed_text(status: u8) -> &'static str {
     match status {
-        PUSHED_APPLIED => "now uses the shared Bluetooth address",
+        PUSHED_APPLIED => "stored the shared Bluetooth address and changes to it",
         PUSHED_STORED => "takes the shared Bluetooth address when its Bluetooth is switched on",
         PUSHED_MALFORMED => "refused the shared Bluetooth address (it couldn't store it)",
         PUSHED_BUSY => "is busy pairing; it gets the shared Bluetooth address when that ends",
@@ -245,7 +256,12 @@ impl IdentityBook {
     /// A node sent `IDENTITY`.
     pub fn report(&mut self, node: &str, report: NodeIdentity, now: Instant) -> Outcome {
         self.first_report.get_or_insert(now);
-        self.nodes.entry(node.to_owned()).or_default().report = Some(report);
+        let shared = self.shared_address();
+        let entry = self.nodes.entry(node.to_owned()).or_default();
+        let before = entry.report.replace(report);
+        if shared == Some(report.active) && before.is_some_and(|b| b.active != report.active) {
+            info!("identity: node {node} now uses the shared Bluetooth address");
+        }
         self.evaluate(now)
     }
 
@@ -253,9 +269,39 @@ impl IdentityBook {
     /// over, and an unanswered `IDENTITY_GET` is asked again.
     pub fn tick(&mut self, now: Instant) -> Outcome {
         if self.shared.is_some() || self.nodes.is_empty() {
-            return Outcome::default();
+            return Outcome {
+                noticed: self.watch_own(now),
+                ..Outcome::default()
+            };
         }
         self.evaluate(now)
+    }
+
+    /// Finds the nodes that stay on another address than the shared one, or
+    /// no longer do. Returns whether either happened just now.
+    fn watch_own(&mut self, now: Instant) -> bool {
+        let shared = self.shared_address();
+        let mut noticed = false;
+        for (node, entry) in &mut self.nodes {
+            let own = entry
+                .report
+                .filter(|r| !entry.pushing && shared.is_some_and(|s| s != r.active));
+            let Some(report) = own else {
+                entry.own_since = None;
+                noticed |= std::mem::take(&mut entry.own_address);
+                continue;
+            };
+            let since = *entry.own_since.get_or_insert(now);
+            if !entry.own_address && now.saturating_duration_since(since) >= OWN_WAIT {
+                entry.own_address = true;
+                noticed = true;
+                warn!(
+                    "identity: node {node} uses its own Bluetooth address {}, not the shared one: devices paired on other nodes can't connect to it",
+                    text(&report.active)
+                );
+            }
+        }
+        noticed
     }
 
     /// A node answered `IDENTITY_GET` (`None`: its keys aren't ready).
@@ -339,7 +385,7 @@ impl IdentityBook {
         entry.status = None;
         Ok(Outcome {
             sends: vec![(node.to_owned(), Message::IdentityPush(shared.clone()))],
-            changed: false,
+            ..Outcome::default()
         })
     }
 
@@ -418,6 +464,7 @@ impl IdentityBook {
             "address": text(&report.active),
             "factory": text(&report.factory),
             "shared": shared,
+            "own_address": entry.own_address,
             "imported": report.flags & FLAG_IMPORTED != 0,
             "keys_ready": report.flags & FLAG_KEYS != 0,
             "own_bonds": report.bonds,
@@ -687,6 +734,42 @@ mod tests {
         // Without the identity, nothing to give.
         let mut empty = IdentityBook::default();
         assert_eq!(empty.use_shared("P").unwrap_err(), UseError::NoShared);
+    }
+
+    #[test]
+    fn a_node_that_stays_on_its_own_address_is_noticed() {
+        let t0 = Instant::now();
+        let mut book = IdentityBook {
+            shared: Some(identity(A1)),
+            ..IdentityBook::default()
+        };
+        // A software node starts on its adapter's address and changes it.
+        let own = report(C1, C1, FLAG_KEYS | FLAG_IMPORTED, 4);
+        let shared = report(A1, C1, FLAG_KEYS | FLAG_IMPORTED, 4);
+        book.report("S", own, t0);
+        assert!(!book.tick(t0).noticed);
+        book.report("S", shared, t0 + Duration::from_secs(3));
+        assert!(!book.tick(t0 + OWN_WAIT).noticed, "it changed in time");
+
+        // The change fails: said once, and shown until it's put right.
+        book.report("S", own, t0);
+        assert!(!book.tick(t0).noticed);
+        assert_eq!(book.json("S")["own_address"], false);
+        assert!(book.tick(t0 + OWN_WAIT).noticed);
+        assert!(!book.tick(t0 + OWN_WAIT * 2).noticed, "only once");
+        assert_eq!(book.json("S")["own_address"], true);
+
+        // Pushed again: the wait starts over, whatever the node answers.
+        let t1 = t0 + OWN_WAIT * 2;
+        book.use_shared("S").unwrap();
+        assert!(book.tick(t1).noticed);
+        book.pushed("S", PUSHED_APPLIED);
+        assert!(!book.tick(t1).noticed);
+        assert_eq!(book.json("S")["own_address"], false);
+        assert!(book.tick(t1 + OWN_WAIT).noticed, "it still didn't change");
+        book.report("S", shared, t1 + OWN_WAIT);
+        assert!(book.tick(t1 + OWN_WAIT).noticed);
+        assert_eq!(book.json("S")["own_address"], false);
     }
 
     #[test]

@@ -130,6 +130,17 @@ function card(st, n, sel) {
     id && id.shared === false ? h('span', { class: 'sm bad' }, 'Own address: not the shared Bluetooth address') : null);
 }
 
+// Home: connected nodes that stay on their own Bluetooth address. A server before 0.9.8 doesn't say `own_address`.
+export function ownAddressNotice(st) {
+  const own = realNodes(st).filter((n) => n.plugged_in && n.identity && (n.identity.own_address ?? (n.identity.shared === false && !n.identity.pushing)));
+  if (!st.features?.identity || !own.length) return null;
+  const link = (n) => h('a', { class: 'link', href: '#/nodes/' + encodeURIComponent(n.serial), onclick: () => { store.ui.node = n.serial; } }, nodeLabel(n));
+  return h('div', { class: 'notice warn', role: 'note', 'data-key': 'own-address' }, triIcon(14),
+    h('span', null, own.map((n, i) => [i ? (i === own.length - 1 ? ' and ' : ', ') : null, link(n)]),
+      own.length === 1 ? ' uses its own Bluetooth address, not the shared one. Devices paired on other nodes can’t connect to it. Open it to give it the shared address.'
+        : ' use their own Bluetooth addresses, not the shared one. Devices paired on other nodes can’t connect to them. Open each to give it the shared address.'));
+}
+
 // The node's Bluetooth address, and whether it's the shared one every node uses. Shown only for nodes that report
 // it (firmware 0.10.1 and later).
 function identitySection(st, n) {
@@ -143,13 +154,18 @@ function identitySection(st, n) {
   else if (id.pushing || (act && act.state === 'saving')) status = h('p', { class: 'sm muted', role: 'status' }, 'Giving it the shared Bluetooth address… Its Bluetooth restarts, so its devices drop for a moment.');
   else if (id.push && id.push.status === 'busy') status = h('p', { class: 'sm muted', role: 'status' }, 'It is pairing a device. It gets the shared Bluetooth address when that ends.');
   else if (id.push && id.push.status === 'stored' && !id.shared) status = h('p', { class: 'sm muted', role: 'status' }, 'Stored. It takes the shared Bluetooth address when its Bluetooth is switched on.');
-  else if (id.push && id.push.status === 'refused') status = h('p', { class: 'sm bad', role: 'alert' }, 'The node couldn’t store the shared Bluetooth address. Try again, or restart it.');
+  // Stored, but the node reports another address still: a software node's adapter takes a few seconds to change.
+  else if (id.push && id.push.status === 'applied' && id.shared === false) {
+    status = id.own_address
+      ? h('p', { class: 'sm bad', role: 'alert' }, 'The node stored the shared address, but still uses its own. Try again. If that doesn’t help, unplug it and plug it in again.')
+      : h('p', { class: 'sm muted', role: 'status' }, 'Changing to the shared Bluetooth address…');
+  } else if (id.push && id.push.status === 'refused') status = h('p', { class: 'sm bad', role: 'alert' }, 'The node couldn’t store the shared Bluetooth address. Try again, or restart it.');
   let body;
   if (id.shared === true) {
     body = h('p', { class: 'sm strong' }, 'Shared Bluetooth address. Devices paired through any node connect here too.');
   } else if (id.shared === null) {
     body = h('p', { class: 'sm muted' }, 'Blueteeth doesn’t have the shared Bluetooth address yet. It takes it from the first node that has one.');
-  } else if (id.own_bonds === 0) {
+  } else if (id.own_bonds === 0 && !id.own_address) {
     body = h('p', { class: 'sm muted' }, 'Own address for now. Blueteeth gives it the shared one by itself.');
   } else {
     const name = n.name || 'this node';

@@ -326,7 +326,8 @@ if(NOT MSVC)
     target_compile_options(test_pc_address PRIVATE ${TEST_WARNINGS})
     # _CRT_SECURE_NO_WARNINGS: clang on Windows calls fopen deprecated.
     target_compile_definitions(test_pc_address PRIVATE ENABLE_BLE ENABLE_CLASSIC
-        _CRT_SECURE_NO_WARNINGS)
+        HAVE_POSIX_FILE_IO _CRT_SECURE_NO_WARNINGS)
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/address_stock)
     add_test(NAME pc_address COMMAND test_pc_address WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
     # The button's presses, with the test as the button and the timer.

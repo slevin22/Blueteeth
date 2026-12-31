@@ -128,6 +128,9 @@ impl Shared {
         let outcome = book.tick(now);
         if !outcome.sends.is_empty() {
             self.apply_identity(&book, outcome);
+        } else if outcome.noticed {
+            drop(book);
+            self.state_changed();
         }
     }
 
