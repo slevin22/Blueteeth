@@ -79,6 +79,7 @@ pub mod ldap;
 pub mod limited;
 pub mod live;
 pub mod logs;
+pub mod looks;
 pub mod model;
 pub mod node_loans;
 pub mod node_removal;
@@ -1162,7 +1163,7 @@ pub fn node_name(config: &Config, serial: &str) -> String {
 /// pair: all but its name and partner, and a player number is one half's
 /// only, as no two devices have the same.
 fn mates_patch(patch: &serde_json::Value) -> serde_json::Value {
-    const BOTH: [&str; 12] = [
+    const BOTH: [&str; 13] = [
         "presentation",
         "deadzone",
         "rumble",
@@ -1174,6 +1175,7 @@ fn mates_patch(patch: &serde_json::Value) -> serde_json::Value {
         "buttons_on",
         "icon",
         "color",
+        "gradient",
         "joycon",
     ];
     let mut mates = serde_json::Map::new();

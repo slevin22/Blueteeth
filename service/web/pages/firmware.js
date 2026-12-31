@@ -1,5 +1,6 @@
 import { store, emit, flashBoard, flashSerial, updateNode, LAN, ONLY_HERE } from '../api.js';
 import { h, s, mark, notice, updateNotice, checkIcon, nodeName, nodeLabel, realNodes, confirmBox } from '../dom.js';
+import { nodeIcon } from '../icons.js';
 import { newestFirmware, isOlder, updateInfo, updateText, updateButton, updateAsk, borrowOffer, availFor, boardUpdates, updatable } from './nodes.js';
 import { offlineText, isSoftware } from '../wifi.js';
 
@@ -268,7 +269,7 @@ export default function firmware({ chip }) {
       const ask = can ? updateAsk(st, n) : null;
       const there = n.newer_here; // this PC has newer firmware than the server that holds it
       return h('div', { class: 'frow', 'data-key': 'fw-' + n.serial },
-        mark(n.plugged_in ? 'nodeok' : 'nodeoff'),
+        mark(n.plugged_in ? 'nodeok' : 'nodeoff'), nodeIcon(n.serial, 18),
         h('span', { class: 'grow0' }, h('span', { class: 'block strong' }, nodeLabel(n)),
           h('span', { class: 'mono sm block ' + (old || there ? 'changed' : 'muted') }, (n.firmware || '?') + (n.board ? ' · ' + n.board.name : '') + (there ? ' ▲ ' + there.version + ' on this PC' : old ? ' ▲ ' + (avail || newest) + ' available' : n.plugged_in ? ' · current' : ' · ' + offlineText(n))),
           u.text ? h('span', { class: 'sm block ' + (u.kind === 'bad' ? 'bad' : 'muted') }, updateText(u)) : null,

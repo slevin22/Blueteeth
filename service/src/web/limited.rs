@@ -43,6 +43,7 @@ const STATE: &[&str] = &[
     "quick_switches",
     "button_profiles",
     "console_presets",
+    "looks",
     "firmware_available",
 ];
 

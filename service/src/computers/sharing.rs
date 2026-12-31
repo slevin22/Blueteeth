@@ -132,6 +132,8 @@ const ENTRIES: &[&str] = &[
     "console_presets",
     "console_nodes",
     "console_own",
+    "node_looks",
+    "gradients",
     "automations",
     "played_before",
     "automations_active",
@@ -166,11 +168,11 @@ fn of_console_presets(key: &str) -> bool {
     let field = key.strip_prefix(SETTINGS).unwrap_or_default();
     field.starts_with("console_presets/") || field.starts_with("console_nodes/")
 }
-/// Whether `key` is of the nodes' own changes to them, which one before 0.9.8
-/// can't have.
-fn of_console_own(key: &str) -> bool {
+/// Whether `key` is of `section`, which a settings file of a version before
+/// 0.9.8 can't have.
+fn of_section(key: &str, section: &str) -> bool {
     let field = key.strip_prefix(SETTINGS).unwrap_or_default();
-    field.starts_with("console_own/")
+    field.split('/').next() == Some(section)
 }
 /// This computer's data is looked at this often even when [`Marks`] say
 /// nothing changed, in case they missed something.
@@ -1264,11 +1266,15 @@ impl Sharing {
                 updated = true;
                 seen.settings.retain(|key, _| !of_console_presets(key));
             }
-            if here.config.console_own.is_empty()
-                && seen.settings.keys().any(|key| of_console_own(key))
-            {
-                updated = true;
-                seen.settings.retain(|key, _| !of_console_own(key));
+            for (section, none) in [
+                ("console_own", here.config.console_own.is_empty()),
+                ("node_looks", here.config.node_looks.is_empty()),
+                ("gradients", here.config.gradients.is_empty()),
+            ] {
+                if none && seen.settings.keys().any(|key| of_section(key, section)) {
+                    updated = true;
+                    seen.settings.retain(|key, _| !of_section(key, section));
+                }
             }
             seen.per_server = per_server_fields(&here.config)
                 .into_iter()
@@ -2825,6 +2831,11 @@ mod tests {
             c.set_node_console("N1", "ps3");
             c.patch_console_own("N2", Some(&json!({"faces": "label"})))
                 .unwrap();
+            c.patch_node_look("N1", &json!({"icon": "sofa"})).unwrap();
+            let stops = json!([{"at": 0, "color": "#ff0000"}, {"at": 100, "color": "#0000ff"}]);
+            let gradient = json!({"angle": 90, "stops": stops});
+            c.patch_device(PAD, &json!({ "gradient": gradient }))
+                .unwrap();
         });
         let with_presets = kept.read();
         let a = server(A, &kept, Some(&dir), None);
@@ -2835,13 +2846,19 @@ mod tests {
             k.config.console_presets.clear();
             k.config.console_nodes.clear();
             k.config.console_own.clear();
+            k.config.node_looks.clear();
+            k.config.gradients.clear();
         });
         let a = server(A, &kept, Some(&dir), None);
         assert!(a.tick(share::now_ms()).is_empty());
         assert_eq!(kept.read(), with_presets);
         assert_eq!(a.changes(), shared);
         // The file as 0.9.7 writes it.
-        kept.edit(|k| k.config.console_own.clear());
+        kept.edit(|k| {
+            k.config.console_own.clear();
+            k.config.node_looks.clear();
+            k.config.gradients.clear();
+        });
         let a = server(A, &kept, Some(&dir), None);
         assert!(a.tick(share::now_ms()).is_empty());
         assert_eq!(kept.read(), with_presets);

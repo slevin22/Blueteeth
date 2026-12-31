@@ -1,6 +1,7 @@
 // Network → Wi-Fi: how each node reaches its server, and nodes over Wi-Fi.
 import { store, patchSettings } from '../api.js';
 import { h, mark, group, savedBadge, notice, folderNotice, num, dbm, realNodes, nodeLabel } from '../dom.js';
+import { nodeIcon } from '../icons.js';
 import { savedWifi, changeNodes, rebalance } from '../node-wifi.js';
 import { wifiInfo, linkName, offlineText, typicalMs } from '../wifi.js';
 
@@ -21,14 +22,14 @@ export default function wifi({ chip }) {
     h('span', { class: 'pcbox' }, nd.held_by ? nd.held_by.name : 'This PC'),
     h('span', { class: 'wirecell' }, h('span', { class: 'wire ' + (!nd.plugged_in ? 'off' : wifiOn(nd) ? 'wifi' : 'usb'), 'aria-hidden': 'true' }),
       h('span', { class: 'wirelbl' }, !nd.plugged_in ? offlineText(nd) : wifiOn(nd) ? 'Wi-Fi' + (nd.wifi && nd.wifi.rssi != null ? ' · ' + dbm(nd.wifi.rssi) : '') : 'USB cable')),
-    h('span', { class: 'nodebox' }, mark(nd.plugged_in ? 'nodeok' : 'nodeoff'), h('span', null, h('span', { class: 'block strong' }, nodeLabel(nd)), h('span', { class: 'block mono sm muted' }, nd.plugged_in ? [rt(nd), nd.delay ? ' typical delay' : ' round trip'] : 'offline'))),
+    h('span', { class: 'nodebox' }, mark(nd.plugged_in ? 'nodeok' : 'nodeoff'), nodeIcon(nd.serial, 18), h('span', null, h('span', { class: 'block strong' }, nodeLabel(nd)), h('span', { class: 'block mono sm muted' }, nd.plugged_in ? [rt(nd), nd.delay ? ' typical delay' : ' round trip'] : 'offline'))),
   ]));
 
   const table = h('div', { class: 'tablewrap' }, h('table', { class: 'tbl' },
     h('thead', null, h('tr', null, ['Node', 'By', 'Wi-Fi network', 'Wi-Fi state', 'Wi-Fi signal', 'Typical delay'].map((t) => h('th', { scope: 'col' }, t)))),
     h('tbody', null, st.nodes.map((nd) => {
       const info = wifiInfo(nd);
-      return h('tr', null, h('td', null, nodeLabel(nd)), h('td', null, linkName(nd)),
+      return h('tr', null, h('td', null, h('span', { class: 'iconrow' }, nodeIcon(nd.serial, 16), nodeLabel(nd))), h('td', null, linkName(nd)),
         h('td', { class: nd.wifi && nd.wifi.ssid ? '' : 'muted' }, nd.wifi && nd.wifi.ssid ? nd.wifi.ssid : '—'),
         h('td', { class: info.kind === 'bad' ? 'bad' : 'muted' }, info.short),
         h('td', { class: nd.wifi && nd.wifi.rssi != null ? 'mono' : 'muted' }, nd.wifi && nd.wifi.rssi != null ? dbm(nd.wifi.rssi) + (nd.wifi.channel ? ', channel ' + nd.wifi.channel : '') : '—'),

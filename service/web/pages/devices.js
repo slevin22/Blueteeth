@@ -1,5 +1,6 @@
 import { store, patchDevice, forgetDevice, dropForgotten, deviceAction, watchDiagnose, stopDiagnose, emit, looksOnly, isLimited } from '../api.js';
-import { DEVICE_ICONS, DEVICE_COLORS, autoIcon, deviceIcon, iconById } from '../icons.js';
+import { deviceIcon } from '../icons.js';
+import { deviceLookBox } from '../looks.js';
 import { roomLine, roomEvents } from './signal.js';
 import { profiles, mapText } from './buttons.js';
 import { KIND, ROOM } from '../rooms.js';
@@ -455,7 +456,7 @@ function detail(st, d, features, weakDbm) {
         stats.map(([k, v]) => h('div', { class: 'between sm srow' }, h('span', { class: 'muted' }, k), h('span', { class: 'mono' }, v))),
         h('details', { class: 'techbox', 'data-key': 'tech-' + d.address }, h('summary', null, 'Details'),
           tech.map(([k, v]) => h('div', { class: 'between sm srow' }, h('span', { class: 'muted' }, k), h('span', { class: 'mono' }, v)))))),
-    lookBox(d, set),
+    deviceLookBox(d, set),
     h('div', { class: 'actions' },
       isLimited() ? null : h('a', { class: 'act', href: '#/test/' + d.address }, 'Test'),
       h('button', { type: 'button', class: 'act', 'data-limited': '', disabled: !canRc || rcBusy, title: canRc ? RECONNECT_HINT : rcWhy,
@@ -483,36 +484,6 @@ function detail(st, d, features, weakDbm) {
           h('p', { class: 'note nomar' }, h('b', null, 'Replug: '), RECONNECT_HINT),
           h('p', { class: 'note nomar' }, h('b', null, 'Reconnect Bluetooth: '), RECONNECT_BT_HINT),
           h('p', { class: 'note nomar' }, h('b', null, 'Disconnect Bluetooth: '), DISCONNECT_BT_HINT)))));
-}
-
-// Its icon and colour: in the window, and in Home Assistant (docs/mqtt.md). Folded: chosen once, if at all.
-function lookBox(d, set) {
-  const chosen = set.icon && set.icon !== 'auto' ? set.icon : 'auto';
-  const color = set.color || '';
-  const auto = autoIcon(d);
-  const pick = (id, label) => h('button', {
-    type: 'button', class: 'iconpick' + (id === 'auto' ? ' auto' : ''), 'aria-pressed': id === chosen ? 'true' : 'false', title: label, 'aria-label': label,
-    onclick: () => patchDevice(d.address, { icon: id }),
-  }, iconById(id === 'auto' ? auto : id, 22, color || null), id === 'auto' ? h('span', null, 'Auto') : null);
-  const swatch = (c, label) => h('button', {
-    type: 'button', class: 'swatch' + (c ? '' : ' none'), 'aria-pressed': c === color ? 'true' : 'false', title: label, 'aria-label': label,
-    style: c ? { background: c } : null, onclick: () => patchDevice(d.address, { color: c }),
-  });
-  const custom = color && !DEVICE_COLORS.some(([c]) => c === color);
-  return h('details', { class: 'lookbox', 'data-key': 'look-' + d.address },
-    h('summary', null, 'Icon and colour'),
-    h('p', { class: 'lbl' }, 'Icon'),
-    h('div', { class: 'icongrid', role: 'group', 'aria-label': 'Icon' },
-      pick('auto', 'Auto: by what it is (' + DEVICE_ICONS.find(([i]) => i === auto)[1] + ')'),
-      DEVICE_ICONS.map(([id, label]) => pick(id, label))),
-    h('p', { class: 'lbl' }, 'Colour'),
-    h('div', { class: 'swatches', role: 'group', 'aria-label': 'Colour' },
-      swatch('', 'No colour'),
-      DEVICE_COLORS.map(([c, label]) => swatch(c, label)),
-      h('label', { class: 'swatch custom' + (custom ? ' on' : ''), title: 'Another colour', style: custom ? { background: color } : null },
-        h('input', { type: 'color', class: 'sr', value: color || '#3b82f6', 'aria-label': 'Another colour', onchange: (e) => patchDevice(d.address, { color: e.target.value }) }),
-        custom ? null : '+')),
-    h('p', { class: 'note' }, 'Shown in the list here and in Home Assistant, which also gets the colour.'));
 }
 
 // Forgotten devices whose name and settings are kept for if they're paired again.

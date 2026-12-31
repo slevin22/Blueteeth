@@ -1,8 +1,9 @@
-// Device icons and colours, chosen on a device's page (settings `icon`, `color`).
+// Icons and colours of devices and nodes, chosen on their pages (looks.js).
 // The ids match DEVICE_ICONS in src/web/settings.rs, which gives Home Assistant the
 // Material Design icon of each. These are Blueteeth's own line drawings, in the
 // window's 24×24 stroke style; the controller makers' choices are shapes, not logos.
-import { icon } from './dom.js';
+import { store } from './api.js';
+import { h, icon, s } from './dom.js';
 
 const PAD = 'M7 7h10a5 5 0 0 1 4.8 6.4l-.6 2.2a2.6 2.6 0 0 1-4.5 1L15 15H9l-1.7 1.6a2.6 2.6 0 0 1-4.5-1l-.6-2.2A5 5 0 0 1 7 7z';
 const ring = (x, y, r) => `M${x + r} ${y}a${r} ${r} 0 1 1-${2 * r} 0a${r} ${r} 0 1 1 ${2 * r} 0z`;
@@ -82,15 +83,74 @@ export function autoIcon(d) {
   return 'gamepad';
 }
 
-const pathOf = (id) => (DEVICE_ICONS.find(([i]) => i === id) || DEVICE_ICONS[0])[2];
+// What a node can have, by where it is: these, then the devices' that suit one.
+const ROOM_ICONS = [
+  ['node', 'Node', 'M7 3h10v18H7zM10 7h4' + dot(12, 17)],
+  ['router', 'Router', 'M4 14h16v6H4zM8 14V6M16 14V6' + dot(8, 17) + dot(11, 17) + 'M5.5 4a4 4 0 0 1 5 0M13.5 4a4 4 0 0 1 5 0'],
+  ['usb', 'USB stick', 'M8 9h8v12H8zM9.5 9V3h5v6' + dot(11, 6) + dot(13, 6)],
+  ['chip', 'Chip', 'M7 7h10v10H7zM10 7V3M14 7V3M10 21v-4M14 21v-4M7 10H3M7 14H3M21 10h-4M21 14h-4'],
+  ['home', 'House', 'M3 11l9-8 9 8M5.5 9v11h13V9M10 20v-6h4v6'],
+  ['sofa', 'Sofa', 'M5 11V7a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v4M3 11a2 2 0 0 1 4 0v3h10v-3a2 2 0 0 1 4 0v7H3zM6 18v2M18 18v2'],
+  ['bed', 'Bed', 'M3 5v15M3 17h18M21 20v-6a3 3 0 0 0-3-3h-8v6' + ring(6.5, 12.5, 1.6)],
+  ['desk', 'Desk', 'M2 9h20M4 9v11M20 9v11M13 9v6h7M16 12h1'],
+  ['kitchen', 'Kitchen', 'M7 3v18M4 3v5a3 3 0 0 0 6 0V3M17 21V3c-3 1.5-4 5-4 9h4'],
+  ['bath', 'Bathroom', 'M3 12h18v2a5 5 0 0 1-5 5H8a5 5 0 0 1-5-5zM6 12V5.5a2.5 2.5 0 0 1 5 0M7 19l-1 2M17 19l1 2'],
+  ['stairs', 'Stairs', 'M3 20h5v-5h5v-5h5V5h3'],
+  ['garage', 'Garage', 'M3 21V9l9-5 9 5v12M7 21v-9h10v9M7 15h10M7 18h10'],
+  ['tree', 'Outside', 'M12 3l5 7h-3l4 6H6l4-6H7zM12 16v5'],
+  ['book', 'Books', 'M12 6c-2-1.5-5-2-9-2v14c4 0 7 .5 9 2 2-1.5 5-2 9-2V4c-4 0-7 .5-9 2zM12 6v14'],
+];
+const FOR_NODES = ['tv', 'gamepad', 'joystick', 'wheel', 'laptop', 'speaker', 'headphones', 'light', 'fitness', 'music', 'bluetooth', 'person', 'baby', 'star', 'heart', 'crown', 'bolt', 'fire', 'rocket', 'ghost', 'robot', 'cat', 'dog', 'flower'];
+export const NODE_ICONS = ROOM_ICONS.concat(DEVICE_ICONS.filter(([id]) => FOR_NODES.includes(id)));
 
-// A device's icon in its colour (`settings`: its own, or a forgotten device's kept ones).
-export function deviceIcon(d, size = 20, settings = d.settings || {}) {
-  const id = settings.icon && settings.icon !== 'auto' ? settings.icon : autoIcon(d);
-  const color = /^#[0-9a-f]{6}$/i.test(settings.color || '') ? settings.color : null;
-  return iconById(id, size, color);
+const ALL = new Map(DEVICE_ICONS.concat(ROOM_ICONS).map(([id, , path]) => [id, path]));
+const isColor = (c) => /^#[0-9a-f]{6}$/i.test(c || '');
+
+// ---------- gradients (service: src/web/looks.rs) ----------
+// A device's, or null: only while it still has the first of its colours.
+export function gradientOf(address, color) {
+  const g = store.state?.looks?.gradients?.[address];
+  return g && g.stops?.length > 1 && g.stops[0].color === color ? g : null;
+}
+export const gradientCss = (g) => 'linear-gradient(' + g.angle + 'deg, ' + g.stops.map((s) => s.color + ' ' + s.at + '%').join(', ') + ')';
+
+// Each drawing has its own, as one in a hidden part of the page isn't drawn elsewhere. Numbered from the start for every
+// drawing of the page, so that an unchanged page stays unchanged.
+let drawn = 0;
+function gradientStroke(g) {
+  if (!drawn) queueMicrotask(() => { drawn = 0; });
+  const id = 'grad-' + ++drawn + '-' + g.angle + '-' + g.stops.map((s) => s.color.slice(1) + s.at).join('-');
+  // As CSS draws it in a square: through the middle, long enough for the corners.
+  const a = (g.angle * Math.PI) / 180, x = Math.sin(a), y = -Math.cos(a);
+  const half = 10 * (Math.abs(x) + Math.abs(y));
+  const n = (v) => v.toFixed(2);
+  return [id, s('linearGradient', { id, gradientUnits: 'userSpaceOnUse', x1: n(12 - x * half), y1: n(12 - y * half), x2: n(12 + x * half), y2: n(12 + y * half) },
+    g.stops.map((stop) => s('stop', { offset: stop.at + '%', 'stop-color': stop.color })))];
 }
 
+// ---------- drawing ----------
+// A device's icon in its colour or gradient (`settings`: its own, or a forgotten device's kept ones).
+export function deviceIcon(d, size = 20, settings = d.settings || {}) {
+  const id = settings.icon && settings.icon !== 'auto' ? settings.icon : autoIcon(d);
+  return iconById(id, size, gradientOf(d.address || settings.address, settings.color) || settings.color);
+}
+
+// `color`: #rrggbb, a gradient, or nothing.
 export function iconById(id, size = 20, color = null) {
-  return icon(pathOf(id), size, { class: 'devicon', style: color ? { color } : null });
+  const path = ALL.get(id) || ALL.get('gamepad');
+  if (!color?.stops) return icon(path, size, { class: 'devicon', style: { color: isColor(color) ? color : '' } });
+  const [stroke, gradient] = gradientStroke(color);
+  const out = icon(path, size, { class: 'devicon', stroke: 'url(#' + stroke + ')' });
+  out.prepend(gradient);
+  return out;
+}
+
+// How a node looks: { icon, color }, each empty when not chosen (or not known here).
+export function nodeLook(serial) {
+  const look = store.state?.looks?.nodes?.[serial] || {};
+  return { icon: ALL.has(look.icon) ? look.icon : '', color: isColor(look.color) ? look.color : '' };
+}
+export function nodeIcon(serial, size = 20) {
+  const { icon: id, color } = nodeLook(serial);
+  return h('span', { class: 'nodeic', 'aria-hidden': 'true', style: { color, background: color ? color + '2e' : '' } }, icon(ALL.get(id || 'node'), size));
 }

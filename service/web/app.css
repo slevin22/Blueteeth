@@ -768,6 +768,17 @@ button.dev{width:100%}
 .swatch{width:26px;height:26px;border-radius:50%;border:1px solid var(--line,#8884);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;color:var(--muted);background:var(--raised)}
 .swatch[aria-pressed=true],.swatch.custom.on{box-shadow:0 0 0 2px var(--surface,#fff),0 0 0 4px var(--text)}
 .swatch.none{background:linear-gradient(135deg,transparent 45%,var(--muted) 45% 55%,transparent 55%),var(--raised)}
+.swatch.wide{width:52px;border-radius:13px}
+.nodeic{flex:none;display:inline-flex;padding:5px;margin:-5px;border-radius:8px;color:var(--muted)}
+.ncard .nodeic,.nset .nodeic,.frow .nodeic,.nodebox .nodeic{margin:-5px 0}
+.gradedit>.swatches{margin-bottom:14px}
+.gradbar{position:relative;height:28px;margin:4px 12px 16px;border-radius:8px;border:1px solid var(--line);cursor:copy}
+.gradstop{position:absolute;top:50%;width:20px;height:36px;padding:0;transform:translate(-50%,-50%);border:2px solid var(--panel);border-radius:8px;box-shadow:0 0 0 1px var(--edge);cursor:ew-resize;touch-action:none}
+.gradstop::after{content:'';position:absolute;inset:-6px -4px}
+.gradstop[data-sel]{z-index:1;box-shadow:0 0 0 3px var(--text)}
+.gradrow{align-items:center;margin-bottom:12px}
+.graddir{display:flex;flex-wrap:wrap;gap:16px;align-items:center}
+.gradshow{flex:none;width:72px;height:72px;border-radius:12px;border:1px solid var(--line)}
 .keptbox summary{cursor:pointer}
 /* Signal: prefer plugged-in nodes, per kind */
 .wiredrow{padding:6px 0;border-top:1px solid var(--line,#8882)}
@@ -792,6 +803,10 @@ button.dev{width:100%}
   .act,.grp>button{min-width:44px}
   .tabs>a,.linkbtn{height:auto;min-height:44px}
   .help,.plus,.swatch{width:44px;height:44px}
+  .swatch.wide{width:64px;border-radius:22px}
+  .gradbar{height:44px;margin:4px 16px 20px}
+  .gradstop{width:28px;height:52px}
+  .gradstop::after{inset:0 -8px}
   .icongrid{grid-template-columns:repeat(auto-fill,minmax(44px,1fr))}
   .iconpick{height:44px}
   .lookbox summary,.techbox summary,.keptbox summary,.by-hand summary{min-height:44px;line-height:44px}

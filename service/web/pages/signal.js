@@ -1,6 +1,7 @@
 import { store, patchSettings, emit, fetchSignal, isAdmin, isLimited } from '../api.js';
 import { h, s, group, choose, slider, notice, savedBadge, devLabel, nodeName, nodeOf, nodeBySerial, visibleDevices, halves, sideName, isPad, weakPct, weakLevel, agoText as ago, hhmm } from '../dom.js';
 import { isOlder } from './nodes.js';
+import { nodeLook } from '../icons.js';
 import { ROOM, ON_OFF } from '../rooms.js';
 
 // The first node firmware that reports signal strength (LINK_QUALITY).
@@ -24,6 +25,7 @@ function nodeTitle(st, serial) {
   return /^node\b/i.test(n) ? n : 'Node ' + n;
 }
 
+// By the order they come in; a node with a colour of its own (looks.js) has its line in that, with the same dashes.
 const STYLES = [['var(--live)', ''], ['var(--brand)', '7 4'], ['var(--ok)', '2 4']];
 const X0 = 40, X1 = 636, WINDOW = 10 * 60 * 1000;
 const y = (v) => 20 + (-40 - v) * 3;
@@ -36,7 +38,8 @@ function chart(st, d, weak, note) {
   for (const p of pts) if (!nodes.includes(p.node)) nodes.push(p.node);
   const lines = nodes.map((nd, i) => {
     const mine = pts.filter((p) => p.node === nd);
-    const [col, dash] = STYLES[i % STYLES.length];
+    const [other, dash] = STYLES[i % STYLES.length];
+    const col = nodeLook(nd).color || other;
     return s('polyline', { points: mine.map((p) => (X0 + (1 - (now - p.t) / WINDOW) * (X1 - X0)).toFixed(1) + ',' + y(Math.max(-100, Math.min(-40, p.v))).toFixed(1)).join(' '),
       fill: 'none', stroke: col, 'stroke-width': 2.5, 'stroke-dasharray': dash || null });
   });
@@ -54,7 +57,7 @@ function chart(st, d, weak, note) {
     // Said inside the chart, so the page doesn't move when readings start or stop.
     note ? s('text', { x: 338, y: 115, 'text-anchor': 'middle', 'font-size': 14, fill: 'var(--muted)' }, note) : null);
   const legend = h('div', { class: 'legend' }, nodes.map((nd, i) => h('span', { class: 'inl' },
-    s('svg', { width: 22, height: 6, 'aria-hidden': 'true' }, s('path', { d: 'M0 3h22', stroke: STYLES[i % 3][0], 'stroke-width': 2.5, 'stroke-dasharray': STYLES[i % 3][1] || null })), 'heard by ' + nodeName(st, nd))),
+    s('svg', { width: 22, height: 6, 'aria-hidden': 'true' }, s('path', { d: 'M0 3h22', stroke: nodeLook(nd).color || STYLES[i % 3][0], 'stroke-width': 2.5, 'stroke-dasharray': STYLES[i % 3][1] || null })), 'heard by ' + nodeName(st, nd))),
     h('span', null, 'A Classic Bluetooth device is heard only by the node it’s connected to.'));
   return [chartEl, legend];
 }

@@ -480,7 +480,13 @@ export async function patchDevice(address, partial) {
   if (!d) return;
   const key = 'device:' + address;
   const before = { ...d.settings };
-  Object.assign(d.settings, partial);
+  // A gradient is kept beside the settings, which have its first colour (service: src/web/looks.rs).
+  const { gradient, ...local } = partial;
+  if (gradient) local.color = gradient.stops[0].color;
+  const gradients = ((store.state.looks ||= {}).gradients ||= {});
+  const had = gradients[address];
+  if ('color' in local || gradient === null) { if (gradient) gradients[address] = gradient; else delete gradients[address]; }
+  Object.assign(d.settings, local);
   // These have a choice per PC: the other PCs' stay.
   for (const k of ['player_on', 'buttons_on']) if (partial[k]) d.settings[k] = { ...before[k], ...partial[k] };
   pending++;
@@ -494,7 +500,8 @@ export async function patchDevice(address, partial) {
     setSaved(key, { state: 'saved', applies: r.applies });
   } catch (e) {
     const cur = store.state.devices.find((x) => x.address === address);
-    if (cur) restore(cur.settings, before, partial);
+    if (cur) restore(cur.settings, before, local);
+    if (had) store.state.looks.gradients[address] = had; else if (gradient) delete store.state.looks.gradients[address];
     if (e.status === 401) store.unauthorized = true;
     setSaved(key, { state: 'error', msg: e.message });
   } finally {
@@ -1098,6 +1105,9 @@ export async function lend(address, what) {
 // { max_devices, status_light ('on' | 'quiet' | 'off'), tx_power_dbm, status_page } sent to the node,
 // which answers with its full list (in the node's `settings` in the state).
 export const setNodeSettings = async (serial, partial) => !!await act('node:' + serial, 'POST', '/nodes/' + encodeURIComponent(serial) + '/settings', partial, { applies: (r) => r.applies || 'now' });
+
+// How a node looks: { icon, color }, empty for as it was at first. Kept by the service, for every server.
+export const setNodeLook = async (serial, partial) => !!await act('look:' + serial, 'PATCH', '/nodes/' + encodeURIComponent(serial) + '/look', partial);
 
 // action: 'identify' | 'restart'.
 export const nodeAction = async (serial, action) => !!await act('node-action:' + serial, 'POST', '/nodes/' + encodeURIComponent(serial) + '/' + action, action === 'identify' ? { seconds: 10 } : {}, { what: action });

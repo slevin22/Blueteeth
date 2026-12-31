@@ -2,7 +2,7 @@
 // opens the device's details beside it; the table then keeps its first three columns.
 import { store, emit } from '../api.js';
 import { roomsAround, roomWithin, roomChoices, h, group, choose, mark, icon, dbm, devLabel, nodeName, nodeOf, playsAt, slotOf, weakPct, batteries, batteryMark, weakest, cantPlayOn, placeName, seatWait } from '../dom.js';
-import { deviceIcon } from '../icons.js';
+import { deviceIcon, nodeIcon } from '../icons.js';
 import { choices, asSetting, playOn, wishLine } from '../places.js';
 
 // Fewer devices than this are seen at a glance: search and the finer filters would only be in the way.
@@ -137,7 +137,7 @@ function line(st, r, cur, weakDbm, withPcs) {
       h('span', { class: 'dphone sm muted' }, [r.node || (r.room ? r.room.name : ''), r.weak ? 'weak signal' : ''].filter(Boolean).map((t) => ' · ' + t).join(''))),
     h('td', { class: 'dc-battery' }, batteryMark(st, d) || h('span', { class: 'muted' }, '—')),
     withPcs ? h('td', { class: 'dc-pc' }, playCell(st, r)) : null,
-    h('td', { class: 'dc-node' }, r.node ? [h('span', { class: 'block wrapany' }, r.node), place ? h('span', { class: 'block sm muted wrapany' }, place) : null]
+    h('td', { class: 'dc-node' }, r.node ? [h('span', { class: 'iconrow' }, nodeIcon(nodeOf(r.d), 16), h('span', { class: 'wrapany' }, r.node)), place ? h('span', { class: 'block sm muted wrapany' }, place) : null]
       : r.room ? h('span', { class: 'muted wrapany', title: 'Its home room' }, r.room.name) : h('span', { class: 'muted' }, '—')),
     h('td', { class: 'dc-signal' }, r.rssi != null
       ? [h('span', { class: 'bar thin', 'aria-hidden': 'true' }, h('span', { class: 'fill' + (r.weak ? ' weak' : ''), style: { width: weakPct(r.rssi) + '%' } })),

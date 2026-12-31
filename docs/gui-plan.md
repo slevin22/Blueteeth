@@ -321,6 +321,7 @@ Applies: now, conn (next connect), restart (node restart).
 | Trigger as button threshold | D | 0-100 % | 50 % | now |
 | Rumble strength | D* | 0-100 % | 100 % | now (built 2026-12-16) |
 | Gyro | D | on · off | on | now |
+| Icon and colour | D | an icon; one colour (presets or any) or a gradient: 2 to 8 colours, each at a place, and a direction in degrees. Kept apart from the device's settings (`web/looks.rs`): Home Assistant and versions before 0.9.8 get the first colour | auto, none | now |
 | Lights / light bar | D | from player slot · colour · off | from slot | now |
 | Battery warning | D* | off · 10 % · 20 % | 20 % | now |
 | Allowed nodes | D | all · chosen nodes | all | now |
@@ -502,6 +503,7 @@ skips it isn't sent the same name again until it reconnects. Nodes before 0.11.1
 | Status light | on · quiet · off | on | now |
 | Bluetooth transmit power | low · normal · high | normal | restart |
 | Scan duty (LE) | power-saving · normal · fast | normal | now |
+| Icon and colour | an icon (rooms, node kinds, some of the devices'), a colour (presets or any); shown wherever the node is, on every server | node, none | now |
 | Firmware updates (global) | ask me · when idle · never | ask me | — |
 
 Actions: **Identify** (blink), **Restart**, **Update firmware** (opens the Firmware page), **Use the shared address**, **Retire node…**.

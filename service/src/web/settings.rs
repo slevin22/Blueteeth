@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::looks::{Gradient, NodeLook};
 use crate::automation::{Active, Automation, PlayedBefore};
 use crate::console::presets::{self, ConsolePreset};
 use crate::profile::remap::{self, ButtonMap};
@@ -711,6 +712,14 @@ pub struct Config {
     /// for the same reason.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub console_own: BTreeMap<String, ConsolePreset>,
+    /// How each node looks (`super::looks`), by serial. Apart for the same
+    /// reason.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub node_looks: BTreeMap<String, NodeLook>,
+    /// Devices' gradients, by address: go by [`Config::gradient`]. Apart for
+    /// the same reason.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub gradients: BTreeMap<String, Gradient>,
     /// Automations (`crate::automation`), by id. Only written when there are
     /// any.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -1115,7 +1124,9 @@ impl Config {
 
     /// Applies a patch to a device's settings. Returns the new settings and
     /// when they take effect. A player number taken by another device is
-    /// moved to this one.
+    /// moved to this one. `gradient` in it is the device's
+    /// [`Config::gradient`]: its first colour is the device's too, and a
+    /// colour without it takes it away.
     ///
     /// # Errors
     /// [`SettingsError`] if the patch is invalid; nothing changes then.
@@ -1125,7 +1136,16 @@ impl Config {
         patch: &Value,
     ) -> Result<(DeviceSettings, Applies), SettingsError> {
         let current = self.device(address);
-        let mut next: DeviceSettings = merged(&current, patch)?;
+        let mut patch = patch.clone();
+        let given = patch.as_object_mut().and_then(|p| p.remove("gradient"));
+        let gradient = match given.as_ref().filter(|g| !g.is_null()) {
+            Some(gradient) => Some(Gradient::read(gradient)?),
+            None => None,
+        };
+        if let Some(first) = gradient.as_ref().and_then(|g| g.stops.first()) {
+            patch["color"] = first.color.clone().into();
+        }
+        let mut next: DeviceSettings = merged(&current, &patch)?;
         if next.name.as_deref().is_some_and(|n| n.trim().is_empty()) {
             next.name = None;
         }
@@ -1182,6 +1202,11 @@ impl Config {
         // choice for moving mid-session goes to the nodes
         // (`blueteeth::web::rooms`).
         let applies = Applies::Now;
+        if let Some(gradient) = gradient {
+            self.gradients.insert(address.to_owned(), gradient);
+        } else if given.is_some() || patch.get("color").is_some() {
+            self.gradients.remove(address);
+        }
         self.devices.insert(address.to_owned(), next.clone());
         Ok((next, applies))
     }
@@ -1377,6 +1402,7 @@ impl Config {
         let settings = self.devices.remove(address);
         let before = self.played_before.remove(address);
         if completely {
+            self.gradients.remove(address);
             return settings.is_some() | self.forgotten.remove(address).is_some();
         }
         let own_name = own_name.map(str::trim).filter(|n| !n.is_empty());
@@ -1756,6 +1782,7 @@ impl Config {
     /// was kept.
     pub fn forget_node(&mut self, serial: &str) -> bool {
         let mut changed = self.nodes.remove(serial).is_some();
+        changed |= self.node_looks.remove(serial).is_some();
         if !serial.is_empty() && self.solo == serial {
             self.solo.clear();
             changed = true;
@@ -2072,9 +2099,7 @@ impl DeviceSettings {
                 problem: "must be auto or one of the icons the window offers".into(),
             });
         }
-        let hex = self.color.strip_prefix('#').unwrap_or("");
-        if !self.color.is_empty() && (hex.len() != 6 || !hex.chars().all(|c| c.is_ascii_hexdigit()))
-        {
+        if !self.color.is_empty() && !super::looks::is_color(&self.color) {
             return Err(SettingsError::Value {
                 field: "color".into(),
                 problem: "must be empty or a colour such as #3b82f6".into(),

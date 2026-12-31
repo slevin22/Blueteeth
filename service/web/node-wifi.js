@@ -2,6 +2,7 @@
 // A password is only ever read from its field when it is sent, and the field is emptied first.
 import { store, emit, patchSettings, rebalanceNow, saveWifi, forgetSavedWifi, changeWifi } from './api.js';
 import { h, mark, group, choose, notice, agoText, andList, errorLine, confirmBox, nodeLabel } from './dom.js';
+import { nodeIcon } from './icons.js';
 import { isOlder, scanBox } from './pages/nodes.js';
 import { isSoftware, linkName, offlineText } from './wifi.js';
 
@@ -185,7 +186,7 @@ export function changeNodes(st) {
         const why = cant(n, u.test);
         return h('label', { class: 'check', 'data-key': n.serial },
           h('input', { type: 'checkbox', checked: !why && !!u.picked[n.serial], disabled: !!why, onchange: (e) => { u.picked[n.serial] = e.target.checked; emit(); } }),
-          h('span', { class: 'wrapany' }, nodeLabel(n), h('span', { class: 'sm muted' }, ' · ' + (why || (n.wifi && n.wifi.ssid ? n.wifi.ssid : 'no Wi-Fi yet') + ', on ' + linkName(n)))));
+          nodeIcon(n.serial, 16), h('span', { class: 'wrapany' }, nodeLabel(n), h('span', { class: 'sm muted' }, ' · ' + (why || (n.wifi && n.wifi.ssid ? n.wifi.ssid : 'no Wi-Fi yet') + ', on ' + linkName(n)))));
       }),
       can.length > 1 ? h('button', { type: 'button', class: 'act self', onclick: () => { const all = chosen.length < can.length; for (const n of can) u.picked[n.serial] = all; emit(); } }, chosen.length < can.length ? 'Choose all' : 'Choose none') : null)
       : h('p', { class: 'sm muted' }, 'No nodes yet.'),

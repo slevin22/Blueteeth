@@ -231,6 +231,9 @@ pub enum Route {
     ScanNodeWifi(String),
     /// `POST /api/v1/nodes/<serial>/wifi/change`: one node of a change.
     ChangeNodeWifi(String),
+    /// `PATCH /api/v1/nodes/<serial>/look`: its icon and colour. In the
+    /// shared settings, so never passed on.
+    NodeLook(String),
     /// `POST /api/v1/wifi/change`: several nodes at once.
     ChangeWifi,
     /// `POST /api/v1/rebalance`: look now for nodes to move.
@@ -1693,6 +1696,9 @@ impl Window {
                 }
                 Err(e) => error(409, &e.to_string()),
             },
+            Route::NodeLook(serial) => {
+                refusable(self.shared.set_node_look(&serial, &request.body), 200)
+            }
             Route::ChangeNodeWifi(serial) => {
                 refusable(self.shared.change_node_wifi(&serial, &request.body), 202)
             }
@@ -2766,6 +2772,9 @@ pub fn route(method: &str, url: &str) -> Route {
                 "DELETE" => Route::ForgetSavedWifi,
                 _ => Route::WrongMethod,
             },
+            ["nodes", serial, "look"] if valid_serial(serial) => {
+                only("PATCH", Route::NodeLook((*serial).to_owned()))
+            }
             ["nodes", serial, "wifi", "change"] if valid_serial(serial) => {
                 only("POST", Route::ChangeNodeWifi((*serial).to_owned()))
             }

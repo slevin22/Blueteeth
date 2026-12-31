@@ -1,4 +1,4 @@
-import { DEVICE_ICONS } from './icons.js';
+import { DEVICE_ICONS, NODE_ICONS } from './icons.js';
 // Demo backend: fake data mirroring the mockup. PATCHes change the in-memory data.
 const A = '2307530000006681', B = '44F019C20B7E5D10', C = '9A0C0B7E5D100C7E', D = 'E66138935F2A4C27', E = '5B21C04D7A3E9F18', CONSOLE = '28CDC10000A17F20';
 const SHARED = '28:CD:C1:00:00:A1';
@@ -83,6 +83,9 @@ export function createBackend() {
       { at: new Date(Date.now() - 9 * 60000).toISOString(), automation: '0c0c0c02', name: 'Couch mode', why: 'DualSense connected', outcome: 'done', text: 'Play DualSense on GAMING-PC.' },
       { at: new Date(Date.now() - 41 * 60000).toISOString(), automation: '0c0c0c02', name: 'Couch mode', why: 'Xbox Wireless Controller connected', outcome: 'conditions', text: 'Not done: it needs that it is between 18:00 and 23:30.' }],
     console_presets: consolePresets(fresh ? [] : [{ id: '0c0c0c01', name: 'Two on the TV', from: 'switch2', controllers: 2, faces: 'label' }]),
+    // As service/src/web/looks.rs tells it.
+    looks: fresh ? { nodes: {}, gradients: {} } : { nodes: { [A]: { icon: 'sofa', color: '#f97316' }, [B]: { icon: 'bed', color: '#a855f7' }, [C]: { icon: 'desk', color: '' } },
+      gradients: { '4C:B9:9B:11:2A:01': { angle: 135, stops: [{ at: 0, color: '#3b82f6' }, { at: 50, color: '#a855f7' }, { at: 100, color: '#ec4899' }] } } },
     button_profiles: fresh ? [] : [{ id: '0b0b0b01', name: 'Swapped triggers', buttons: { LB: 'LT', LT: 'LB', RB: 'RT', RT: 'RB' } }],
     rooms: fresh ? [] : [{ id: '0a0a0a01', name: 'Living room', inside: null, pc: null, pc_chosen: '' }, { id: '0a0a0a04', name: 'Upstairs', inside: null, pc: null, pc_chosen: '' }, { id: '0a0a0a02', name: 'Bedroom', inside: '0a0a0a04', pc: null, pc_chosen: '' }, { id: '0a0a0a03', name: 'Office', inside: '0a0a0a04', pc: null, pc_chosen: '' }],
     quick_switches: [{ id: '3f0c9a12', name: 'Desk set', device: 'E4:17:D8:30:5B:02', devices: ['E4:17:D8:30:5B:02', 'D3:55:6E:0A:C2:77'], buttons: ['key:E0', 'key:45'], hold_ms: 0, computers: [] },
@@ -106,7 +109,7 @@ export function createBackend() {
       { serial: E, any_console: true, name: 'Garage', radio: true, plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: '0.10.1', identity: ident('2C:CF:67:04:B1:3D', '2C:CF:67:04:B1:3D', 2), bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2], max_devices: 8, status_light: 'on', quiet_light: false, tx_power_dbm: null }, signal_offset_db: 0, protocol: 1, devices: 0, max_devices: 8, frames_per_s: 40, dropped: 0, round_trip_ms: 1.1, delay: { typical_ms: 1.3, worst_ms: 3.6, from: 'checks' }, stutter: null },
     ],
     devices: [
-      dev('4C:B9:9B:11:2A:01', 'DualSense', { family: 'DualSense Wireless Controller', vendor_id: 0x054c, product_id: 0x0ce6, busid: '1-2', rssi: -52, battery: 80, reports_per_s: 250, latency_ms: 0.8, settings: { name: null, presentation: 'native', player: '1', joycon: 'pair' } }),
+      dev('4C:B9:9B:11:2A:01', 'DualSense', { family: 'DualSense Wireless Controller', vendor_id: 0x054c, product_id: 0x0ce6, busid: '1-2', rssi: -52, battery: 80, reports_per_s: 250, latency_ms: 0.8, settings: { name: null, presentation: 'native', player: '1', joycon: 'pair', color: '#3b82f6' } }),
       dev('04:03:D6:00:00:EC', 'Joy-Con (L)', { label: 'Joy-Con (L) + (R)', family: 'Switch Pro Controller, from Joy-Con', pair_with: '58:2F:40:00:00:D3', rssi: -63, battery: 55 }),
       // The right half dropped and came back through the Bedroom node: still one pair.
       dev('58:2F:40:00:00:D3', 'Joy-Con (R)', { node: B, label: 'Joy-Con (L) + (R)', family: 'Switch Pro Controller, from Joy-Con', busid: '1-1', pair_with: '04:03:D6:00:00:EC', rssi: -66, battery: 60 }),
@@ -830,7 +833,13 @@ export function createBackend() {
             d.settings.icon = v;
             continue;
           }
+          // Its first colour is the device's; a colour without it ends it (looks.rs).
+          if (k === 'gradient') {
+            if (v) { state.looks.gradients[d.address] = clone(v); d.settings.color = v.stops[0].color; } else delete state.looks.gradients[d.address];
+            continue;
+          }
           if (k === 'color') {
+            delete state.looks.gradients[d.address];
             if (v !== '' && !/^#[0-9a-f]{6}$/i.test(v)) throw Object.assign(new Error('color: must be empty or a colour such as #3b82f6'), { status: 400 });
             d.settings.color = v.toLowerCase();
             continue;
@@ -1249,6 +1258,13 @@ export function createBackend() {
         recompute();
         return { forgotten: true, nodes_now: now, nodes_later: syncing().length - now };
       }
+      const lk = path.match(/^\/nodes\/([^/]+)\/look$/);
+      if (lk && method === 'PATCH') {
+        const serial = decodeURIComponent(lk[1]);
+        if (body.icon && !NODE_ICONS.some(([i]) => i === body.icon)) throw err(400, 'icon: must be one of the icons the window offers');
+        Object.assign(state.looks.nodes[serial] ||= {}, body);
+        return { applies: 'now' };
+      }
       // Removing a node (service: node_removal.rs): refused on USB, otherwise its session ends and it leaves the lists.
       const rm = path.match(/^\/nodes\/([^/]+)\/forget$/);
       if (rm && method === 'POST') {
@@ -1257,6 +1273,7 @@ export function createBackend() {
         if (nd.plugged_in && nd.link === 'usb') throw err(409, 'Unplug the node from its PC first: while it\u2019s plugged in by USB it stays connected, and would just show up again. Then remove it here.');
         for (const d of state.devices) if (d.node === nd.serial) Object.assign(d, { connected: false, node: null, busid: null, reports_per_s: 0, latency_ms: null });
         state.nodes = state.nodes.filter((x) => x !== nd);
+        delete state.looks.nodes[nd.serial];
         recompute();
         return { removed: nd.serial };
       }

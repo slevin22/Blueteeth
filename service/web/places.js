@@ -3,9 +3,9 @@
 // and puts nodes, PCs and other rooms in them; dragging one into another room does the same.
 import { store, emit, patchDevice, connectThrough, addRoom, patchRoom, removeRoom, orderRooms, placeServer, placeNode, looksOnly, isLimited } from './api.js';
 import { offlineText, linkName, recentStutter, stutterShort } from './wifi.js';
+import { nodeIcon } from './icons.js';
 import { roomById, roomsAround, roomWithin, roomChoices, h, icon, triIcon, mark, dbm, devLabel, slotOf, weakPct, nodeName, nodeLabel, realNodes, visibleDevices, batteries, battSaid, weakest, savedBadge, saveFailed, spent, refusal, confirmBox, notice, nodeOf, playsAt, consoles, cantPlayOn, placeName, seatWait } from './dom.js';
 
-const NODE = 'M7 3h10v18H7zM10 7h4M12 17h.01';
 const PC = 'M3 5h18v11H3zM9 20h6M12 16v4';
 const STATE = { this: 'This PC', connected: 'Connected', connecting: 'Connecting', away: 'Offline', refused: 'Refused', not_linked: 'Not linked' };
 
@@ -44,7 +44,7 @@ export function throughPick(st, d, after) {
       const now = d.connected && nodeOf(d) === n.serial;
       return h('button', { type: 'button', class: 'pickrow', 'aria-pressed': now || (waiting(d) && d.wish.node === n.serial), disabled: now || !nodeReady(n),
         onclick: () => { connectThrough(d.address, n.serial); after?.(); emit(); } },
-      h('span', { class: 'ell', title: n.name || null }, nodeLabel(n)), h('span', { class: 'sm muted' }, now ? 'now' : !n.plugged_in ? 'offline' : !nodeReady(n) ? 'Bluetooth off' : n.room_name && n.room_name !== n.name ? n.room_name : ''));
+      h('span', { class: 'iconrow' }, nodeIcon(n.serial, 16), h('span', { class: 'ell', title: n.name || null }, nodeLabel(n))), h('span', { class: 'sm muted' }, now ? 'now' : !n.plugged_in ? 'offline' : !nodeReady(n) ? 'Bluetooth off' : n.room_name && n.room_name !== n.name ? n.room_name : ''));
     }))];
 }
 
@@ -189,7 +189,7 @@ function nodeRow(st, n, bluetoothInfo) {
   };
   const drop = (x) => { if (place) playOn(st, st.devices.find((y) => y.address === x.id), place); else connectThrough(x.id, n.serial); };
   return h('a', { class: 'pcrow' + (over === key ? ' dropping' : ''), ...(can ? target(key, takes, drop) : {}), href: '#/nodes/' + encodeURIComponent(n.serial), 'data-key': 'node-' + n.serial, ...(editsRooms() ? drag('node', n.serial) : {}) },
-    icon(NODE, 20, { class: 'kindicon' }),
+    nodeIcon(n.serial, 20),
     h('div', { class: 'grow0' }, h('div', { class: 'strong500 wrapany' }, nodeLabel(n)),
       h('div', { class: 'sm muted' }, n.plugged_in ? 'Node · ' + linkName(n) + ' · ' + n.devices + ' of ' + n.max_devices : offlineText(n),
         n.plugged_in && n.latency_warning ? h('span', { class: 'warnv' }, ' · slow, ' + n.round_trip_ms + ' ms') : null,

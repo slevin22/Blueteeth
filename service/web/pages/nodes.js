@@ -2,6 +2,8 @@ import { store, emit, patchSettings, setNodeWifi, forgetNodeWifi, scanNodeWifi, 
 import { removeNode, borrowNode, setNodeSolo } from '../api.js';
 import { roomChoices, spent, h, mark, notice, num, triIcon, group, choose, field, slider, dbm, savedBadge, nodeOf, realNodes, badInput, inputNote, confirmBox, errorLine, saveFailed, refusal, nodeLabel, andList, progressBar, visibleDevices } from '../dom.js';
 import { consoleText } from '../places.js';
+import { nodeIcon } from '../icons.js';
+import { nodeLookBox } from '../looks.js';
 import { presets, presetOf, presetText, presetLimit, shownBy, optionFields, optionsOf } from './consoles.js';
 import { changesOverWifi, changeOne } from '../node-wifi.js';
 import { wifiInfo, linkName, offlineText, isSoftware, seenLine, seenShort, typicalMs, delayTitle, recentStutter, stutterShort, stutterParagraphs } from '../wifi.js';
@@ -111,7 +113,7 @@ function card(st, n, sel) {
   const label = nodeLabel(n) + ', ' + (n.held_by ? 'held by ' + n.held_by.name + ', ' : '') + (n.plugged_in ? linkName(n) + ', ' + text : offlineText(n)) + (old && boardUpdates(n) ? ', firmware update available' : '');
   return h('a', { class: 'ncard' + (on ? ' sel' : '') + (bt && bt.off ? ' btoff' : ''), href: '#/nodes/' + encodeURIComponent(n.serial), 'aria-current': on ? 'true' : null, 'aria-label': label,
     onclick: () => { store.ui.node = n.serial; } },
-    h('span', { class: 'inl' }, mark(n.plugged_in ? 'nodeok' : 'nodeoff'), h('span', { class: 'h2' }, nodeLabel(n)),
+    h('span', { class: 'inl' }, mark(n.plugged_in ? 'nodeok' : 'nodeoff'), nodeIcon(n.serial, 20), h('span', { class: 'h2' }, nodeLabel(n)),
       bt && bt.off ? h('span', { class: 'pill btbadge' }, bt.enabled === false ? 'Bluetooth off' : 'Bluetooth off soon') : null),
     h('span', { class: 'sm muted' }, 'Serial …' + n.serial.slice(-8) + ' · ' + linkName(n)),
     // Clusters: a node another server holds; changes made here are passed on to it.
@@ -842,12 +844,13 @@ export default function nodes({ route, chip }) {
   const settings = isLimited() ? null : sel ? h('section', { class: 'panel c-br grow2 nset', 'aria-labelledby': 'ns-h' },
     h('a', { class: 'back', href: '#/nodes' }, '← All nodes'),
     h('div', { class: 'between wrap gap12' },
-      h('h2', { id: 'ns-h', class: 'h2', 'data-focus': '' }, nodeLabel(sel) + ' settings'),
+      h('div', { class: 'iconrow' }, nodeIcon(sel.serial, 24), h('h2', { id: 'ns-h', class: 'h2', 'data-focus': '' }, nodeLabel(sel) + ' settings')),
       f.node_settings ? savedBadge(store, 'node:' + sel.serial) : null),
     seenLine(sel) ? h('p', { class: 'sm muted nomar wrapany' }, offlineText(sel) + '. ', seenLine(sel), '.') : null,
     stutterSection(st, sel),
     f.node_bluetooth ? bluetoothSection(st, sel) : null,
     f.node_settings ? settingsSection(st, sel, f) : notice('Node settings aren’t available yet.'),
+    nodeLookBox(sel),
     f.identity ? identitySection(st, sel) : null,
     f.ota ? updateSection(st, sel) : null,
     f.wifi_setup && !isSoftware(sel) ? wifiSection(st, sel) : null,
