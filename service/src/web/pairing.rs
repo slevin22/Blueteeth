@@ -2384,7 +2384,13 @@ impl Shared {
         // One lock at a time.
         let connected = self.outputs().contains_key(serial);
         let found = connected || self.model().nodes.iter().any(|n| n.serial == serial);
-        found || self.config().nodes.contains_key(serial)
+        found
+            || self.config().nodes.contains_key(serial)
+            // One that is off now, and was last on another server.
+            || self.computers().remote_status().iter().any(|(_, _, status)| {
+                let nodes = status["nodes"].as_array();
+                nodes.is_some_and(|nodes| nodes.iter().any(|n| n["serial"] == serial))
+            })
     }
 
     /// `POST /api/v1/nodes/<serial>/settings`. The room name and signal

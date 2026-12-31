@@ -1,6 +1,6 @@
 import { store, emit, patchSettings, setNodeWifi, forgetNodeWifi, scanNodeWifi, showSetupNetwork, updateNode, setNodeBluetooth, setNodeSettings, nodeAction, useSharedIdentity, isLimited, isAdmin, LAN, wantAdapters, useAdapter, removeAdapter, adapterRun } from '../api.js';
 import { removeNode, borrowNode, setNodeSolo, wakeSwitch } from '../api.js';
-import { roomChoices, spent, h, mark, notice, num, triIcon, group, choose, field, slider, dbm, savedBadge, nodeOf, realNodes, badInput, inputNote, confirmBox, errorLine, saveFailed, refusal, nodeLabel, andList, progressBar, visibleDevices } from '../dom.js';
+import { roomChoices, spent, h, mark, notice, num, triIcon, group, choose, field, slider, dbm, savedBadge, nodeOf, realNodes, badInput, inputNote, confirmBox, errorLine, saveFailed, refusal, nodeLabel, andList, progressBar, visibleDevices, consoles } from '../dom.js';
 import { consoleText } from '../places.js';
 import { nodeIcon } from '../icons.js';
 import { nodeLookBox } from '../looks.js';
@@ -599,6 +599,8 @@ function consolePreset(st, n, ns, save) {
 // Waking a sleeping Switch 2 (service: web/console_wake.rs). The nodes send what one of its own controllers would, so
 // one is needed once: any node that hears it call the Switch offers it here.
 const canWake = (n) => { const [a, b] = (n.firmware || '0.0').split('.').map(Number); return n.plugged_in && (a > 0 || b >= 22); };
+// The Switch can cut its node's power as it goes to sleep: that's when this is needed.
+const wakesWhileOff = (st, n) => !n.plugged_in && shownBy(st, n)?.shows_as === 'pro' && (!!n.console_wake || consoles(st).some((c) => c.id === 'node:' + n.serial));
 function wakeBox(st, n) {
   const key = 'wake:' + n.serial;
   const setting = store.ui.wakeSet === n.serial;
@@ -613,7 +615,7 @@ function wakeBox(st, n) {
     .sort((a, b) => b.rssi - a.rssi).filter((c, i, all) => all.findIndex((o) => o.controller === c.controller && o.console === c.console) === i);
   const body = !nodes.some((o) => o.serial !== n.serial && canWake(o)) ? notice('Waking a Switch 2 needs another node near it with firmware 0.22.0, as this one may have no power while the Switch sleeps.', 'info')
     : setting ? h('div', { class: 'qsform' },
-      h('p', null, 'Take a Joy-Con 2 or Pro Controller 2 that’s paired with the Switch itself. With the Switch asleep, press HOME on it near a node. The Switch wakes, and the controller shows up here for a minute.'),
+      h('p', null, 'Take a Joy-Con 2 or Pro Controller 2 that’s paired with the Switch itself. With the Switch asleep, press HOME on it near a node. The node plugged into the Switch may be off meanwhile. The Switch wakes, and the controller shows up here for a minute.'),
       heard.length ? h('div', { class: 'stack gap8' }, heard.map((c) => h('div', { class: 'wrap gap8', 'data-key': c.controller + c.console },
         h('button', { type: 'button', class: 'pri', onclick: () => keep({ controller: c.controller, product: c.product, console: c.console }) }, 'Use this ' + c.model),
         h('span', { class: 'sm muted' }, 'heard by ' + c.by + ', ' + dbm(c.rssi)))))
@@ -720,7 +722,7 @@ function settingsSection(st, n, f) {
           fmt: (v) => (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v) + ' dB', onCommit: (v) => save({ signal_offset_db: v }) }),
         h('p', { class: 'note' }, 'Added to what this node hears when Blueteeth picks the node that pairs a device. Raise it for a node tucked behind a TV; lower it for one that hears the next room too.')),
       homeRow(st, n, save),
-      on && has(USB_PORT_KEY) ? usbPort(st, n, ns, save) : null,
+      on && has(USB_PORT_KEY) ? usbPort(st, n, ns, save) : wakesWhileOff(st, n) ? wakeBox(st, n) : null,
       on && has(1) ? h('div', null, h('p', { class: 'lbl' }, 'Most devices at once'),
         choose({ label: 'Most devices at once', value: ns.max_devices, onPick: (v) => save({ max_devices: v }), options: [1, 2, 3, 4, 5, 6, 7, 8].map((x) => [x, String(x)]) }),
         h('p', { class: 'note' }, 'Over this, new connections are refused here; the device tries another node.')) : null,

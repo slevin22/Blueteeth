@@ -7175,8 +7175,19 @@ mod tests {
             1
         );
         wait_until("the button's", || wakes() == 1);
-        // Forgotten.
+        // Forgotten, and set up again, with the node off as the Switch sleeps.
+        drop(node);
+        wait_until("the node is off", || {
+            shared.state_now()["nodes"][0]["plugged_in"] == false
+        });
         let forget = serde_json::from_value(json!({ "console_wake": null })).unwrap();
+        shared.change_node(NODE_SERIAL, &forget).unwrap();
+        let again = json!({ "console_wake": {
+            "controller": "01:02:03:04:05:06", "product": 0x2066, "console": "98:E2:55:99:1F:97" } });
+        shared
+            .change_node(NODE_SERIAL, &serde_json::from_value(again).unwrap())
+            .unwrap();
+        assert!(shared.config().console_wake.contains_key(NODE_SERIAL));
         shared.change_node(NODE_SERIAL, &forget).unwrap();
         assert!(shared.wake_switch2_asked(&asked, false).is_err());
     }
