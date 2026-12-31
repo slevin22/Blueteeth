@@ -83,6 +83,9 @@ pub struct Answer {
     /// A folder to open, asked for in the window.
     #[serde(default)]
     pub folder: Option<std::path::PathBuf>,
+    /// A web address to open in the default browser, asked for the same way.
+    #[serde(default)]
+    pub address: Option<String>,
 }
 
 /// One letter in [`LETTERS`].

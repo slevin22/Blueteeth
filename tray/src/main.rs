@@ -634,6 +634,12 @@ fn wait_for_popups(client: Arc<Client>, proxy: EventLoopProxy<UserEvent>) {
                     warn!("couldn't open {}: {e}", folder.display());
                 }
             }
+            // Only a web page: anything else could start a program.
+            if let Some(address) = answer.address.filter(|a| a.starts_with("https://")) {
+                if let Err(e) = platform::open_url(&address) {
+                    warn!("couldn't open {address}: {e}");
+                }
+            }
             if let Some(popup) = answer.popup {
                 if proxy.send_event(UserEvent::Popup(popup)).is_err() {
                     return;

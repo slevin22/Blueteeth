@@ -9,7 +9,8 @@
 //! which was the last.
 //!
 //! The same line asks the tray to open a folder ([`Shared::open_folder`]): the
-//! service has no desktop to open one on.
+//! service has no desktop to open one on; and the same for an address in the
+//! default browser ([`Shared::open_address`]).
 
 // =============================================================================
 // Imports
@@ -54,7 +55,7 @@ pub struct Popups {
 #[derive(Debug, Default)]
 struct Last {
     number: u64,
-    /// When, what it is in the answer (`popup` or `folder`), and it.
+    /// When, what it is in the answer (`popup`, `folder` or `address`), and it.
     shown: Option<(Instant, &'static str, Value)>,
     /// When a tray last asked.
     asked: Option<Instant>,
@@ -113,7 +114,7 @@ impl Popups {
         self.came.notify_all();
     }
 
-    /// `{"n", "popup"}`, or `folder` too: the last one after number `after`, waited for up to
+    /// `{"n", "popup"}`, or `folder` or `address` too: the last one after number `after`, waited for up to
     /// `wait`. Any other number, such as one from before the service
     /// restarted, only gets the number there is.
     fn after(&self, after: Option<u64>, wait: Duration) -> Value {
@@ -150,13 +151,23 @@ impl Shared {
 
     /// Has this computer's tray open `folder`; `false` if there is none.
     pub fn open_folder(&self, folder: &str) -> bool {
+        self.have_tray_open("folder", folder)
+    }
+
+    /// Has this computer's tray open the `https://` `address` in the default
+    /// browser; `false` if there is none.
+    pub fn open_address(&self, address: &str) -> bool {
+        self.have_tray_open("address", address)
+    }
+
+    fn have_tray_open(&self, what: &'static str, value: &str) -> bool {
         let asked = {
             let last = self.popups.last.lock();
             last.unwrap_or_else(PoisonError::into_inner).asked
         };
         let there = asked.is_some_and(|at| at.elapsed() < THERE);
         if there {
-            self.popups.say("folder", folder.into());
+            self.popups.say(what, value.into());
         }
         there
     }

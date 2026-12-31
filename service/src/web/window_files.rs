@@ -211,6 +211,17 @@ impl Shared {
         sid: &dyn Fn() -> Option<String>,
     ) -> Result<Value, Refused> {
         let asked: Value = serde_json::from_slice(body).unwrap_or_default();
+        if asked["open"] == "progress" {
+            // The window is Edge's; the owner's browser may be another.
+            let advanced = self.config().settings.advanced.clone();
+            if !advanced.developer || advanced.progress_url.is_empty() {
+                return Err(refused(409, "It's off"));
+            }
+            if !self.open_address(&advanced.progress_url) {
+                return Err(refused(409, "The Blueteeth tray icon isn't running"));
+            }
+            return Ok(json!({}));
+        }
         if asked["open"] == true {
             let folder = self.config().settings.advanced.window_files.clone();
             if folder.is_empty() {
@@ -671,6 +682,36 @@ mod tests {
         assert!(shared.window_file("/app.js").is_none());
         assert!(dir.join("app.js").is_file(), "left there");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_progress_page_opens_through_the_tray_while_its_on() {
+        let shared = Shared::new(
+            crate::web::Config::default(),
+            None,
+            std::sync::Arc::default(),
+        );
+        let open = || shared.window_files_asked(br#"{"open": "progress"}"#, &|| None);
+        let after = shared.popup_after(None)["n"].as_u64();
+        assert!(open().is_err(), "off");
+        shared
+            .edit_settings(|c| {
+                c.settings.advanced.progress_url = "https://example.com/p".into();
+                Ok(())
+            })
+            .unwrap();
+        assert!(open().is_err(), "without developer mode");
+        shared
+            .edit_settings(|c| {
+                c.settings.advanced.developer = true;
+                Ok(())
+            })
+            .unwrap();
+        assert!(open().is_ok());
+        assert_eq!(
+            shared.popup_after(after)["address"],
+            "https://example.com/p"
+        );
     }
 
     #[test]

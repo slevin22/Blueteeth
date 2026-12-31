@@ -562,6 +562,11 @@ export async function patchSettings(partial, key = 'settings') {
 export const windowFiles = (body) => act('settings', 'POST', '/window-files', body,
   { applies: 'on' in body ? 'now' : false, after: () => Promise.all([refreshSettings(), refreshState()]) });
 
+// The sidebar's Progress link, in the default browser: this window may be Edge's own. Without the tray icon, as any link.
+export async function openProgress(url) {
+  try { await backend.send('POST', '/window-files', { open: 'progress' }); } catch (e) { window.open(url, '_blank', 'noopener,noreferrer'); }
+}
+
 // Actions that only exist when the matching feature flag is true.
 export async function post(path, body, key) {
   setSaved(key || path, { state: 'saving' });
