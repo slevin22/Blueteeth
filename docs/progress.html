@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Blueteeth progress</title>
-<meta name="claude:search" content="A progress page for a Bluetooth controller relay project, with two tabs. Progress has two columns: what was completed most recently, and the to-dos and roadmap by high, medium and low complexity, newest first. To test is a checklist to tick off or delete from, one or several at once, saying which tests need help. Styled like a ruled planning-office page.">
+<meta name="claude:search" content="A progress page for a Bluetooth controller relay project, with two tabs. Progress has two columns: what was completed most recently, and the to-dos and roadmap by high, medium and low complexity, newest first. To test is a log: each test takes any number of passes, fails and notes, and moves to Done when it's no longer needed. Styled like a ruled planning-office page.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;700&display=swap" rel="stylesheet">
 <style>
@@ -45,16 +45,30 @@ button.bad{border-color:var(--acc);color:light-dark(#a62c15,#f08a70)}
 :focus-visible{outline:3px solid var(--acc);outline-offset:2px}
 .bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;margin:0 0 12px}
 .grp{display:flex;flex-wrap:wrap}.grp button+button{margin-left:-1px}
-.picked{justify-content:flex-start;position:sticky;top:0;z-index:1;background:var(--panel);border:1px solid var(--ink);padding:10px 14px}
+.picks{justify-content:flex-start;display:flex;flex-wrap:wrap;gap:8px;align-items:center}.picks.any{position:sticky;top:0;z-index:1;background:var(--bg);padding:8px 0}
+#n{color:var(--muted);min-width:6.5em}
 #said{margin:0 0 8px;color:var(--muted)}#said:empty{display:none}
-#tests li{display:grid;grid-template-columns:28px minmax(0,1fr) auto;gap:10px;align-items:start;overflow-wrap:anywhere}
-#tests li.none{display:block;color:var(--muted)}#tests li.on{background:light-dark(#fbeee9,#2b1f1b)}
-#tests input{width:22px;height:22px;margin:2px 0;accent-color:var(--acc)}#tests label{cursor:pointer}
-#tests p{margin:2px 0 0;max-width:75ch}.did label b{text-decoration:line-through}.did p{color:var(--muted)}
+#tests>li{border-bottom:1px solid var(--rule);overflow-wrap:anywhere}#tests>li.on{background:light-dark(#fbeee9,#2b1f1b)}#tests>li.none{color:var(--muted)}
+.top{display:grid;grid-template-columns:22px minmax(0,1fr) auto;gap:4px 12px;align-items:start}
+input[type=checkbox]{width:22px;height:22px;margin:2px 0;accent-color:var(--acc)}#tests label{cursor:pointer}
+.top p{margin:2px 0 0;max-width:75ch}
+.acts{display:flex;gap:4px}.acts button{padding:0 11px}.acts .yes,.acts .no{width:44px;padding:0;font-size:19px;font-weight:700}
+.yes,.ok{color:var(--ok)}.no,.ko{color:light-dark(#a62c15,#f08a70)}
+.sum{font-size:14px;font-weight:600;margin-left:8px;white-space:nowrap}
 .who{font-size:14px;font-weight:600}.alone{color:var(--ok)}.help{color:light-dark(#a62c15,#f08a70)}
+.log{margin-left:34px}.log ul{background:none;margin-top:6px;border-left:2px solid var(--rule)}
+.log li{border:0;padding:2px 0 2px 12px;font-size:15px;display:flex;flex-wrap:wrap;gap:0 10px;align-items:baseline}
+.log li>span{white-space:pre-wrap;flex:0 1 auto;max-width:75ch}.log time{line-height:inherit}
+button.link{min-height:30px;padding:0 4px;border:0;background:none;color:var(--muted);text-decoration:underline;font-size:14px}
+.write{margin:8px 0 4px 34px;display:flex;flex-wrap:wrap;gap:8px;align-items:end}
+.write label{flex:1 1 260px;font-size:14px;color:var(--muted)}
+textarea{display:block;width:100%;font:inherit;font-size:16px;color:var(--ink);background:var(--bg);border:1px solid var(--rule);padding:9px 12px;min-height:44px;max-height:40vh;resize:vertical;field-sizing:content}
 .ask{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+#toast{position:fixed;inset:auto 16px 16px;margin:auto;width:fit-content;max-width:calc(100% - 32px);display:flex;gap:12px;align-items:center;background:var(--ink);color:var(--bg);padding:8px 8px 8px 16px;z-index:2}
+#toast button{background:none;color:inherit;border-color:currentColor}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
-@media(max-width:600px){#tests li{grid-template-columns:28px minmax(0,1fr)}#tests li>:nth-child(3){grid-column:2;justify-self:start}}
+@media(max-width:600px){#n{min-width:0}}
+@media(max-width:760px){.acts{grid-column:1/-1}.acts button{flex:1 1 auto}.log,.write{margin-left:0}}
 </style><script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 </head><body><main>
 <h1>Blueteeth progress</h1>
@@ -85,16 +99,17 @@ button.bad{border-color:var(--acc);color:light-dark(#a62c15,#f08a70)}
 </div>
 
 <div id="p-tests" role="tabpanel" aria-labelledby="t-tests" hidden>
-<p class="lede">Tick a test once it worked. Nothing here is needed to keep using Blueteeth.</p>
+<p class="lede">Log each try with ✓ or ✗, as often as you like, and add details. Claude reads the log when you ask. Done takes a test off this list; its log stays.</p>
 <div class="bar">
 <div class="grp" role="group" aria-label="Show">
-<button type="button" data-f="open">To do</button><button type="button" data-f="claude">Claude can do alone</button><button type="button" data-f="done">Done</button>
+<button type="button" data-f="open">To test</button><button type="button" data-f="pass">Passed</button><button type="button" data-f="fail">Failed</button><button type="button" data-f="claude">Claude can do alone</button><button type="button" data-f="done">Done</button>
 </div>
-<button type="button" id="sel">Select several</button>
+<div id="moves"></div>
 </div>
-<div class="bar picked" id="pick" hidden></div>
+<div class="bar picks" id="pick"></div>
 <p id="said" role="status"></p>
 <ul id="tests"></ul>
+<div id="toast" role="status" hidden></div>
 </div>
 </main>
 <script>
@@ -611,8 +626,9 @@ document.getElementById('commits').innerHTML=commits.map(([h,m])=>`<li><code>${h
 const tab=()=>{const at=location.hash==='#tests'?'tests':'progress';for(const n of['progress','tests']){document.getElementById('p-'+n).hidden=n!==at;const a=document.getElementById('t-'+n);a.setAttribute('aria-selected',n===at);a.tabIndex=0}};
 addEventListener('hashchange',tab);tab();
 
-// ---------- tests: what was ticked or deleted is in the page's database (tests/<id>: done, doneAt, deleted) ----------
-// Newest first. An id never changes: ticks and deletions are kept under it. why: what Claude is needed for; claude: Claude
+// ---------- tests: the page's database has what is off the list (tests/<id>: done, doneAt, deleted) and the log, a document
+// for each entry (results/<any>: test, result pass|fail|note, text, at, by if it isn't the owner) ----------
+// Newest first. An id never changes: the log and deletions are kept under it. why: what Claude is needed for; claude: Claude
 // can do it without the owner, and how.
 const tests=[
 {"id": "dualsense-reconnect-0-9-8-dev-40", "title": "DualSense reconnect (0.9.8-dev.40)", "how": "Update the node to firmware 0.21.4, let the DualSense go to sleep, then press the PS button once"},
@@ -691,64 +707,120 @@ const tests=[
 const $=id=>document.getElementById(id);
 const make=(tag,props,...kids)=>{const n=Object.assign(document.createElement(tag),props);n.append(...kids.filter(k=>k!=null));return n};
 const btn=(text,onclick,cls='')=>make('button',{type:'button',className:cls,onclick},text);
-let db=null,rows=null,show='open',picking=false,asking=null,stay=new Set();const picked=new Set(),items=new Map();
+let db=null,rows=null,kept=null,log=null,show='open',asking=null;
+// stay: shown until the filter changes, though a new result would move it. wide: its whole log is shown.
+const stay=new Set(),wide=new Set(),picked=new Set(),items=new Map();
 const say=t=>{$('said').textContent=t};
-const fits=r=>stay.has(r.id)||(show==='done'?r.done:!r.done&&(show==='open'||!!r.claude));
+const many=n=>n===1?'1 test':n+' tests';
+const last=x=>x.log.find(l=>l.result!=='note')?.result;
+const fits=x=>stay.has(x.id)||(show==='done'?x.done:!x.done&&(show==='open'||(show==='claude'?!!x.claude:last(x)===show)));
 const put1=(id,done,deleted=false)=>db.doc('tests/'+id).set({done,doneAt:done?Date.now():null,deleted});
-async function save(what,work){try{await work();say('')}catch(err){say(what+' didn’t work: '+(err?.message||err)+'. Try again.')}}
-function tick(r,done){stay.add(r.id);save('Saving',()=>put1(r.id,done))}
-async function remove(ids){asking=null;await save('Deleting',()=>Promise.all(ids.map(i=>put1(i,false,true))));ids.forEach(i=>picked.delete(i));if(!picked.size)picking=false;draw()}
-function row(r){
-  const key=JSON.stringify([r,picking,picked.has(r.id),asking===r.id]);let li=items.get(r.id);
-  if(li?.dataset.key===key)return li;
-  const box=make('input',{type:'checkbox',id:'c-'+r.id,checked:picking?picked.has(r.id):!!r.done});
-  box.onchange=()=>{if(picking){box.checked?picked.add(r.id):picked.delete(r.id);asking=null;draw()}else tick(r,box.checked)};
-  const label=make('label',{htmlFor:box.id},make('b',{},r.title),picking?make('span',{className:'sr'},' (select)'):null);
-  const next=make('li',{className:(r.done?'did ':'')+(picking&&picked.has(r.id)?'on':'')},box,
-    make('div',{},label,make('p',{},r.how),...(r.claude?[make('p',{className:'who alone'},'Claude can do this alone, '+r.claude)]:r.why?[make('p',{className:'who help'},'You and Claude together: '+r.why)]:[])),
-    picking?make('span'):asking===r.id
-      ?make('div',{className:'ask'},make('span',{},'Delete this test?'),btn('Delete',()=>remove([r.id]),'bad'),btn('Keep',()=>{asking=null;draw()}))
-      :btn('Delete',()=>{asking=r.id;draw();items.get(r.id)?.querySelector('.ask button:last-child')?.focus()}));
-  if(!picking&&asking!==r.id)next.lastChild.setAttribute('aria-label','Delete '+r.title);
-  next.dataset.key=key;
-  const had=li?.contains(document.activeElement)&&document.activeElement.type==='checkbox';
-  if(li)li.replaceWith(next);items.set(r.id,next);if(had)box.focus();
-  return next;
+async function save(what,work){try{await work();say('');return true}catch(err){say(what+' didn’t work: '+(err?.message||err)+'. Try again.');return false}}
+let toastEnds=0;
+function toast(text,undo){
+  clearTimeout(toastEnds);const t=$('toast');t.hidden=false;
+  t.replaceChildren(make('span',{},text),btn('Undo',()=>{t.hidden=true;undo()}));toastEnds=setTimeout(()=>{t.hidden=true},10000);
+}
+async function move(ids,done){
+  asking=null;ids.forEach(i=>{stay.delete(i);picked.delete(i)});
+  if(await save('Saving',()=>Promise.all(ids.map(i=>put1(i,done)))))toast((ids.length===1?'“'+rows.find(x=>x.id===ids[0]).title+'”':many(ids.length))+(done?' moved to Done.':' put back.'),()=>save('Saving',()=>Promise.all(ids.map(i=>put1(i,!done)))));
+  draw();
+}
+async function remove(ids){asking=null;await save('Deleting',()=>Promise.all(ids.map(i=>put1(i,false,true))));ids.forEach(i=>picked.delete(i));draw()}
+const putLog=x=>db.doc('results/'+x.id).set({test:x.test,result:x.result,text:x.text,at:x.at,...(x.by?{by:x.by}:{})});
+const NAMES={pass:'✓ Passed',fail:'✗ Failed',note:'Note'};
+// ✓ and ✗ are logged at once; what's written below is added to that entry.
+function add(test,result){
+  const x={id:crypto.randomUUID(),test,result,text:'',at:Date.now()};
+  stay.add(test);write(x,result!=='note');
+  if(result!=='note')save('Saving',()=>putLog(x));
+}
+// The field for an entry, one per test. It stays in place while rows are redrawn, so nothing typed is lost.
+function write(x,logged){
+  const box=items.get(x.test).lastChild,old=box.querySelector('textarea');
+  if(old&&old.value.trim()!==old.defaultValue.trim())old.saveIt();
+  const area=make('textarea',{rows:1,maxLength:4000,defaultValue:x.text,placeholder:x.result==='note'?'':'Optional'});
+  const close=()=>{if(box.contains(area))box.replaceChildren()};
+  area.entry=x.id;
+  area.saveIt=()=>{const text=area.value.trim();if(!text&&x.result==='note'){area.focus();return}
+    save('Saving',()=>putLog({...x,text})).then(ok=>{if(ok)close()})};
+  area.onkeydown=ev=>{if(ev.key==='Enter'&&(ev.ctrlKey||ev.metaKey)){ev.preventDefault();area.saveIt()}else if(ev.key==='Escape')close()};
+  box.replaceChildren(make('div',{className:'write'},make('label',{},x.result==='note'?'Note':NAMES[x.result]+(logged?', logged. Details':'. Details'),area),btn('Save',()=>area.saveIt()),btn(x.result==='note'||x.text?'Cancel':'No details',close)));
+  if(x.result==='note'||x.text||matchMedia('(pointer:fine)').matches)area.focus();
+}
+const when=at=>new Date(at).toLocaleString('en-GB',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
+function entry(x){
+  const li=make('li',{},make('time',{},when(x.at)),make('b',{className:{pass:'ok',fail:'ko'}[x.result]||''},(NAMES[x.result]||'Note')+(x.by?' ('+x.by+')':'')),x.text?make('span',{},x.text):null);
+  li.append(...(asking===x.id?[make('span',{},'Remove this entry?'),btn('Remove',()=>{asking=null;const box=items.get(x.test).lastChild;if(box.querySelector('textarea')?.entry===x.id)box.replaceChildren();save('Removing',()=>db.doc('results/'+x.id).delete());draw()},'link'),btn('Keep',()=>{asking=null;draw()},'link')]
+    :[btn(x.text?'Edit':'Add details',()=>write(x,false),'link'),btn('Remove',()=>{asking=x.id;draw()},'link')]));
+  return li;
+}
+function top(x){
+  const box=make('input',{type:'checkbox',id:'c-'+x.id,checked:picked.has(x.id),onchange:()=>{box.checked?picked.add(x.id):picked.delete(x.id);asking=null;draw()}});
+  const count=k=>x.log.filter(l=>l.result===k).length,ok=count('pass'),ko=count('fail');
+  const b=(text,label,fn,cls)=>{const n=btn(text,fn,cls);n.setAttribute('aria-label',label+': '+x.title);n.title=label;return n};
+  return make('div',{className:'top'},box,
+    make('div',{},make('label',{htmlFor:box.id},make('span',{className:'sr'},'Select '),make('b',{},x.title)),
+      ok?make('span',{className:'sum ok'},'✓ '+ok):null,ko?make('span',{className:'sum ko'},'✗ '+ko):null,
+      make('p',{},x.how),x.claude?make('p',{className:'who alone'},'Claude can do this alone, '+x.claude):x.why?make('p',{className:'who help'},'You and Claude together: '+x.why):null),
+    asking===x.id?make('div',{className:'ask'},make('span',{},'Delete this test?'),btn('Delete',()=>remove([x.id]),'bad'),btn('Keep',()=>{asking=null;draw()}))
+      :make('div',{className:'acts'},b('✓','Passed',()=>add(x.id,'pass'),'yes'),b('✗','Failed',()=>add(x.id,'fail'),'no'),b('Note','Add a note',()=>add(x.id,'note')),
+        x.done?b('Put back','Put back on the list',()=>move([x.id],false)):b('Done','Move to Done',()=>move([x.id],true)),
+        b('Delete','Delete',()=>{asking=x.id;draw();items.get(x.id)?.querySelector('.ask button:last-child')?.focus()})));
+}
+function logOf(x){
+  const some=wide.has(x.id)?x.log:x.log.slice(0,3),rest=x.log.length-some.length;
+  return make('div',{className:'log'},some.length?make('ul',{},...some.map(entry)):null,
+    rest||wide.has(x.id)&&x.log.length>3?btn(rest?'Show '+rest+' older':'Show fewer',()=>{rest?wide.add(x.id):wide.delete(x.id);draw()},'link'):null);
+}
+// A row: the test, its log, and the field being written in, which is never redrawn.
+function row(x){
+  let li=items.get(x.id);
+  if(!li){li=make('li',{},make('div'),make('div'),make('div'));items.set(x.id,li)}
+  li.className=picked.has(x.id)?'on':'';
+  const keys=[JSON.stringify([x,picked.has(x.id),asking===x.id]),JSON.stringify([x.log,wide.has(x.id),x.log.some(l=>l.id===asking)&&asking])];
+  [top,logOf].forEach((f,i)=>{
+    const old=li.children[i];if(old.dataset.key===keys[i])return;
+    const label=old.contains(document.activeElement)?document.activeElement.getAttribute('aria-label')||document.activeElement.id:null;
+    const next=f(x);next.dataset.key=keys[i];old.replaceWith(next);
+    if(label)[...next.querySelectorAll('button,input')].find(n=>(n.getAttribute('aria-label')||n.id)===label)?.focus();
+  });
+  return li;
 }
 function draw(){
-  if(!rows)return;
-  const n=f=>rows.filter(f).length,count={open:n(r=>!r.done),claude:n(r=>!r.done&&r.claude),done:n(r=>r.done)};
+  if(!kept||!log)return;
+  rows=tests.filter(t=>!kept.get(t.id)?.deleted).map(t=>({...t,done:!!kept.get(t.id)?.done,log:log.filter(l=>l.test===t.id)}));
+  const open=rows.filter(x=>!x.done),passed=open.filter(x=>last(x)==='pass');
+  const count={open:open.length,pass:passed.length,fail:open.filter(x=>last(x)==='fail').length,claude:open.filter(x=>x.claude).length,done:rows.length-open.length};
   $('open').textContent=count.open;
-  for(const b of document.querySelectorAll('[data-f]')){b.setAttribute('aria-pressed',b.dataset.f===show);b.textContent={open:'To do',claude:'Claude can do alone',done:'Done'}[b.dataset.f]+' '+count[b.dataset.f]}
-  const list=rows.filter(fits),ul=$('tests');
-  $('sel').hidden=picking||!list.length;
-  for(const id of[...picked])if(!rows.some(r=>r.id===id))picked.delete(id);
-  const els=list.map(row);
+  for(const b of document.querySelectorAll('[data-f]')){b.setAttribute('aria-pressed',b.dataset.f===show);b.textContent={open:'To test',pass:'Passed',fail:'Failed',claude:'Claude can do alone',done:'Done'}[b.dataset.f]+' '+count[b.dataset.f]}
+  const list=rows.filter(fits),ul=$('tests'),els=list.map(row);
+  for(const id of[...picked])if(!list.some(x=>x.id===id))picked.delete(id);
   if(!els.length)ul.replaceChildren(make('li',{className:'none'},'Nothing here.'));
   else if(els.length!==ul.children.length||els.some((x,i)=>ul.children[i]!==x))ul.replaceChildren(...els);
-  const p=$('pick');p.hidden=!picking;
-  if(picking){
-    const ids=[...picked],many=ids.length===1?'1 test':ids.length+' tests';
-    p.replaceChildren(...(asking==='many'?[make('span',{},'Delete '+many+'? This can’t be undone.'),btn('Delete '+many,()=>remove(ids),'bad'),btn('Keep',()=>{asking=null;draw()})]
-      :[make('span',{},many+' selected'),btn('Select all shown',()=>{list.forEach(r=>picked.add(r.id));draw()}),
-        Object.assign(btn(show==='done'?'Mark as not done':'Mark as done',()=>{const done=show!=='done';picking=false;picked.clear();save('Saving',()=>Promise.all(ids.map(i=>put1(i,done))));draw()}),{disabled:!ids.length}),
-        Object.assign(btn('Delete…',()=>{asking='many';draw();p.querySelector('button:last-child').focus()},'bad'),{disabled:!ids.length}),
-        btn('Cancel',()=>{picking=false;picked.clear();asking=null;draw()})]));
-  }
+  const failed=passed.filter(x=>x.log.some(l=>l.result==='fail')).length;
+  if(asking==='moves'&&!passed.length)asking=null;
+  $('moves').replaceChildren(asking==='moves'
+    ?make('div',{className:'ask'},make('span',{},'Move '+many(passed.length)+' whose latest result is ✓ to Done?'+(failed?' '+failed+' of them failed before.':'')),btn('Move '+many(passed.length),()=>move(passed.map(x=>x.id),true)),btn('Cancel',()=>{asking=null;draw()}))
+    :Object.assign(btn('Move all passed to Done…',()=>{asking='moves';draw();$('moves').querySelector('button:last-child').focus()}),{disabled:!passed.length}));
+  const ids=[...picked],p=$('pick'),all=list.length>0&&ids.length===list.length;p.hidden=!list.length;p.classList.toggle('any',!!ids.length);
+  p.replaceChildren(...(asking==='many'&&ids.length?[make('span',{},'Delete '+many(ids.length)+'? This can’t be undone.'),btn('Delete '+many(ids.length),()=>remove(ids),'bad'),btn('Keep',()=>{asking=null;draw()})]
+    :[btn(all?'Select none':'Select all',()=>{all?picked.clear():list.forEach(x=>picked.add(x.id));asking=null;draw()}),make('span',{id:'n',role:'status'},ids.length+' selected'),
+      Object.assign(btn(show==='done'?'Put back':'Done',()=>move(ids,show!=='done')),{disabled:!ids.length}),
+      Object.assign(btn('Delete…',()=>{asking='many';draw();p.querySelector('button:last-child').focus()},'bad'),{disabled:!ids.length})]));
 }
 for(const b of document.querySelectorAll('[data-f]'))b.onclick=()=>{show=b.dataset.f;stay.clear();picked.clear();asking=null;draw()};
-$('sel').onclick=()=>{picking=true;asking=null;draw()};
 say('Loading the tests…');
 const late=setTimeout(()=>{if(!rows)say('The tests take long to load. They need you to be signed in to claude.ai.')},10000);
 (async()=>{
   db=await window.claude?.use?.('db')??null;
   if(!db){clearTimeout(late);say('The tests are kept with the page on claude.ai, and can only be shown there, signed in.');return}
-  db.collection('tests').onSnapshot(snap=>{
+  const follow=(name,take)=>db.collection(name).onSnapshot(snap=>{
     if(snap.metadata?.fromCache&&!snap.docs.length)return;
-    clearTimeout(late);if(!rows)say('');
-    const kept=new Map(snap.docs.map(d=>[d.id,d.data()]));
-    rows=tests.filter(t=>!kept.get(t.id)?.deleted).map(t=>({...t,done:!!kept.get(t.id)?.done}));draw();
+    take(snap.docs);if(kept&&log){clearTimeout(late);if(!rows)say('');draw()}
   },err=>{clearTimeout(late);say('Couldn’t read the tests: '+(err?.message||err))});
+  follow('tests',docs=>{kept=new Map(docs.map(d=>[d.id,d.data()]))});
+  follow('results',docs=>{log=docs.map(d=>({...d.data(),id:d.id})).sort((a,b)=>b.at-a.at)});
 })();
 }
 </script>
