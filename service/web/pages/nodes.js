@@ -623,7 +623,7 @@ function wakeBox(st, n) {
       saveFailed(store, 'node:' + n.serial),
       h('div', { class: 'wrap gap8' }, h('button', { type: 'button', class: 'act', onclick: () => change(null) }, 'Cancel')))
     : n.console_wake ? h('div', null,
-      h('p', { class: 'note' }, 'Press HOME (PS, Xbox) on a controller that plays here, or Wake now. Every node with Bluetooth on sends the call; one has to be near the Switch.'),
+      h('p', { class: 'note' }, 'Tap HOME (PS, Xbox) or + (Options, Menu) on a connected controller that plays here, or press Wake now. No need to hold it: the Switch takes about 7 seconds to start. Every node with Bluetooth on sends the call; one has to be near the Switch.'),
       h('div', { class: 'wrap gap8' },
         h('button', { type: 'button', class: 'act', disabled: store.saved[key]?.state === 'saving', onclick: wake }, 'Wake now'),
         h('button', { type: 'button', class: 'act', onclick: () => change(n.serial) }, 'Set up again…'),

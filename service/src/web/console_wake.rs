@@ -6,7 +6,7 @@
 //! button pressed; the window offers it (a node's `switch2_heard`), and
 //! `POST /api/v1/nodes/<serial>/settings` `{"console_wake"}` keeps it for the
 //! node plugged into that Switch. `POST /api/v1/switch2-wake` `{"node"}` wakes
-//! it, and so does HOME on a controller set to play there.
+//! it, and so does HOME or + on a controller set to play there.
 
 // =============================================================================
 // Imports
@@ -36,7 +36,7 @@ pub const WAKE_FIRMWARE: [u8; 3] = [0, 22, 0];
 /// How long a call that was heard is offered.
 const OFFERED: Duration = Duration::from_secs(60);
 
-/// HOME wakes a console no more often: nodes send for 3 s, and it takes some
+/// Buttons wake a console no more often: nodes send for 3 s, and it takes some
 /// to start.
 const AGAIN_AFTER: Duration = Duration::from_secs(8);
 
@@ -64,7 +64,7 @@ pub struct Heard {
     at: Instant,
 }
 
-/// When HOME last woke each console, by its node's serial.
+/// When a button last woke each console, by its node's serial.
 #[derive(Debug, Default)]
 pub struct Woken(Mutex<HashMap<String, Instant>>);
 
@@ -156,9 +156,16 @@ impl Shared {
         Ok(json!({ "nodes": nodes, "servers": servers }))
     }
 
-    /// HOME was pressed on a device whose setting is `plays_on`: wakes the
+    /// Has the next press wake a console however soon (tests).
+    #[doc(hidden)]
+    pub fn forget_woken(&self) {
+        let mut woken = self.woken.0.lock().unwrap_or_else(PoisonError::into_inner);
+        woken.clear();
+    }
+
+    /// HOME or + was pressed on a device whose setting is `plays_on`: wakes the
     /// Switch 2 it plays on, if that sleeps. Never waits.
-    pub fn home_pressed(&self, plays_on: &str) {
+    pub fn wake_pressed(&self, plays_on: &str) {
         let Some(serial) = crate::console::node_of(plays_on) else {
             return;
         };
@@ -166,7 +173,7 @@ impl Shared {
         let Some(call) = wake.and_then(|wake| wake.call()) else {
             return;
         };
-        if self.console_is_on(serial) != Some(false) {
+        if self.console_is_awake(serial) != Some(false) {
             return;
         }
         {
@@ -178,7 +185,7 @@ impl Shared {
             }
             woken.insert(serial.to_owned(), now);
         }
-        info!("node {serial}: HOME was pressed, waking its Switch 2");
+        info!("node {serial}: HOME or + was pressed, waking its Switch 2");
         self.send_wake(call);
         self.pass_on_wake(serial);
     }
@@ -200,19 +207,21 @@ fn model(product: u16) -> &'static str {
 }
 
 impl Shared {
-    /// Whether the console of node `serial` is on, here or on the server
+    /// Whether the console of node `serial` is awake, here or on the server
     /// holding that node; `None`: it hasn't said.
-    fn console_is_on(&self, serial: &str) -> Option<bool> {
+    fn console_is_awake(&self, serial: &str) -> Option<bool> {
         for (_, _, status) in self.computers().remote_status() {
             let nodes = status["nodes"].as_array().into_iter().flatten();
             let there = nodes
                 .into_iter()
                 .find(|n| n["serial"] == serial && n["plugged_in"] == true);
             if let Some(node) = there {
-                return node["console"]["on"].as_bool();
+                let console = &node["console"];
+                // A server before 0.9.8-dev.50 says only whether it's on.
+                return console["awake"].as_bool().or(console["on"].as_bool());
             }
         }
-        self.consoles().is_on(serial)
+        self.consoles().is_awake(serial)
     }
 
     /// Every node here that can sends it: which one is near the Switch isn't

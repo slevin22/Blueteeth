@@ -838,6 +838,10 @@ fn let_go(node: &str, dev: u8, (handle, converter): &(DeviceHandle, Converter), 
     }
 }
 
+/// How long after a controller connects its + wakes the console it's set to,
+/// also if it plays on a PC meanwhile.
+const PLUS_WAKES_FOR: Duration = Duration::from_secs(60);
+
 /// The devices a node presents, and what's needed to present them again.
 /// (Joy-Con pairs, which can span nodes, are kept in [`Options::joycons`].)
 #[derive(Default)]
@@ -852,8 +856,9 @@ struct Presenting {
     /// have sent something, and whether they keep their slot through a gap.
     /// By the virtual device it was then: one presented again is another.
     on_console: HashMap<u8, (Playing, bool, String)>,
-    /// Those with HOME held.
-    home_held: HashSet<u8>,
+    /// The buttons that wake a console each holds, and when it first sent
+    /// something.
+    waking: HashMap<u8, (u16, Instant)>,
 }
 
 impl Presenting {
@@ -870,14 +875,21 @@ impl Presenting {
         })
     }
 
-    /// Whether HOME of `dev` has just gone down.
-    fn home_goes_down(&mut self, dev: u8, held: bool) -> bool {
-        if held {
-            self.home_held.insert(dev)
-        } else {
-            self.home_held.remove(&dev);
-            false
-        }
+    /// Whether HOME or + of `dev`, which holds `buttons`, has just gone down
+    /// to wake the console it's set to. A controller whose console is off
+    /// comes to play on a PC after a while, where + is a game's: there it
+    /// counts only soon after the controller connected.
+    fn wakes_console(&mut self, dev: u8, buttons: u16, now: Instant) -> bool {
+        use blueteeth::xbox360::button::{GUIDE, START};
+        let (held, since) = self.waking.entry(dev).or_insert((0, now));
+        let down = buttons & (GUIDE | START) & !*held;
+        *held = buttons & (GUIDE | START);
+        let fresh = now.duration_since(*since) < PLUS_WAKES_FOR;
+        let waits = self
+            .announced
+            .get(&dev)
+            .is_some_and(|(_, choices)| choices.console.is_some());
+        down & GUIDE != 0 || (down != 0 && (fresh || waits))
     }
 
     /// Has the devices that went, or play elsewhere now, let go on the
@@ -2602,6 +2614,7 @@ fn run_session(
                 players_epoch = None;
                 presenting.release(server, options, node, dev.dev); // announced again
                 presenting.announced.remove(&dev.dev);
+                presenting.waking.remove(&dev.dev);
                 routing.take(options, dev.dev, 0x08);
                 waiting.remove(&dev.dev);
                 if !computer && profile::switch::gen2::is_gen2(&dev) {
@@ -2737,6 +2750,7 @@ fn run_session(
                     consoles.connect(node, outputs.clone(), reader.road())
                 });
                 console.is_on(attached && !asleep);
+                console.asks_for(asked != 0);
             }
             Ok(Message::ConsoleOutput(wants)) => {
                 if let Some(console) = &console {
@@ -2828,14 +2842,12 @@ fn run_session(
                         };
                         presenting.hold_on_console(&options.shared, dev, &serial, pad, arrived);
                     }
-                    let home = controls.as_ref().is_some_and(|(held, _)| {
-                        held.buttons & blueteeth::xbox360::button::GUIDE != 0
-                    });
-                    if presenting.home_goes_down(dev, home) {
+                    let buttons = controls.as_ref().map(|(held, _)| held.buttons);
+                    if buttons.is_some_and(|held| presenting.wakes_console(dev, held, now)) {
                         if let Some((announced, choices)) = presenting.announced.get(&dev) {
                             let owner = routing_owner(options, announced, choices);
                             let set_to = options.shared.config().device(&address(&owner)).computer;
-                            options.shared.home_pressed(&set_to);
+                            options.shared.wake_pressed(&set_to);
                         }
                     }
                     // After the report went to the PC, and never waiting for
@@ -7139,16 +7151,17 @@ mod tests {
                 asked: 1,
             });
             wait_until("its status", || {
-                shared.consoles().is_on(NODE_SERIAL) == Some(!asleep)
+                shared.consoles().is_awake(NODE_SERIAL) == Some(!asleep)
             });
         };
         // A DS4's short report: sticks centred, PS or nothing.
-        let press = |ps: u8| {
+        let report = |more: u8, ps: u8| {
             node.give(Message::InputReport {
                 dev: 2,
-                report: vec![1, 0x80, 0x80, 0x80, 0x80, 8, 0, ps, 0, 0],
+                report: vec![1, 0x80, 0x80, 0x80, 0x80, 8, more, ps, 0, 0],
             });
         };
+        let press = |ps: u8| report(0, ps);
         let wakes = || {
             let wake = |m: &Message| matches!(m, Message::Switch2Wake(c) if *c == call);
             node.got.try_iter().filter(wake).count()
@@ -7168,6 +7181,26 @@ mod tests {
         }
         thread::sleep(Duration::from_millis(200));
         assert_eq!(wakes(), 0, "held, or again too soon");
+        // Options, the DualShock's +. HOME held as it went off doesn't hide
+        // the next press, nor does a console that asks for no controller any
+        // more, but hasn't cut the power yet.
+        shared.forget_woken();
+        report(0x20, 0);
+        wait_until("woken by +", || wakes() == 1);
+        press(1);
+        node.give(Message::DevDisconnected { dev: 2, reason: 0 });
+        node.give(Message::DevConnected(controller.clone()));
+        node.give(Message::ConsoleStatus {
+            attached: true,
+            asleep: false,
+            asked: 0,
+        });
+        wait_until("nothing asked for", || {
+            shared.consoles().is_awake(NODE_SERIAL) == Some(false)
+        });
+        shared.forget_woken();
+        press(1);
+        wait_until("woken again", || wakes() == 1);
         // The window's button, whatever the console says.
         let asked = json!({ "node": NODE_SERIAL });
         assert_eq!(

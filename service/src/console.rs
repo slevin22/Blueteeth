@@ -422,6 +422,9 @@ struct ConsoleState {
     was_away: bool,
     /// Whether the console is on, once its node has said.
     on: Option<bool>,
+    /// Whether it reads any controller. As a Switch goes to sleep it stops
+    /// that some seconds before the node notices, or loses its power.
+    asks: bool,
     /// The keys of the devices all slots are taken for, once per device.
     waiting: Vec<String>,
     /// How many controllers its node is; `None`: all it can be.
@@ -498,6 +501,14 @@ impl ConsoleState {
 
     /// As the window's state has it ([`Consoles::decorate`]); null for a
     /// node that has never been a console's.
+    fn awake(&self) -> Option<bool> {
+        if self.link == 0 {
+            Some(false)
+        } else {
+            self.on.map(|on| on && self.asks)
+        }
+    }
+
     fn json(&self) -> Value {
         if self.links == 0 {
             return Value::Null;
@@ -509,6 +520,7 @@ impl ConsoleState {
         json!({
             "connected": self.link != 0,
             "on": self.on.filter(|_| self.link != 0),
+            "awake": self.awake(),
             "playing": playing.count(),
             "waiting": waiting.len(),
             "most": self.most(),
@@ -619,17 +631,12 @@ impl Consoles {
         changed
     }
 
-    /// Whether the console of node `serial` is on: `false` too while the node
-    /// isn't connected, and `None` until it has said.
+    /// Whether the console of node `serial` is on and reads controllers:
+    /// `false` too while the node isn't connected, and `None` until it has
+    /// said.
     #[must_use]
-    pub fn is_on(&self, serial: &str) -> Option<bool> {
-        let console = self.console(serial);
-        let state = console.lock();
-        if state.link == 0 {
-            Some(false)
-        } else {
-            state.on
-        }
+    pub fn is_awake(&self, serial: &str) -> Option<bool> {
+        self.console(serial).lock().awake()
     }
 
     /// The nodes connected that are plugged into consoles, by serial.
@@ -952,6 +959,11 @@ impl Connection {
         }
     }
 
+    /// `CONSOLE_STATUS`: whether it reads any controller.
+    pub fn asks_for(&self, any: bool) {
+        self.console.lock().asks = any;
+    }
+
     /// `CONSOLE_OUTPUT`: what the console asks of each controller now.
     pub fn wants(&self, wants: [ConsoleWants; CONSOLE_SLOTS]) {
         let wants = wants.map(as_rumble);
@@ -1044,6 +1056,7 @@ mod tests {
         let (outputs, _sent) = mpsc::channel();
         let connection = consoles.connect(NODE, outputs, None);
         connection.is_on(true);
+        connection.asks_for(true);
         let mut players: Vec<Playing> = (0..5)
             .map(|n| consoles.play(NODE, &n.to_string(), None))
             .collect();
@@ -1052,7 +1065,7 @@ mod tests {
             player.hold(held(0), None);
         }
         let state = tell();
-        let console = json!({"connected": true, "on": true, "playing": 4, "waiting": 1, "most": 4});
+        let console = json!({"connected": true, "on": true, "awake": true, "playing": 4, "waiting": 1, "most": 4});
         assert_eq!(state["nodes"][0]["console"], console);
         assert_eq!(state["nodes"][1]["console"], Value::Null);
         let devices = &state["devices"];

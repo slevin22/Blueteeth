@@ -133,12 +133,14 @@ const todo=[
 ["medium", "2026-12-29", "Bug: a Joy-Con 2 pair’s sticks fought each other on the console, menus too, then stopped by themselves (29 Dec): cause not known"],
 ["medium", "2026-12-29", "Bug: an Xbox controller wouldn’t move to a node that had both Joy-Con 2 on it (seen 29 Dec): cause not known yet"],
 ["medium", "2026-12-29", "Bluetooth remote controls (TV and media remotes)"],
+["medium", "2026-12-31", "Wake the first Switch too: a different, undocumented call that ordinary Bluetooth chips can’t send. A demo exists for the original ESP32 only, so it would need such a board near the Switch. First step: try that call on a real Switch"],
 ["medium", "2026-12-17", "“Sign in on this PC too” (without SAML)"],
 ["low", "2026-12-29", "Bug: a node seems to fail to join Wi-Fi when the network’s name is typed in instead of picked from the search (seen 29 Dec, firmware 0.17.0)"],
 ["low", "2026-12-17", "RGB and dimmable lights on ESP32 boards"]];
 // [day, 1 if it waits to be tried, what]
 const done=[
-["2026-12-31", 1, "Wake a sleeping Switch 2: nodes near it call it as one of its own controllers does, from the node’s page or with HOME on a controller that plays there. Set up once with a controller paired with the Switch (firmware 0.22.0)"],
+["2026-12-31", 1, "A tap of + (Options, Menu) wakes the Switch 2 too, not only HOME; and the wake-up can be set up and used while the console’s node is off"],
+["2026-12-31", 0, "Wake a sleeping Switch 2: nodes near it call it as one of its own controllers does, from the node’s page or with HOME on a controller that plays there. Set up once with a controller paired with the Switch (firmware 0.22.0)"],
 ["2026-12-31", 1, "The sidebar’s Progress link opens in the default browser, not in Edge as Blueteeth’s own window does"],
 ["2026-12-31", 0, "A DualSense reconnects when it wakes: it first reads the node’s service list, and nodes had none, so it hung up. Found with the owner’s capture (firmware 0.21.4, confirmed by the owner)"],
 ["2026-12-31", 0, "Developer mode (Settings → Advanced, off by default): shows the window files’ folder and a Progress link of your own in the sidebar"],
@@ -633,6 +635,7 @@ addEventListener('hashchange',tab);tab();
 // Newest first. An id never changes: the log and deletions are kept under it. why: what Claude is needed for; claude: Claude
 // can do it without the owner, and how.
 const tests=[
+{"id": "wake-with-plus-0-9-8-dev-50", "title": "Wake the Switch 2 with + (0.9.8-dev.50)", "how": "With the Switch asleep, connect a controller that plays there with one short press, then tap + (Options, Menu) once without holding it. The Switch should start in about 7 seconds. Also open the console node’s page while the Switch sleeps: Wake now should be there"},
 {"id": "wake-switch-2-0-9-8-dev-47", "title": "Wake the Switch 2 (0.9.8-dev.47)", "how": "Update a node near the Switch, other than the one plugged into it, to firmware 0.22.0. On the console’s node: Wake the Switch 2 → Set up, then press HOME on a Joy-Con 2 paired with the Switch while it sleeps. Put the Switch to sleep and press Wake now; then once more with HOME on a controller that plays there"},
 {"id": "dualsense-reconnect-0-9-8-dev-40", "title": "DualSense reconnect (0.9.8-dev.40)", "how": "Update the node to firmware 0.21.4, let the DualSense go to sleep, then press the PS button once"},
 {"id": "developer-mode-0-9-8-dev-40", "title": "Developer mode (0.9.8-dev.40)", "how": "Settings → Advanced: turn it on and paste this page’s address under Progress page: Progress is in the sidebar and opens in the browser", "claude": "on a test copy of Blueteeth; not the link opening from the tray’s window"},
