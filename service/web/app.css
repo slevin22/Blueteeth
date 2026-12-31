@@ -778,6 +778,9 @@ button.dev{width:100%}
 .gradstop::after{content:'';position:absolute;inset:-6px -4px}
 .gradstop[data-sel]{z-index:1;box-shadow:0 0 0 3px var(--text)}
 .gradrow{align-items:center;margin-bottom:12px}
+.act.pick{position:relative;cursor:pointer}
+.act.pick:focus-within{outline:2px solid var(--text);outline-offset:2px}
+.act.pick.off{opacity:.5;cursor:default}
 .graddir{display:flex;flex-wrap:wrap;gap:16px;align-items:center}
 .gradshow{flex:none;width:72px;height:72px;border-radius:12px;border:1px solid var(--line)}
 .keptbox summary{cursor:pointer}

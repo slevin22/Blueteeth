@@ -19,8 +19,9 @@ function iconGrid({ groups, chosen, auto, autoTitle, color, onPick }) {
     h('div', { class: 'icongrid', role: 'group', 'aria-label': heading }, i ? null : pick('auto', autoTitle, auto), icons.map(([id, label]) => pick(id, label)))]);
 }
 
-// The presets, and any other colour. `none`: whether it can have no colour.
-function swatches({ label, color, none, onPick }) {
+// The presets, and any other colour. `none`: whether it can have no colour. `onOpen`: the chooser for another opens;
+// `onCustom`: what was chosen there (else `onPick`).
+function swatches({ label, color, none, onPick, onOpen, onCustom = onPick }) {
   const one = (c, name) => h('button', {
     type: 'button', class: 'swatch' + (c ? '' : ' none'), 'aria-pressed': c === color ? 'true' : 'false', title: name, 'aria-label': name,
     style: c ? { background: c } : null, onclick: () => onPick(c),
@@ -30,7 +31,7 @@ function swatches({ label, color, none, onPick }) {
     none ? one('', 'No colour') : null,
     DEVICE_COLORS.map(([c, name]) => one(c, name)),
     h('label', { class: 'swatch custom' + (custom ? ' on' : ''), title: 'Another colour', style: { background: custom ? color : '' } },
-      h('input', { type: 'color', class: 'sr', value: color || FIRST, 'aria-label': 'Another colour', onchange: (e) => onPick(e.target.value) }),
+      h('input', { type: 'color', class: 'sr', value: color || FIRST, 'aria-label': 'Another colour', onclick: onOpen, onchange: (e) => onCustom(e.target.value) }),
       custom ? null : '+'));
 }
 
@@ -55,76 +56,86 @@ function colorAt(stops, at) {
   return '#' + [0, 1, 2].map((i) => Math.round(channel(last.color, i) + (channel(next.color, i) - channel(last.color, i)) * part).toString(16).padStart(2, '0')).join('');
 }
 
-// Which colour is picked, and while one is moved, where: { address, sel, moving: stops or null }. What is moved is saved
-// once let go; until then the colours keep their order here, so the one held stays the one held.
-const editing = (address) => (store.ui.gradient?.address === address ? store.ui.gradient : (store.ui.gradient = { address, sel: 0, moving: null }));
+// Which colour is picked (`sel`), the one the colour chooser was opened for (`picking`), and while one is moved, the
+// gradient as it is then (`draft`). What is moved is saved once let go; until then the colours keep their order here, so
+// the one held stays the one held.
+const editing = (address) => (store.ui.gradient?.address === address ? store.ui.gradient : (store.ui.gradient = { address, sel: 0, picking: 0, draft: null }));
 
 function gradientEditor(d, saved) {
   const ui = editing(d.address);
-  const stops = ui.moving || saved.stops;
+  const { stops } = ui.draft || saved;
   const sel = Math.min(ui.sel, stops.length - 1);
   const cur = stops[sel];
-  // As it is by now: a key can be pressed again before the page is drawn.
-  const live = () => ui.moving || gradientOf(d.address, d.settings.color)?.stops || saved.stops;
-  const save = (next, picked, angle = saved.angle) => {
-    const sorted = inOrder(next);
-    ui.moving = null;
-    ui.sel = Math.max(0, sorted.indexOf(picked));
-    patchDevice(d.address, { gradient: { angle, stops: sorted } });
+  // As it is by now. Whatever is changed starts from this, never from what was drawn: a colour chooser closed by a click
+  // on another control changes the colour and that control's own part before the page is drawn again.
+  const live = () => ui.draft || gradientOf(d.address, d.settings.color) || saved;
+  const at = () => Math.min(ui.sel, live().stops.length - 1);
+  // `part`: { angle } or { stops }; `picked`: the one of them that is picked then.
+  const save = (part, picked) => {
+    const next = { ...live(), ...part };
+    const sorted = inOrder(next.stops);
+    const held = picked || next.stops[Math.min(ui.sel, next.stops.length - 1)];
+    ui.draft = null;
+    ui.sel = Math.max(0, sorted.indexOf(held));
+    patchDevice(d.address, { gradient: { angle: next.angle, stops: sorted } });
     // The keyboard stays with the colour, also when it passed another.
     if (document.activeElement?.classList.contains('gradstop')) requestAnimationFrame(() => document.querySelector('.gradstop[data-sel]')?.focus());
   };
-  const change = (part) => { const next = { ...cur, ...part }; save(stops.map((s, i) => (i === sel ? next : s)), next); };
-  const moveTo = (i, at) => { ui.sel = i; ui.moving = live().map((s, k) => (k === i ? { ...s, at: within(at) } : s)); emit(); };
-  const letGo = () => { if (ui.moving) save(ui.moving, ui.moving[ui.sel]); };
-  const add = (at) => { if (stops.length >= MOST) return; const s = { at: within(at), color: colorAt(stops, at) }; save([...stops, s], s); };
-  const remove = () => { if (stops.length > 2) save(stops.filter((s) => s !== cur), stops[sel ? sel - 1 : 1]); };
+  const change = (i, part) => save({ stops: live().stops.map((s, k) => (k === i ? { ...s, ...part } : s)) });
+  const moveTo = (i, to) => { const g = live(); ui.sel = i; ui.draft = { ...g, stops: g.stops.map((s, k) => (k === i ? { ...s, at: within(to) } : s)) }; emit(); };
+  const letGo = () => { if (ui.draft) save({}); };
+  const add = (to, color) => { const now = live().stops; if (now.length >= MOST) return; const s = { at: within(to), color: color || colorAt(now, to) }; save({ stops: [...now, s] }, s); };
+  const remove = () => { const now = live().stops, i = at(); if (now.length > 2) save({ stops: now.filter((_, k) => k !== i) }, now[i ? i - 1 : 1]); };
+  const reverse = () => { const next = live().stops.map((s) => ({ ...s, at: 100 - s.at })).reverse(); save({ stops: next }, next[next.length - 1 - at()]); };
   // A new one goes in the widest gap.
   const widest = () => {
-    const at = [0, ...inOrder(stops).map((s) => s.at), 100];
+    const ends = [0, ...inOrder(live().stops).map((s) => s.at), 100];
     let best = 0;
-    for (let i = 1; i < at.length - 1; i++) if (at[i + 1] - at[i] > at[best + 1] - at[best]) best = i;
-    return (at[best] + at[best + 1]) / 2;
+    for (let i = 1; i < ends.length - 1; i++) if (ends[i + 1] - ends[i] > ends[best + 1] - ends[best]) best = i;
+    return (ends[best] + ends[best + 1]) / 2;
   };
   const along = (e) => { const r = e.currentTarget.closest('.gradbar').getBoundingClientRect(); return ((e.clientX - r.left) / r.width) * 100; };
   const keys = (e) => {
-    const i = Math.min(ui.sel, live().length - 1);
-    const at = live()[i].at, by = e.shiftKey ? 10 : 1;
-    const to = { ArrowLeft: at - by, ArrowDown: at - by, ArrowRight: at + by, ArrowUp: at + by, Home: 0, End: 100 }[e.key];
-    if (to !== undefined) { e.preventDefault(); moveTo(i, to); } else if (e.key === 'Delete' && stops.length > 2) { e.preventDefault(); remove(); }
+    const i = at(), from = live().stops[i].at, by = e.shiftKey ? 10 : 1;
+    const to = { ArrowLeft: from - by, ArrowDown: from - by, ArrowRight: from + by, ArrowUp: from + by, Home: 0, End: 100 }[e.key];
+    if (to !== undefined) { e.preventDefault(); moveTo(i, to); } else if (e.key === 'Delete' && live().stops.length > 2) { e.preventDefault(); remove(); }
   };
+  const full = stops.length >= MOST;
   const shown = { angle: saved.angle, stops: inOrder(stops) };
   return h('div', { class: 'gradedit' },
     h('p', { class: 'lbl' }, 'Presets'),
     h('div', { class: 'swatches', role: 'group', 'aria-label': 'Gradient presets' }, PRESETS.map(([name, ...colors]) => {
       const next = spread(colors);
       return h('button', { type: 'button', class: 'swatch wide', title: name, 'aria-label': name, 'aria-pressed': JSON.stringify(next) === JSON.stringify(shown.stops) ? 'true' : 'false',
-        style: { background: gradientCss({ angle: 90, stops: next }) }, onclick: () => save(next, next[0]) });
+        style: { background: gradientCss({ angle: 90, stops: next }) }, onclick: () => save({ stops: next }, next[0]) });
     })),
     h('p', { class: 'lbl' }, 'Colours'),
-    h('div', { class: 'gradbar', title: stops.length < MOST ? 'Click to add a colour here' : null, style: { background: gradientCss({ angle: 90, stops: shown.stops }) },
+    h('div', { class: 'gradbar', title: full ? null : 'Click to add a colour here', style: { background: gradientCss({ angle: 90, stops: shown.stops }) },
       onclick: (e) => { if (e.target === e.currentTarget) add(along(e)); } },
     stops.map((s, i) => h('button', { type: 'button', role: 'slider', class: 'gradstop', 'data-key': 'gs-' + i, 'aria-label': 'Colour ' + (i + 1) + ' of ' + stops.length, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': s.at, 'aria-valuetext': s.at + ' %, ' + s.color,
       'data-sel': i === sel, style: { left: s.at + '%', background: s.color },
       onpointerdown: (e) => { if (e.button) return; e.currentTarget.setPointerCapture(e.pointerId); if (ui.sel !== i) { ui.sel = i; emit(); } },
-      onpointermove: (e) => { if (e.currentTarget.hasPointerCapture(e.pointerId) && within(along(e)) !== stops[i].at) moveTo(i, along(e)); },
-      onpointerup: letGo, onpointercancel: () => { ui.moving = null; emit(); },
-      onfocus: () => { if (!ui.moving && ui.sel !== i) { ui.sel = i; emit(); } },
+      onpointermove: (e) => { if (e.currentTarget.hasPointerCapture(e.pointerId) && within(along(e)) !== live().stops[i]?.at) moveTo(i, along(e)); },
+      onpointerup: letGo, onpointercancel: () => { ui.draft = null; emit(); },
+      onfocus: () => { if (!ui.draft && ui.sel !== i) { ui.sel = i; emit(); } },
       onkeydown: keys, onkeyup: letGo, onblur: letGo }))),
     h('div', { class: 'wrap gap8 gradrow' },
       h('span', { class: 'strong500' }, 'Colour ' + (sel + 1) + ' of ' + stops.length),
       h('label', { class: 'inl' }, 'at', field({ id: 'gradat', type: 'number', min: 0, max: 100, width: 72, value: cur.at, label: 'Where this colour is, in percent',
-        onCommit: (v) => { const at = Number(v); if (v !== '' && Number.isFinite(at) && within(at) !== cur.at) change({ at: within(at) }); else emit(); } }), '%'),
-      h('button', { type: 'button', class: 'act', disabled: stops.length >= MOST, title: stops.length >= MOST ? 'A gradient has ' + MOST + ' colours at most' : null, onclick: () => add(widest()) }, 'Add colour'),
+        onCommit: (v) => { const to = Number(v); if (v !== '' && Number.isFinite(to) && within(to) !== cur.at) change(sel, { at: within(to) }); else emit(); } }), '%'),
+      h('button', { type: 'button', class: 'act', disabled: full, title: full ? 'A gradient has ' + MOST + ' colours at most' : 'Adds one between the others', onclick: () => add(widest()) }, 'Add colour'),
+      // The chooser opens at once, and what is chosen there is added.
+      h('label', { class: 'act pick' + (full ? ' off' : ''), title: full ? 'A gradient has ' + MOST + ' colours at most' : 'Choose any colour to add' }, 'Add custom colour',
+        h('input', { type: 'color', class: 'sr', value: cur.color, disabled: full, 'aria-label': 'Add custom colour', onchange: (e) => add(widest(), e.target.value) })),
       h('button', { type: 'button', class: 'act', disabled: stops.length <= 2, title: stops.length <= 2 ? 'A gradient has at least two colours' : null, onclick: remove }, 'Remove'),
-      h('button', { type: 'button', class: 'act', onclick: () => { const next = stops.map((s) => ({ ...s, at: 100 - s.at })).reverse(); save(next, next[stops.length - 1 - sel]); } }, 'Reverse')),
-    swatches({ label: 'Colour ' + (sel + 1), color: cur.color, onPick: (color) => change({ color }) }),
+      h('button', { type: 'button', class: 'act', onclick: reverse }, 'Reverse')),
+    swatches({ label: 'Colour ' + (sel + 1), color: cur.color, onPick: (color) => change(at(), { color }), onOpen: () => { ui.picking = at(); }, onCustom: (color) => change(ui.picking, { color }) }),
     h('p', { class: 'lbl' }, 'Direction'),
     h('div', { class: 'graddir' },
       h('span', { class: 'gradshow', 'aria-hidden': 'true', style: { background: gradientCss(shown) } }),
       h('div', { class: 'stack6' },
-        h('div', { class: 'grp', role: 'group', 'aria-label': 'Direction' }, DIRECTIONS.map(([angle, arrow, name]) => h('button', { type: 'button', title: name, 'aria-label': name, 'aria-pressed': angle === saved.angle, onclick: () => save(stops, cur, angle) }, arrow))),
-        slider({ id: 'gradangle', label: 'Direction in degrees', min: 0, max: 359, value: saved.angle, fmt: (v) => v + '°', onCommit: (v) => save(stops, cur, v) }))));
+        h('div', { class: 'grp', role: 'group', 'aria-label': 'Direction' }, DIRECTIONS.map(([angle, arrow, name]) => h('button', { type: 'button', title: name, 'aria-label': name, 'aria-pressed': angle === saved.angle, onclick: () => save({ angle }) }, arrow))),
+        slider({ id: 'gradangle', label: 'Direction in degrees', min: 0, max: 359, value: saved.angle, fmt: (v) => v + '°', onCommit: (angle) => save({ angle }) }))));
 }
 
 // ---------- a device's ----------
@@ -133,7 +144,10 @@ export function deviceLookBox(d, set) {
   const auto = autoIcon(d);
   const color = set.color || '';
   const gradient = gradientOf(d.address, color);
+  // The one it had before One colour was chosen here, else a new one.
+  const kept = (store.ui.keptGradients ||= {});
   const start = () => {
+    if (kept[d.address]) { patchDevice(d.address, { gradient: kept[d.address] }); return; }
     const from = color || FIRST;
     const at = DEVICE_COLORS.findIndex(([c]) => c === from);
     patchDevice(d.address, { gradient: { angle: 90, stops: [{ at: 0, color: from }, { at: 100, color: DEVICE_COLORS[(at + 3) % DEVICE_COLORS.length][0] }] } });
@@ -145,7 +159,7 @@ export function deviceLookBox(d, set) {
       onPick: (icon) => patchDevice(d.address, { icon }) }),
     h('p', { class: 'lbl' }, 'Colour'),
     h('div', { class: 'mb14' }, group({ label: 'Colour', value: gradient ? 'gradient' : 'one', options: [['one', 'One colour'], ['gradient', 'Gradient']],
-      onPick: (v) => { if (v === 'one' && gradient) patchDevice(d.address, { color }); else if (v === 'gradient' && !gradient) start(); } })),
+      onPick: (v) => { if (v === 'one' && gradient) { kept[d.address] = gradient; editing(d.address).draft = null; patchDevice(d.address, { color }); } else if (v === 'gradient' && !gradient) start(); } })),
     gradient ? gradientEditor(d, gradient) : swatches({ label: 'Colour', color, none: true, onPick: (c) => patchDevice(d.address, { color: c }) }),
     h('p', { class: 'note' }, gradient ? 'Home Assistant, and servers with an older Blueteeth, get the first colour only.' : 'Shown in the list here and in Home Assistant, which also gets the colour.'));
 }

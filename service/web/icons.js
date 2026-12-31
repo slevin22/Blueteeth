@@ -59,11 +59,12 @@ export const DEVICE_ICONS = [
   ['music', 'Music', 'M9 18V5l11-2v13' + ring(6, 18, 3) + ring(17, 16, 3)],
 ];
 
-// Colours that read on both the light and the dark theme.
+// All but white and black read on both the light and the dark theme.
 export const DEVICE_COLORS = [
   ['#ef4444', 'Red'], ['#f97316', 'Orange'], ['#eab308', 'Yellow'], ['#84cc16', 'Lime'],
   ['#22c55e', 'Green'], ['#14b8a6', 'Teal'], ['#0ea5e9', 'Sky'], ['#3b82f6', 'Blue'],
   ['#6366f1', 'Indigo'], ['#a855f7', 'Purple'], ['#ec4899', 'Pink'], ['#a16207', 'Brown'],
+  ['#ffffff', 'White'], ['#000000', 'Black'],
 ];
 
 // What a device is, as src/mqtt/snapshot.rs device_icon judges it: by USB vendor, else its name.
