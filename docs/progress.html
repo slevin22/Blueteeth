@@ -72,7 +72,7 @@ textarea{display:block;width:100%;font:inherit;font-size:16px;color:var(--ink);b
 </style><script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 </head><body><main>
 <h1>Blueteeth progress</h1>
-<p class="lede">Newest release: <b>0.9.7</b> (30 Dec). Newest dev build: <b>0.9.8-dev.40</b> (31 Dec), with node firmware 0.21.4.</p>
+<p class="lede">Newest release: <b>0.9.7</b> (30 Dec). Newest dev build: <b>0.9.8-dev.47</b> (31 Dec), with node firmware 0.22.0.</p>
 
 <div class="tabs" role="tablist" aria-label="Pages">
 <a role="tab" id="t-progress" href="#progress" aria-controls="p-progress">Progress</a>
@@ -138,8 +138,8 @@ const todo=[
 ["low", "2026-12-17", "RGB and dimmable lights on ESP32 boards"]];
 // [day, 1 if it waits to be tried, what]
 const done=[
-["2026-12-31", 1, "Wake a sleeping Switch 2: nodes near it call it as one of its own controllers does, from the node’s page or with HOME on a controller that plays there. Set up once with a controller paired with the Switch (firmware 0.22.0, next dev build)"],
-["2026-12-31", 1, "The sidebar’s Progress link opens in the default browser, not in Edge as Blueteeth’s own window does (next dev build)"],
+["2026-12-31", 1, "Wake a sleeping Switch 2: nodes near it call it as one of its own controllers does, from the node’s page or with HOME on a controller that plays there. Set up once with a controller paired with the Switch (firmware 0.22.0)"],
+["2026-12-31", 1, "The sidebar’s Progress link opens in the default browser, not in Edge as Blueteeth’s own window does"],
 ["2026-12-31", 0, "A DualSense reconnects when it wakes: it first reads the node’s service list, and nodes had none, so it hung up. Found with the owner’s capture (firmware 0.21.4, confirmed by the owner)"],
 ["2026-12-31", 0, "Developer mode (Settings → Advanced, off by default): shows the window files’ folder and a Progress link of your own in the sidebar"],
 ["2026-12-31", 0, "A dev build starts the Linux packages together with everything else, and compiles with lighter optimization, so it’s ready sooner"],
