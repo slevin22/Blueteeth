@@ -8,6 +8,7 @@
 
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "bt_steps.h"
@@ -33,7 +34,7 @@ typedef struct {
     uint8_t  bytes[BT_STEPS_MAX];
 } bt_capture_step_t;
 
-static bt_capture_step_t      bt_capture_steps[BT_CAPTURE_WAITING];
+static bt_capture_step_t     *bt_capture_steps; // BT_CAPTURE_WAITING of them, only while it runs
 static uint8_t                bt_capture_first;
 static uint8_t                bt_capture_count;
 static uint8_t                bt_capture_lost; // since the last one sent, stops at 255
@@ -115,11 +116,22 @@ void bt_capture(uint16_t seconds)
     if ((seconds > 0) == bt_capture_running) {
         return;
     }
+    if (seconds > 0) {
+        bt_capture_steps = calloc(BT_CAPTURE_WAITING, sizeof *bt_capture_steps);
+        if (bt_capture_steps == NULL) {
+            tunnel_node_log(TUNNEL_LOG_WARNING, "no memory left for a capture");
+            return;
+        }
+    }
     bt_capture_running = seconds > 0;
     bt_capture_count   = 0;
     bt_capture_lost    = 0;
     btstack_run_loop_remove_timer(&bt_capture_timer);
     radio_watch_tap(bt_capture_running);
+    if (!bt_capture_running) {
+        free(bt_capture_steps);
+        bt_capture_steps = NULL;
+    }
     printf("[capture] %s\n", bt_capture_running ? "on" : "off");
     if (bt_capture_running) {
         btstack_run_loop_set_timer_handler(&bt_capture_timer, &bt_capture_tick);

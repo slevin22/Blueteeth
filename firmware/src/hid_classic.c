@@ -11,6 +11,7 @@
 #include <inttypes.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "bonds.h"
@@ -140,7 +141,13 @@ typedef struct {
 } hid_classic_call_t;
 
 static hid_classic_call_t hid_classic_calls[HID_CLASSIC_CALLS];
-static uint8_t            hid_classic_descriptors[HID_CLASSIC_DESCRIPTOR_STORAGE];
+#if BLUETEETH_ESP32
+// Not static: its memory for that is full (docs/esp32.md). Allocated once, at
+// start-up, and never freed.
+static uint8_t *hid_classic_descriptors;
+#else
+static uint8_t hid_classic_descriptors[HID_CLASSIC_DESCRIPTOR_STORAGE];
+#endif
 static hid_classic_link_t hid_classic_links[HID_CLASSIC_MAX_LINKS];
 static int                hid_classic_open;
 // Devices whose connection requests we accepted, until their connections
@@ -1162,6 +1169,12 @@ static void hid_classic_on_hid_event(uint8_t packet_type, uint16_t channel, uint
 
 void hid_classic_init(void)
 {
+#if BLUETEETH_ESP32
+    hid_classic_descriptors = calloc(1, HID_CLASSIC_DESCRIPTOR_STORAGE);
+    if (hid_classic_descriptors == NULL) {
+        abort(); // nothing else runs yet: it can't be short of memory
+    }
+#endif
     // The HID channels only on a link that is encrypted with a stored or just
     // made key (BTstack's default, but everything rests on it). hid_host_init
     // reads it, so it comes first.
@@ -1170,7 +1183,7 @@ void hid_classic_init(void)
     // for. BTstack's default is the longest (16) since 1.8.3, which some older
     // devices in use can't do.
     gap_set_required_encryption_key_size(7);
-    hid_host_init(hid_classic_descriptors, sizeof hid_classic_descriptors);
+    hid_host_init(hid_classic_descriptors, HID_CLASSIC_DESCRIPTOR_STORAGE);
     hid_host_register_packet_handler(&hid_classic_on_hid_event);
 
     // Keyboards show a passkey for the user to type; mice and controllers
