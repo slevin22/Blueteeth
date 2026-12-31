@@ -45,6 +45,9 @@ DNS rebinding:
   `Host` and `Origin` checks, and `Sec-Fetch-Site` (which browsers send on every request): only
   `same-origin` and `none` pass, so another site's request is refused even when it couldn't read
   the answer (an image or a link firing a GET).
+- **Developer mode** (`advanced.developer`, owner, 2026-12-31; off by default, each server for itself only) shows the
+  settings for working on Blueteeth itself: window files from a folder, and an address the sidebar links to as Progress
+  (`advanced.progress_url`, empty by default: no link). Turning it off turns the folder off too.
 - **Window files from a folder** (`advanced.window_files`, off by default, each server for itself only): the window on
   this PC gets its files from a folder, read at each load, to try a change without a build. Turning it on makes
   `%ProgramData%\Blueteeth Window` with the built-in files, for administrators and whoever turned it on to change.

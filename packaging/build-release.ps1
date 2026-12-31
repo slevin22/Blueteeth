@@ -417,7 +417,7 @@ try {
     $releaseEnv = @{ CARGO_ENCODED_RUSTFLAGS = $rustflags; CFLAGS = $cflags }
     # A dev build goes without the last optimization across all crates. In a folder
     # of its own, so that neither kind compiles the other's crates again.
-    if ($DevBuild) { $releaseEnv.CARGO_PROFILE_RELEASE_LTO = 'off' }
+    if ($DevBuild) { $releaseEnv.CARGO_PROFILE_RELEASE_LTO = 'off'; $releaseEnv.CARGO_PROFILE_RELEASE_INCREMENTAL = 'true' }
     # All at the same time, each in a folder of its own (Cargo lets only one build
     # at a time into one).
     $Crates = @(@{ Dir = 'service'; Bin = 'blueteeth-service' }, @{ Dir = 'tray'; Bin = 'blueteeth-tray' })

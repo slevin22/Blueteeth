@@ -1,4 +1,4 @@
-import { store, windowFiles, init, subscribe, LAN, signIn, signInAccount, signOut, retryNow, reopenFromTray, emit, upgradeRestarts, refreshSettings, role, isLimited, ASK_ADMIN } from './api.js';
+import { store, windowFiles, init, subscribe, LAN, signIn, signInAccount, signOut, retryNow, reopenFromTray, emit, upgradeRestarts, refreshSettings, role, isAdmin, isLimited, ASK_ADMIN } from './api.js';
 import { h, s, morph, icon, triIcon } from './dom.js';
 import { askBanner, automationAsk } from './ask.js';
 import { pausedStrip } from './paused.js';
@@ -89,11 +89,16 @@ function moreKeys(e) {
   } else if (e.key === 'Home' || e.key === 'End') { e.preventDefault(); items[e.key === 'Home' ? 0 : items.length - 1].focus(); }
 }
 
+const AWAY = { target: '_blank', rel: 'noopener noreferrer' };
+
 function nav() {
   const here = partOf(route.page)[0];
   const hereName = partOf(route.page)[1];
-  const link = ([id, label, href, d]) => h('a', { class: 'navi' + (PRIMARY.includes(id) ? '' : ' navx'), href, 'aria-current': id === here ? 'page' : null }, icon(d), h('span', null, label));
+  const link = ([id, label, href, d, parts]) => h('a', { class: 'navi' + (PRIMARY.includes(id) ? '' : ' navx'), href, ...(parts ? {} : AWAY), 'aria-current': id === here ? 'page' : null }, icon(d), h('span', null, label));
   const pages = navPages();
+  // Settings → Advanced, Developer mode. Its own page elsewhere, so it opens in the browser.
+  const adv = store.settings?.advanced;
+  if (isAdmin() && !isLimited() && adv?.developer && adv.progress_url) pages.push(['progress', 'Progress', adv.progress_url, 'M9 6h11M9 12h11M9 18h11M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2']);
   const rest = pages.filter((n) => !PRIMARY.includes(n[0]));
   // Only a browser signed in over the network has something to sign out of.
   const away = store.state?.lan?.here === 'lan';
@@ -113,7 +118,7 @@ function nav() {
       },
     }, icon('M5 12h.01M12 12h.01M19 12h.01', 22, { 'stroke-width': 3 }), h('span', null, inMore ? hereName : 'More')),
     moreOpen ? h('div', { id: 'moremenu', class: 'moremenu', role: 'group', 'aria-label': 'More pages', onkeydown: moreKeys },
-      rest.map(([id, label, href, d]) => h('a', { href, 'aria-current': id === here ? 'page' : null, onclick: () => { moreOpen = false; setTimeout(render); } }, icon(d, 18), label)),
+      rest.map(([id, label, href, d, parts]) => h('a', { href, ...(parts ? {} : AWAY), 'aria-current': id === here ? 'page' : null, onclick: () => { moreOpen = false; setTimeout(render); } }, icon(d, 18), label)),
       away ? h('button', { type: 'button', onclick: () => signOut() }, icon(SIGN_OUT, 18), h('span', null, 'Sign out' + (who ? ' ' + who : ''))) : null) : null,
     away ? h('button', { type: 'button', class: 'navi navx navout', title: account ? 'Signed in as ' + account : 'Sign out this browser', 'aria-label': 'Sign out' + (who ? ' ' + who : ' this browser'), onclick: () => signOut() }, icon(SIGN_OUT), h('span', null, 'Sign out')) : null,
     store.state?.service?.version ? h('span', { class: 'navver', title: 'Blueteeth version ' + store.state.service.version }, 'v' + store.state.service.version) : null);

@@ -79,11 +79,14 @@ const RETIRED: &[&str] = &["mqtt/"];
 
 /// Per-server fields never shared at all: paths on that PC, which another
 /// server could otherwise point at its own files (a firmware image to sign,
-/// a certificate authority to trust with the MQTT password); and the nodes it
-/// has borrowed. A field, or a whole section.
+/// a certificate authority to trust with the MQTT password); developer mode
+/// and its link, which an older server can't read; and the nodes it has
+/// borrowed. A field, or a whole section.
 pub const ONLY_HERE: &[&str] = &[
     "advanced/firmware_file",
     "advanced/window_files",
+    "advanced/developer",
+    "advanced/progress_url",
     "mqtt/ca_file",
     "borrowed_nodes",
     "borrowed_devices",
@@ -109,6 +112,8 @@ pub const LOCAL: &[&str] = &[
     "advanced/keep_logs_days",
     "advanced/firmware_file",
     "advanced/window_files",
+    "advanced/developer",
+    "advanced/progress_url",
     "advanced/update_url",
     "advanced/tray_only",
     "borrowed_nodes",

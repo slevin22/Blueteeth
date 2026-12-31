@@ -88,7 +88,7 @@ button.bad{border-color:var(--acc);color:light-dark(#a62c15,#f08a70)}
 <p class="lede">Tick a test once it worked. Nothing here is needed to keep using Blueteeth.</p>
 <div class="bar">
 <div class="grp" role="group" aria-label="Show">
-<button type="button" data-f="open">To do</button><button type="button" data-f="alone">On your own</button><button type="button" data-f="help">Needs Claude</button><button type="button" data-f="done">Done</button>
+<button type="button" data-f="open">To do</button><button type="button" data-f="alone">On your own</button><button type="button" data-f="help">With Claude</button><button type="button" data-f="claude">Without you</button><button type="button" data-f="done">Done</button>
 </div>
 <button type="button" id="sel">Select several</button>
 </div>
@@ -113,7 +113,6 @@ const steps=[
 // Newest first in each complexity: [complexity, day added, what]
 const todo=[
 ["high", "2026-12-31", "Split the service into smaller crates, so that a change compiles only its own part again: faster builds and tests"],
-["high", "2026-12-31", "A DualSense doesn’t reconnect when it wakes: the node lets its call in, but no connection comes of it. 0.9.8-dev.37 answers the next call the other way and can record what happens (Diagnose, Capture); the cause is still to be confirmed"],
 ["high", "2026-12-25", "Help a busy Bluetooth adapter hear devices sooner"],
 ["high", "2026-12-17", "ESP32 (ATOM U) nodes drop off Wi-Fi now and then: find out why"],
 ["medium", "2026-12-29", "Bug: a Joy-Con 2 pair’s sticks fought each other on the console, menus too, then stopped by themselves (29 Dec): cause not known"],
@@ -124,6 +123,8 @@ const todo=[
 ["low", "2026-12-17", "RGB and dimmable lights on ESP32 boards"]];
 // [day, 1 if it waits to be tried, what]
 const done=[
+["2026-12-31", 1, "A DualSense reconnects when it wakes: it first reads the node’s service list, and nodes had none, so it hung up. Found with the owner’s capture (firmware 0.21.4)"],
+["2026-12-31", 0, "Developer mode (Settings → Advanced, off by default): shows the window files’ folder and a Progress link of your own in the sidebar"],
 ["2026-12-31", 0, "A dev build starts the Linux packages together with everything else, and compiles with lighter optimization, so it’s ready sooner"],
 ["2026-12-31", 1, "Diagnose, Capture: every step of each Bluetooth connection on all servers and nodes, and what became of each try (firmware 0.21.3)"],
 ["2026-12-31", 0, "A PlayStation controller is seen as one again, with the right buttons: tried with a DualSense on 0.9.8-dev.31 (nodes read its ID themselves from firmware 0.21.3)"],
@@ -610,16 +611,93 @@ document.getElementById('commits').innerHTML=commits.map(([h,m])=>`<li><code>${h
 const tab=()=>{const at=location.hash==='#tests'?'tests':'progress';for(const n of['progress','tests']){document.getElementById('p-'+n).hidden=n!==at;const a=document.getElementById('t-'+n);a.setAttribute('aria-selected',n===at);a.tabIndex=0}};
 addEventListener('hashchange',tab);tab();
 
-// ---------- tests: rows in the page's database (tests/<id>: title, how, alone, why, added, done) ----------
+// ---------- tests: what was ticked or deleted is in the page's database (tests/<id>: done, doneAt, deleted) ----------
+// Newest first. An id never changes: ticks and deletions are kept under it. why: what Claude is needed for; claude: how Claude
+// can do it without the owner.
+const tests=[
+{"id": "dualsense-reconnect-0-9-8-dev-40", "title": "DualSense reconnect (0.9.8-dev.40)", "how": "Update the node to firmware 0.21.4, let the DualSense go to sleep, then press the PS button once"},
+{"id": "developer-mode-0-9-8-dev-40", "title": "Developer mode (0.9.8-dev.40)", "how": "Settings → Advanced: turn it on and paste this page’s address under Progress page: Progress is in the sidebar and opens in the browser"},
+{"id": "capture-page-0-9-8-dev-37", "title": "Capture page (0.9.8-dev.37)", "how": "Diagnose → Capture: start it and wake any controller. Its try is listed with what came of it, for nodes on every server"},
+{"id": "joy-con-icons-and-colours-together-0-9-8-dev-29", "title": "Joy-Con icons and colours together (0.9.8-dev.29)", "how": "Give each half its own icon and colour, then use them as a pair: both are shown side by side"},
+{"id": "window-files-from-a-folder-0-9-8-dev-25", "title": "Window files from a folder (0.9.8-dev.25)", "how": "Settings → Advanced: turn it on, open the folder with the button, change something small, press reload"},
+{"id": "tray-icon-double-click-0-9-8-dev-28", "title": "Tray icon double click (0.9.8-dev.28)", "how": "With the window open behind others: a double click brings it to the front; once more goes to Home. Settings → General chooses"},
+{"id": "software-node-keeps-the-shared-address-0-9-8-dev-30", "title": "Software node keeps the shared address (0.9.8-dev.30)", "how": "Unplug the adapter and plug it back in: Home shows no notice that the node is on its own address"},
+{"id": "two-controllers-on-the-switch", "title": "Two controllers on the Switch", "how": "Two controllers at once on the console’s node, Joy-Con pairs and their player lights"},
+{"id": "motion-on-the-switch-firmware-0-19-0", "title": "Motion on the Switch (firmware 0.19.0)", "how": "A game with motion controls, with a Nintendo and with a PlayStation controller"},
+{"id": "controller-on-another-node-playing-on-the-switch-firmware-0-", "title": "Controller on another node, playing on the Switch (firmware 0.19.0)", "how": "Play for a few minutes with the controller on a different node from the console’s: the controls don’t hang"},
+{"id": "console-presets", "title": "Console presets", "how": "Play on a PC and on the Switch 2 with their presets"},
+{"id": "back-to-its-home-server-firmware-0-18-1", "title": "Back to its home server (firmware 0.18.1)", "how": "Restart the node’s home server: the node goes to another one and comes home by itself"},
+{"id": "10-s-hold-blinks-firmware-0-17-4", "title": "10 s hold blinks (firmware 0.17.4)", "how": "Hold BOOTSEL for 10 s on the Pimoroni: three quick blinks for a computer, five for a console"},
+{"id": "failover-with-a-wi-fi-node", "title": "Failover with a Wi-Fi node", "how": "Turn off the server a Wi-Fi node is on: its controllers go on through another server"},
+{"id": "update-over-wi-fi", "title": "Update over Wi-Fi", "how": "Update a node’s firmware while it is on Wi-Fi: it comes back on the new version"},
+{"id": "node-colours-and-gradients-next-version", "title": "Node colours and gradients", "how": "Give a node an icon and a colour, and a controller a gradient: another server’s window shows the same"},
+{"id": "rebalance-next-version", "title": "Rebalance", "how": "With every server on that version: Network → Wi-Fi → Rebalance now. An idle node without a home server moves within about 30 seconds, or it says that none needed to"},
+{"id": "rumble-that-stops-firmware-0-21-1", "title": "Rumble that stops (firmware 0.21.1)", "how": "On the Switch’s Change Grip/Order screen, pick the controller a few times: each buzz ends by itself"},
+{"id": "scanning-with-a-node-firmware-0-21-1", "title": "Scanning with a node (firmware 0.21.1)", "how": "Network → Wi-Fi → Saved Wi-Fi: scan with a node on Wi-Fi: networks appear within about 5 seconds and the node stays connected"},
+{"id": "wi-fi-for-many-nodes-next-version", "title": "Wi-Fi for many nodes", "how": "Network → Wi-Fi: change one node with a wrong password: it is back on its old network within about 2 minutes and says why. Then a real change, and a new node plugged in by USB with a Wi-Fi saved"},
+{"id": "way-back-from-console-next-version", "title": "Way back from Console", "how": "Hold BOOTSEL for 10 s on a console’s node: it is a computer’s node again"},
+{"id": "joy-con-2-comes-back-0-9-6", "title": "Joy-Con 2 comes back (0.9.6)", "how": "With 0.9.6 on every server: forget it, pair it with its sync button, wait for “It works with all your nodes”, let it sleep, then press a button. Each half by itself"},
+{"id": "rooms-solo-and-borrowing-0-9-6", "title": "Rooms, Solo and borrowing (0.9.6)", "how": "Put a room in another; Solo a node, then press Solo again; borrow a controller for a test and look at its player number afterwards"},
+{"id": "node-firmware-0-16-0-0-9-5", "title": "Node firmware 0.16.0 (0.9.5)", "how": "Its Bluetooth library is new. Pimoroni first, then the ATOM U, then a PC’s adapter: paired controllers reconnect, a new one pairs, several at once, and older devices still connect"},
+{"id": "switch-2-controllers-0-9-5", "title": "Switch 2 controllers (0.9.5)", "how": "A search lists them by name; forget one, then pair it again"},
+{"id": "joy-con-pair-0-9-4", "title": "Joy-Con pair (0.9.4)", "how": "Test page: both halves’ gyro bars move and turn the right way; both show the same player number after pairing the second; a pair playing on another PC is drawn as a pair"},
+{"id": "pair-playing-on-another-pc-0-9-4", "title": "Pair playing on another PC (0.9.4)", "how": "Shown as one pair with its player number on every server; Identify and Reconnect work from any window; Forget and Disconnect Bluetooth reach both halves"},
+{"id": "radio-page-0-9-3", "title": "Radio page (0.9.3)", "how": "Diagnose → Radio for a PC’s own adapter, a Pico and an ESP32: does it fill, do adverts fall when controllers connect, and is input as fast with the page open?"},
+{"id": "take-a-node-to-update-it-0-9-3", "title": "Take a node to update it (0.9.3)", "how": "Firmware page on a PC with newer firmware than the node’s server: Take it to update; it should come over, update and go back within a few minutes"},
+{"id": "borrow-for-a-test-0-9-3", "title": "Borrow for a test (0.9.3)", "how": "Test page: pick a controller that plays on another PC, press Borrow for this test, then leave the page: it should go back"},
+{"id": "nearest-node-0-9-2", "title": "Nearest node (0.9.2)", "how": "Turn on a controller beside the desktop PC: it should connect there, not through the Theater. The Signal page and the log say why"},
+{"id": "logs-of-all-servers-0-9-2", "title": "Logs of all servers (0.9.2)", "how": "Log page: choose All servers; each one should show its lines. Needs 0.9.2 on every server"},
+{"id": "node-firmware-0-14-8-after-0-9-1", "title": "Node firmware 0.14.8 (after 0.9.1)", "how": "Wi-Fi setup of a node still works; plug a Wi-Fi node into USB; fast mouse and keyboard through a USB adapter node"},
+{"id": "two-servers-on-0-9-1-and-one-still-on-0-9-0", "title": "Two servers on 0.9.1, and one still on 0.9.0", "how": "Each keeps showing the other’s nodes and devices; a device moved while one reconnects arrives", "claude": "copies of both versions on one PC, with a made-up device"},
+{"id": "pop-ups-automations-and-dragging-0-9-0", "title": "Pop-ups, automations and dragging (0.9.0)", "how": "A quick-switch pop-up shows over a full-screen game, an automation runs, and dragging a controller to a node moves it"},
+{"id": "identify-from-the-desktop", "title": "Identify from the desktop", "how": "Open the window on the desktop PC and press Identify on a controller connected through this laptop's node"},
+{"id": "sign-in-code-on-another-server", "title": "Sign-in code on another server", "how": "With 0.6.3 on both servers: show a code on one (Network → Sign in another device), type it at the other's address", "claude": "two copies of Blueteeth on one PC, no device needed"},
+{"id": "software-node-on-linux", "title": "Software node on Linux", "how": "Install the .deb or .rpm, plug in a supported adapter, Nodes → Use as a node, pair a controller; then Give back to Linux"},
+{"id": "software-node-unplug-windows", "title": "Software node: unplug (Windows)", "how": "Pull the adapter out and put it back in the same port: its node comes back by itself"},
+{"id": "icons-and-colours", "title": "Icons and colours", "how": "After installing: give a controller an icon and a colour on its page; check the Devices list and Home Assistant (State icon, Colour sensor)"},
+{"id": "forget-keeps-settings", "title": "Forget keeps settings", "how": "Forget a controller with a name you gave it, pair it again: the name, icon and Player come back. Then try Forget completely"},
+{"id": "disconnect-bluetooth", "title": "Disconnect Bluetooth", "how": "On a connected controller press Disconnect Bluetooth: it should switch off and show asleep"},
+{"id": "plugged-in-nodes-first", "title": "Plugged-in nodes first", "how": "Signal page: tick Controllers. An LE controller near a Wi-Fi node should still connect through a plugged-in node that hears it above the level"},
+{"id": "roles", "title": "Roles", "how": "Settings → Sign-in → Roles: put a test account in Operators, sign in on a phone: device changes work, Settings changes are refused", "claude": "one Blueteeth on a PC with a test account, no device needed"},
+{"id": "home-assistant-selects", "title": "Home Assistant selects", "how": "After the next install: on a device in Home Assistant, change Player to 3 and Plays on to the other PC; the window shows both, and the pad moves"},
+{"id": "software-node-give-back-0-4-1", "title": "Software node, Give back (0.4.1)", "how": "On the Adapters card press Give back to Windows: the node leaves the Nodes page on both servers. Then Use as a node again: it starts by itself"},
+{"id": "installer-on-a-clean-pc", "title": "Installer on a clean PC", "how": "Run Blueteeth-0.3.0-setup.exe where usbip-win2 is missing: one admin prompt, restart, devices attach"},
+{"id": "installer", "title": "Installer", "how": "Run Blueteeth-0.3.0-setup.exe on a PC (installs for you only)"},
+{"id": "pico-fitted-light-0-13-0", "title": "Pico fitted light (0.13.0)", "how": "Wire an LED, RGB LED or WS2812 to a free GPIO, pick it under Light fitted on the Nodes page: blue pulse standing by, flashing blue pairing, dim green connected; Brightness dims it"},
+{"id": "linux-system-service", "title": "Linux system service", "how": "Install the .deb or .rpm on a Linux PC: Blueteeth runs at boot without anyone signed in; the tray opens the window; a Pico node attaches devices; a Pico update drive (may need help: not the service user's)", "why": "Most of it on your own; the update drive may need Claude"},
+{"id": "discovery", "title": "Discovery", "how": "Change the PC address; the node finds it again, and the other server finds it by name"},
+{"id": "notifications", "title": "Notifications", "how": "Settings → General: turn on the master switch and one kind; check only that kind shows"},
+{"id": "go-back-from-the-window", "title": "Go back from the window", "how": "Put an older blueteeth_m4.uf2 in place: the Nodes page offers Go back and asks first", "why": "Claude has to make the older firmware file"},
+{"id": "wi-fi-setup-without-a-pc", "title": "Wi-Fi setup without a PC", "how": "Console wifi setup (or hold BOOTSEL 5 s with no Wi-Fi): join Blueteeth-setup-XXXX from a phone"},
+{"id": "bluetooth-off-light-pico-0-11-26", "title": "Bluetooth-off light (Pico 0.11.26)", "how": "Update a Pico from the Firmware page, switch its Bluetooth off: three flashes every 2 s; Quiet: three short blips every 4 s"},
+{"id": "quiet-light-with-a-controller", "title": "Quiet light with a controller", "how": "Set Quiet, connect a controller: the light stays on; disconnect it: short blink every 4 s"},
+{"id": "player-number-from-a-game", "title": "Player number from a game", "how": "Player on Auto; start a game or Steam that sets player lights: the Players page shows \"auto, set by the computer\" with its number"},
+{"id": "paired-controllers-on-0-11-18", "title": "Paired controllers on 0.11.18", "how": "Check each still reconnects on both nodes (unknown devices are now refused)"},
+{"id": "moving-mid-session-by-type", "title": "Moving mid-session by type", "how": "Turn moving on, switch Keyboards off: a weak keyboard stays; check each device shows the right Type"},
+{"id": "quiet-status-light", "title": "Quiet status light", "how": "Short blink every 4 s; fast blink for Identify and pairing"},
+{"id": "node-status-page", "title": "Node status page", "how": "Unplug a node so it uses Wi-Fi, open http://<its address>/ on a phone"},
+{"id": "home-assistant", "title": "Home Assistant", "how": "Point Settings → Home Assistant at your broker; check nodes and devices appear"},
+{"id": "window-from-a-phone", "title": "Window from a phone", "how": "Turn it on in Network, add the firewall rule, check the fingerprint, sign in with the code"},
+{"id": "wi-fi-link", "title": "Wi-Fi link", "how": "Unplug a node: it should connect over Wi-Fi with the new link version"},
+{"id": "player-numbers-and-lights", "title": "Player numbers and lights", "how": "2-3 pads: lights per slot, XInput order, close the gap"},
+{"id": "joy-con-partners", "title": "Joy-Con partners", "how": "A pair across two nodes; Pair with; single/pair switch"},
+{"id": "bootsel-and-ask-me", "title": "BOOTSEL and Ask me", "how": "Short press pairs, long press cancels; banner Allow/Refuse"},
+{"id": "tuning-identify-diagnose-idle", "title": "Tuning, Identify, Diagnose, idle", "how": "Dead zone, rumble 50 %, face buttons, idle drop"},
+{"id": "tray", "title": "Tray", "how": "Notifications, open in browser, open on start"},
+{"id": "two-pcs", "title": "Two PCs", "how": "Join code, Plays on, remove"},
+{"id": "wi-fi-coexistence-m3c", "title": "Wi-Fi coexistence (M3c)", "how": "Flash 0.8.x, wifi join on the node console, then latency with Wi-Fi idle and busy", "why": "Uses the node’s console and a timing measurement"},
+{"id": "classic-get-report", "title": "Classic GET_REPORT", "how": "Wake the TH80 keyboard and run with --read-reports (step 2)", "why": "Uses a developer program"},
+{"id": "generic-pad-playstation-xbox-layouts-w-and-a", "title": "Generic pad / PlayStation / Xbox layouts W and A", "how": "Only if you get hold of one"}];
 const $=id=>document.getElementById(id);
 const make=(tag,props,...kids)=>{const n=Object.assign(document.createElement(tag),props);n.append(...kids.filter(k=>k!=null));return n};
 const btn=(text,onclick,cls='')=>make('button',{type:'button',className:cls,onclick},text);
 let db=null,rows=null,show='open',picking=false,asking=null,stay=new Set();const picked=new Set(),items=new Map();
 const say=t=>{$('said').textContent=t};
-const fits=r=>stay.has(r.id)||(show==='done'?r.done:!r.done&&(show==='open'||(show==='alone')===r.alone));
+const fits=r=>stay.has(r.id)||(show==='done'?r.done:!r.done&&(show==='open'||(show==='claude'?!!r.claude:(show==='alone')===r.alone)));
+const put1=(id,done,deleted=false)=>db.doc('tests/'+id).set({done,doneAt:done?Date.now():null,deleted});
 async function save(what,work){try{await work();say('')}catch(err){say(what+' didn’t work: '+(err?.message||err)+'. Try again.')}}
-function tick(r,done){stay.add(r.id);save('Saving',()=>db.doc('tests/'+r.id).update({done,doneAt:done?Date.now():null}))}
-async function remove(ids){asking=null;await save('Deleting',()=>Promise.all(ids.map(i=>db.doc('tests/'+i).delete())));ids.forEach(i=>picked.delete(i));if(!picked.size)picking=false;draw()}
+function tick(r,done){stay.add(r.id);save('Saving',()=>put1(r.id,done))}
+async function remove(ids){asking=null;await save('Deleting',()=>Promise.all(ids.map(i=>put1(i,false,true))));ids.forEach(i=>picked.delete(i));if(!picked.size)picking=false;draw()}
 function row(r){
   const key=JSON.stringify([r,picking,picked.has(r.id),asking===r.id]);let li=items.get(r.id);
   if(li?.dataset.key===key)return li;
@@ -627,7 +705,7 @@ function row(r){
   box.onchange=()=>{if(picking){box.checked?picked.add(r.id):picked.delete(r.id);asking=null;draw()}else tick(r,box.checked)};
   const label=make('label',{htmlFor:box.id},make('b',{},r.title),picking?make('span',{className:'sr'},' (select)'):null);
   const next=make('li',{className:(r.done?'did ':'')+(picking&&picked.has(r.id)?'on':'')},box,
-    make('div',{},label,make('p',{},r.how),make('p',{className:'who '+(r.alone?'alone':'help')},r.alone?'You can do this on your own':'Needs Claude'+(r.why?': '+r.why:''))),
+    make('div',{},label,make('p',{},r.how),make('p',{className:'who '+(r.alone?'alone':'help')},(r.alone?'You can do this on your own':'You and Claude together: '+r.why)+(r.claude?'. Claude can also do it without you: '+r.claude:''))),
     picking?make('span'):asking===r.id
       ?make('div',{className:'ask'},make('span',{},'Delete this test?'),btn('Delete',()=>remove([r.id]),'bad'),btn('Keep',()=>{asking=null;draw()}))
       :btn('Delete',()=>{asking=r.id;draw();items.get(r.id)?.querySelector('.ask button:last-child')?.focus()}));
@@ -639,9 +717,9 @@ function row(r){
 }
 function draw(){
   if(!rows)return;
-  const n=f=>rows.filter(f).length,count={open:n(r=>!r.done),alone:n(r=>!r.done&&r.alone),help:n(r=>!r.done&&!r.alone),done:n(r=>r.done)};
+  const n=f=>rows.filter(f).length,count={open:n(r=>!r.done),alone:n(r=>!r.done&&r.alone),help:n(r=>!r.done&&!r.alone),claude:n(r=>!r.done&&r.claude),done:n(r=>r.done)};
   $('open').textContent=count.open;
-  for(const b of document.querySelectorAll('[data-f]')){b.setAttribute('aria-pressed',b.dataset.f===show);b.textContent={open:'To do',alone:'On your own',help:'Needs Claude',done:'Done'}[b.dataset.f]+' '+count[b.dataset.f]}
+  for(const b of document.querySelectorAll('[data-f]')){b.setAttribute('aria-pressed',b.dataset.f===show);b.textContent={open:'To do',alone:'On your own',help:'With Claude',claude:'Without you',done:'Done'}[b.dataset.f]+' '+count[b.dataset.f]}
   const list=rows.filter(fits),ul=$('tests');
   $('sel').hidden=picking||!list.length;
   for(const id of[...picked])if(!rows.some(r=>r.id===id))picked.delete(id);
@@ -653,7 +731,7 @@ function draw(){
     const ids=[...picked],many=ids.length===1?'1 test':ids.length+' tests';
     p.replaceChildren(...(asking==='many'?[make('span',{},'Delete '+many+'? This can’t be undone.'),btn('Delete '+many,()=>remove(ids),'bad'),btn('Keep',()=>{asking=null;draw()})]
       :[make('span',{},many+' selected'),btn('Select all shown',()=>{list.forEach(r=>picked.add(r.id));draw()}),
-        Object.assign(btn(show==='done'?'Mark as not done':'Mark as done',()=>{const done=show!=='done';picking=false;picked.clear();save('Saving',()=>Promise.all(ids.map(i=>db.doc('tests/'+i).update({done,doneAt:done?Date.now():null}))));draw()}),{disabled:!ids.length}),
+        Object.assign(btn(show==='done'?'Mark as not done':'Mark as done',()=>{const done=show!=='done';picking=false;picked.clear();save('Saving',()=>Promise.all(ids.map(i=>put1(i,done))));draw()}),{disabled:!ids.length}),
         Object.assign(btn('Delete…',()=>{asking='many';draw();p.querySelector('button:last-child').focus()},'bad'),{disabled:!ids.length}),
         btn('Cancel',()=>{picking=false;picked.clear();asking=null;draw()})]));
   }
@@ -668,7 +746,8 @@ const late=setTimeout(()=>{if(!rows)say('The tests take long to load. They need 
   db.collection('tests').onSnapshot(snap=>{
     if(snap.metadata?.fromCache&&!snap.docs.length)return;
     clearTimeout(late);if(!rows)say('');
-    rows=snap.docs.map(d=>({...d.data(),id:d.id})).sort((a,b)=>b.added-a.added);draw();
+    const kept=new Map(snap.docs.map(d=>[d.id,d.data()]));
+    rows=tests.filter(t=>!kept.get(t.id)?.deleted).map(t=>({...t,alone:!t.why,done:!!kept.get(t.id)?.done}));draw();
   },err=>{clearTimeout(late);say('Couldn’t read the tests: '+(err?.message||err))});
 })();
 }

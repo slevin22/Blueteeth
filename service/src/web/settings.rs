@@ -315,6 +315,14 @@ pub struct Advanced {
     /// can't read it.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub window_files: String,
+    /// The window shows what's for working on Blueteeth itself: the two
+    /// fields around this one. Left out while off, as `window_files` is.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub developer: bool,
+    /// An `https://` address the window's sidebar links to as Progress,
+    /// while `developer` is on; empty: no link.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub progress_url: String,
 }
 
 /// Every global setting, as `GET /api/v1/settings` returns them.
@@ -972,6 +980,8 @@ impl Default for Advanced {
             update_url: String::new(),
             tray_only: true,
             window_files: String::new(),
+            developer: false,
+            progress_url: String::new(),
         }
     }
 }
@@ -2035,6 +2045,12 @@ impl Settings {
                 problem: "must be empty or an https:// address".into(),
             });
         }
+        if !crate::updates::url_ok(&a.progress_url) {
+            return Err(SettingsError::Value {
+                field: "advanced.progress_url".into(),
+                problem: "must be empty or an https:// address".into(),
+            });
+        }
         if a.firmware_file.len() > 1024 || a.firmware_file.contains('\0') {
             return Err(SettingsError::Value {
                 field: "advanced.firmware_file".into(),
@@ -2313,7 +2329,10 @@ fn settings_applies(patch: &Value) -> Applies {
             for field in fields.as_object().map(|f| f.keys()).into_iter().flatten() {
                 match (section.as_str(), field.as_str()) {
                     ("general" | "access" | "mqtt", _)
-                    | ("advanced", "update_url" | "tray_only" | "window_files")
+                    | (
+                        "advanced",
+                        "update_url" | "tray_only" | "window_files" | "developer" | "progress_url",
+                    )
                     | (
                         "network",
                         "wifi_nodes" | "port" | "discovery" | "lan_window" | "quiet_wifi"
@@ -2606,6 +2625,27 @@ mod tests {
         assert!(config
             .patch_settings(&json!({"advanced": {"update_url": ""}}))
             .is_ok());
+    }
+
+    #[test]
+    fn developer_mode_is_off_and_its_link_is_https() {
+        let mut config = Config::default();
+        let saved = serde_json::to_value(&config.settings).unwrap();
+        // An older version can't read them, so they aren't there while off.
+        assert_eq!(saved["advanced"].get("developer"), None);
+        assert_eq!(saved["advanced"].get("progress_url"), None);
+        config
+            .patch_settings(&json!({"advanced":
+                {"developer": true, "progress_url": "https://example.com/p"}}))
+            .unwrap();
+        assert!(config.settings.advanced.developer);
+        assert!(config
+            .patch_settings(&json!({"advanced": {"progress_url": "javascript:x"}}))
+            .is_err());
+        config
+            .patch_settings(&json!({"advanced": {"developer": false, "progress_url": ""}}))
+            .unwrap();
+        assert_eq!(serde_json::to_value(&config.settings).unwrap(), saved);
     }
 
     #[test]

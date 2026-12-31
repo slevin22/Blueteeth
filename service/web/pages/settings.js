@@ -267,6 +267,7 @@ function sectionBody(sec, set) {
   const A = (key, label, options, hint) => perServer('advanced/' + key, { label, hint, mine: a[key], setMine: (v) => p({ [key]: v }),
     make: ({ value, onPick, disabled }) => group({ label, value, onPick, options, disabled }) });
   const other = otherServer();
+  const dev = !LAN && !other && !!a.developer, filesOn = !LAN && !other && !!a.window_files;
   const top = [
     port('usbip_port', 'a-usbip', 'USB/IP port', 65535, 'Default 3240. Applies when Blueteeth restarts. usbip-win2 attaches devices from this port, on this PC only. 1024 to 65535.'),
     port('window_port', 'a-win', 'Window port', 65534, 'Default 47800. Applies when Blueteeth restarts; the tray icon finds the new port by itself. Reachable only from this PC. With “Open this window from other PCs, phones and tablets” on (Network → Remote access), those use the next port (' + (a.window_port + 1) + '), over HTTPS.'),
@@ -279,11 +280,16 @@ function sectionBody(sec, set) {
     perServer('advanced/update_url', { label: 'Update address', id: 'a-upd', hint: 'Where Blueteeth looks for new versions: an https:// address. Empty: Blueteeth’s own releases on GitHub. To stop checking, turn it off in General.',
       mine: a.update_url || '', setMine: (x) => p({ update_url: x }),
       make: ({ value, onPick, id, disabled }) => h('div', null, field({ id, mono: true, value: value || '', label: 'Update address', width: 260, disabled, onCommit: (v) => { const x = v.trim(); if (!badInput(store.ui.portErr, 'update_url', x === '' || /^https:\/\/\S+$/.test(x), 'Leave it empty, or start with https://.')) onPick(x); else emit(); } }), inputNote(store.ui.portErr, 'update_url')) }),
-    // This PC's own, never another server's (service: src/web/window_files.rs).
-    LAN ? null : other ? row({ label: 'Window files from a folder', control: h('span', { class: 'muted' }, 'Set in Blueteeth on ' + other), hint: 'Each server sets this for itself only.' })
-      : row({ label: 'Window files from a folder', hint: 'For this server only; the others keep their own. To try changes to this window without a new build: On makes a folder on this PC with the window’s files, for administrators to change; reload the window to see a change. Upgrading Blueteeth upgrades these files too; one you changed is kept in a folder beside them if the new version replaces it. Off uses the built-in files and leaves the folder. If the window no longer opens, go to http://127.0.0.1:' + a.window_port + '/?built-in, which uses the built-in files for 10 minutes.',
+    // This PC's own, never another server's, as are the rows it shows.
+    LAN ? null : other ? row({ label: 'Developer mode', control: h('span', { class: 'muted' }, 'Set in Blueteeth on ' + other), hint: 'Each server sets this for itself only.' })
+      : row({ label: 'Developer mode', hint: 'For working on Blueteeth itself: shows more settings here. For this server only. Turning it off also goes back to the built-in window files.',
+      control: group({ label: 'Developer mode', value: !!a.developer, options: ON_OFF, onPick: async (on) => { await p({ developer: on }); if (!on && store.settings.advanced.window_files) windowFiles({ on: false }); } }) }),
+    dev ? row({ label: 'Progress page', forId: 'a-prog', hint: 'An https:// address the sidebar links to as Progress, in this server’s window for administrators, while developer mode is on. Empty: no link.',
+      control: h('div', null, field({ id: 'a-prog', mono: true, value: a.progress_url || '', label: 'Progress page', width: 260, onCommit: (v) => { const x = v.trim(); if (!badInput(store.ui.portErr, 'progress_url', x === '' || /^https:\/\/\S+$/.test(x), 'Leave it empty, or start with https://.')) p({ progress_url: x }); else emit(); } }), inputNote(store.ui.portErr, 'progress_url')) }) : null,
+    // Still shown if the folder is on without developer mode, as after an upgrade (service: src/web/window_files.rs).
+    !dev && !filesOn ? null : row({ label: 'Window files from a folder', hint: 'For this server only; the others keep their own. To try changes to this window without a new build: On makes a folder on this PC with the window’s files, for administrators to change; reload the window to see a change. Upgrading Blueteeth upgrades these files too; one you changed is kept in a folder beside them if the new version replaces it. Off uses the built-in files and leaves the folder. If the window no longer opens, go to http://127.0.0.1:' + a.window_port + '/?built-in, which uses the built-in files for 10 minutes.',
       control: group({ label: 'Window files from a folder', value: !!a.window_files, options: ON_OFF, onPick: (on) => { if (on !== !!a.window_files) windowFiles({ on }); } }) }),
-    LAN || other || !a.window_files ? null : row({ label: 'Folder', forId: 'a-files', hint: 'Can also be one of your own, such as service/web in the source. Nothing is written to that one, so upgrades don’t change it.',
+    !filesOn ? null : row({ label: 'Folder', forId: 'a-files', hint: 'Can also be one of your own, such as service/web in the source. Nothing is written to that one, so upgrades don’t change it.',
       control: h('div', { class: 'wrap gap8' }, field({ id: 'a-files', mono: true, value: a.window_files, label: 'Folder with the window’s files', width: 260, onCommit: (v) => p({ window_files: v.trim() }) }),
         store.state?.service?.system === 'Linux' ? null : h('button', { type: 'button', class: 'act', onclick: () => windowFiles({ open: true }) }, 'Open folder in Explorer')) }),
   ];
