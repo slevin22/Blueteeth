@@ -405,7 +405,7 @@ button.dev{width:100%}
 .flstep.cur .sn{border-color:var(--live);color:var(--live)}
 .flstep.cur .muted{font-weight:400}
 .handlist{margin:10px 0 0;padding-left:20px;display:flex;flex-direction:column;gap:4px}
-.frow{display:grid;grid-template-columns:14px minmax(0,1fr) auto;gap:10px;align-items:center;padding:10px 12px;border-radius:10px;background:var(--raised);margin-bottom:8px}
+.frow{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px;align-items:center;padding:10px 12px;border-radius:10px;background:var(--raised);margin-bottom:8px}
 
 /* Signal */
 .chart{display:block;width:100%;max-width:560px;max-height:230px}
