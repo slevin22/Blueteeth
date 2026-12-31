@@ -26,6 +26,11 @@ Build only: nothing is signed or goes to GitHub, and no administrator is needed.
 .PARAMETER NoLinux
 Without the .rpm and .deb: Linux servers then can't upgrade to it.
 
+.PARAMETER Quick
+Off unless given: builds only the part named, for a quick test, and publishes
+nothing. Windows: the installer, without the Linux packages. Linux: the firmware
+and the packages. Firmware: the boards' images.
+
 .PARAMETER Distro
 The WSL distribution that builds the Linux packages.
 
@@ -38,11 +43,18 @@ param(
     [switch]$ReleaseKey,
     [switch]$NoLinux,
     [switch]$Built,
+    [ValidateSet('Windows', 'Linux', 'Firmware')][string]$Quick,
     [string]$Distro = 'FedoraLinux-45'
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+
+if ($Quick) {
+    if ($Built) { throw '-Quick builds: not with -Built' }
+    $NoPublish = $true   # a part of a build is never published
+    if ($Quick -ne 'Linux') { $NoLinux = $true }
+}
 
 $Repo = Split-Path -Parent $PSScriptRoot
 $GitHub = 'slevin22/Blueteeth'
@@ -93,23 +105,58 @@ if ($Built) {
     $from = if (Test-Path (Join-Path $Tree '.git')) { Invoke-Checked git @('-C', $Tree, 'rev-parse', 'HEAD') } else { '' }
     if ($from -ne $commit) { throw "the last build wasn't from commit $($commit.Substring(0, 7)): run this without -Built" }
 } elseif (Test-Path (Join-Path $Tree '.git')) {
+    # Its own clone may not have a commit that isn't pushed yet (-NoPublish).
+    Invoke-Checked git @('-C', $Tree, 'fetch', '--quiet', $Repo, 'HEAD')
     Invoke-Checked git @('-C', $Tree, 'checkout', '--quiet', '--force', '--detach', $commit)
 } else {
     Invoke-Checked git @('-C', $Repo, 'worktree', 'add', '--force', '--detach', $Tree, $commit)
 }
 if (-not $Built) {
     & (Join-Path $Tree 'packaging\set-version.ps1') -Version $Version
-    Invoke-Checked powershell @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
-        (Join-Path $Tree 'packaging\build-release.ps1'), '-OutDir', $OutDir, '-AllowMissingBoards')
+    # The Linux packages compile beside everything else, and take the firmware
+    # when it's there (test-release.sh --wait-firmware).
+    $firmware = Join-Path $OutDir 'firmware'
+    foreach ($old in $firmware, "$firmware.failed") { if (Test-Path $old) { Remove-Item -Recurse -Force $old } }
+    $linuxJob = $null
+    if (-not $NoLinux) {
+        New-Item -ItemType Directory -Force (Join-Path $OutDir 'linux') | Out-Null
+        $inWsl = { param($path) '/mnt/' + $path.Substring(0, 1).ToLower() + $path.Substring(2).Replace('\', '/') }
+        $script = "cd '$(& $inWsl $Tree)' && bash packaging/test-release.sh --no-test --wait-firmware --firmware '$(& $inWsl $firmware)' --out '$(& $inWsl (Join-Path $OutDir 'linux'))'"
+        Write-Host 'building the Linux packages meanwhile (their output comes at the end)...'
+        $linuxJob = Start-Job -ArgumentList $Distro, $script -ScriptBlock {
+            param($Distro, $Script)
+            $ErrorActionPreference = 'Continue'
+            & wsl -d $Distro -u root -- bash -c $Script 2>&1 | ForEach-Object { "$_" }
+            "exit $LASTEXITCODE"
+        }
+    }
+    $build = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $Tree 'packaging\build-release.ps1'), '-OutDir', $OutDir, '-AllowMissingBoards')
+    if ($Quick -in 'Linux', 'Firmware') { $build += '-FirmwareOnly' }
+    $done = $false
+    try {
+        Invoke-Checked powershell $build
+        $done = $true
+    } finally {
+        if (-not $done -and $linuxJob) {
+            # Without this the packages would wait for firmware that may never come.
+            New-Item -ItemType File -Force "$firmware.failed" | Out-Null
+            Receive-Job $linuxJob -Wait -AutoRemoveJob | Write-Host
+        }
+    }
+    if ($linuxJob) {
+        $said = @(Receive-Job $linuxJob -Wait -AutoRemoveJob)
+        $said | Write-Host
+        if ($said[-1] -ne 'exit 0') { throw "the Linux packages didn't build ($(Join-Path $OutDir 'linux\logs'))" }
+    }
+}
+if ($Quick) {
+    Write-Host "Built ($Quick only), not signed or published: $OutDir"
+    exit 0
 }
 $setup = Join-Path $OutDir "Blueteeth-$Version-setup.exe"
 $installers = @($setup)
 if (-not $NoLinux) {
     $linux = Join-Path $OutDir 'linux'
-    New-Item -ItemType Directory -Force $linux | Out-Null
-    $inWsl = { param($path) '/mnt/' + $path.Substring(0, 1).ToLower() + $path.Substring(2).Replace('\', '/') }
-    $script = "cd '$(& $inWsl $Tree)' && bash packaging/test-release.sh --no-test --firmware '$(& $inWsl (Join-Path $OutDir 'firmware'))' --out '$(& $inWsl $linux)'"
-    if (-not $Built) { Invoke-Checked wsl @('-d', $Distro, '-u', 'root', '--', 'bash', '-c', $script) }
     $packages = @(Get-ChildItem -Recurse -File $linux -Include "blueteeth-$Version-*.x86_64.rpm", "blueteeth_$Version-*_amd64.deb")
     if ($packages.Count -ne 2) { throw "expected a .rpm and a .deb of $Version in $linux, found $($packages.Count)" }
     $installers += $packages.FullName

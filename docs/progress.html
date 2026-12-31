@@ -2,8 +2,8 @@
 <html lang="en"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Blueteeth controller progress</title>
-<meta name="claude:search" content="A progress page for the controller support work on a Bluetooth controller relay project. It lists the eight planned controller steps with their status, the current step's tasks, recent commits and the hardware tests waiting for the owner. Styled like a ruled planning-office table.">
+<title>Blueteeth progress</title>
+<meta name="claude:search" content="A progress page for a Bluetooth controller relay project, with two tabs. Progress has two columns: what was completed most recently, and the to-dos and roadmap by high, medium and low complexity, newest first. To test is a checklist to tick off or delete from, one or several at once, saying which tests need help. Styled like a ruled planning-office page.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;700&display=swap" rel="stylesheet">
 <style>
@@ -16,8 +16,6 @@ h1{font-size:clamp(32px,5vw,48px);line-height:1.05;margin:0 0 8px;font-weight:70
 h2{font-size:22px;margin:40px 0 12px}
 .lede{color:var(--muted);margin:0 0 24px;max-width:70ch}
 .lede b{color:var(--ink)}
-.meter{display:flex;height:14px;background:var(--panel);border:1px solid var(--rule);margin:0 0 28px}
-.meter span{background:var(--ink)}.meter i{background:var(--acc)}
 table{width:100%;border-collapse:collapse;background:var(--panel)}
 th,td{text-align:left;padding:12px 14px;border-bottom:1px solid var(--rule);vertical-align:top}
 th{font-size:13px;color:var(--muted);font-weight:600;border-bottom:2px solid var(--ink)}
@@ -25,31 +23,79 @@ td.n{font-weight:700;width:3em}
 .s{font-weight:600;white-space:nowrap}
 .done{color:var(--ok)}.now{color:var(--acc)}.wait{color:var(--muted)}
 tr.cur td{background:light-dark(#fbeee9,#2b1f1b)}
-.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:24px}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:24px;align-items:start}
+.cols h2{margin-top:8px;padding-bottom:8px;border-bottom:2px solid var(--ink)}
+.cols li{display:grid;grid-template-columns:3.8em minmax(0,1fr);gap:10px;overflow-wrap:anywhere}
+time{color:var(--muted);font-size:14px;line-height:25px}
+h3{font-size:17px;margin:20px 0 8px}h3:first-child{margin-top:0}
+.try{font-size:13px;color:light-dark(#a62c15,#f08a70);white-space:nowrap}
+details{margin-top:16px}summary{cursor:pointer;font-weight:600;padding:10px 14px;background:var(--panel);border:1px solid var(--rule)}
 ul{margin:0;padding:0;list-style:none;background:var(--panel)}
 li{padding:10px 14px;border-bottom:1px solid var(--rule)}
 code{font-size:14px;overflow-wrap:anywhere}
 small{color:var(--muted);font-size:13px}
 @media(max-width:600px){table{font-size:14px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 14px;padding-inline-start:calc(8em + 14px);text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;color:var(--muted)}.stack td:empty{display:none}}
+[hidden]{display:none!important}
+.tabs{display:flex;gap:4px;margin:0 0 20px;border-bottom:2px solid var(--ink)}
+.tabs a{padding:10px 18px;color:var(--muted);text-decoration:none;font-weight:600;min-height:44px}
+.tabs a[aria-selected=true]{background:var(--ink);color:var(--bg)}
+button{font:inherit;font-size:15px;min-height:44px;padding:0 14px;border:1px solid var(--rule);background:var(--panel);color:var(--ink);cursor:pointer}
+button:disabled{opacity:.5;cursor:default}button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+button.bad{border-color:var(--acc);color:light-dark(#a62c15,#f08a70)}
+:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;margin:0 0 12px}
+.grp{display:flex;flex-wrap:wrap}.grp button+button{margin-left:-1px}
+.picked{justify-content:flex-start;position:sticky;top:0;z-index:1;background:var(--panel);border:1px solid var(--ink);padding:10px 14px}
+#said{margin:0 0 8px;color:var(--muted)}#said:empty{display:none}
+#tests li{display:grid;grid-template-columns:28px minmax(0,1fr) auto;gap:10px;align-items:start;overflow-wrap:anywhere}
+#tests li.none{display:block;color:var(--muted)}#tests li.on{background:light-dark(#fbeee9,#2b1f1b)}
+#tests input{width:22px;height:22px;margin:2px 0;accent-color:var(--acc)}#tests label{cursor:pointer}
+#tests p{margin:2px 0 0;max-width:75ch}.did label b{text-decoration:line-through}.did p{color:var(--muted)}
+.who{font-size:14px;font-weight:600}.alone{color:var(--ok)}.help{color:light-dark(#a62c15,#f08a70)}
+.ask{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+@media(max-width:600px){#tests li{grid-template-columns:28px minmax(0,1fr)}#tests li>:nth-child(3){grid-column:2;justify-self:start}}
 </style><script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 </head><body><main>
-<h1>Blueteeth 0.9.7</h1>
-<p class="lede">30 Dec. 0.9.7 is out, for every server and client: a node can plug into a Switch 2 or a PC as up to four controllers, with presets for more consoles, and there is a Dev channel. A bug check before it fixed 12 bugs. Node firmware is 0.20.3. Only one controller at a time has been played on the Switch 2, and the bug check’s Wi-Fi, rumble and sleep fixes haven’t been tried on real hardware yet.</p>
-<div class="meter" aria-hidden="true"><span style="width:100%"></span></div>
+<h1>Blueteeth progress</h1>
+<p class="lede">Newest release: <b>0.9.7</b> (30 Dec). Newest dev build: <b>0.9.8-dev.37</b> (31 Dec), with node firmware 0.21.3.</p>
 
+<div class="tabs" role="tablist" aria-label="Pages">
+<a role="tab" id="t-progress" href="#progress" aria-controls="p-progress">Progress</a>
+<a role="tab" id="t-tests" href="#tests" aria-controls="p-tests">To test <span id="open"></span></a>
+</div>
+
+<div id="p-progress" role="tabpanel" aria-labelledby="t-progress">
+<div class="cols">
+<section aria-labelledby="hd"><h2 id="hd">Recently completed</h2>
+<ul id="done"></ul>
+<details><summary id="oldh">Earlier</summary><ul id="old"></ul></details></section>
+<section aria-labelledby="ht"><h2 id="ht">To do and roadmap</h2>
+<div id="todo"></div>
+<p><small>Complexity is Claude’s estimate. Newest first in each group.</small></p></section>
+</div>
+
+<details><summary>Controller support, step by step</summary>
 <table class="stack">
 <thead><tr><th>#</th><th>Step</th><th>Status</th><th>Notes</th></tr></thead>
 <tbody id="steps"></tbody>
-</table>
-
-<div class="cols">
-<section><h2>Settings window tasks</h2><ul id="tasks"></ul></section>
-<section><h2>Tests waiting for you</h2><ul id="tests"></ul></section>
+</table></details>
+<details><summary>Commits up to December</summary><ul id="commits"></ul></details>
+<p><small>Updated by Claude as each step lands. Reload to see the latest.</small></p>
 </div>
 
-<h2>Commits</h2>
-<ul id="commits"></ul>
-<p><small>Updated by Claude as each step lands. Reload to see the latest.</small></p>
+<div id="p-tests" role="tabpanel" aria-labelledby="t-tests" hidden>
+<p class="lede">Tick a test once it worked. Nothing here is needed to keep using Blueteeth.</p>
+<div class="bar">
+<div class="grp" role="group" aria-label="Show">
+<button type="button" data-f="open">To do</button><button type="button" data-f="alone">On your own</button><button type="button" data-f="help">Needs Claude</button><button type="button" data-f="done">Done</button>
+</div>
+<button type="button" id="sel">Select several</button>
+</div>
+<div class="bar picked" id="pick" hidden></div>
+<p id="said" role="status"></p>
+<ul id="tests"></ul>
+</div>
 </main>
 <script>
 {
@@ -64,322 +110,264 @@ const steps=[
 [7,'Joy-Con 2, Switch 2 Pro, GameCube','done','Firmware 0.7.2 finishes their connection. Tested by you: the Joy-Con 2 pair works. Pro 2 and GameCube untested.'],
 [8,'Wii U Pro as Xbox 360','done','Firmware 0.7 answers the Wii binary PIN; Wii Remote protocol run in the service. Unit-tested only (no controller to hand).'],
 [9,'Clustering: servers as true peers (docs/clustering.md)','done','Released in 0.3.0 and in use since: key slots, shared settings and pairings, joining through any server, the window, moving over, security review. Still to try: failover with a real Wi-Fi node.']];
-const tasks=[
-['done','Plan: how it opens, sections, workflows, every setting'],
-['done','Mockup: Home, Devices (Joy-Con single or pair), Players, Add'],
-['done','Mockup: Nodes, Firmware (flash a new node), Signal'],
-['done','Mockup: Network (next work), Settings, Log'],
-['done','Panel bottoms line up with the nav (mockup republished)'],
-['done','Window page: all 10 screens (helper; sample data so far)'],
-['done','Tray: double click opens the window (helper; not yet reviewed)'],
-['done','Service: serve the page, live data, settings file (helper; checked live)'],
-['done','Battery percent per controller; Switch 2 shows charging in Steam'],
-['done','Node firmware 0.8.0: joins Wi-Fi (not flashed yet)'],
-['done','Encrypted tunnel over Wi-Fi: node (0.8.1) and service sides'],
-['done','Wi-Fi set up from the window (node 0.8.2 flashed to node A)'],
-['done','Controller test screen (helper; not tried on a real pad yet)'],
-['done','Tray: menu on right click only, double click opens the window'],
-['done','Wi-Fi scan; WPA3 networks join (node 0.8.5)'],
-['done','Paired Joy-Con 2s are remembered across restarts (node 0.8.6)'],
-['done','Node B over Wi-Fi: Xbox controller works, no resets (node 0.8.7)'],
-['done','Wi-Fi latency measured: 16 ms median (USB 0.4 ms); good enough for now'],
-['done','OTA updates work over the tunnel: 3 clean updates on node B (0.9.3–0.9.5)'],
-['done','Flash Blueteeth from the Firmware page: node A moved to 0.9.5 in 16 s, settings kept'],
-['done','Disable toggle: node side (0.9.2)'],
-['done','Signal strength: node side (0.9.5)'],
-['done','Disable toggle on the Nodes page (built; live test next)'],
-['done','Signal page (chart per node); Bluetooth switch stays off after restarts (0.9.8)'],
-['done','Start + Select: the browser invented the Xbox press; test page fixed'],
-['done','Pairing from the window, pairings copied to every node, forget, node settings (built, not yet on the nodes)'],
-['done','Node firmware: copy the shared identity (0.10.1); room choosing, handoff, 8 devices (0.11)'],
-['done','Away pinned players show their name'],
-['done','Joy-Con single mode: one Joy-Con held sideways is its own controller'],
-['done','Service: shared identity copied automatically; room choosing, handoff, grace period'],
-['done','Xbox 360 presentation for PlayStation and Switch controllers; none for keyboards or mice'],
-['done','Export/import pairings (encrypted), diagnostics file, reset settings'],
-['done','Start with Windows follows the window (tray)'],
-['done','Reconnect and Reconnect Bluetooth buttons; setting changes reconnect at once (node 0.11.1)'],
-['done','Wi-Fi fixes: stuck join restarts (0.11.2), big TCP deliveries (0.11.4), watchdog (0.11.5)'],
-['wait','Test an update over Wi-Fi again (needs a node on Wi-Fi)'],
-['done','Gray-outs fixed; every grayed-out feature built'],
-['done','Player numbers: lights, attach order, Auto slots'],
-['done','Several Blueteeth computers; route each device to a chosen one'],
-['done','Signed firmware updates, forward secrecy, window from phones over HTTPS'],
-['done','UX/UI audit fixes and one set of terms'],
-['done','User guide with flowcharts (Guide in the menu, ? on each page)'],
-['done','MQTT control with Home Assistant discovery'],
-['done','Local server limits, sign-in pause, QR code, ports, beacons per network, signed update check'],
-['done','Node 0.11.15: extra resets after updates fixed, reset report, status page, Wi-Fi setup'],
-['done','Node 0.11.16: Pico 2 W and Pico W builds; board check on updates'],
-['done','Room name and Status page switch per node'],
-['done','Packaging: Windows installer, .deb, .rpm; container tests pass'],
-['done','Installer includes usbip-win2 (one admin prompt when missing)'],
-['done','Moving mid-session by device type and per device; Quiet status light (node 0.11.18)'],
-['done','Side bar stays put on long pages; guide panel lines up'],
-['done','Release v0.1.0 published on GitHub'],
-['done','Reset report: update restarts no longer reported as a hang (node 0.11.19, both nodes)'],
-['done','Renamed to Roam BT; data moved on this PC; repo renamed to Roam-BT'],
-['done','Auto players take the number a game or Steam gives the controller (Xbox 360, DualSense, Switch)'],
-['done','Wi-Fi updates: "a frame failed to open" after the restart fixed (node 0.11.24); 4 of 4 updates of node B confirmed'],
-['done','Go back to older node firmware from the Nodes page, always confirmed first (node 0.11.25; tested 0.11.25 → 0.11.24 → 0.11.25)'],
-['done','Quiet status light stays on while a device is connected (node 0.11.25, both nodes)'],
-['done','Flaky node tests fixed (0 failures in 150 runs)'],
-['done','ESP32: node firmware builds and runs on the ATOM U (Bluetooth, console, RGB light, button)'],
-['done','ESP32: the service runs it over its serial port, under its own serial number'],
-['done','Pico 0.11.26: three flashes while Bluetooth is off (Quiet: three blips)'],
-['done','ESP32: updates from the window (signed, rollback), shared Bluetooth address, node 0.11.27'],
-['done','Service finds ESP32 boards by itself and flashes them from the Firmware page'],
-['done','Window and docs: ESP32 boards, compatible models and their limits'],
-['done','Refresh button on the tray-only page; red Bluetooth-off badge'],
-['done','Installer and Linux packages ship the ESP32 firmware'],
-['done','ESP32: controllers dropped right after connecting; fixed in 0.11.33 (receive buffers were too small)'],
-['done','Review of bugs, interface and security: every reported finding fixed (node 0.11.37)'],
-['done','Slider numbers follow the drag; long lines in Recently wrap'],
-['done','Looks for new versions on GitHub by default (tells you, never installs)'],
-['done','Renamed from Roam BT to Blueteeth; data, sign-ins and settings carry over'],
-['done','Licence: GPL 3.0; README says the project is vibecoded'],
-['done','Release 0.2.0 on GitHub'],
-['done','Release 0.3.0 on GitHub: clusters, the service at boot, notifications by kind (Windows, Debian/Ubuntu, Fedora; node firmware 0.12.0)'],
-['done','Private details replaced with example values; a check refuses them in commits and pushes'],
-['done','History and release files on GitHub cleaned of private details; repository renamed slevin22/Blueteeth'],
-['done','Clustering design: true peers, 8 key slots, shared settings with per-server overrides, no database'],
-['done','Fix 1: a node short of memory asks again instead of calling an update unsigned'],
-['done','Key slots: node firmware 0.12.0 and the service (link v3, slot beacons, test vectors shared by both)'],
-['done','Clustering: sharing engine: stamped items, newest wins, catch-up, shared.json'],
-['done','Clustering: servers link both ways; settings shared (per-server ones stay local for now)'],
-['done','Both Picos on 0.12.0 (key slots checked on hardware)'],
-['done','Clustering: pairings and the shared Bluetooth identity shared between servers'],
-['done','Clustering: joining through any server, key slots kept on every node, removing, new keys, lost or compromised (failover tested in-process)'],
-['wait','Clustering: failover with a real Wi-Fi node (needs the second PC on this build)'],
-['done','Window: Servers panel (join from the new PC, leave, remove, new keys, lost or compromised) and the key slot overview'],
-['done','Window: every server\'s nodes and devices, with "Held by"; node actions passed on to the server holding the node'],
-['done','Version number at the bottom of the nav bar'],
-['done','No "went away" pop-ups while a node restarts for its update (tray)'],
-['done','Settings that differ per server: a cluster default and each server\'s own value (General and Advanced in the window; MQTT and Network edit This PC\'s own)'],
-['done','Clustering step 7: main/joined pairs become a cluster on their own; node homes (Home server on the Nodes page)'],
-['done','Clustering step 8: security review; nine findings fixed (members only, keys only to the holder, sturdier share rules, limits); the rest noted in docs/clustering.md'],
-['done','Clustering on the real PCs: both run the new build; the desktop PC has key slot 1 and filled it on the Wi-Fi Pico'],
-['done','Fixed a service hang: the sharing thread and the window waited on each other'],
-['wait','Failover with a Wi-Fi node'],
-['done','The service starts at boot as a Windows service; the tray starts, stops and restarts it (installer built)'],
-['done','Fixed: a server joining could replace the cluster\'s per-server defaults'],
-['done','Both PCs run Blueteeth as a Windows service; a firewall rule lets nodes and servers reach it (installer adds it from 66e5bd3)'],
-['done','Every server lists every node; settings have a "Change settings for" picker (whole cluster or one server)'],
-['done','Home Assistant is one setup for the cluster: one server connects, another takes over when it goes offline'],
-['done','Network page: cluster first, nodes shown at their server, tidy Servers table; devices say which server they connect through'],
-['done','The app window has its own icon in the taskbar'],
-['done','Notifications: a master switch and one per kind, all off by default; a node or server going offline is never one'],
-['done','Servers find each other by name when an address changes (DNS, then mDNS); each server\'s address can be changed'],
-['done','Network page: each server\'s actions are in a ⋯ menu'],
-['done','Both PCs run the build with notifications by kind and servers found by name'],
-['done','Home: servers have their own panel under Rooms (in the next build)'],
-['done','Refresh on "Open Blueteeth from the tray icon" opens the page as the tray would (in the next build)'],
-['done','Home: a room opens the Nodes page with that node selected (devices already open theirs)'],
-['done','Old per-server Home Assistant values are removed from the cluster'],
-['done','Home Assistant: the hub is just "Blueteeth" with a Connected through sensor; nodes and devices have a Server sensor'],
-['wait','The window’s files can come from a folder on this PC, to try changes without a build: Settings → Advanced, off by default, administrators only, each server for itself. Turning it on makes the folder with its files; a button opens it in Explorer, and upgrades bring its files up to date and keep your changed ones aside (next version, to be tried on a real server)'],
-['done','A PlayStation controller is seen as one again, with the right buttons: tried with a DualSense on 0.9.8-dev.31 (nodes read its ID themselves from firmware 0.21.3)'],
-['wait','A DualSense that doesn’t reconnect when it wakes: its call does reach the node and is let in, but no connection comes of it. After a failed call the node now answers the next one the other way, and logs each outcome (next version, firmware 0.21.3); not tried on the controller'],
-['wait','Diagnose, Capture: every step of each Bluetooth connection on all servers and nodes, and what became of each try (next version, firmware 0.21.3); not tried on real nodes'],
-['wait','A software node takes the shared Bluetooth address again after its adapter was reset (broken since 0.9.5), and Home says when a node is on its own address (next version, to be tried on a real server)'],
-['wait','Each Joy-Con half has its own icon and colour or gradient; used together, both are shown side by side in their own colours (next version)'],
-['wait','A double click on the tray icon brings the open window to the front instead of opening another, and one already in front goes to its home page; Settings → General chooses; Windows only (next version, to be tried on a real server)'],
-['done','The window token is optional: Settings → Advanced → Only open from the tray icon; other sites are refused either way'],
-['done','Linux: a system service started at boot, as its own blueteeth user; the window token shared like on Windows'],
-['done','Pico lights: a fitted LED, red/green/blue pins or a WS2812/SK6812, with brightness (firmware 0.13.0; not tried on hardware)'],
-['done','Other devices sign in with an OpenID Connect account (Settings → Sign-in); not yet tried with a real provider'],
-['done','Other devices sign in with an LDAP account (LDAPS only, written here with no new crates); not yet tried with a real directory'],
-['wait','Later: "Sign in on this PC too" (SAML left out)'],
-['done','The service chooses a room sooner and no longer skips a node after one miss'],
-['done','Pairing again no longer loses a working pairing (not yet tried on a controller)'],
-['done','Blueteeth\'s own sign-in accounts, beside LDAP and OpenID Connect'],
-['done','A node on USB has no home server: it stays with its PC'],
-['done','Pairing works the same from every PC\'s window, with every node of the cluster; each PC remembers its picked node'],
-['done','The search list groups controllers and other devices, and rows no longer jump around'],
-['done','Blueteeth clients: play controllers and run their nodes, manage nothing'],
-['wait','Later: look into ATOM U Wi-Fi dropouts (ESP32 firmware tabled)'],
-['done','One installer that asks Server or client'],
-['wait','Later: RGB and dimmable lights on ESP32 boards (ESP32 firmware tabled)'],
-['done','Search list can sort by signal'],
-['done','One server chooses the room for every node of the cluster'],
-['done','Pair page no longer crashes in a cluster'],
-['done','Forget device drops a device that is still connected'],
-['done','A node turning Bluetooth off ends its connections; the Bluetooth switch responds at once, sits first, and has Solo'],
-['done','A node pairing a device again isn\'t sent its old pairing meanwhile'],
-['done','The window knows a software node (no Wi-Fi setup, comes with Blueteeth)'],
-['done','The installer brings the software node and Realtek\'s firmware; licences updated (software node: non-commercial use)'],
-['done','Software node: takes the shared Bluetooth address; a controller paired on a Pico connects through it (tested on the desktop)'],
-['done','Nodes page: Adapters on this PC: use an adapter as a node, stop, give it back to Windows; no service restart'],
-['done','Software node: Blueteeth switches the adapter to WinUSB itself (self-signed driver, private key deleted; tested both ways on the desktop)'],
-['done','Software node: test installer with the page, on the desktop (the page works)'],
-['done','Software node: no Realtek command sets the address; ships with its own config copy (your decision)'],
-['done','Adapters card: Stop, Start and Restart (Restart also revives a stuck node); Give back to Windows removes the node everywhere'],
-['done','Linux packages tested in containers: Fedora, Debian, Ubuntu and three linked services all pass'],
-['done','Clusters: a window edit made while another server\'s change is applied is no longer lost (found by the container test)'],
-['done','Blueteeth 0.4.0 released on GitHub (firmware 0.13.1): Windows installer, .deb, .rpm, signed manifest'],
-['done','0.4.1 released: the installed software node starts (Realtek files under BTstack\'s names); the card shows why a node won\'t start. Desktop node running'],
-['done','Home Assistant: Player and Plays on are selects you can change; computers shown by their own names, never This PC'],
-['done','Home Assistant: Identify and Disconnect Bluetooth buttons; each device shows its icon and colour'],
-['done','Devices: pick an icon (about 50) and a colour for each device; shown in the list and in Home Assistant'],
-['done','Forget keeps a device\'s name and settings for if it\'s paired again; Forget completely removes them'],
-['done','Disconnect Bluetooth button; Reconnect is now Replug in Windows'],
-['done','Identify works from any computer in the cluster, clients too'],
-['done','Signal: prefer nodes plugged into a computer over Wi-Fi ones, per kind of device, unless the signal is weaker than a level you set'],
-['done','Sign-in roles: Admins, Operators (devices only), Read only; by account or OIDC/LDAP group'],
-['done','Guide: setting up Authentik sign-in, and roles'],
-['done','Looked into passing Bluetooth devices through to Bluetooth receivers (Joy-Cons to a Switch): report in docs/bt-passthrough.md'],
-['done','New README, and a README standard in the Claude standards'],
-['done','Software node: your second adapter (14B0:047A) works as a node; crash on its first start fixed'],
-['done','Software node on Linux: set up from the Nodes page, in the .deb and .rpm (tested with an emulated adapter, not a real one)'],
-['done','Software node: seven more USB IDs with the same chip (TP-Link UB500, ASUS USB-BT500, Edimax BT-8500, UGREEN and others); a wrong chip is refused before any firmware is loaded'],
-['done','Software node: pulling the adapter out on Windows no longer leaves its program hanging'],
-['done','Blueteeth 0.5.0 released on GitHub (firmware 0.13.2): Windows installer, .deb, .rpm'],
-['done','0.5.0: release manifest signed and attached'],
-['done','Blueteeth 0.6.0 pre-release on GitHub (firmware 0.14.7): .deb and .rpm'],
-['done','A sign-in code works at every server of the cluster (needs 0.6.3 on each)'],
-['done','Fixed: a node that had just connected could wait 10 s or more for the other servers\' keys (0.6.3)'],
-['done','Windows installer 0.6.3 added to the 0.6.0 pre-release'],
-['done','Fixed: a server that missed its introduction is linked later (0.6.4)'],
-['done','A server can be set to play no devices, and quick switches skip it (0.7.0)'],
-['done','Quick switches for every device of a type, console, model or maker, with exceptions; the same for what moves (0.7.0)'],
-['done','Test page shows a controller wherever it plays, with its node, connection and signal (0.7.0)'],
-['done','0.7.0 for Windows and Linux on GitHub, signed, the latest release'],
-['done','Check now and upgrade: one server, or every server and client of the cluster, one at a time (0.8.0)'],
-['done','Windows programs with version details, after Microsoft Defender took the first 0.8.0 build for malware (a false alarm)'],
-['done','0.8.0 released; the repository is public, with a clean history'],
-['done','Sign out in the nav bar, in browsers signed in over the network (next version)'],
-['done','“Disable playing on this PC” in the tray icon\'s menu, with a tick (next version)'],
-['done','A click on a device in the tray menu asks, then plays it here: no more “Steal device” lists (next version)'],
-['done','Rooms that hold nodes, PCs and devices; eight pages with tabs; Diagnose (0.9.0)'],
-['done','Button profiles, bringing devices back, quick switches in the tray menu (0.9.0)'],
-['done','Automations: when, only if, do; asks first unless told not to; sees games through the tray (0.9.0)'],
-['done','A pop-up for quick switches, and quick switches through the PCs in a room (0.9.0)'],
-['done','Drag a device to a PC to play it there, or to a node to connect it there (0.9.0)'],
-['done','Player numbers for each PC (0.9.0)'],
-['done','Test screens for each kind of controller, with gyro and touchpad, and for keyboards and mice (0.9.0)'],
-['done','Two audits of the service, tray and window before 0.9.0, and their fixes'],
-['done','0.9.0 released'],
-['done','The signal graph keeps its history, dragging no longer flashes, and a server’s own node no longer wins only by hearing a device first (0.9.1)'],
-['done','Review of the whole project: 40 of 57 suggestions done, 12 in part, 5 left out with a reason (0.9.1)'],
-['done','Devices page: a table with search, filters and sorting; details open beside it (0.9.1)'],
-['done','0.9.1 released'],
-['done','A device heard only by far nodes waits for a nearer one; the wait and the weak level are settings (0.9.2)'],
-['done','A node whose connection didn’t hold is noticed at once, not after 7 s (0.9.2)'],
-['done','Logs of every server from any window, one at a time or all together, with your device names (0.9.2)'],
-['done','0.9.2 released'],
-['done','Test page as quick as before for Xbox and identical controllers; borrow a device from another PC for the test (0.9.3)'],
-['done','Phones is now Remote access, its QR codes in line (0.9.3)'],
-['done','Radio page: how a node’s radio spends its time, what it hears, the channels it avoids; the node measures only while the page is open (0.9.3, firmware 0.15.0)'],
-['done','Radio plan step A: Windows gets every event of a USB read (0.9.3)'],
-['done','A node on a server with older firmware: the Firmware page says so and can take it for the update, then give it back (0.9.3)'],
-['done','0.9.3 released'],
-['done','Bug check: what a device’s own PC knows (pair, player, Identify) shows on every server; whatever is done to a Joy-Con pair reaches both halves (0.9.4)'],
-['done','Borrowed devices and nodes go back even after Blueteeth is killed; no rumble or lights left behind (0.9.4)'],
-['done','0.9.4 released'],
-['done','Security review of the whole project, and its fixes (0.9.5, firmware 0.16.0)'],
-['done','Joy-Con 2s and other Switch 2 controllers are found by name and forgotten everywhere (0.9.5)'],
-['done','Take and update works: the other PC lets the node go (0.9.5)'],
-['done','The test page’s tilt picture follows the controller (0.9.5)'],
-['done','0.9.5 released'],
-['done','Rooms inside rooms (0.9.6)'],
-['done','Solo is an override; Solo again, On, or any other Bluetooth choice puts every node back as it was (0.9.6)'],
-['done','A device borrowed for a test keeps its player number on its own PC (0.9.6)'],
-['done','Pairing a Joy-Con 2 saves your nodes in it, so a button press brings it back (0.9.6)'],
-['done','“Pair another” clears old pairings, and Forget reaches Joy-Con 2s, on every server (0.9.6)'],
-['done','0.9.6 released'],
-['done','A Pimoroni plugged into a Switch 2 is four wired Pro Controllers: tested on the console (next version)'],
-['done','A node’s USB port can be a console’s, and a controller can be sent to it through the server (next version, firmware 0.17.0)'],
-['done','A controller plays on the Switch 2 through the server: typically 18 ms from its node to the console (next version)'],
-['done','Nodes join Wi-Fi in 5 to 11 s instead of up to a minute; in console mode the light shows the start and the server (firmware 0.17.1)'],
-['done','Console mode is chosen first and starts at the next plug-in: the Switch sees the node the first time (next version, firmware 0.17.3)'],
-['wait','The 10 s hold is confirmed by three quick blinks (computer) or five (console): on the Pimoroni, to be checked by eye (firmware 0.17.4)'],
-['wait','A node can go to another server instead of its home: most likely because the servers’ clocks were 32 s apart. With the clocks right it came straight home (one try); from firmware 0.18.1 a node copes with clocks that differ, and the window warns of one that is off: built, to be tried (docs/clustering.md)'],
-['wait','RGB lights show the mode by colour, blue for a computer and purple for a console; dimmable ones by movement: built, no such light tried yet'],
-['done','Switch: rumble works in a game, Share takes a screenshot, and a controller moves to a PC and back (firmware 0.18.0)'],
-['wait','Switch: two controllers at once, Joy-Con pairs and player lights: built, to be tried on the Switch'],
-['done','Switch: the owner set it up from the window alone (USB port, Plays on, Home, Guide)'],
-['wait','Switch: motion for Nintendo and PlayStation controllers: built, to be tried in a game (firmware 0.19.0)'],
-['wait','Switch: controls hung when the controller was on another node, as the console’s node searched for Bluetooth devices all the time: found and fixed, to be tried (firmware 0.19.0)'],
-['wait','Bug: an Xbox controller wouldn’t move to a node that had both Joy-Con 2 on it (seen 29 Dec): cause not known yet'],
-['done','Switch: a controller on any server’s node can play on the console: an Xbox controller did (29 Dec)'],
-['wait','Bug: a Joy-Con 2 pair’s sticks fought each other on the console, menus too, then stopped by themselves (29 Dec): cause not known'],
-['done','Consoles: presets for the Switch 2, PC, PlayStation 3, Wii U, the first Xbox and PlayStation Classic; change, add, put back (firmware 0.20.0)'],
-['done','Fixed: with the PC preset, games and Steam saw controllers that did nothing (firmware 0.20.1)'],
-['done','Updates: dev builds have a key of their own, so publishing one needs no administrator'],
-['wait','Console presets: to be played with on a PC and the Switch 2. The other consoles are built from what other projects found, and won’t be tried'],
-['done','Fixed: pressing a quick switch again within two seconds could leave a device on the other PC'],
-['done','Bug check: 12 bugs fixed, 7 in the firmware and 5 in the server (firmware 0.20.3)'],
-['done','0.9.7 released'],
-['done','What a console sees can be changed for one node, without a preset (next version)'],
-['done','Updates: a dev (nightly) channel, with a Channel choice in the window: the first dev build is out, and three servers, Windows and Linux, upgraded through it (29 Dec)'],
-['wait','Bug: a node seems to fail to join Wi-Fi when the network’s name is typed in instead of picked from the search (seen 29 Dec, firmware 0.17.0)'],
-['wait','Help a busy Bluetooth adapter hear devices sooner: planned, not started'],
-['wait','Bluetooth remote controls (TV and media remotes): planned, not started'],
-['wait','Wi-Fi for many nodes at once: saved Wi-Fi for new nodes, and a change that goes back by itself if it fails: built, to be tried on nodes (next version, firmware 0.21.0)'],
-['wait','A controller no longer keeps rumbling after the Switch stops it: a node lost the stop when rumble changed quickly. Fixed, to be tried on the Switch (firmware 0.21.1)'],
-['wait','Saving a Wi-Fi: pick it from a scan by a node you choose, also one on Wi-Fi: built, to be tried on nodes (firmware 0.21.1)'],
-['wait','Rebalance: idle Wi-Fi nodes without a home server move to the server they play on most, then the one online most, then the one with fewest nodes. Console nodes follow their controllers: built, to be tried (next version)'],
-['wait','Nodes have an icon and a colour, and a controller’s colour can be a gradient with its own direction: in the dev builds, to be tried on several servers. 78 node icons to choose from'],
-['wait','Try 0.9.0 on real PCs: pop-ups over a full-screen game, automations, dragging to a node'],
-['wait','Try 0.8.0 on real PCs, and a first upgrade from the window on Windows']];
-const tests=[
-['Rumble that stops (firmware 0.21.1)','On the Switch’s Change Grip/Order screen, pick the controller a few times: each buzz ends by itself'],
-['Scanning with a node (firmware 0.21.1)','Network → Wi-Fi → Saved Wi-Fi: scan with a node on Wi-Fi: networks appear within about 5 seconds and the node stays connected'],
-['Node colours and gradients (next version)','Give a node an icon and a colour, and a controller a gradient: another server’s window shows the same'],
-['Rebalance (next version)','With every server on that version: Network → Wi-Fi → Rebalance now. An idle node without a home server moves within about 30 seconds, or it says that none needed to'],
-['Wi-Fi for many nodes (next version)','Network → Wi-Fi: change one node with a wrong password: it is back on its old network within about 2 minutes and says why. Then a real change, and a new node plugged in by USB with a Wi-Fi saved'],
-['Way back from Console (next version)','Hold BOOTSEL for 10 s on a console’s node: it is a computer’s node again'],
-['Joy-Con 2 comes back (0.9.6)','With 0.9.6 on every server: forget it, pair it with its sync button, wait for “It works with all your nodes”, let it sleep, then press a button. Each half by itself'],
-['Rooms, Solo and borrowing (0.9.6)','Put a room in another; Solo a node, then press Solo again; borrow a controller for a test and look at its player number afterwards'],
-['Node firmware 0.16.0 (0.9.5)','Its Bluetooth library is new. Pimoroni first, then the ATOM U, then a PC’s adapter: paired controllers reconnect, a new one pairs, several at once, and older devices still connect'],
-['Switch 2 controllers (0.9.5)','A search lists them by name; forget one, then pair it again'],
-['Joy-Con pair (0.9.4)','Test page: both halves’ gyro bars move and turn the right way; both show the same player number after pairing the second; a pair playing on another PC is drawn as a pair'],
-['Nearest node (0.9.2)','Turn on a controller beside the desktop PC: it should connect there, not through the Theater. The Signal page and the log say why'],
-['Pair playing on another PC (0.9.4)','Shown as one pair with its player number on every server; Identify and Reconnect work from any window; Forget and Disconnect Bluetooth reach both halves'],
-['Radio page (0.9.3)','Diagnose → Radio for a PC’s own adapter, a Pico and an ESP32: does it fill, do adverts fall when controllers connect, and is input as fast with the page open?'],
-['Take a node to update it (0.9.3)','Firmware page on a PC with newer firmware than the node’s server: Take it to update; it should come over, update and go back within a few minutes'],
-['Borrow for a test (0.9.3)','Test page: pick a controller that plays on another PC, press Borrow for this test, then leave the page: it should go back'],
-['Logs of all servers (0.9.2)','Log page: choose All servers; each one should show its lines. Needs 0.9.2 on every server'],
-['Node firmware 0.14.8 (after 0.9.1)','Wi-Fi setup of a node still works; plug a Wi-Fi node into USB; fast mouse and keyboard through a USB adapter node'],
-['Two servers on 0.9.1, and one still on 0.9.0','Each keeps showing the other’s nodes and devices; a device moved while one reconnects arrives'],
-['Sign-in code on another server','With 0.6.3 on both servers: show a code on one (Network → Sign in another device), type it at the other\'s address'],
-['Software node on Linux','Install the .deb or .rpm, plug in a supported adapter, Nodes → Use as a node, pair a controller; then Give back to Linux'],
-['Software node: unplug (Windows)','Pull the adapter out and put it back in the same port: its node comes back by itself'],
-['Icons and colours','After installing: give a controller an icon and a colour on its page; check the Devices list and Home Assistant (State icon, Colour sensor)'],
-['Forget keeps settings','Forget a controller with a name you gave it, pair it again: the name, icon and Player come back. Then try Forget completely'],
-['Disconnect Bluetooth','On a connected controller press Disconnect Bluetooth: it should switch off and show asleep'],
-['Identify from the desktop','Open the window on the desktop PC and press Identify on a controller connected through this laptop\'s node'],
-['Plugged-in nodes first','Signal page: tick Controllers. An LE controller near a Wi-Fi node should still connect through a plugged-in node that hears it above the level'],
-['Roles','Settings → Sign-in → Roles: put a test account in Operators, sign in on a phone: device changes work, Settings changes are refused'],
-['Home Assistant selects','After the next install: on a device in Home Assistant, change Player to 3 and Plays on to the other PC; the window shows both, and the pad moves'],
-['Software node, Give back (0.4.1)','On the Adapters card press Give back to Windows: the node leaves the Nodes page on both servers. Then Use as a node again: it starts by itself'],
-['Pico fitted light (0.13.0)','Wire an LED, RGB LED or WS2812 to a free GPIO, pick it under Light fitted on the Nodes page: blue pulse standing by, flashing blue pairing, dim green connected; Brightness dims it'],
-['Linux system service','Install the .deb or .rpm on a Linux PC: Blueteeth runs at boot without anyone signed in; the tray opens the window; a Pico node attaches devices; a Pico update drive (may need help: not the service user\'s)'],
-['Bluetooth-off light (Pico 0.11.26)','Update a Pico from the Firmware page, switch its Bluetooth off: three flashes every 2 s; Quiet: three short blips every 4 s'],
-['Quiet light with a controller','Set Quiet, connect a controller: the light stays on; disconnect it: short blink every 4 s'],
-['Player number from a game','Player on Auto; start a game or Steam that sets player lights: the Players page shows "auto, set by the computer" with its number'],
-['Go back from the window','Put an older blueteeth_m4.uf2 in place: the Nodes page offers Go back and asks first'],
-['Moving mid-session by type','Turn moving on, switch Keyboards off: a weak keyboard stays; check each device shows the right Type'],
-['Quiet status light','Short blink every 4 s; fast blink for Identify and pairing'],
-['Installer on a clean PC','Run Blueteeth-0.3.0-setup.exe where usbip-win2 is missing: one admin prompt, restart, devices attach'],
-['Paired controllers on 0.11.18','Check each still reconnects on both nodes (unknown devices are now refused)'],
-['Node status page','Unplug a node so it uses Wi-Fi, open http://<its address>/ on a phone'],
-['Wi-Fi setup without a PC','Console wifi setup (or hold BOOTSEL 5 s with no Wi-Fi): join Blueteeth-setup-XXXX from a phone'],
-['Home Assistant','Point Settings → Home Assistant at your broker; check nodes and devices appear'],
-['Installer','Run Blueteeth-0.3.0-setup.exe on a PC (installs for you only)'],
-['Window from a phone','Turn it on in Network, add the firewall rule, check the fingerprint, sign in with the code'],
-['Wi-Fi link','Unplug a node: it should connect over Wi-Fi with the new link version'],
-['Player numbers and lights','2-3 pads: lights per slot, XInput order, close the gap'],
-['Joy-Con partners','A pair across two nodes; Pair with; single/pair switch'],
-['BOOTSEL and Ask me','Short press pairs, long press cancels; banner Allow/Refuse'],
-['Tuning, Identify, Diagnose, idle','Dead zone, rumble 50 %, face buttons, idle drop'],
-['Tray','Notifications, open in browser, open on start'],
-['Discovery','Change the PC address; the node finds it again, and the other server finds it by name'],
-['Notifications','Settings → General: turn on the master switch and one kind; check only that kind shows'],
-['Two PCs','Join code, Plays on, remove'],
-['Wi-Fi coexistence (M3c)','Flash 0.8.x, wifi join on the node console, then latency with Wi-Fi idle and busy'],
-['Classic GET_REPORT','Wake the TH80 keyboard and run with --read-reports (step 2)'],
-['Generic pad / PlayStation / Xbox layouts W and A','Only if you get hold of one']];
+// Newest first in each complexity: [complexity, day added, what]
+const todo=[
+["high", "2026-12-31", "Split the service into smaller crates, so that a change compiles only its own part again: faster builds and tests"],
+["high", "2026-12-31", "A DualSense doesn’t reconnect when it wakes: the node lets its call in, but no connection comes of it. 0.9.8-dev.37 answers the next call the other way and can record what happens (Diagnose, Capture); the cause is still to be confirmed"],
+["high", "2026-12-25", "Help a busy Bluetooth adapter hear devices sooner"],
+["high", "2026-12-17", "ESP32 (ATOM U) nodes drop off Wi-Fi now and then: find out why"],
+["medium", "2026-12-29", "Bug: a Joy-Con 2 pair’s sticks fought each other on the console, menus too, then stopped by themselves (29 Dec): cause not known"],
+["medium", "2026-12-29", "Bug: an Xbox controller wouldn’t move to a node that had both Joy-Con 2 on it (seen 29 Dec): cause not known yet"],
+["medium", "2026-12-29", "Bluetooth remote controls (TV and media remotes)"],
+["medium", "2026-12-17", "“Sign in on this PC too” (without SAML)"],
+["low", "2026-12-29", "Bug: a node seems to fail to join Wi-Fi when the network’s name is typed in instead of picked from the search (seen 29 Dec, firmware 0.17.0)"],
+["low", "2026-12-17", "RGB and dimmable lights on ESP32 boards"]];
+// [day, 1 if it waits to be tried, what]
+const done=[
+["2026-12-31", 0, "A dev build starts the Linux packages together with everything else, and compiles with lighter optimization, so it’s ready sooner"],
+["2026-12-31", 1, "Diagnose, Capture: every step of each Bluetooth connection on all servers and nodes, and what became of each try (firmware 0.21.3)"],
+["2026-12-31", 0, "A PlayStation controller is seen as one again, with the right buttons: tried with a DualSense on 0.9.8-dev.31 (nodes read its ID themselves from firmware 0.21.3)"],
+["2026-12-31", 1, "A software node takes the shared Bluetooth address again after its adapter was reset (broken since 0.9.5), and Home says when a node is on its own address"],
+["2026-12-31", 1, "Each Joy-Con half has its own icon and colour or gradient; used together, both are shown side by side in their own colours"],
+["2026-12-31", 1, "A double click on the tray icon brings the open window to the front instead of opening another, and one already in front goes to its home page; Settings → General chooses; Windows only"],
+["2026-12-31", 1, "The window’s files can come from a folder on this PC, to try changes without a build: Settings → Advanced, off by default, administrators only, each server for itself. Turning it on makes the folder with its files; a button opens it in Explorer, and upgrades bring its files up to date and keep your changed ones aside"],
+["2026-12-31", 1, "Nodes have an icon and a colour, and a controller’s colour can be a gradient with its own direction: in the dev builds on several servers. 78 node icons to choose from"],
+["2026-12-30", 1, "Rebalance: idle Wi-Fi nodes without a home server move to the server they play on most, then the one online most, then the one with fewest nodes. Console nodes follow their controllers: built"],
+["2026-12-30", 1, "A controller no longer keeps rumbling after the Switch stops it: a node lost the stop when rumble changed quickly. Fixed (firmware 0.21.1)"],
+["2026-12-30", 1, "Saving a Wi-Fi: pick it from a scan by a node you choose, also one on Wi-Fi: built (firmware 0.21.1)"],
+["2026-12-30", 1, "Wi-Fi for many nodes at once: saved Wi-Fi for new nodes, and a change that goes back by itself if it fails: built (firmware 0.21.0)"],
+["2026-12-30", 0, "What a console sees can be changed for one node, without a preset (next version)"],
+["2026-12-30", 0, "Bug check: 12 bugs fixed, 7 in the firmware and 5 in the server (firmware 0.20.3)"],
+["2026-12-30", 0, "0.9.7 released"],
+["2026-12-29", 0, "Fixed: with the PC preset, games and Steam saw controllers that did nothing (firmware 0.20.1)"],
+["2026-12-29", 0, "Updates: dev builds have a key of their own, so publishing one needs no administrator"],
+["2026-12-29", 1, "Console presets: to be played with on a PC and the Switch 2. The other consoles are built from what other projects found, and won’t be tried"],
+["2026-12-29", 0, "Consoles: presets for the Switch 2, PC, PlayStation 3, Wii U, the first Xbox and PlayStation Classic; change, add, put back (firmware 0.20.0)"],
+["2026-12-29", 0, "Switch: a controller on any server’s node can play on the console: an Xbox controller did (29 Dec)"],
+["2026-12-29", 0, "Updates: a dev (nightly) channel, with a Channel choice in the window: the first dev build is out, and three servers, Windows and Linux, upgraded through it (29 Dec)"],
+["2026-12-29", 0, "Fixed: pressing a quick switch again within two seconds could leave a device on the other PC"],
+["2026-12-29", 1, "Switch: motion for Nintendo and PlayStation controllers: built (firmware 0.19.0)"],
+["2026-12-29", 1, "Switch: controls hung when the controller was on another node, as the console’s node searched for Bluetooth devices all the time: found and fixed (firmware 0.19.0)"],
+["2026-12-29", 0, "Switch: the owner set it up from the window alone (USB port, Plays on, Home, Guide)"],
+["2026-12-29", 1, "A node can go to another server instead of its home: most likely because the servers’ clocks were 32 s apart. With the clocks right it came straight home (one try); from firmware 0.18.1 a node copes with clocks that differ, and the window warns of one that is off: built (docs/clustering.md)"],
+["2026-12-29", 0, "Switch: rumble works in a game, Share takes a screenshot, and a controller moves to a PC and back (firmware 0.18.0)"],
+["2026-12-29", 1, "Switch: two controllers at once, Joy-Con pairs and player lights: built"],
+["2026-12-29", 0, "Console mode is chosen first and starts at the next plug-in: the Switch sees the node the first time (next version, firmware 0.17.3)"],
+["2026-12-29", 1, "The 10 s hold is confirmed by three quick blinks (computer) or five (console): on the Pimoroni, to be checked by eye (firmware 0.17.4)"],
+["2026-12-29", 1, "RGB lights show the mode by colour, blue for a computer and purple for a console; dimmable ones by movement: built, no such light tried yet"],
+["2026-12-29", 0, "Nodes join Wi-Fi in 5 to 11 s instead of up to a minute; in console mode the light shows the start and the server (firmware 0.17.1)"],
+["2026-12-29", 0, "A controller plays on the Switch 2 through the server: typically 18 ms from its node to the console (next version)"],
+["2026-12-29", 0, "A Pimoroni plugged into a Switch 2 is four wired Pro Controllers: tested on the console (next version)"],
+["2026-12-29", 0, "A node’s USB port can be a console’s, and a controller can be sent to it through the server (next version, firmware 0.17.0)"],
+["2026-12-26", 0, "Rooms inside rooms (0.9.6)"],
+["2026-12-26", 0, "Solo is an override; Solo again, On, or any other Bluetooth choice puts every node back as it was (0.9.6)"],
+["2026-12-26", 0, "A device borrowed for a test keeps its player number on its own PC (0.9.6)"],
+["2026-12-26", 0, "Pairing a Joy-Con 2 saves your nodes in it, so a button press brings it back (0.9.6)"],
+["2026-12-26", 0, "“Pair another” clears old pairings, and Forget reaches Joy-Con 2s, on every server (0.9.6)"],
+["2026-12-26", 0, "0.9.6 released"],
+["2026-12-25", 0, "Security review of the whole project, and its fixes (0.9.5, firmware 0.16.0)"],
+["2026-12-25", 0, "Joy-Con 2s and other Switch 2 controllers are found by name and forgotten everywhere (0.9.5)"],
+["2026-12-25", 0, "Take and update works: the other PC lets the node go (0.9.5)"],
+["2026-12-25", 0, "The test page’s tilt picture follows the controller (0.9.5)"],
+["2026-12-25", 0, "0.9.5 released"],
+["2026-12-25", 0, "0.9.4 released"],
+["2026-12-25", 0, "Bug check: what a device’s own PC knows (pair, player, Identify) shows on every server; whatever is done to a Joy-Con pair reaches both halves (0.9.4)"],
+["2026-12-25", 0, "Borrowed devices and nodes go back even after Blueteeth is killed; no rumble or lights left behind (0.9.4)"],
+["2026-12-25", 0, "Test page as quick as before for Xbox and identical controllers; borrow a device from another PC for the test (0.9.3)"],
+["2026-12-25", 0, "Phones is now Remote access, its QR codes in line (0.9.3)"],
+["2026-12-25", 0, "Radio page: how a node’s radio spends its time, what it hears, the channels it avoids; the node measures only while the page is open (0.9.3, firmware 0.15.0)"],
+["2026-12-25", 0, "Radio plan step A: Windows gets every event of a USB read (0.9.3)"],
+["2026-12-25", 0, "A node on a server with older firmware: the Firmware page says so and can take it for the update, then give it back (0.9.3)"],
+["2026-12-25", 0, "0.9.3 released"],
+["2026-12-25", 0, "A device heard only by far nodes waits for a nearer one; the wait and the weak level are settings (0.9.2)"],
+["2026-12-25", 0, "A node whose connection didn’t hold is noticed at once, not after 7 s (0.9.2)"],
+["2026-12-25", 0, "Logs of every server from any window, one at a time or all together, with your device names (0.9.2)"],
+["2026-12-25", 0, "0.9.2 released"],
+["2026-12-24", 0, "0.9.1 released"],
+["2026-12-24", 0, "Review of the whole project: 40 of 57 suggestions done, 12 in part, 5 left out with a reason (0.9.1)"],
+["2026-12-24", 0, "The signal graph keeps its history, dragging no longer flashes, and a server’s own node no longer wins only by hearing a device first (0.9.1)"],
+["2026-12-24", 0, "Devices page: a table with search, filters and sorting; details open beside it (0.9.1)"],
+["2026-12-24", 0, "Two audits of the service, tray and window before 0.9.0, and their fixes"],
+["2026-12-24", 0, "0.9.0 released"],
+["2026-12-24", 0, "Rooms that hold nodes, PCs and devices; eight pages with tabs; Diagnose (0.9.0)"],
+["2026-12-24", 0, "Button profiles, bringing devices back, quick switches in the tray menu (0.9.0)"],
+["2026-12-24", 0, "Automations: when, only if, do; asks first unless told not to; sees games through the tray (0.9.0)"],
+["2026-12-24", 0, "A pop-up for quick switches, and quick switches through the PCs in a room (0.9.0)"],
+["2026-12-24", 0, "Drag a device to a PC to play it there, or to a node to connect it there (0.9.0)"],
+["2026-12-24", 0, "Player numbers for each PC (0.9.0)"],
+["2026-12-24", 0, "Test screens for each kind of controller, with gyro and touchpad, and for keyboards and mice (0.9.0)"],
+["2026-12-24", 0, "A click on a device in the tray menu asks, then plays it here: no more “Steal device” lists (next version)"],
+["2026-12-24", 0, "“Disable playing on this PC” in the tray icon's menu, with a tick (next version)"],
+["2026-12-24", 0, "Sign out in the nav bar, in browsers signed in over the network (next version)"],
+["2026-12-24", 0, "Windows programs with version details, after Microsoft Defender took the first 0.8.0 build for malware (a false alarm)"],
+["2026-12-24", 0, "0.8.0 released; the repository is public, with a clean history"],
+["2026-12-24", 0, "Both PCs run Blueteeth as a Windows service; a firewall rule lets nodes and servers reach it (installer adds it from 66e5bd3)"],
+["2026-12-24", 0, "Check now and upgrade: one server, or every server and client of the cluster, one at a time (0.8.0)"],
+["2026-12-24", 0, "Clustering on the real PCs: both run the new build; the desktop PC has key slot 1 and filled it on the Wi-Fi Pico"],
+["2026-12-24", 0, "0.7.0 for Windows and Linux on GitHub, signed, the latest release"],
+["2026-12-24", 0, "Fixed: a server that missed its introduction is linked later (0.6.4)"],
+["2026-12-24", 0, "A server can be set to play no devices, and quick switches skip it (0.7.0)"],
+["2026-12-24", 0, "Quick switches for every device of a type, console, model or maker, with exceptions; the same for what moves (0.7.0)"],
+["2026-12-24", 0, "Test page shows a controller wherever it plays, with its node, connection and signal (0.7.0)"],
+["2026-12-24", 0, "Blueteeth 0.6.0 pre-release on GitHub (firmware 0.14.7): .deb and .rpm"],
+["2026-12-24", 0, "A sign-in code works at every server of the cluster (needs 0.6.3 on each)"],
+["2026-12-24", 0, "Fixed: a node that had just connected could wait 10 s or more for the other servers' keys (0.6.3)"],
+["2026-12-24", 0, "Windows installer 0.6.3 added to the 0.6.0 pre-release"],
+["2026-12-23", 0, "0.5.0: release manifest signed and attached"],
+["2026-12-23", 0, "Blueteeth 0.5.0 released on GitHub (firmware 0.13.2): Windows installer, .deb, .rpm"],
+["2026-12-23", 0, "Looked into passing Bluetooth devices through to Bluetooth receivers (Joy-Cons to a Switch): report in docs/bt-passthrough.md"],
+["2026-12-23", 0, "New README, and a README standard in the Claude standards"],
+["2026-12-23", 0, "Software node: your second adapter (14B0:047A) works as a node; crash on its first start fixed"],
+["2026-12-23", 0, "Software node on Linux: set up from the Nodes page, in the .deb and .rpm (tested with an emulated adapter, not a real one)"],
+["2026-12-23", 0, "Software node: seven more USB IDs with the same chip (TP-Link UB500, ASUS USB-BT500, Edimax BT-8500, UGREEN and others); a wrong chip is refused before any firmware is loaded"],
+["2026-12-23", 0, "Software node: pulling the adapter out on Windows no longer leaves its program hanging"],
+["2026-12-18", 0, "Home Assistant: Identify and Disconnect Bluetooth buttons; each device shows its icon and colour"],
+["2026-12-18", 0, "Devices: pick an icon (about 50) and a colour for each device; shown in the list and in Home Assistant"],
+["2026-12-18", 0, "Forget keeps a device's name and settings for if it's paired again; Forget completely removes them"],
+["2026-12-18", 0, "Disconnect Bluetooth button; Reconnect is now Replug in Windows"],
+["2026-12-18", 0, "Identify works from any computer in the cluster, clients too"],
+["2026-12-18", 0, "Signal: prefer nodes plugged into a computer over Wi-Fi ones, per kind of device, unless the signal is weaker than a level you set"],
+["2026-12-18", 0, "Sign-in roles: Admins, Operators (devices only), Read only; by account or OIDC/LDAP group"],
+["2026-12-18", 0, "Guide: setting up Authentik sign-in, and roles"],
+["2026-12-18", 0, "Home Assistant: Player and Plays on are selects you can change; computers shown by their own names, never This PC"],
+["2026-12-17", 0, "0.4.1 released: the installed software node starts (Realtek files under BTstack's names); the card shows why a node won't start. Desktop node running"],
+["2026-12-17", 0, "Blueteeth 0.4.0 released on GitHub (firmware 0.13.1): Windows installer, .deb, .rpm, signed manifest"],
+["2026-12-17", 0, "Linux packages tested in containers: Fedora, Debian, Ubuntu and three linked services all pass"],
+["2026-12-17", 0, "Clusters: a window edit made while another server's change is applied is no longer lost (found by the container test)"],
+["2026-12-17", 0, "Software node: test installer with the page, on the desktop (the page works)"],
+["2026-12-17", 0, "Software node: no Realtek command sets the address; ships with its own config copy (your decision)"],
+["2026-12-17", 0, "Adapters card: Stop, Start and Restart (Restart also revives a stuck node); Give back to Windows removes the node everywhere"],
+["2026-12-17", 0, "Software node: takes the shared Bluetooth address; a controller paired on a Pico connects through it (tested on the desktop)"],
+["2026-12-17", 0, "Nodes page: Adapters on this PC: use an adapter as a node, stop, give it back to Windows; no service restart"],
+["2026-12-17", 0, "Software node: Blueteeth switches the adapter to WinUSB itself (self-signed driver, private key deleted; tested both ways on the desktop)"],
+["2026-12-17", 0, "Search list can sort by signal"],
+["2026-12-17", 0, "One server chooses the room for every node of the cluster"],
+["2026-12-17", 0, "Pair page no longer crashes in a cluster"],
+["2026-12-17", 0, "Forget device drops a device that is still connected"],
+["2026-12-17", 0, "A node turning Bluetooth off ends its connections; the Bluetooth switch responds at once, sits first, and has Solo"],
+["2026-12-17", 0, "A node pairing a device again isn't sent its old pairing meanwhile"],
+["2026-12-17", 0, "The window knows a software node (no Wi-Fi setup, comes with Blueteeth)"],
+["2026-12-17", 0, "The installer brings the software node and Realtek's firmware; licences updated (software node: non-commercial use)"],
+["2026-12-17", 0, "Blueteeth's own sign-in accounts, beside LDAP and OpenID Connect"],
+["2026-12-17", 0, "A node on USB has no home server: it stays with its PC"],
+["2026-12-17", 0, "Pairing works the same from every PC's window, with every node of the cluster; each PC remembers its picked node"],
+["2026-12-17", 0, "The search list groups controllers and other devices, and rows no longer jump around"],
+["2026-12-17", 0, "The service chooses a room sooner and no longer skips a node after one miss"],
+["2026-12-17", 0, "Pairing again no longer loses a working pairing (not yet tried on a controller)"],
+["2026-12-17", 0, "Other devices sign in with an LDAP account (LDAPS only, written here with no new crates); not yet tried with a real directory"],
+["2026-12-17", 0, "Other devices sign in with an OpenID Connect account (Settings → Sign-in); not yet tried with a real provider"],
+["2026-12-17", 0, "Blueteeth clients: play controllers and run their nodes, manage nothing"],
+["2026-12-17", 0, "One installer that asks Server or client"],
+["2026-12-17", 0, "Release 0.3.0 on GitHub: clusters, the service at boot, notifications by kind (Windows, Debian/Ubuntu, Fedora; node firmware 0.12.0)"],
+["2026-12-17", 0, "Linux: a system service started at boot, as its own blueteeth user; the window token shared like on Windows"],
+["2026-12-17", 0, "Pico lights: a fitted LED, red/green/blue pins or a WS2812/SK6812, with brightness (firmware 0.13.0; not tried on hardware)"],
+["2026-12-17", 0, "The window token is optional: Settings → Advanced → Only open from the tray icon; other sites are refused either way"],
+["2026-12-17", 0, "Home Assistant: the hub is just \"Blueteeth\" with a Connected through sensor; nodes and devices have a Server sensor"],
+["2026-12-17", 0, "Home: a room opens the Nodes page with that node selected (devices already open theirs)"],
+["2026-12-17", 0, "Old per-server Home Assistant values are removed from the cluster"],
+["2026-12-17", 0, "Notifications: a master switch and one per kind, all off by default; a node or server going offline is never one"],
+["2026-12-17", 0, "Servers find each other by name when an address changes (DNS, then mDNS); each server's address can be changed"],
+["2026-12-17", 0, "Network page: each server's actions are in a ⋯ menu"],
+["2026-12-17", 0, "Both PCs run the build with notifications by kind and servers found by name"],
+["2026-12-17", 0, "Home: servers have their own panel under Rooms (in the next build)"],
+["2026-12-17", 0, "Refresh on \"Open Blueteeth from the tray icon\" opens the page as the tray would (in the next build)"],
+["2026-12-17", 0, "Every server lists every node; settings have a \"Change settings for\" picker (whole cluster or one server)"],
+["2026-12-17", 0, "Home Assistant is one setup for the cluster: one server connects, another takes over when it goes offline"],
+["2026-12-17", 0, "Network page: cluster first, nodes shown at their server, tidy Servers table; devices say which server they connect through"],
+["2026-12-17", 0, "The app window has its own icon in the taskbar"],
+["2026-12-17", 0, "The service starts at boot as a Windows service; the tray starts, stops and restarts it (installer built)"],
+["2026-12-17", 0, "Fixed: a server joining could replace the cluster's per-server defaults"],
+["2026-12-17", 0, "Fixed a service hang: the sharing thread and the window waited on each other"],
+["2026-12-17", 0, "Clustering step 8: security review; nine findings fixed (members only, keys only to the holder, sturdier share rules, limits); the rest noted in docs/clustering.md"],
+["2026-12-17", 0, "Settings that differ per server: a cluster default and each server's own value (General and Advanced in the window; MQTT and Network edit This PC's own)"],
+["2026-12-17", 0, "Clustering step 7: main/joined pairs become a cluster on their own; node homes (Home server on the Nodes page)"],
+["2026-12-17", 0, "Window: Servers panel (join from the new PC, leave, remove, new keys, lost or compromised) and the key slot overview"],
+["2026-12-17", 0, "Window: every server's nodes and devices, with \"Held by\"; node actions passed on to the server holding the node"],
+["2026-12-17", 0, "Version number at the bottom of the nav bar"],
+["2026-12-17", 0, "No \"went away\" pop-ups while a node restarts for its update (tray)"],
+["2026-12-17", 0, "Clustering: joining through any server, key slots kept on every node, removing, new keys, lost or compromised (failover tested in-process)"],
+["2026-12-17", 0, "Clustering: pairings and the shared Bluetooth identity shared between servers"],
+["2026-12-17", 0, "Clustering: servers link both ways; settings shared (per-server ones stay local for now)"],
+["2026-12-17", 0, "Both Picos on 0.12.0 (key slots checked on hardware)"],
+["2026-12-17", 0, "Clustering: sharing engine: stamped items, newest wins, catch-up, shared.json"],
+["2026-12-17", 0, "Clustering design: true peers, 8 key slots, shared settings with per-server overrides, no database"],
+["2026-12-17", 0, "Fix 1: a node short of memory asks again instead of calling an update unsigned"],
+["2026-12-17", 0, "Key slots: node firmware 0.12.0 and the service (link v3, slot beacons, test vectors shared by both)"],
+["2026-12-16", 0, "History and release files on GitHub cleaned of private details; repository renamed slevin22/Blueteeth"],
+["2026-12-16", 0, "Release 0.2.0 on GitHub"],
+["2026-12-16", 0, "Private details replaced with example values; a check refuses them in commits and pushes"],
+["2026-12-16", 0, "Review of bugs, interface and security: every reported finding fixed (node 0.11.37)"],
+["2026-12-16", 0, "Slider numbers follow the drag; long lines in Recently wrap"],
+["2026-12-16", 0, "Looks for new versions on GitHub by default (tells you, never installs)"],
+["2026-12-16", 0, "Renamed from Roam BT to Blueteeth; data, sign-ins and settings carry over"],
+["2026-12-16", 0, "Licence: GPL 3.0; README says the project is vibecoded"],
+["2026-12-16", 0, "Flash Blueteeth from the Firmware page: node A moved to 0.9.5 in 16 s, settings kept"],
+["2026-12-16", 0, "Several Blueteeth computers; route each device to a chosen one"],
+["2026-12-16", 0, "ESP32: controllers dropped right after connecting; fixed in 0.11.33 (receive buffers were too small)"],
+["2026-12-16", 0, "Installer and Linux packages ship the ESP32 firmware"],
+["2026-12-16", 0, "ESP32: updates from the window (signed, rollback), shared Bluetooth address, node 0.11.27"],
+["2026-12-16", 0, "Service finds ESP32 boards by itself and flashes them from the Firmware page"],
+["2026-12-16", 0, "Window and docs: ESP32 boards, compatible models and their limits"],
+["2026-12-16", 0, "Refresh button on the tray-only page; red Bluetooth-off badge"],
+["2026-12-16", 0, "Flaky node tests fixed (0 failures in 150 runs)"],
+["2026-12-16", 0, "ESP32: node firmware builds and runs on the ATOM U (Bluetooth, console, RGB light, button)"],
+["2026-12-16", 0, "ESP32: the service runs it over its serial port, under its own serial number"],
+["2026-12-16", 0, "Pico 0.11.26: three flashes while Bluetooth is off (Quiet: three blips)"],
+["2026-12-16", 0, "Renamed to Roam BT; data moved on this PC; repo renamed to Roam-BT"],
+["2026-12-16", 0, "Auto players take the number a game or Steam gives the controller (Xbox 360, DualSense, Switch)"],
+["2026-12-16", 0, "Wi-Fi updates: \"a frame failed to open\" after the restart fixed (node 0.11.24); 4 of 4 updates of node B confirmed"],
+["2026-12-16", 0, "Go back to older node firmware from the Nodes page, always confirmed first (node 0.11.25; tested 0.11.25 → 0.11.24 → 0.11.25)"],
+["2026-12-16", 0, "Quiet status light stays on while a device is connected (node 0.11.25, both nodes)"],
+["2026-12-16", 0, "Reset report: update restarts no longer reported as a hang (node 0.11.19, both nodes)"],
+["2026-12-16", 0, "Installer includes usbip-win2 (one admin prompt when missing)"],
+["2026-12-16", 0, "Moving mid-session by device type and per device; Quiet status light (node 0.11.18)"],
+["2026-12-16", 0, "Side bar stays put on long pages; guide panel lines up"],
+["2026-12-16", 0, "Release v0.1.0 published on GitHub"],
+["2026-12-16", 0, "Packaging: Windows installer, .deb, .rpm; container tests pass"],
+["2026-12-16", 0, "Gray-outs fixed; every grayed-out feature built"],
+["2026-12-16", 0, "Player numbers: lights, attach order, Auto slots"],
+["2026-12-16", 0, "Signed firmware updates, forward secrecy, window from phones over HTTPS"],
+["2026-12-16", 0, "UX/UI audit fixes and one set of terms"],
+["2026-12-16", 0, "User guide with flowcharts (Guide in the menu, ? on each page)"],
+["2026-12-16", 0, "MQTT control with Home Assistant discovery"],
+["2026-12-16", 0, "Local server limits, sign-in pause, QR code, ports, beacons per network, signed update check"],
+["2026-12-16", 0, "Node 0.11.15: extra resets after updates fixed, reset report, status page, Wi-Fi setup"],
+["2026-12-16", 0, "Node 0.11.16: Pico 2 W and Pico W builds; board check on updates"],
+["2026-12-16", 0, "Room name and Status page switch per node"],
+["2026-12-16", 0, "Away pinned players show their name"],
+["2026-12-16", 0, "Joy-Con single mode: one Joy-Con held sideways is its own controller"],
+["2026-12-16", 0, "Service: shared identity copied automatically; room choosing, handoff, grace period"],
+["2026-12-16", 0, "Xbox 360 presentation for PlayStation and Switch controllers; none for keyboards or mice"],
+["2026-12-16", 0, "Export/import pairings (encrypted), diagnostics file, reset settings"],
+["2026-12-16", 0, "Start with Windows follows the window (tray)"],
+["2026-12-16", 0, "Reconnect and Reconnect Bluetooth buttons; setting changes reconnect at once (node 0.11.1)"],
+["2026-12-16", 0, "Wi-Fi fixes: stuck join restarts (0.11.2), big TCP deliveries (0.11.4), watchdog (0.11.5)"],
+["2026-12-16", 0, "Signal page (chart per node); Bluetooth switch stays off after restarts (0.9.8)"],
+["2026-12-16", 0, "Start + Select: the browser invented the Xbox press; test page fixed"],
+["2026-12-16", 0, "Pairing from the window, pairings copied to every node, forget, node settings (built, not yet on the nodes)"],
+["2026-12-16", 0, "Node firmware: copy the shared identity (0.10.1); room choosing, handoff, 8 devices (0.11)"],
+["2026-12-16", 0, "Disable toggle on the Nodes page (built; live test next)"],
+["2026-12-16", 0, "OTA updates work over the tunnel: 3 clean updates on node B (0.9.3–0.9.5)"],
+["2026-12-16", 0, "Disable toggle: node side (0.9.2)"],
+["2026-12-16", 0, "Signal strength: node side (0.9.5)"],
+["2026-12-16", 0, "Wi-Fi latency measured: 16 ms median (USB 0.4 ms); good enough for now"],
+["2026-12-16", 0, "Wi-Fi scan; WPA3 networks join (node 0.8.5)"],
+["2026-12-16", 0, "Paired Joy-Con 2s are remembered across restarts (node 0.8.6)"],
+["2026-12-16", 0, "Node B over Wi-Fi: Xbox controller works, no resets (node 0.8.7)"],
+["2026-12-16", 0, "Encrypted tunnel over Wi-Fi: node (0.8.1) and service sides"],
+["2026-12-16", 0, "Wi-Fi set up from the window (node 0.8.2 flashed to node A)"],
+["2026-12-16", 0, "Controller test screen (helper; not tried on a real pad yet)"],
+["2026-12-16", 0, "Tray: menu on right click only, double click opens the window"],
+["2026-12-15", 0, "Service: serve the page, live data, settings file (helper; checked live)"],
+["2026-12-15", 0, "Battery percent per controller; Switch 2 shows charging in Steam"],
+["2026-12-15", 0, "Node firmware 0.8.0: joins Wi-Fi (not flashed yet)"],
+["2026-12-15", 0, "Panel bottoms line up with the nav (mockup republished)"],
+["2026-12-15", 0, "Window page: all 10 screens (helper; sample data so far)"],
+["2026-12-15", 0, "Tray: double click opens the window (helper; not yet reviewed)"],
+["2026-12-15", 0, "Plan: how it opens, sections, workflows, every setting"],
+["2026-12-15", 0, "Mockup: Home, Devices (Joy-Con single or pair), Players, Add"],
+["2026-12-15", 0, "Mockup: Nodes, Firmware (flash a new node), Signal"],
+["2026-12-15", 0, "Mockup: Network (next work), Settings, Log"]];
 const commits=[
 ['ec6c106','0.9.7: Joy-Con pairs, rumble after Reconnect, Wi-Fi and sleep fixes'],
 ['4279ee7','Fixed: the PC preset’s controllers work in games (firmware 0.20.1)'],
@@ -609,9 +597,80 @@ const commits=[
 ['43409c2','Xbox profile reads every Xbox controller firmware']];
 const e=t=>String(t).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 document.getElementById('steps').innerHTML=steps.map(([n,t,s,x])=>`<tr class="${s=='now'?'cur':''}"><td class="n">${n}</td><td>${e(t)}</td><td class="s ${S[s][1]}">${S[s][0]}</td><td>${e(x)}</td></tr>`).join('');
-document.getElementById('tasks').innerHTML=tasks.map(([s,t])=>`<li><span class="s ${S[s][1]}">${S[s][0]}</span> · ${e(t)}</li>`).join('');
-document.getElementById('tests').innerHTML=tests.map(([a,b])=>`<li><b>${e(a)}</b><br><small>${e(b)}</small></li>`).join('');
+const RECENT=25,put=(id,html)=>{document.getElementById(id).innerHTML=html};
+const day=d=>new Date(d+'T12:00').toLocaleDateString('en-GB',{day:'numeric',month:'short'});
+const item=(d,t,w)=>`<li><time datetime="${d}">${day(d)}</time><span>${e(t)}${w?' <b class="try">To be tried</b>':''}</span></li>`;
+put('done',done.slice(0,RECENT).map(([d,w,t])=>item(d,t,w)).join(''));
+put('old',done.slice(RECENT).map(([d,w,t])=>item(d,t,w)).join(''));
+put('oldh',`Earlier (${done.length-RECENT})`);
+put('todo',['high','medium','low'].map(c=>{const its=todo.filter(x=>x[0]===c);return `<h3>${c[0].toUpperCase()+c.slice(1)} complexity <small>${its.length}</small></h3><ul>${its.map(([,d,t])=>item(d,t)).join('')||'<li>Nothing</li>'}</ul>`}).join(''));
 document.getElementById('commits').innerHTML=commits.map(([h,m])=>`<li><code>${h}</code> ${e(m)}</li>`).join('');
+
+// ---------- tabs ----------
+const tab=()=>{const at=location.hash==='#tests'?'tests':'progress';for(const n of['progress','tests']){document.getElementById('p-'+n).hidden=n!==at;const a=document.getElementById('t-'+n);a.setAttribute('aria-selected',n===at);a.tabIndex=0}};
+addEventListener('hashchange',tab);tab();
+
+// ---------- tests: rows in the page's database (tests/<id>: title, how, alone, why, added, done) ----------
+const $=id=>document.getElementById(id);
+const make=(tag,props,...kids)=>{const n=Object.assign(document.createElement(tag),props);n.append(...kids.filter(k=>k!=null));return n};
+const btn=(text,onclick,cls='')=>make('button',{type:'button',className:cls,onclick},text);
+let db=null,rows=null,show='open',picking=false,asking=null,stay=new Set();const picked=new Set(),items=new Map();
+const say=t=>{$('said').textContent=t};
+const fits=r=>stay.has(r.id)||(show==='done'?r.done:!r.done&&(show==='open'||(show==='alone')===r.alone));
+async function save(what,work){try{await work();say('')}catch(err){say(what+' didn’t work: '+(err?.message||err)+'. Try again.')}}
+function tick(r,done){stay.add(r.id);save('Saving',()=>db.doc('tests/'+r.id).update({done,doneAt:done?Date.now():null}))}
+async function remove(ids){asking=null;await save('Deleting',()=>Promise.all(ids.map(i=>db.doc('tests/'+i).delete())));ids.forEach(i=>picked.delete(i));if(!picked.size)picking=false;draw()}
+function row(r){
+  const key=JSON.stringify([r,picking,picked.has(r.id),asking===r.id]);let li=items.get(r.id);
+  if(li?.dataset.key===key)return li;
+  const box=make('input',{type:'checkbox',id:'c-'+r.id,checked:picking?picked.has(r.id):!!r.done});
+  box.onchange=()=>{if(picking){box.checked?picked.add(r.id):picked.delete(r.id);asking=null;draw()}else tick(r,box.checked)};
+  const label=make('label',{htmlFor:box.id},make('b',{},r.title),picking?make('span',{className:'sr'},' (select)'):null);
+  const next=make('li',{className:(r.done?'did ':'')+(picking&&picked.has(r.id)?'on':'')},box,
+    make('div',{},label,make('p',{},r.how),make('p',{className:'who '+(r.alone?'alone':'help')},r.alone?'You can do this on your own':'Needs Claude'+(r.why?': '+r.why:''))),
+    picking?make('span'):asking===r.id
+      ?make('div',{className:'ask'},make('span',{},'Delete this test?'),btn('Delete',()=>remove([r.id]),'bad'),btn('Keep',()=>{asking=null;draw()}))
+      :btn('Delete',()=>{asking=r.id;draw();items.get(r.id)?.querySelector('.ask button:last-child')?.focus()}));
+  if(!picking&&asking!==r.id)next.lastChild.setAttribute('aria-label','Delete '+r.title);
+  next.dataset.key=key;
+  const had=li?.contains(document.activeElement)&&document.activeElement.type==='checkbox';
+  if(li)li.replaceWith(next);items.set(r.id,next);if(had)box.focus();
+  return next;
+}
+function draw(){
+  if(!rows)return;
+  const n=f=>rows.filter(f).length,count={open:n(r=>!r.done),alone:n(r=>!r.done&&r.alone),help:n(r=>!r.done&&!r.alone),done:n(r=>r.done)};
+  $('open').textContent=count.open;
+  for(const b of document.querySelectorAll('[data-f]')){b.setAttribute('aria-pressed',b.dataset.f===show);b.textContent={open:'To do',alone:'On your own',help:'Needs Claude',done:'Done'}[b.dataset.f]+' '+count[b.dataset.f]}
+  const list=rows.filter(fits),ul=$('tests');
+  $('sel').hidden=picking||!list.length;
+  for(const id of[...picked])if(!rows.some(r=>r.id===id))picked.delete(id);
+  const els=list.map(row);
+  if(!els.length)ul.replaceChildren(make('li',{className:'none'},'Nothing here.'));
+  else if(els.length!==ul.children.length||els.some((x,i)=>ul.children[i]!==x))ul.replaceChildren(...els);
+  const p=$('pick');p.hidden=!picking;
+  if(picking){
+    const ids=[...picked],many=ids.length===1?'1 test':ids.length+' tests';
+    p.replaceChildren(...(asking==='many'?[make('span',{},'Delete '+many+'? This can’t be undone.'),btn('Delete '+many,()=>remove(ids),'bad'),btn('Keep',()=>{asking=null;draw()})]
+      :[make('span',{},many+' selected'),btn('Select all shown',()=>{list.forEach(r=>picked.add(r.id));draw()}),
+        Object.assign(btn(show==='done'?'Mark as not done':'Mark as done',()=>{const done=show!=='done';picking=false;picked.clear();save('Saving',()=>Promise.all(ids.map(i=>db.doc('tests/'+i).update({done,doneAt:done?Date.now():null}))));draw()}),{disabled:!ids.length}),
+        Object.assign(btn('Delete…',()=>{asking='many';draw();p.querySelector('button:last-child').focus()},'bad'),{disabled:!ids.length}),
+        btn('Cancel',()=>{picking=false;picked.clear();asking=null;draw()})]));
+  }
+}
+for(const b of document.querySelectorAll('[data-f]'))b.onclick=()=>{show=b.dataset.f;stay.clear();picked.clear();asking=null;draw()};
+$('sel').onclick=()=>{picking=true;asking=null;draw()};
+say('Loading the tests…');
+const late=setTimeout(()=>{if(!rows)say('The tests take long to load. They need you to be signed in to claude.ai.')},10000);
+(async()=>{
+  db=await window.claude?.use?.('db')??null;
+  if(!db){clearTimeout(late);say('The tests are kept with the page on claude.ai, and can only be shown there, signed in.');return}
+  db.collection('tests').onSnapshot(snap=>{
+    if(snap.metadata?.fromCache&&!snap.docs.length)return;
+    clearTimeout(late);if(!rows)say('');
+    rows=snap.docs.map(d=>({...d.data(),id:d.id})).sort((a,b)=>b.added-a.added);draw();
+  },err=>{clearTimeout(late);say('Couldn’t read the tests: '+(err?.message||err))});
+})();
 }
 </script>
 </body></html>

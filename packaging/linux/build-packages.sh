@@ -15,7 +15,7 @@ out=$2
 firmware=${3:?a firmware folder, or --no-firmware}
 if [[ $firmware == --no-firmware ]]; then
     firmware=""
-elif [[ ! -d $firmware ]]; then
+elif [[ -z ${BLUETEETH_FIRMWARE_WAIT:-} && ! -d $firmware ]]; then
     echo "no firmware folder $firmware" >&2
     exit 1
 fi
@@ -75,6 +75,19 @@ if [[ -n $failed ]]; then
 fi
 python3 "$repo/packaging/third-party-licenses.py" --target "$target" \
     --out "$bin/THIRD-PARTY-LICENSES.txt" "$repo/service/Cargo.toml" "$repo/tray/Cargo.toml"
+
+# Firmware that was still being built when this started (test-release.sh).
+if [[ -n $firmware && -n ${BLUETEETH_FIRMWARE_WAIT:-} ]]; then
+    from=$SECONDS
+    while [[ ! -e $BLUETEETH_FIRMWARE_WAIT/ready ]]; do
+        if [[ -e $BLUETEETH_FIRMWARE_WAIT/failed ]]; then
+            echo "the firmware didn't build: no package" >&2
+            exit 1
+        fi
+        sleep 1
+    done
+    echo "== waited $((SECONDS - from)) s for the firmware"
+fi
 
 stage="$work/stage"
 "$here/stage.sh" "$stage" "$bin" "$repo" "$firmware"

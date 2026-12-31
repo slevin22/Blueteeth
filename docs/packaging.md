@@ -431,7 +431,8 @@ packaging/test-release.sh --firmware "/mnt/c/…/dist/<version>/firmware"'`.
 
 What doesn't depend on each other runs at the same time: the `.rpm` and the `.deb`, in each of them
 the service, the tray and the software node, and each package's test as soon as it is there.
-`build-release.ps1` can run beside it, given firmware built before (`--firmware`, `-FirmwareFrom`).
+`build-release.ps1` can run beside it, given firmware built before (`--firmware`, `-FirmwareFrom`), or with
+`--wait-firmware` while it still builds the firmware, as `publish-dev.ps1` does.
 
 Only tests whose failure would leave somebody with a computer they can't easily put right are run
 (owner, 2026-12-24):

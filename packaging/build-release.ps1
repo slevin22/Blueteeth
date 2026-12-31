@@ -5,7 +5,8 @@ in release mode, the firmware for every board, the installer, checksums and
 an unsigned release manifest draft. Release work only: nothing day to day
 calls this.
 
-The crates are built into %USERPROFILE%\.cache\blueteeth\target-release, or
+The crates are built into %USERPROFILE%\.cache\blueteeth\target-release (dev
+builds: target-dev, with lighter optimization), or
 $env:BLUETEETH_RELEASE_TARGET (a developer's CARGO_TARGET_DIR is left alone);
 the firmware, software node and blueteeth-winusb into %USERPROFILE%\.cache\blueteeth\build.
 What the build needs is checked before anything is built.
@@ -30,6 +31,9 @@ A folder of firmware images built before (an earlier output's firmware\), used
 as they are instead of building them. Its firmware-version.txt must name the
 source tree's firmware version.
 
+.PARAMETER FirmwareOnly
+Build the firmware and nothing else (packaging\publish-dev.ps1 -Quick).
+
 .PARAMETER SkipSoftwareNode
 Don't build the software node (blueteeth-pc, a PC's own Bluetooth adapter as a
 node) or fetch Realtek's firmware for it; the installer then has none.
@@ -47,6 +51,7 @@ param(
     [string]$IdfPath,
     [switch]$SkipFirmware,
     [string]$FirmwareFrom,
+    [switch]$FirmwareOnly,
     [switch]$SkipSoftwareNode,
     [switch]$SkipInstaller
 )
@@ -255,7 +260,11 @@ $Logs = Join-Path $OutDir 'logs'
 $Stage = Join-Path $OutDir 'stage'
 $FirmwareOut = Join-Path $OutDir 'firmware'
 $BuildFirmware = -not $FirmwareFrom -and -not $SkipFirmware
-$BuildSoftwareNode = -not $SkipSoftwareNode
+if ($FirmwareOnly -and -not $BuildFirmware) { throw '-FirmwareOnly builds the firmware: not with -SkipFirmware or -FirmwareFrom' }
+if ($FirmwareOnly) { $SkipInstaller = $true }
+$BuildSoftwareNode = -not $SkipSoftwareNode -and -not $FirmwareOnly
+# Dev builds are compiled for speed of building (below); releases never are.
+$DevBuild = $Version -match '-dev\.'
 # Build folders kept from one release to the next. Not a developer's own
 # (firmware/CMakePresets.json), which may be of another checkout.
 $Builds = Join-Path $env:USERPROFILE '.cache\blueteeth\build'
@@ -394,7 +403,7 @@ try {
 
     # --- Service and tray -------------------------------------------------------------
     # Not CARGO_TARGET_DIR: that is a developer's own, for day-to-day builds.
-    $Target = if ($env:BLUETEETH_RELEASE_TARGET) { $env:BLUETEETH_RELEASE_TARGET } else { Join-Path $env:USERPROFILE '.cache\blueteeth\target-release' }
+    $Target = if ($env:BLUETEETH_RELEASE_TARGET) { $env:BLUETEETH_RELEASE_TARGET } else { Join-Path $env:USERPROFILE ".cache\blueteeth\target-$(if ($DevBuild) { 'dev' } else { 'release' })" }
     # The programs name their source files in error messages: leave out this PC's
     # folders (docs/CODING_STANDARDS.md 1.3). Cargo's own flag separator, as the
     # folders may have spaces.
@@ -406,10 +415,13 @@ try {
     # switch). Only for these builds: the firmware's compilers don't know it.
     $cflags = "/d1trimfile:$env:USERPROFILE\ $env:CFLAGS".Trim()
     $releaseEnv = @{ CARGO_ENCODED_RUSTFLAGS = $rustflags; CFLAGS = $cflags }
+    # A dev build goes without the last optimization across all crates. In a folder
+    # of its own, so that neither kind compiles the other's crates again.
+    if ($DevBuild) { $releaseEnv.CARGO_PROFILE_RELEASE_LTO = 'off' }
     # All at the same time, each in a folder of its own (Cargo lets only one build
     # at a time into one).
     $Crates = @(@{ Dir = 'service'; Bin = 'blueteeth-service' }, @{ Dir = 'tray'; Bin = 'blueteeth-tray' })
-    foreach ($crate in $Crates) {
+    foreach ($crate in $Crates | Where-Object { -not $FirmwareOnly }) {
         Start-Step $crate.Bin (Join-Path $Logs "$($crate.Bin).log") (Join-Path $Repo $crate.Dir) @(
             @{ Exe = 'cargo'; Args = @('build', '--release', '--locked', '--target-dir', (Join-Path $Target $crate.Dir), '--bin', $crate.Bin) }) $releaseEnv
     }
@@ -432,24 +444,8 @@ try {
             @{ Exe = 'cmake'; Args = @('-S', 'firmware\pc\winusb', '-B', $winusbBuild, '-G', 'Visual Studio 17 2022', '-A', 'x64') },
             @{ Exe = 'cmake'; Args = @('--build', $winusbBuild, '--config', 'Release', '--parallel', '--target', 'blueteeth-winusb') }) $releaseEnv
     }
-    foreach ($crate in $Crates) {
-        $ok = Wait-Step $crate.Bin
-        $Results[$crate.Bin] = if ($ok) { 'ok' } else { "FAILED (logs\$($crate.Bin).log)" }
-        if (-not $ok) { throw "$($crate.Bin) didn't build; see $Logs\$($crate.Bin).log" }
-        $exe = Join-Path $Target "$($crate.Dir)\release\$($crate.Bin).exe"
-        $text = [System.Text.Encoding]::GetEncoding(28591).GetString([System.IO.File]::ReadAllBytes($exe))
-        if ($text -match [regex]::Escape($env:USERPROFILE)) { throw "$($crate.Bin) contains this PC's folder names" }
-        Copy-Item $exe $Stage
-    }
-    Copy-Item (Join-Path $Repo 'LICENSE') (Join-Path $Stage 'LICENSE.txt')
-    Copy-Item (Join-Path $Repo 'LICENSE-EXCEPTION.txt') $Stage
-    $ok = Invoke-Logged (Join-Path $Logs 'licences.log') $Repo $python.Source @(
-        'packaging\third-party-licenses.py', '--target', 'x86_64-pc-windows-msvc',
-        '--out', (Join-Path $Stage 'THIRD-PARTY-LICENSES.txt'), 'service\Cargo.toml', 'tray\Cargo.toml')
-    $Results['licences'] = if ($ok) { 'ok' } else { 'FAILED (logs\licences.log)' }
-    if (-not $ok) { throw "the licence list failed; see $Logs\licences.log" }
-
     # --- Firmware, every board --------------------------------------------------------
+    # Before the programs: the Linux packages, built meanwhile, wait for it.
     $MissingBoards = @()
     if ($FirmwareFrom) {
         $from = (Resolve-Path $FirmwareFrom).Path
@@ -527,6 +523,30 @@ try {
             Copy-Item -Recurse $FirmwareOut (Join-Path $Stage 'firmware')
         }
     }
+
+    if ($FirmwareOnly) {
+        foreach ($key in $Results.Keys) { Write-Host ('  {0,-18} {1}' -f $key, $Results[$key]) }
+        if ($MissingBoards.Count -gt 0 -and ($MissingBoards -contains 'pimoroni' -or -not $AllowMissingBoards)) { exit 1 }
+        exit 0
+    }
+
+    # --- Service and tray: done -----------------------------------------------------
+    foreach ($crate in $Crates) {
+        $ok = Wait-Step $crate.Bin
+        $Results[$crate.Bin] = if ($ok) { 'ok' } else { "FAILED (logs\$($crate.Bin).log)" }
+        if (-not $ok) { throw "$($crate.Bin) didn't build; see $Logs\$($crate.Bin).log" }
+        $exe = Join-Path $Target "$($crate.Dir)\release\$($crate.Bin).exe"
+        $text = [System.Text.Encoding]::GetEncoding(28591).GetString([System.IO.File]::ReadAllBytes($exe))
+        if ($text -match [regex]::Escape($env:USERPROFILE)) { throw "$($crate.Bin) contains this PC's folder names" }
+        Copy-Item $exe $Stage
+    }
+    Copy-Item (Join-Path $Repo 'LICENSE') (Join-Path $Stage 'LICENSE.txt')
+    Copy-Item (Join-Path $Repo 'LICENSE-EXCEPTION.txt') $Stage
+    $ok = Invoke-Logged (Join-Path $Logs 'licences.log') $Repo $python.Source @(
+        'packaging\third-party-licenses.py', '--target', 'x86_64-pc-windows-msvc',
+        '--out', (Join-Path $Stage 'THIRD-PARTY-LICENSES.txt'), 'service\Cargo.toml', 'tray\Cargo.toml')
+    $Results['licences'] = if ($ok) { 'ok' } else { 'FAILED (logs\licences.log)' }
+    if (-not $ok) { throw "the licence list failed; see $Logs\licences.log" }
 
     # --- Software node (a PC's own adapter) --------------------------------------------
     # blueteeth-pc, the tunnel variant, with BTstack (firmware/libs.cmake); Realtek's

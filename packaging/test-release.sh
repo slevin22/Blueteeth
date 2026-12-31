@@ -11,6 +11,9 @@
 #                   itself changed (packaging/build-release.ps1 says so).
 #   --firmware      a folder of <board>/blueteeth_m4.uf2 (+ blueteeth_pt.uf2) to
 #                   bundle, as build-release.ps1 leaves in its output's firmware/.
+#   --wait-firmware the firmware is still being built: compile meanwhile, and take
+#                   it once DIR/firmware-version.txt is there. DIR.failed says it
+#                   won't come.
 #   --no-test       only build the packages
 #   --no-firmware   build packages with no node firmware in them (not for a
 #                   release). One of these two must be given.
@@ -33,6 +36,7 @@ engine=""
 upgrade=""
 no_test=""
 firmware=""
+wait_firmware=""
 no_firmware=""
 out=${BLUETEETH_DIST:-$HOME/.cache/blueteeth/dist/linux}
 
@@ -41,10 +45,11 @@ while (($#)); do
     --engine) engine=$2; shift 2 ;;
     --upgrade-test) upgrade=1; shift ;;
     --no-test) no_test=1; shift ;;
-    --firmware) firmware=$(cd "$2" && pwd); shift 2 ;;
+    --firmware) firmware=$2; shift 2 ;;
+    --wait-firmware) wait_firmware=1; shift ;;
     --no-firmware) no_firmware=1; shift ;;
     --out) out=$2; shift 2 ;;
-    -h | --help) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h | --help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option $1 (see --help)" >&2; exit 2 ;;
     esac
 done
@@ -53,9 +58,12 @@ if [[ -n $firmware && -n $no_firmware ]] || [[ -z $firmware && -z $no_firmware ]
     echo "give one of --firmware DIR (build-release.ps1's firmware/) or --no-firmware (see --help)" >&2
     exit 2
 fi
-if [[ -n $firmware && ! -f $firmware/pimoroni/blueteeth_m4.uf2 ]]; then
-    echo "no firmware images in $firmware" >&2
-    exit 2
+if [[ -n $firmware && -z $wait_firmware ]]; then
+    if [[ ! -f $firmware/pimoroni/blueteeth_m4.uf2 ]]; then
+        echo "no firmware images in $firmware" >&2
+        exit 2
+    fi
+    firmware=$(cd "$firmware" && pwd)
 fi
 
 if [[ -z $engine ]]; then
@@ -112,9 +120,39 @@ find "$src/packaging" -type f \( -name '*.sh' -o -path '*/linux/*' -o -name '*.p
     -exec sed -i 's/\r$//' {} +
 fw_mount=()
 fw_arg=(--no-firmware)
-if [[ -n $firmware ]]; then
+if [[ -n $firmware && -n $wait_firmware ]]; then
+    # The packages compile without it, and wait for "ready" or "failed" here
+    # (build-packages.sh) before they are put together.
+    mkdir "$work/fw"
+    fw_mount=(-v "$work/fw:/fw:ro" -e BLUETEETH_FIRMWARE_WAIT=/fw)
+    fw_arg=(/fw/firmware)
+    fetch_firmware() {
+        local until=$((SECONDS + 1800))
+        while [[ ! -s $firmware/firmware-version.txt ]]; do
+            if [[ -e $firmware.failed ]] || ((SECONDS > until)); then
+                touch "$work/fw/failed"
+                return
+            fi
+            sleep 1
+        done
+        if [[ -f $firmware/pimoroni/blueteeth_m4.uf2 ]] && cp -r "$firmware" "$work/fw/firmware"; then
+            touch "$work/fw/ready"
+        else
+            touch "$work/fw/failed"
+        fi
+    }
+    fetch_firmware &
+elif [[ -n $firmware ]]; then
     fw_mount=(-v "$firmware:/firmware:ro")
     fw_arg=(/firmware)
+fi
+# A dev build's crates are compiled with lighter optimization, in volumes of
+# their own (as build-release.ps1 does): releases never are.
+target_kind=""
+dev_opts=()
+if grep -q '^version = ".*-dev\.' "$src/service/Cargo.toml"; then
+    target_kind="-dev"
+    dev_opts=(-e CARGO_PROFILE_RELEASE_LTO=off)
 fi
 
 # build_package deb|rpm SOURCE OUT_DIR TARGET_VOLUME: builds the builder image
@@ -130,7 +168,7 @@ build_package() {
             -v blueteeth-cargo-git:/usr/local/cargo/git \
             -v blueteeth-sources:/sources -e BLUETEETH_SOURCES=/sources \
             -v "$target:/target" -e CARGO_TARGET_DIR=/target \
-            -v "$to:/out" "${fw_mount[@]}" \
+            -v "$to:/out" "${fw_mount[@]}" "${dev_opts[@]}" \
             "blueteeth-build-$format" /src/packaging/linux/build-packages.sh "$format" /out "${fw_arg[@]}"
 }
 
@@ -171,9 +209,9 @@ fi
 # normal one, and beside its test.
 build_and_test() {
     local format=$1 distro=$2
-    record "build-$format" build_package "$format" "$src" "$out/$format" "blueteeth-target-$format" || return 0
+    record "build-$format" build_package "$format" "$src" "$out/$format" "blueteeth-target$target_kind-$format" || return 0
     if [[ -n $upgrade ]]; then
-        record "build-$format-newer" build_package "$format" "$work/newer" "$out/newer/$format" "blueteeth-target-$format" &
+        record "build-$format-newer" build_package "$format" "$work/newer" "$out/newer/$format" "blueteeth-target$target_kind-$format" &
     fi
     [[ -n $no_test ]] || record "$distro" smoke "$format" "$("${format}_file" "$out/$format")" || true
     wait

@@ -62,7 +62,16 @@ be set for the whole cluster or for one server. "Upgrade all servers" has each s
 `packaging/publish-dev.ps1` builds the last commit on GitHub's main as the next dev version (N is the number of
 commits since the last release), signs it with the dev key (`%USERPROFILE%\.config\blueteeth\dev-channel.key`), and
 puts it on GitHub in place of the one before: one pre-release, tagged `dev`, which "latest release" never is.
-`-ReleaseKey`, run as an administrator, signs with the release key instead; `-NoPublish` only builds. Nothing runs it by itself. In package versions the hyphen is `~` (`0.9.7~dev.12-1`),
+`-ReleaseKey`, run as an administrator, signs with the release key instead; `-NoPublish` only builds. Nothing runs it by itself.
+
+- The Linux packages compile beside the Windows programs and the firmware, and take the firmware when it's ready
+  (`test-release.sh --wait-firmware`).
+- Dev builds are compiled without the last optimization across all crates (LTO), which releases have, so they build
+  sooner: a dev build isn't quite the program a release of the same source is. Their crates are kept apart from the
+  releases' (`target-dev`, and the volumes `blueteeth-target-dev-*`).
+- `-Quick Windows`, `Linux` or `Firmware`, off unless given, builds only that part for a quick test and publishes nothing.
+
+In package versions the hyphen is `~` (`0.9.7~dev.12-1`),
 which sorts before the release; file names keep the hyphen.
 
 ## Upgrading from the window
