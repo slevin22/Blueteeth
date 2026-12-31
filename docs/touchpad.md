@@ -26,6 +26,13 @@ The mouse, the right stick and the swipes each have their own, 50 % until told o
 twice as far for the same slide, the stick is pushed twice as easily, and half as long a swipe counts. Corners and the
 one button are pressed, so they have none. Two-finger swipes are the same at every setting.
 
+## Glide at edge
+
+Off (0 %) until told otherwise. Set to 5 to 40 %, that much of the pad on each side is its edge. A finger that slides
+into it and stays keeps the pointer moving, or the right stick pushed, the way it was going, until it lifts or slides
+back. It goes on about as fast as the finger came, within limits, and by the sensitivity. A finger that lands at the
+edge doesn't glide, so a thumb resting there does nothing.
+
 ## Limits
 
 - **Games and the mouse:** some games change between mouse and controller prompts, or ignore one while the other is in
@@ -46,6 +53,6 @@ To a console's node the mouse's movement goes as running totals in `CONSOLE_INPU
 message loses no movement, and its buttons as two button bits no other controller uses.
 
 In the settings: `[controllers.touchpad]` with `computer`, `console`, the table `sensitivity` (`mouse`, `stick` and
-`swipes`, 5 to 100 percent in steps of 5; 50 is usual), and the tables `corners`
+`swipes`, 5 to 100 percent in steps of 5; 50 is usual), `glide` (0 to 40, in steps of 5), and the tables `corners`
 (`top_left`, `top_right`, `bottom_left`, `bottom_right`) and `swipes` (`up`, `down`, `left`, `right`), whose values are
 button names (docs/button-profiles.md), `Share` for Capture, or `none`. Per device: `touchpad` and `touchpad_console`.

@@ -73,6 +73,17 @@ pub const USUAL_SENSITIVITY: u8 = 50;
 /// The most a low sensitivity lengthens a swipe: it must fit on the pad.
 const LONGEST_SWIPE: f32 = 3.5;
 
+/// The widest edge a finger can glide at, percent of the pad on each side.
+pub const WIDEST_EDGE: u8 = 40;
+/// How fast a gliding finger counts as going, units a second: as it came to
+/// the edge, but at least and at most this, and no more than that as a mouse.
+const GLIDE_SPEEDS: (f32, f32) = (1200.0, 3200.0);
+const GLIDE_POINTER: f32 = 2000.0;
+/// Slower than this at the edge, a finger is held still.
+const GLIDE_HELD: f32 = 200.0;
+/// The longest one report's glide counts, seconds: reports can be late.
+const GLIDE_STEP: f32 = 0.05;
+
 /// The button only a touchpad can be given: an Xbox controller's Share, a
 /// Switch's Capture.
 pub const SHARE: &str = "Share";
@@ -143,6 +154,9 @@ pub struct TouchTuning {
     pub stick: u8,
     /// As [`Self::mouse`]: how short a swipe may be.
     pub swipe: u8,
+    /// How much of the pad, percent from each edge, keeps the pointer or the
+    /// stick going while a finger that slid there rests; 0 for none.
+    pub glide: u8,
     /// What each of [`CORNERS`] presses.
     pub corners: [Target; 4],
     /// What a swipe each of [`WAYS`] presses.
@@ -214,6 +228,11 @@ struct Stroke {
     moved: bool,
     /// Swiped already: one stroke, one swipe.
     swiped: Option<Direction>,
+    /// It has been off the edge, so it glides once it's there.
+    glides: bool,
+    /// Which way its finger last went (one long), and how fast.
+    way: (f32, f32),
+    pace: f32,
 }
 
 /// Follows one touchpad from report to report.
@@ -222,6 +241,8 @@ pub struct Reader {
     /// The reports' time, µs, and the last one's stamp.
     clock: u64,
     stamp: Option<u32>,
+    /// How long after the one before it the last came, seconds.
+    passed: f32,
     last: Pad,
     stroke: Option<Stroke>,
     /// Where one finger was lately.
@@ -297,6 +318,7 @@ impl Default for TouchTuning {
             mouse: USUAL_SENSITIVITY,
             stick: USUAL_SENSITIVITY,
             swipe: USUAL_SENSITIVITY,
+            glide: 0,
             corners: [nothing; 4],
             swipes: [nothing; 4],
             now: Use::Button,
@@ -332,33 +354,36 @@ impl TouchTuning {
     pub(crate) fn pack(self) -> u64 {
         let targets = self.corners.iter().chain(&self.swipes);
         let packed = targets.fold(0, |all, t| all << 5 | u64::from(t.0 & 0x1F));
-        let steps = |percent: u8| u64::from((percent / SENSITIVITY_STEP) & 0x1F);
-        packed << 21
-            | steps(self.mouse) << 16
-            | steps(self.stick) << 11
-            | steps(self.swipe) << 6
-            | (self.console as u64) << 3
-            | self.computer as u64
+        let percents = [self.mouse, self.stick, self.swipe, self.glide];
+        let steps = percents.iter().fold(0, |all, percent| {
+            all * PERCENTS + u64::from(percent / SENSITIVITY_STEP) % PERCENTS
+        });
+        packed << 24 | steps << 6 | (self.console as u64) << 3 | self.computer as u64
     }
 
     /// From [`Self::pack`].
     pub(crate) fn unpack(bits: u64) -> Self {
         #[allow(clippy::cast_possible_truncation)] // five bits
-        let target = |i: usize| Target((bits >> (21 + 5 * (7 - i)) & 0x1F) as u8);
-        #[allow(clippy::cast_possible_truncation)] // five bits
-        let percent = |at: u32| (bits >> at & 0x1F) as u8 * SENSITIVITY_STEP;
+        let target = |i: usize| Target((bits >> (24 + 5 * (7 - i)) & 0x1F) as u8);
+        let steps = bits >> 6 & 0x3_FFFF;
+        #[allow(clippy::cast_possible_truncation)] // less than PERCENTS
+        let percent = |at: u32| (steps / PERCENTS.pow(at) % PERCENTS) as u8 * SENSITIVITY_STEP;
         Self {
             computer: Use::of_number(bits & 7),
             console: Use::of_number(bits >> 3 & 7),
-            mouse: percent(16),
-            stick: percent(11),
-            swipe: percent(6),
+            mouse: percent(3),
+            stick: percent(2),
+            swipe: percent(1),
+            glide: percent(0),
             corners: [0, 1, 2, 3].map(target),
             swipes: [4, 5, 6, 7].map(target),
             now: Use::Button,
         }
     }
 }
+
+/// Percents in steps of [`SENSITIVITY_STEP`], 0 to 100: four fit in 18 bits.
+const PERCENTS: u64 = 21;
 
 /// How much a sensitivity multiplies what the finger does: 1 at the usual one.
 fn times(percent: u8) -> f32 {
@@ -466,6 +491,9 @@ impl Reader {
         // One from before another, or a node's clock that began again.
         if passed < 1 << 31 {
             self.clock += u64::from(passed);
+            #[allow(clippy::cast_precision_loss)] // it is cut short
+            let seconds = passed as f32 / 1_000_000.0;
+            self.passed = seconds.min(GLIDE_STEP);
         }
         let does = if own { Use::Off } else { tuning.now };
         let mut effects = Effects {
@@ -476,8 +504,8 @@ impl Reader {
         self.follow(&pad);
         self.press(&pad, does, tuning);
         match does {
-            Use::Mouse => self.point(&pad, times(tuning.mouse), &mut effects),
-            Use::Stick => effects.stick = self.push(&pad, times(tuning.stick)),
+            Use::Mouse => self.point(&pad, tuning, &mut effects),
+            Use::Stick => effects.stick = self.push(&pad, tuning),
             _ => {}
         }
         self.swipe(&pad, does, tuning);
@@ -516,6 +544,9 @@ impl Reader {
             fingers: count,
             moved: false,
             swiped: None,
+            glides: false,
+            way: (0.0, 0.0),
+            pace: 0.0,
         });
         if count > stroke.fingers {
             (stroke.fingers, stroke.whole, stroke.from) = (count, clock, pad.fingers);
@@ -554,7 +585,7 @@ impl Reader {
     }
 
     /// Moves the pointer or turns the wheel.
-    fn point(&mut self, pad: &Pad, speed: f32, effects: &mut Effects) {
+    fn point(&mut self, pad: &Pad, tuning: &TouchTuning, effects: &mut Effects) {
         if let Some(at) = self.pressed_at {
             let slipped = pad
                 .same(at.id)
@@ -599,10 +630,20 @@ impl Reader {
         };
         self.note(pad);
         let (vx, vy) = self.velocity();
-        let fast = (vx.hypot(vy) / POINTER_FAST_FROM).min(1.0);
-        let gain = (POINTER_SLOW + (POINTER_FAST - POINTER_SLOW) * fast) * speed;
-        self.rest.0 += x * gain;
-        self.rest.1 += y * gain;
+        let gain = |speed: f32| {
+            let fast = (speed / POINTER_FAST_FROM).min(1.0);
+            (POINTER_SLOW + (POINTER_FAST - POINTER_SLOW) * fast) * times(tuning.mouse)
+        };
+        let (x, y) = if let Some(((right, down), pace)) = self.glide(pad, tuning.glide, (vx, vy)) {
+            let pace = pace.min(GLIDE_POINTER);
+            let far = pace * gain(pace) * self.passed;
+            (right * far, down * far)
+        } else {
+            let gain = gain(vx.hypot(vy));
+            (x * gain, y * gain)
+        };
+        self.rest.0 += x;
+        self.rest.1 += y;
         #[allow(clippy::cast_possible_truncation)] // `as` stops at the ends
         {
             mouse.x = whole(&mut self.rest.0) as i16;
@@ -611,18 +652,71 @@ impl Reader {
     }
 
     /// How far the right stick is pushed.
-    fn push(&mut self, pad: &Pad, speed: f32) -> Option<(f32, f32)> {
+    fn push(&mut self, pad: &Pad, tuning: &TouchTuning) -> Option<(f32, f32)> {
         self.note(pad);
         if !self.stroke.is_some_and(|s| s.moved) || pad.count() != 1 {
             return None;
         }
         let (x, y) = self.velocity();
         let fast = x.hypot(y);
-        if fast < STILL_SPEED {
+        let ((right, down), fast) = match self.glide(pad, tuning.glide, (x, y)) {
+            Some(glide) => glide,
+            None if fast < STILL_SPEED => return None,
+            None => ((x / fast, y / fast), fast),
+        };
+        let push = LEAST_PUSH + (1.0 - LEAST_PUSH) * fast * times(tuning.stick) / FULL_SPEED;
+        let push = push.min(1.0);
+        Some((right * push, -down * push))
+    }
+
+    /// Which way (one long) and how fast one finger glides, if it slid to the
+    /// edge, `percent` of the pad wide, and is held there or goes on slower.
+    /// It keeps the way it came, if that leads to the edge.
+    fn glide(&mut self, pad: &Pad, percent: u8, went: (f32, f32)) -> Option<((f32, f32), f32)> {
+        let finger = pad.first().filter(|_| pad.count() == 1)?;
+        let stroke = self.stroke.as_mut()?;
+        let fast = went.0.hypot(went.1);
+        let part = f32::from(percent.min(WIDEST_EDGE)) / 100.0;
+        // -1 at the near edge, 1 at the far one.
+        let side = |at: f32, size: f32| {
+            if at < size * part {
+                -1.0
+            } else if at > size * (1.0 - part) {
+                1.0
+            } else {
+                0.0
+            }
+        };
+        let out: (f32, f32) = (side(finger.x, WIDTH), side(finger.y, pad.height));
+        if percent == 0 || out == (0.0, 0.0) {
+            stroke.glides = true;
+            if fast >= STILL_SPEED {
+                stroke.way = (went.0 / fast, went.1 / fast);
+                stroke.pace = fast;
+            }
             return None;
         }
-        let push = (LEAST_PUSH + (1.0 - LEAST_PUSH) * fast * speed / FULL_SPEED).min(1.0);
-        Some((x / fast * push, -y / fast * push))
+        if !stroke.glides {
+            return None;
+        }
+        // How much of a way leads out: 1 straight, less than 0 back.
+        let long = out.0.hypot(out.1);
+        let out = (out.0 / long, out.1 / long);
+        let leads = |way: (f32, f32)| way.0 * out.0 + way.1 * out.1;
+        if fast >= GLIDE_HELD {
+            let way = (went.0 / fast, went.1 / fast);
+            if leads(way) < -0.3 {
+                return None;
+            }
+            if leads(way) > 0.3 {
+                stroke.way = way;
+            }
+        }
+        if leads(stroke.way) <= 0.3 {
+            stroke.way = out;
+        }
+        let pace = stroke.pace.clamp(GLIDE_SPEEDS.0, GLIDE_SPEEDS.1);
+        (fast < pace).then_some((stroke.way, pace))
     }
 
     /// Adds where the first finger is to the trail, which begins again with
@@ -860,6 +954,7 @@ mod tests {
             mouse: 5,
             stick: 100,
             swipe: 65,
+            glide: 40,
             corners: ["RT", SHARE, "none", "A"].map(target),
             swipes: ["Right", "LT", "Guide", "Back"].map(target),
             now: Use::Button,
@@ -991,6 +1086,54 @@ mod tests {
         };
         assert!(swipes(100, 130.0) && !swipes(50, 130.0));
         assert!(swipes(50, 300.0) && !swipes(25, 300.0) && swipes(5, 800.0));
+    }
+
+    #[test]
+    fn a_finger_held_at_the_edge_glides_until_it_leaves() {
+        let stay = |hand: &mut Hand, at: (f32, f32)| -> Vec<Effects> {
+            (0..100).map(|_| hand.at(&[at], false)).collect()
+        };
+        let stick = |all: &[Effects]| all.last().unwrap().stick;
+        let gliding = |does: Use| {
+            let mut hand = hand(does);
+            hand.tuning.glide = 10;
+            hand
+        };
+        // Off, and on.
+        let mut off = hand(Use::Stick);
+        off.slide(&[(900.0, 500.0)], (950.0, 0.0), 80);
+        assert_eq!(stick(&stay(&mut off, (1850.0, 500.0))), None);
+        let mut hand = gliding(Use::Stick);
+        hand.slide(&[(900.0, 500.0)], (950.0, 0.0), 80);
+        let (x, y) = stick(&stay(&mut hand, (1850.0, 500.0))).unwrap();
+        assert!(x > 0.5 && y == 0.0, "{x} {y}");
+        // Back from the edge it stops, and so it does let go.
+        hand.slide(&[(1850.0, 500.0)], (-300.0, 0.0), 20);
+        assert_eq!(stick(&stay(&mut hand, (1550.0, 500.0))), None);
+        hand.slide(&[(1550.0, 500.0)], (300.0, 0.0), 20);
+        assert!(stick(&stay(&mut hand, (1850.0, 500.0))).is_some());
+        assert_eq!(stick(&hand.rest(1)), None);
+        // The way it came, at an angle: up and to the left.
+        hand.slide(&[(700.0, 600.0)], (-600.0, -300.0), 50);
+        let (x, y) = stick(&stay(&mut hand, (100.0, 300.0))).unwrap();
+        assert!(x < -0.4 && y > 0.2 && y < -x, "{x} {y}");
+        // One that lands at the edge, or begins to slide there, doesn't.
+        hand.rest(1);
+        assert_eq!(stick(&stay(&mut hand, (1900.0, 500.0))), None);
+        hand.slide(&[(1900.0, 500.0)], (0.0, 200.0), 40);
+        assert_eq!(stick(&stay(&mut hand, (1900.0, 700.0))), None);
+
+        // The pointer goes on evenly, faster when it came faster.
+        let pointer = |steps| {
+            let mut hand = gliding(Use::Mouse);
+            hand.slide(&[(900.0, 200.0)], (0.0, 850.0), steps);
+            stay(&mut hand, (900.0, 1050.0));
+            went(&stay(&mut hand, (900.0, 1050.0)))
+        };
+        let (slow, fast) = (pointer(200), pointer(40));
+        // 0.4 s of it.
+        assert!(slow.0 == 0 && (200..500).contains(&slow.1), "{slow:?}");
+        assert!(fast.1 > slow.1 && fast.1 < 1000, "{fast:?}");
     }
 
     #[test]

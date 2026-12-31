@@ -155,6 +155,9 @@ pub struct Touchpad {
     pub console: String,
     /// How sensitive it is, for the uses that go by how the finger moves.
     pub sensitivity: Sensitivity,
+    /// Percent of the pad from each edge where a finger that slid there keeps
+    /// the pointer or the right stick going: 0 (off) to 40 in steps of 5.
+    pub glide: u8,
     /// The button each corner presses, for `corners`: `top_left`,
     /// `top_right`, `bottom_left` and `bottom_right`.
     pub corners: BTreeMap<String, String>,
@@ -184,6 +187,7 @@ struct TouchpadRead {
     console: String,
     speed: Option<u8>,
     sensitivity: Option<Sensitivity>,
+    glide: u8,
     corners: BTreeMap<String, String>,
     swipes: BTreeMap<String, String>,
 }
@@ -971,6 +975,7 @@ impl Default for Touchpad {
             computer: "mouse".into(),
             console: "stick".into(),
             sensitivity: Sensitivity::default(),
+            glide: 0,
             corners: named(
                 touchpad::CORNERS,
                 ["Back", touchpad::SHARE, "Back", touchpad::SHARE],
@@ -998,6 +1003,7 @@ impl Default for TouchpadRead {
             console: usual.console,
             speed: None,
             sensitivity: None,
+            glide: usual.glide,
             corners: usual.corners,
             swipes: usual.swipes,
         }
@@ -1019,6 +1025,7 @@ impl From<TouchpadRead> for Touchpad {
             computer: read.computer,
             console: read.console,
             sensitivity: read.sensitivity.unwrap_or_else(from_speed),
+            glide: read.glide,
             corners: read.corners,
             swipes: read.swipes,
         }
@@ -1035,10 +1042,31 @@ impl Touchpad {
         one_of("controllers.touchpad.console", &self.console, TOUCHPAD_USES)?;
         let (least, most) = touchpad::SENSITIVITY;
         let own = &self.sensitivity;
-        for (field, percent) in [
-            ("controllers.touchpad.sensitivity.mouse", own.mouse),
-            ("controllers.touchpad.sensitivity.stick", own.stick),
-            ("controllers.touchpad.sensitivity.swipes", own.swipes),
+        for (field, percent, least, most) in [
+            (
+                "controllers.touchpad.sensitivity.mouse",
+                own.mouse,
+                least,
+                most,
+            ),
+            (
+                "controllers.touchpad.sensitivity.stick",
+                own.stick,
+                least,
+                most,
+            ),
+            (
+                "controllers.touchpad.sensitivity.swipes",
+                own.swipes,
+                least,
+                most,
+            ),
+            (
+                "controllers.touchpad.glide",
+                self.glide,
+                0,
+                touchpad::WIDEST_EDGE,
+            ),
         ] {
             within(field, percent, least, most)?;
             if percent % touchpad::SENSITIVITY_STEP != 0 {
@@ -1264,6 +1292,7 @@ impl Config {
                     mouse: t.sensitivity.mouse,
                     stick: t.sensitivity.stick,
                     swipe: t.sensitivity.swipes,
+                    glide: t.glide,
                     corners: TouchTuning::targets(&touchpad::CORNERS, &t.corners),
                     swipes: TouchTuning::targets(&touchpad::WAYS, &t.swipes),
                     now: Use::Button,
@@ -2998,13 +3027,14 @@ mod tests {
         assert_eq!(touch(&config), (Use::Mouse, Use::Stick, 50));
         config
             .patch_settings(&json!({"controllers": {"touchpad": {"console": "corners",
-                "sensitivity": {"stick": 80}, "corners": {"top_right": "RT"}}}}))
+                "glide": 15, "sensitivity": {"stick": 80}, "corners": {"top_right": "RT"}}}}))
             .unwrap();
         config
             .patch_device(me, &json!({"touchpad": "swipes"}))
             .unwrap();
         assert_eq!(touch(&config), (Use::Swipes, Use::Corners, 80));
         assert_eq!(config.tuning(me, "").touch.mouse, 50, "its own");
+        assert_eq!(config.tuning(me, "").touch.glide, 15);
         let corners = config.tuning(me, "").touch.corners;
         assert_eq!(
             corners.map(Some),
@@ -3022,6 +3052,8 @@ mod tests {
             json!({"sensitivity": {"stick": 105}}),
             json!({"sensitivity": {"swipes": 52}}),
             json!({"sensitivity": {"corners": 50}}),
+            json!({"glide": 45}),
+            json!({"glide": 12}),
             json!({"swipes": {"up": "Q"}}),
             json!({"corners": {"middle": "A"}}),
         ] {
