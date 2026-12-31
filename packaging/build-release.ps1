@@ -499,9 +499,9 @@ try {
                 Copy-Item $flasherArgs $dest
                 $files = (Get-Content -Raw $flasherArgs | ConvertFrom-Json).flash_files.PSObject.Properties.Value
                 foreach ($file in $files) {
-                    $target = Join-Path $dest $file
-                    New-Item -ItemType Directory -Force (Split-Path -Parent $target) | Out-Null
-                    Copy-Item (Join-Path $build $file) $target
+                    $copy = Join-Path $dest $file # not $target: that is $Target, the build folder
+                    New-Item -ItemType Directory -Force (Split-Path -Parent $copy) | Out-Null
+                    Copy-Item (Join-Path $build $file) $copy
                 }
                 $Results["firmware $folder"] = 'ok'
             } else {

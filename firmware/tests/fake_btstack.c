@@ -937,6 +937,58 @@ void    gap_set_required_encryption_key_size(uint8_t n) { (void)n; }
 void    sm_set_secure_connections_only_mode(bool on) { (void)on; }
 void    sm_set_encryption_key_size_range(uint8_t least, uint8_t most) { (void)least, (void)most; }
 void    hid_host_init(uint8_t *storage, uint16_t size) { (void)storage, (void)size; }
+// BTstack's own service list server runs here (classic/sdp_server.c): a device
+// opens its channel and asks, as one that reconnects does.
+enum { FAKE_SDP_CHANNEL = 0x41 };
+static btstack_packet_handler_t fake_sdp_server;
+static bool                     fake_sdp_accepted;
+static uint8_t                  fake_sdp_answer[256];
+static uint16_t                 fake_sdp_answer_size;
+static service_record_item_t    fake_service_record;
+service_record_item_t *btstack_memory_service_record_item_get(void) { return &fake_service_record; }
+void     btstack_memory_service_record_item_free(service_record_item_t *item) { (void)item; }
+uint16_t l2cap_get_remote_mtu_for_local_cid(uint16_t c) { (void)c; return 672; }
+void     l2cap_accept_connection(uint16_t c) { fake_sdp_accepted = c == FAKE_SDP_CHANNEL; }
+void     l2cap_decline_connection(uint16_t c) { (void)c; }
+uint8_t  l2cap_register_service(btstack_packet_handler_t handler, uint16_t psm, uint16_t mtu, gap_security_level_t level)
+{
+    (void)mtu;
+    if (psm == BLUETOOTH_PSM_SDP && level == LEVEL_0) {
+        fake_sdp_server = handler;
+    }
+    return 0;
+}
+uint8_t l2cap_send(uint16_t c, const uint8_t *data, uint16_t size)
+{
+    if (c == FAKE_SDP_CHANNEL && size <= sizeof fake_sdp_answer) {
+        memcpy(fake_sdp_answer, data, size);
+        fake_sdp_answer_size = size;
+    }
+    return 0;
+}
+const uint8_t *fake_asks_service_list(const uint8_t *request, uint16_t size, uint16_t *answer_size)
+{
+    fake_sdp_answer_size = 0;
+    fake_sdp_accepted    = false;
+    *answer_size         = 0;
+    if (fake_sdp_server == NULL) {
+        return NULL; // refused: not known there
+    }
+    uint8_t incoming[16] = {L2CAP_EVENT_INCOMING_CONNECTION, 14};
+    uint8_t can_send[4]  = {L2CAP_EVENT_CAN_SEND_NOW, 2};
+    uint8_t closed[4]    = {L2CAP_EVENT_CHANNEL_CLOSED, 2};
+    uint8_t asked[64];
+    memcpy(asked, request, size);
+    fake_sdp_server(HCI_EVENT_PACKET, FAKE_SDP_CHANNEL, incoming, sizeof incoming);
+    if (!fake_sdp_accepted) {
+        return NULL;
+    }
+    fake_sdp_server(L2CAP_DATA_PACKET, FAKE_SDP_CHANNEL, asked, size);
+    fake_sdp_server(HCI_EVENT_PACKET, FAKE_SDP_CHANNEL, can_send, sizeof can_send);
+    fake_sdp_server(HCI_EVENT_PACKET, FAKE_SDP_CHANNEL, closed, sizeof closed);
+    *answer_size = fake_sdp_answer_size;
+    return fake_sdp_answer;
+}
 uint8_t hid_host_accept_connection(uint16_t cid, hid_protocol_mode_t mode) { (void)cid, (void)mode; return 0; }
 uint8_t hid_host_send_get_report(uint16_t c, hid_report_type_t t, uint16_t i) { (void)c, (void)t, (void)i; return 0; }
 uint8_t hid_host_send_report(uint16_t c, uint16_t i, const uint8_t *r, uint16_t n) { (void)c, (void)i, (void)r, (void)n; return 0; }

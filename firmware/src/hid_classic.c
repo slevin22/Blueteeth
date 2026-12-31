@@ -60,6 +60,11 @@ enum {
 
 // Remote name request: page scan repetition mode R1, no clock offset.
 enum { HID_CLASSIC_PAGE_SCAN_R1 = 0x01 };
+// The device ID record is 85 bytes (hid_classic_offer_service_list).
+enum { HID_CLASSIC_DEVICE_ID_RECORD_SIZE = 128 };
+#if !defined(HAVE_MALLOC) && (!defined(MAX_NR_SERVICE_RECORD_ITEMS) || MAX_NR_SERVICE_RECORD_ITEMS < 1)
+#error "BTstack needs room for the node's own service record"
+#endif
 
 // What an unknown device asked while the owner is asked about it (§17): the
 // request it waits on an answer to.
@@ -1167,6 +1172,23 @@ static void hid_classic_on_hid_event(uint8_t packet_type, uint16_t channel, uint
 // Public API
 // =============================================================================
 
+/// The node's own service list, with what every computer has in it: a device
+/// ID. Some devices look at it when they reconnect, before anything else: a
+/// DualSense hangs up at once if it can't.
+static void hid_classic_offer_service_list(void)
+{
+    static uint8_t record[HID_CLASSIC_DEVICE_ID_RECORD_SIZE];
+    sdp_init();
+    device_id_create_sdp_record(record, sdp_create_service_record_handle(),
+                                DEVICE_ID_VENDOR_ID_SOURCE_BLUETOOTH,
+                                BLUETOOTH_COMPANY_ID_BLUEKITCHEN_GMBH, 1, 1);
+    btstack_assert(de_get_len(record) <= sizeof record);
+    uint8_t status = sdp_register_service(record);
+    if (status != ERROR_CODE_SUCCESS) {
+        printf("Device ID not offered: status 0x%02x\n", status);
+    }
+}
+
 void hid_classic_init(void)
 {
 #if BLUETEETH_ESP32
@@ -1185,6 +1207,7 @@ void hid_classic_init(void)
     gap_set_required_encryption_key_size(7);
     hid_host_init(hid_classic_descriptors, HID_CLASSIC_DESCRIPTOR_STORAGE);
     hid_host_register_packet_handler(&hid_classic_on_hid_event);
+    hid_classic_offer_service_list();
 
     // Keyboards show a passkey for the user to type; mice and controllers
     // fall back to Just Works. Bond so the link key is stored.

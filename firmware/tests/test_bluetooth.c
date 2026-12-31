@@ -844,8 +844,31 @@ static void a_rumbles_stop_waits_for_the_strength_before_it(void)
     teardown();
 }
 
+static void the_node_offers_a_service_list(void)
+{
+    setup();
+    // A DualSense reads it as it reconnects, and hangs up without one.
+    // It asks for the device ID (0x1200), all attributes.
+    static const uint8_t request[] = {0x06, 0, 1, 0, 15, 0x35, 3, 0x19, 0x12, 0x00,
+                                      0xFF, 0xFF, 0x35, 5, 0x0A, 0, 0, 0xFF, 0xFF, 0};
+    for (int i = 0; i < 2; i++) { // and once more when it comes back again
+        uint16_t       size   = 0;
+        const uint8_t *answer = fake_asks_service_list(request, sizeof request, &size);
+        CHECK(answer != NULL && size > 20);
+        CHECK(answer != NULL && answer[0] == 0x07); // a list, not an error (0x01)
+        // Its vendor is there: attribute 0x0201.
+        bool vendor = false;
+        for (uint16_t at = 0; answer != NULL && at + 3 <= size; at++) {
+            vendor = vendor || (answer[at] == 0x09 && answer[at + 1] == 0x02 && answer[at + 2] == 0x01);
+        }
+        CHECK(vendor);
+    }
+    teardown();
+}
+
 int main(void)
 {
+    RUN_TEST(the_node_offers_a_service_list);
     RUN_TEST(private_addresses_resolve_with_their_key_only);
     RUN_TEST(le_pairing_forgets_the_old_bond_before_securing_the_link);
     RUN_TEST(le_pairing_by_a_private_address_forgets_the_old_bond_too);

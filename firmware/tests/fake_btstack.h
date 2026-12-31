@@ -20,6 +20,10 @@
 // Bluetooth on, nothing connected, nothing stored, no timers.
 void fake_reset(void);
 
+// A device opens the node's service list, asks (an SDP request) and closes
+// it: the answer, or NULL if the node refuses.
+const uint8_t *fake_asks_service_list(const uint8_t *request, uint16_t size, uint16_t *answer_size);
+
 // Lets time pass, running the timers that come due.
 void fake_pass(uint32_t ms);
 
