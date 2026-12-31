@@ -1,4 +1,4 @@
-//! The operating system calls of the Blueteeth service that need `unsafe`
+//! The operating system calls of the Blueteeth service and tray that need `unsafe`
 //! (docs/CODING_STANDARDS.md §2.3): everything else forbids it.
 
 #![deny(unsafe_code)]
@@ -8,5 +8,7 @@
 
 #[cfg(windows)]
 pub mod peer;
+#[cfg(windows)]
+pub mod window;
 #[cfg(windows)]
 pub mod wlan;

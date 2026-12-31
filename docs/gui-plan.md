@@ -11,7 +11,7 @@ Version 0.1 — 2026-12-15. A plan for review; nothing here is built yet. Look a
 | Surface | What it does |
 |---|---|
 | **Tray icon, left or right click** | The quick menu (`tray/`: status line, devices, nodes, Open Blueteeth, Add device…, start with Windows, quit). Today a left click opens the page; it changes to show the menu, as Windows does for most tray apps. |
-| **Tray icon, double click** | Opens the **Blueteeth window**. If it's open, brings it to the front. "Open Blueteeth" in the menu does the same. |
+| **Tray icon, double click** | Opens the **Blueteeth window**. If it's open, brings it to the front, on its home page ("Add device…": on that page); it stays on its page while something is being typed. "Open Blueteeth" in the menu does the same. Windows only: on Linux another window opens. The tray finds it by its title, `Blueteeth: …`, so a window that lost the service is left alone, and so is a browser window that shows another tab. |
 | **Blueteeth window** | A local web page served by the service on `127.0.0.1:47800` (the tray's existing default), opened in an app-style browser window (Edge or Chrome `--app=`, so there is no address bar or tabs). If neither exists, the default browser. |
 | **Node console (COM port)** | Stays, for development and recovery. Everything in it that a person needs gets a place in the window. |
 
@@ -45,9 +45,12 @@ DNS rebinding:
   `Host` and `Origin` checks, and `Sec-Fetch-Site` (which browsers send on every request): only
   `same-origin` and `none` pass, so another site's request is refused even when it couldn't read
   the answer (an image or a link firing a GET).
-- **Window files from a folder** (`advanced.window_files`, off by default, this PC only): the window on this PC gets
-  its files from a folder such as `service/web`, read at each load, to try a change without a build. A folder that
-  anyone but an administrator can change is refused. `/?built-in` uses the built-in files for 10 minutes. A new file
+- **Window files from a folder** (`advanced.window_files`, off by default, each server for itself only): the window on
+  this PC gets its files from a folder, read at each load, to try a change without a build. Turning it on makes
+  `%ProgramData%\Blueteeth Window` with the built-in files, for administrators and whoever turned it on to change; a
+  new version updates the files nobody changed and names the changed ones that are older. Another folder, such as
+  `service/web`, can be typed in; nothing is written to it. "Open folder in Explorer" goes through the tray icon. A
+  folder that anyone but an administrator can change is refused. `/?built-in` uses the built-in files for 10 minutes. A new file
   has to be in `assets.rs` first (`service/src/web/window_files.rs`).
 - **To do (owner, 2026-12-17): a sign-in page with LDAP, OIDC and SAML.** Sign-in to the window
   (owner, 2026-12-17) for other devices: other PCs, phones and tablets on the network. On this
@@ -542,6 +545,7 @@ battery is below" (0/10/20 %), which notifications use.
   this account, noted in `%LOCALAPPDATA%\Blueteeth\tray-first-run-done` whatever the setting.
 - **Window opens in:** the tray's Open Blueteeth, Add device… and double click follow it; the app
   window needs Edge and falls back to the default browser.
+- **If a window is already open** (`general.reuse_window`, per server): they bring it to the front, or open another.
 - **Notifications** are Windows toasts, shown through Windows PowerShell (no extra crate), named
   "Blueteeth" (`HKCU\Software\Classes\AppUserModelId\Blueteeth.Tray`, written by the tray). While
   they are on, the tray also reads `GET /api/v1/state` every 2 s. Settings → General has a
@@ -562,6 +566,7 @@ battery is below" (0/10/20 %), which notifications use.
 | Theme | dark · light · system | system (dark if unknown) |
 | Notifications | master switch, then one switch per kind | all off |
 | Window opens in | app window · default browser | app window |
+| If a window is already open (Windows) | show that one · open another | show that one |
 | Log level | normal · detailed | normal (built 2026-12-16, Advanced: detailed adds the service's debug lines at once; keys, passwords and the window token are never in any line) |
 | Keep logs for | no files · 1-30 days | 7 days (built 2026-12-16, Advanced: a file a day, `blueteeth-YYYY-MM-DD.log` in UTC dates, under `%ProgramData%\Blueteeth\logs\`; older deleted; the 500-line ring stays) |
 | Check for updates | on · off | on |

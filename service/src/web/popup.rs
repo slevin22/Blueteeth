@@ -7,6 +7,9 @@
 //! it with `GET /api/v1/popup?after=<n>`: answered at once when there is a
 //! newer one than `n`, else after [`WAIT`]. Without `after` it only says
 //! which was the last.
+//!
+//! The same line asks the tray to open a folder ([`Shared::open_folder`]): the
+//! service has no desktop to open one on.
 
 // =============================================================================
 // Imports
@@ -30,6 +33,8 @@ const WAIT: Duration = Duration::from_secs(20);
 /// One older than this isn't shown any more, such as to a tray that has just
 /// started.
 const FRESH: Duration = Duration::from_secs(2);
+/// A tray that asked within this is still there.
+const THERE: Duration = Duration::from_secs(30);
 /// The most computers listed.
 const MAX_LISTED: usize = 16;
 /// The longest name shown, in characters.
@@ -49,7 +54,10 @@ pub struct Popups {
 #[derive(Debug, Default)]
 struct Last {
     number: u64,
-    shown: Option<(Instant, Value)>,
+    /// When, what it is in the answer (`popup` or `folder`), and it.
+    shown: Option<(Instant, &'static str, Value)>,
+    /// When a tray last asked.
+    asked: Option<Instant>,
 }
 
 // =============================================================================
@@ -94,18 +102,23 @@ fn shown_on<'a>(set: &PopupSettings, online: &[&'a str], from: &str, to: &str) -
 
 impl Popups {
     fn put(&self, popup: Value) {
+        self.say("popup", popup);
+    }
+
+    fn say(&self, what: &'static str, value: Value) {
         let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
         last.number += 1;
-        last.shown = Some((Instant::now(), popup));
+        last.shown = Some((Instant::now(), what, value));
         drop(last);
         self.came.notify_all();
     }
 
-    /// `{"n", "popup"}`: the last one after number `after`, waited for up to
+    /// `{"n", "popup"}`, or `folder` too: the last one after number `after`, waited for up to
     /// `wait`. Any other number, such as one from before the service
     /// restarted, only gets the number there is.
     fn after(&self, after: Option<u64>, wait: Duration) -> Value {
-        let last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        last.asked = Some(Instant::now());
         let Some(after) = after.filter(|n| *n <= last.number) else {
             return json!({ "n": last.number, "popup": null });
         };
@@ -113,12 +126,14 @@ impl Popups {
             .came
             .wait_timeout_while(last, wait, |l| l.number == after)
             .unwrap_or_else(PoisonError::into_inner);
-        let popup = last
-            .shown
-            .as_ref()
-            .filter(|(at, _)| last.number != after && at.elapsed() < FRESH)
-            .map(|(_, popup)| popup);
-        json!({ "n": last.number, "popup": popup })
+        let mut answer = json!({ "n": last.number, "popup": null });
+        let new = last.shown.as_ref();
+        if let Some((_, what, value)) =
+            new.filter(|(at, ..)| last.number != after && at.elapsed() < FRESH)
+        {
+            answer[*what] = value.clone();
+        }
+        answer
     }
 }
 
@@ -131,6 +146,19 @@ impl Shared {
     #[must_use]
     pub fn popup_after(&self, after: Option<u64>) -> Value {
         self.popups.after(after, WAIT)
+    }
+
+    /// Has this computer's tray open `folder`; `false` if there is none.
+    pub fn open_folder(&self, folder: &str) -> bool {
+        let asked = {
+            let last = self.popups.last.lock();
+            last.unwrap_or_else(PoisonError::into_inner).asked
+        };
+        let there = asked.is_some_and(|at| at.elapsed() < THERE);
+        if there {
+            self.popups.say("folder", folder.into());
+        }
+        there
     }
 
     /// Shows the pop-up of quick switch `switch`, whose devices went from
@@ -220,8 +248,11 @@ mod tests {
         popups.put(json!({"title": "new"}));
         let next = popups.after(Some(1), WAIT);
         assert_eq!(next, json!({"n": 2, "popup": {"title": "new"}}));
+        popups.say("folder", json!("C:\\web"));
+        let folder = json!({"n": 3, "popup": null, "folder": "C:\\web"});
+        assert_eq!(popups.after(Some(2), WAIT), folder);
         // The service restarted: its numbers begin again.
-        assert_eq!(popups.after(Some(9), WAIT), json!({"n": 2, "popup": null}));
+        assert_eq!(popups.after(Some(9), WAIT), json!({"n": 3, "popup": null}));
     }
 
     #[test]

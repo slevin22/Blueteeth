@@ -34,6 +34,10 @@ tray-icon = { version = "0.28.0", default-features = false, features = ["ksni"] 
 ureq = { version = "3.6.0", default-features = false, features = ["json"] }
 winit = "0.30.13"
 
+# This repo's own: the system calls that need unsafe code (standards §2.3).
+[target."cfg(windows)".dependencies]
+blueteeth-platform = { path = "../service/platform" }
+
 [profile.release]
 opt-level = 3
 # "thin" works on all cores; true took most of a release build, on one.

@@ -68,6 +68,7 @@ use super::testing;
 use super::time::rfc3339;
 use super::token;
 use super::tools;
+use super::window_files;
 use super::Shared;
 use crate::firmware::version_text;
 use crate::tunnel::keys::KeyStore;
@@ -552,6 +553,10 @@ fn is_identify_device(path: &str) -> bool {
         .and_then(|rest| rest.strip_suffix("/identify"))
         .is_some_and(|address| parse_address(address).is_some())
 }
+
+/// The tray sends the open window to a page: `{"route"}`
+/// ([`Shared::send_window`]).
+const GO: &str = "/api/v1/go";
 
 /// The page without the token asks here for it (its Refresh on "Open
 /// Blueteeth from the tray icon", owner, 2026-12-17): only by `POST`, with
@@ -1545,10 +1550,21 @@ impl Window {
         self.handle_from(request, &|| false)
     }
 
-    /// Answers one request from this PC; `administrator` as for
-    /// [`Self::screen`].
+    /// [`Self::handle_with`] from an account that isn't known.
     #[must_use]
     pub fn handle_from(&self, request: &Incoming, administrator: &dyn Fn() -> bool) -> Reply {
+        self.handle_with(request, administrator, &|| None)
+    }
+
+    /// Answers one request from this PC; `administrator` as for
+    /// [`Self::screen`], `sid`: the account's.
+    #[must_use]
+    pub fn handle_with(
+        &self,
+        request: &Incoming,
+        administrator: &dyn Fn() -> bool,
+        sid: &dyn Fn() -> Option<String>,
+    ) -> Reply {
         let asker = match self.screen(request, administrator) {
             Ok(asker) => asker,
             Err(answer) => return Reply::Answer(answer),
@@ -1562,6 +1578,25 @@ impl Window {
         }
         if crate::role::is_client() && !client_may_ask(&request.method, path) {
             return Reply::Answer(error(403, CLIENT_ONLY_SHOWS));
+        }
+        if path == GO && request.method == "POST" {
+            let asked: Value = serde_json::from_slice(&request.body).unwrap_or_default();
+            let route = asked["route"].as_str().unwrap_or("/");
+            return Reply::Answer(if asker == Asker::Pc && self.shared.send_window(route) {
+                ok(&json!({}))
+            } else {
+                error(400, "send one of the window's pages")
+            });
+        }
+        if path == window_files::API {
+            return Reply::Answer(if asker != Asker::Pc {
+                error(403, lan::role_refusal(lan::Role::Limited))
+            } else if request.method == "POST" {
+                let done = self.shared.window_files_asked(&request.body, sid);
+                refusable(done, 200)
+            } else {
+                error(405, "use POST")
+            });
         }
         if let Some(answer) = self.file_from_folder(request) {
             return Reply::Answer(answer);
@@ -1821,7 +1856,15 @@ impl Window {
             Route::ReportPrograms => {
                 self.quick_edit(&request.body, |s, b| Ok(s.programs_reported(b)))
             }
-            Route::Popup(after) => ok(&self.shared.popup_after(after)),
+            Route::Popup(after) => {
+                let mut next = self.shared.popup_after(after);
+                if *asker != Asker::Pc {
+                    if let Some(next) = next.as_object_mut() {
+                        next.remove("folder"); // an administrator's
+                    }
+                }
+                ok(&next)
+            }
             Route::ListPrograms(id) => self.list_programs(&id, passed_on),
             Route::AddButtons => self.quick_edit(&request.body, |s, b| s.add_button_profile(b)),
             Route::PatchButtons(id) => {
@@ -1940,6 +1983,7 @@ impl Window {
         state["service"] = service_json(self.shared.started);
         if matches!(asker, Asker::Pc | Asker::PcLimited) {
             state["service"]["window_files"] = self.shared.window_files_json();
+            state["service"]["go"] = self.shared.sent_window();
         }
         let (looking, on) = {
             let config = self.shared.config();
@@ -4114,6 +4158,18 @@ mod tests {
             "",
         ))));
         assert_eq!(state["service"]["window_files"]["paused"], true);
+        let go = |route: &str| {
+            let to = json!({ "route": route }).to_string();
+            answer(w.handle(&request("POST", GO, &[AUTH], &to))).status
+        };
+        assert_eq!((go("/pair"), go("//evil.example")), (200, 400));
+        let state = body(&answer(w.handle(&request(
+            "GET",
+            "/api/v1/state",
+            &[AUTH],
+            "",
+        ))));
+        assert_eq!(state["service"]["go"], json!({"n": 1, "route": "/pair"}));
         assert_eq!(set(""), 200);
         let state = body(&answer(w.handle(&request(
             "GET",

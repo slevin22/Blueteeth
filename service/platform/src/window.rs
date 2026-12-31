@@ -1,0 +1,116 @@
+//! Brings a window that is already open to the front: the tray icon's double
+//! click shows the Blueteeth window there is instead of opening another.
+
+// =============================================================================
+// Imports
+// =============================================================================
+
+use std::ptr;
+
+use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    FindWindowExW, GetClassNameW, GetWindowTextW, IsIconic, IsWindowVisible, SetForegroundWindow,
+    ShowWindow, SW_RESTORE,
+};
+
+// =============================================================================
+// Constants
+// =============================================================================
+
+/// The windows of browsers: Edge, Chrome and others made from Chromium, and
+/// Firefox.
+const BROWSERS: [&str; 2] = ["Chrome_WidgetWin_1", "MozillaWindowClass"];
+
+/// The longest title and class name read, in UTF-16 units.
+const MAX_TEXT: usize = 256;
+
+/// The most windows looked at: they can come and go meanwhile.
+const MAX_WINDOWS: usize = 4096;
+
+// =============================================================================
+// Public API
+// =============================================================================
+
+/// Brings the browser window whose title starts with `title` to the front,
+/// out of the taskbar if it's minimised. `false`: there is none on this
+/// desktop. A browser's window has the title of the tab it shows.
+///
+/// Windows lets a program do this right after it was clicked; at other times
+/// the window's taskbar button only blinks.
+#[must_use]
+pub fn bring_forward(title: &str) -> bool {
+    let Some(window) = find(|class, text| BROWSERS.contains(&class) && text.starts_with(title))
+    else {
+        return false;
+    };
+    show(window);
+    true
+}
+
+// =============================================================================
+// Helpers
+// =============================================================================
+
+/// The first visible window, from the front, of which `wanted` (class,
+/// title) holds.
+#[allow(unsafe_code)]
+fn find(wanted: impl Fn(&str, &str) -> bool) -> Option<HWND> {
+    let mut window: HWND = ptr::null_mut();
+    for _ in 0..MAX_WINDOWS {
+        // SAFETY: null for the desktop and for any class and title; `window`
+        // is null or a window's handle, and one that has closed since makes
+        // the call fail.
+        window = unsafe { FindWindowExW(ptr::null_mut(), window, ptr::null(), ptr::null()) };
+        if window.is_null() {
+            return None;
+        }
+        // SAFETY: takes the handle only; one no longer valid answers 0.
+        if unsafe { IsWindowVisible(window) } == 0 {
+            continue;
+        }
+        let mut buffer = [0u16; MAX_TEXT];
+        // SAFETY: the buffer has room for the length given.
+        let length = unsafe { GetClassNameW(window, buffer.as_mut_ptr(), MAX_TEXT as i32) };
+        let class = text(&buffer, length);
+        // SAFETY: the buffer has room for the length given.
+        let length = unsafe { GetWindowTextW(window, buffer.as_mut_ptr(), MAX_TEXT as i32) };
+        if wanted(&class, &text(&buffer, length)) {
+            return Some(window);
+        }
+    }
+    None
+}
+
+fn text(buffer: &[u16], length: i32) -> String {
+    let length = usize::try_from(length).unwrap_or(0).min(buffer.len());
+    String::from_utf16_lossy(&buffer[..length])
+}
+
+#[allow(unsafe_code)]
+fn show(window: HWND) {
+    // SAFETY: each takes the handle only, and does nothing for a window that
+    // has closed.
+    unsafe {
+        if IsIconic(window) != 0 {
+            ShowWindow(window, SW_RESTORE);
+        }
+        SetForegroundWindow(window);
+    }
+}
+
+// =============================================================================
+// Tests
+// =============================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_that_isnt_there_isnt_found() {
+        assert!(!bring_forward("No window has this title: 5b1f0a"));
+        assert!(find(|class, _| class == "No such class").is_none());
+        // Looks at each once and comes to an end.
+        assert!(find(|_, _| false).is_none());
+    }
+}

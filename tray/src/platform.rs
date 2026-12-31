@@ -1,6 +1,7 @@
 //! The few operating-system calls the tray makes, behind `cfg` (standards
 //! §2.3). They run the system's own programs rather than calling it
-//! directly, so no unsafe code is needed.
+//! directly, so no unsafe code is needed here (`blueteeth-platform` has what
+//! no program does).
 //!
 //! - Windows: notifications are toasts shown by Windows PowerShell (part of
 //!   Windows), which reaches the toast API with no extra crate; start at
@@ -53,6 +54,11 @@ const OLD_RUN_VALUES: [&str; 2] = ["Roam BT tray", "Roamba tray"];
 /// for this user only.
 #[cfg(target_os = "windows")]
 const APP_ID: &str = "Blueteeth.Tray";
+
+/// How the title of an open Blueteeth window starts (the page's
+/// `document.title`).
+#[cfg(target_os = "windows")]
+const WINDOW_TITLE: &str = "Blueteeth: ";
 
 /// Asks a question above the other windows; the title and text come in the
 /// environment, never as script text.
@@ -358,6 +364,20 @@ pub fn open_app_window(url: &str) -> io::Result<()> {
         }
     }
     open_url(url)
+}
+
+/// Brings the Blueteeth window that is already open to the front, if there
+/// is one. Windows only: elsewhere the browser decides.
+#[must_use]
+pub fn show_open_window() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        blueteeth_platform::window::bring_forward(WINDOW_TITLE)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
 }
 
 /// The installed service beside the tray program `tray_exe`
@@ -683,6 +703,23 @@ pub fn open_url(url: &str) -> io::Result<()> {
     // explorer.exe returns an error code even when it worked, so only a
     // failure to start counts.
     launch(command.arg(url))
+}
+
+/// Opens a folder in the file manager.
+///
+/// # Errors
+///
+/// If it isn't a folder (a file would be run), or the file manager couldn't
+/// be started.
+pub fn open_folder(folder: &Path) -> io::Result<()> {
+    if !folder.is_absolute() || !folder.is_dir() {
+        return Err(io::Error::other("not a folder"));
+    }
+    #[cfg(target_os = "windows")]
+    let mut command = Command::new("explorer.exe");
+    #[cfg(not(target_os = "windows"))]
+    let mut command = Command::new("xdg-open");
+    launch(command.arg(folder))
 }
 
 /// Removes the notification app ID the tray had before the rename, if this

@@ -139,6 +139,8 @@ struct App {
     synced: bool,
     /// Where the window opens ("Window opens in").
     window: WindowMode,
+    /// Whether a window that is open already is shown instead.
+    reuse_window: bool,
     /// Whether "Open the window when it starts" has been dealt with: once
     /// per tray start, at the first poll the service answers.
     start_handled: bool,
@@ -224,6 +226,11 @@ fn open_window(port: u16) -> Result<(), Box<dyn Error>> {
                 return Err("Blueteeth isn't running".into());
             }
         }
+    }
+    let reuse = client.settings().is_none_or(|s| s.reuse_window);
+    if reuse && platform::show_open_window() {
+        client.send_window(None);
+        return Ok(());
     }
     // The address holds the token, so it is never logged.
     let Some(url) = client.page(None) else {
@@ -623,6 +630,11 @@ fn wait_for_popups(client: Arc<Client>, proxy: EventLoopProxy<UserEvent>) {
                 continue;
             };
             last = Some(answer.n);
+            if let Some(folder) = answer.folder {
+                if let Err(e) = platform::open_folder(&folder) {
+                    warn!("couldn't open {}: {e}", folder.display());
+                }
+            }
             if let Some(popup) = answer.popup {
                 if proxy.send_event(UserEvent::Popup(popup)).is_err() {
                     return;
@@ -842,7 +854,8 @@ impl App {
         Ok(())
     }
 
-    /// Opens the page (at `route`, if any) where "Window opens in" says.
+    /// Brings the open window to the front, on its home page or `route`; with
+    /// none, opens one where "Window opens in" says.
     fn open_page(&self, route: Option<&str>) {
         match self.state {
             ServiceState::Running(_) => {}
@@ -851,6 +864,11 @@ impl App {
             ServiceState::Checking => {
                 return say("Blueteeth is still starting", "Try again in a moment.");
             }
+        }
+        if self.reuse_window && platform::show_open_window() {
+            let (client, route) = (Arc::clone(&self.client), route.map(str::to_owned));
+            thread::spawn(move || client.send_window(route.as_deref()));
+            return;
         }
         let Some(url) = self.client.page(route) else {
             warn!("no window token yet; can't open the page");
@@ -876,6 +894,7 @@ impl App {
     /// Takes in the window's settings, read with a status poll.
     fn follow_settings(&mut self, settings: TraySettings) {
         self.window = settings.window;
+        self.reuse_window = settings.reuse_window;
         self.follow_window_autostart(settings.autostart);
         if !self.start_handled {
             self.start_handled = true;
@@ -1214,6 +1233,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         refused: Refused::default(),
         synced: false,
         window: WindowMode::default(),
+        reuse_window: true,
         start_handled,
         service,
         renewed: false,

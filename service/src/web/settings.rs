@@ -37,6 +37,9 @@ pub struct General {
     pub open_on_start: String,
     /// `app` (an app window) or `browser`.
     pub window: String,
+    /// The tray icon shows the window that is open already, if there is
+    /// one, instead of opening another (Windows only).
+    pub reuse_window: bool,
     /// `dark`, `light` or `system`.
     pub theme: String,
     /// Which notifications the tray shows.
@@ -854,6 +857,7 @@ impl Default for General {
             autostart: true,
             open_on_start: "first_run".into(),
             window: "app".into(),
+            reuse_window: true,
             theme: "dark".into(),
             notifications: Notifications::default(),
             check_updates: true,

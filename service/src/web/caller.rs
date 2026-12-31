@@ -101,6 +101,20 @@ impl Caller {
         self.known.set(Some((Instant::now(), administrator)));
         administrator
     }
+
+    /// The SID of its account; `None` where there are none, or if it can't
+    /// be told or is Windows' own.
+    #[must_use]
+    pub fn sid(&self) -> Option<String> {
+        #[cfg(windows)]
+        {
+            let (peer, own) = self.ends?;
+            let account = blueteeth_platform::peer::account(peer, own).ok()?;
+            (!account.system).then_some(account.sid)
+        }
+        #[cfg(not(windows))]
+        None
+    }
 }
 
 // =============================================================================

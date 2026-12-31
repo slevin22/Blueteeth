@@ -35,6 +35,13 @@ function picked(cl) {
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
+// The name of the server picked, if it isn't this PC: for a setting each server changes only for itself.
+export function otherServer() {
+  const cl = cluster();
+  const m = cl && members(cl).find((x) => x.id === picked(cl));
+  return m && !m.this ? m.name : null;
+}
+
 // "Change settings for" with the whole cluster and each server; null outside a cluster.
 export function scopePicker(where) {
   const cl = cluster();

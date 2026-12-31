@@ -1,5 +1,5 @@
-import { store, patchSettings, emit, isAdmin, LAN, ONLY_HERE, loadAccounts, saveAccount, removeAccount } from '../api.js';
-import { scopePicker, scoped } from '../scope.js';
+import { store, patchSettings, windowFiles, emit, isAdmin, LAN, ONLY_HERE, loadAccounts, saveAccount, removeAccount } from '../api.js';
+import { scopePicker, scoped, otherServer } from '../scope.js';
 import { h, group, choose, slider, field, row, savedBadge, notice, folderNotice, badInput, inputNote, numberField, confirmBox, hhmm } from '../dom.js';
 import { pairingsRow, diagnosticsRow, resetRow } from '../tools.js';
 import { ROOM, ON_OFF } from '../rooms.js';
@@ -222,6 +222,7 @@ function sectionBody(sec, set) {
       G('autostart', 'Start at sign-in', ON_OFF, 'The tray icon. The service always runs.'),
       G('open_on_start', 'Open the window when it starts', [['always', 'Always'], ['first_run', 'First run only'], ['never', 'Never']], 'When the tray icon starts, as at sign-in.'),
       G('window', 'Window opens in', [['app', 'Its own app window'], ['browser', 'My browser']], 'From the tray icon. Its own app window needs Microsoft Edge on Windows, or a Chromium browser on Linux; without one, your browser.'),
+      G('reuse_window', 'If a window is already open', [[true, 'Show that one'], [false, 'Open another']], 'What the tray icon does. Shown from there, the window goes to its home page, unless you are typing in it. Windows only: on Linux another one opens.'),
       G('theme', 'Look', [['dark', 'Dark'], ['light', 'Light'], ['system', 'Follow the system']], 'Follow the system: light or dark as this PC, phone or tablet is set. Changes at once.'),
       G('check_updates', 'Check for new versions of Blueteeth', ON_OFF, 'Once a day. Only a version signed by Blueteeth’s release key is shown, on Home and the Firmware page. Nothing is installed until you ask for it below.' + checkedText()),
       channelRow(set, p),
@@ -265,6 +266,7 @@ function sectionBody(sec, set) {
     make: ({ value, onPick, id: fid, disabled }) => h('div', null, numberField(store.ui.portErr, key, 1024, max, onPick, { id: fid, value, label, width: 100, disabled, redraw: emit })) });
   const A = (key, label, options, hint) => perServer('advanced/' + key, { label, hint, mine: a[key], setMine: (v) => p({ [key]: v }),
     make: ({ value, onPick, disabled }) => group({ label, value, onPick, options, disabled }) });
+  const other = otherServer();
   const top = [
     port('usbip_port', 'a-usbip', 'USB/IP port', 65535, 'Default 3240. Applies when Blueteeth restarts. usbip-win2 attaches devices from this port, on this PC only. 1024 to 65535.'),
     port('window_port', 'a-win', 'Window port', 65534, 'Default 47800. Applies when Blueteeth restarts; the tray icon finds the new port by itself. Reachable only from this PC. With “Open this window from other PCs, phones and tablets” on (Network → Remote access), those use the next port (' + (a.window_port + 1) + '), over HTTPS.'),
@@ -278,8 +280,12 @@ function sectionBody(sec, set) {
       mine: a.update_url || '', setMine: (x) => p({ update_url: x }),
       make: ({ value, onPick, id, disabled }) => h('div', null, field({ id, mono: true, value: value || '', label: 'Update address', width: 260, disabled, onCommit: (v) => { const x = v.trim(); if (!badInput(store.ui.portErr, 'update_url', x === '' || /^https:\/\/\S+$/.test(x), 'Leave it empty, or start with https://.')) onPick(x); else emit(); } }), inputNote(store.ui.portErr, 'update_url')) }),
     // This PC's own, never another server's (service: src/web/window_files.rs).
-    LAN ? null : row({ label: 'Window files from a folder', forId: 'a-files', hint: 'On this PC only. To try changes to this window without a new build: the folder with its files (service/web in the source). Empty: off. Reload the window to see a change. Only administrators may be able to change the folder. If the window no longer opens, go to http://127.0.0.1:' + a.window_port + '/?built-in, which uses the built-in files for 10 minutes.',
-      control: field({ id: 'a-files', mono: true, value: a.window_files || '', label: 'Window files from a folder', width: 260, onCommit: (v) => p({ window_files: v.trim() }) }) }),
+    LAN ? null : other ? row({ label: 'Window files from a folder', control: h('span', { class: 'muted' }, 'Set in Blueteeth on ' + other), hint: 'Each server sets this for itself only.' })
+      : row({ label: 'Window files from a folder', hint: 'For this server only; the others keep their own. To try changes to this window without a new build: On makes a folder on this PC with the window’s files, for administrators to change; reload the window to see a change. Off uses the built-in files and leaves the folder. If the window no longer opens, go to http://127.0.0.1:' + a.window_port + '/?built-in, which uses the built-in files for 10 minutes.',
+      control: group({ label: 'Window files from a folder', value: !!a.window_files, options: ON_OFF, onPick: (on) => { if (on !== !!a.window_files) windowFiles({ on }); } }) }),
+    LAN || other || !a.window_files ? null : row({ label: 'Folder', forId: 'a-files', hint: 'Can also be one of your own, such as service/web in the source. Nothing is written to that one.',
+      control: h('div', { class: 'wrap gap8' }, field({ id: 'a-files', mono: true, value: a.window_files, label: 'Folder with the window’s files', width: 260, onCommit: (v) => p({ window_files: v.trim() }) }),
+        store.state?.service?.system === 'Linux' ? null : h('button', { type: 'button', class: 'act', onclick: () => windowFiles({ open: true }) }, 'Open folder in Explorer')) }),
   ];
   // The diagnostics row stays usable over the network.
   return [...lock(top), diagnosticsRow(), ...lock([resetRow()], true)];

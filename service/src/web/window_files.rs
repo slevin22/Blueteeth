@@ -2,6 +2,13 @@
 //! (Settings → Advanced, `advanced.window_files`; off by default), so that a
 //! change to the window shows with a reload, without a build.
 //!
+//! `POST /api/v1/window-files` `{"on": true}` makes the folder ([`FOLDER`])
+//! with the files built in, for whoever turns it on to change; `{"on": false}`
+//! turns it off and leaves the folder; `{"open": true}` has the tray icon open
+//! it. Files there that nobody changed are brought up to date with a new
+//! version, the others kept ([`fill`]). `advanced.window_files` can also name
+//! a folder of one's own, which nothing is written to.
+//!
 //! Whoever can change those files controls Blueteeth through the window of
 //! whoever opens it, so:
 //!
@@ -29,12 +36,26 @@ use std::time::{Duration, Instant};
 
 use log::warn;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
+use super::assets::ASSETS;
+use super::pairing::{refused, Refused};
 use super::Shared;
+use crate::private_files;
 
 // =============================================================================
 // Constants
 // =============================================================================
+
+/// The route, for this PC only.
+pub const API: &str = "/api/v1/window-files";
+
+/// The folder it makes, beside the data folder.
+const FOLDER: &str = "Blueteeth Window";
+
+/// What was written to the folder: each file's SHA-256. It also marks the
+/// folder as one it made.
+const WRITTEN: &str = "built-in.json";
 
 /// How long `/?built-in` holds.
 const PAUSE: Duration = Duration::from_secs(10 * 60);
@@ -48,7 +69,7 @@ const MAX_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Prints `<why>\t<path>` for each item in `BLUETEETH_CHECK_DIR` (and its
 /// `pages`), and each folder above it, that somebody other than SYSTEM,
-/// TrustedInstaller, an administrator or this program's own account could
+/// TrustedInstaller, an administrator, the account in `BLUETEETH_CHECK_FULL` or this program's own account could
 /// change, and `done` at the end.
 ///
 /// - What only a new file would get counts in the folder itself, but not
@@ -67,6 +88,7 @@ $sid = [Security.Principal.SecurityIdentifier]
 $trusted = @{ 'S-1-5-18' = 1; 'S-1-5-32-544' = 1; 'S-1-3-4' = 1
   'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464' = 1 }
 $trusted[[Security.Principal.WindowsIdentity]::GetCurrent().User.Value] = 1
+if ($env:BLUETEETH_CHECK_FULL) { $trusted[$env:BLUETEETH_CHECK_FULL] = 1 }
 $name = (New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-544').Translate([Security.Principal.NTAccount]).Value.Split('\')[-1]
 $group = [ADSI]('WinNT://./' + $name + ',group')
 foreach ($member in @($group.psbase.Invoke('Members'))) {
@@ -124,14 +146,25 @@ Show-Finding 'done' $root.FullName
 struct Checked {
     setting: String,
     found: Result<PathBuf, String>,
+    /// The files changed there that are of an older version.
+    old: Vec<&'static str>,
     at: Instant,
 }
 
 impl Checked {
-    fn now(setting: &str) -> Self {
+    /// `sid`: an account known to be an administrator's.
+    fn now(setting: &str, sid: Option<&str>) -> Self {
+        let mut old = Vec::new();
+        let found = check(setting, sid).and_then(|root| {
+            if root.join(WRITTEN).is_file() {
+                old = fill(&root)?;
+            }
+            Ok(root)
+        });
         Self {
             setting: setting.to_owned(),
-            found: check(setting),
+            found,
+            old,
             at: Instant::now(),
         }
     }
@@ -160,7 +193,75 @@ impl Shared {
     /// # Errors
     /// The problem, for the person setting it.
     pub fn check_window_files(&self, folder: &str) -> Result<(), String> {
-        let checked = Checked::now(folder);
+        self.take_window_files(folder, None)
+    }
+
+    /// `POST /api/v1/window-files`; `sid`: the account that asks.
+    ///
+    /// # Errors
+    /// [`Refused`]: 400 for what isn't asked right, 409 if there's no tray
+    /// icon to open it, 500 if the folder can't be made.
+    pub fn window_files_asked(
+        &self,
+        body: &[u8],
+        sid: &dyn Fn() -> Option<String>,
+    ) -> Result<Value, Refused> {
+        let asked: Value = serde_json::from_slice(body).unwrap_or_default();
+        if asked["open"] == true {
+            let folder = self.config().settings.advanced.window_files.clone();
+            if folder.is_empty() {
+                return Err(refused(409, "It's off"));
+            }
+            if !self.open_folder(&folder) {
+                let why = format!("The Blueteeth tray icon isn't running. Open {folder} yourself");
+                return Err(refused(409, &why));
+            }
+            return Ok(json!({}));
+        }
+        let folder = match asked["on"].as_bool() {
+            Some(true) => {
+                let root = self.window_folder().ok_or_else(|| {
+                    refused(500, "There's no place for the folder on this computer")
+                })?;
+                self.make_window_files(&root, sid().as_deref())
+                    .map_err(|why| refused(500, format!("Can't make {}: {why}", root.display())))?
+            }
+            Some(false) => String::new(),
+            None => return Err(refused(400, "send on or open")),
+        };
+        self.edit_settings(|c| {
+            c.settings.advanced.window_files.clone_from(&folder);
+            Ok(())
+        })?;
+        log::info!(
+            "window: files from a folder: {}",
+            if folder.is_empty() { "off" } else { &folder }
+        );
+        Ok(json!({ "applies": "now", "folder": folder }))
+    }
+
+    /// Where the folder is made: beside the data folder on Windows (in it,
+    /// the start-up check would take the account's permission away), beside
+    /// the settings elsewhere.
+    fn window_folder(&self) -> Option<PathBuf> {
+        match private_files::data_folder() {
+            Some(data) => Some(data.with_file_name(FOLDER)),
+            None => Some(self.config_path.as_ref()?.with_file_name("window-files")),
+        }
+    }
+
+    /// Makes `root`, for the administrator `sid` to change, with the files
+    /// built in. Its path.
+    fn make_window_files(&self, root: &Path, sid: Option<&str>) -> Result<String, String> {
+        private_files::folder_for(root, sid)?;
+        fill(root)?;
+        let folder = root.to_string_lossy().into_owned();
+        self.take_window_files(&folder, sid)?;
+        Ok(folder)
+    }
+
+    fn take_window_files(&self, folder: &str, sid: Option<&str>) -> Result<(), String> {
+        let checked = Checked::now(folder, sid);
         checked.found.as_ref().map_err(Clone::clone)?;
         *lock(&self.window_files.checked) = Some(checked);
         *lock(&self.window_files.paused) = None;
@@ -186,7 +287,7 @@ impl Shared {
         // Held while it's looked at: a page asks for 40 files at once.
         let mut checked = lock(&self.window_files.checked);
         if !checked.as_ref().is_some_and(|c| c.holds(&folder)) {
-            let now = Checked::now(&folder);
+            let now = Checked::now(&folder, None);
             if let Err(why) = &now.found {
                 warn!("the window's files are those built in: {why}");
             }
@@ -206,11 +307,15 @@ impl Shared {
         }
         // Not waited for: the page asked for its files before.
         let checked = self.window_files.checked.try_lock().ok();
-        let problem = checked.as_ref().and_then(|c| {
-            let c = c.as_ref().filter(|c| c.setting == folder)?;
-            c.found.as_ref().err().cloned()
-        });
-        json!({ "paused": self.window_files_paused(), "problem": problem })
+        let known = checked
+            .as_deref()
+            .and_then(Option::as_ref)
+            .filter(|c| c.setting == folder);
+        json!({
+            "paused": self.window_files_paused(),
+            "problem": known.and_then(|c| c.found.as_ref().err()),
+            "old": known.map(|c| &c.old),
+        })
     }
 
     fn window_files_paused(&self) -> bool {
@@ -228,7 +333,7 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 /// The folder `setting` names, with no links left in its path, if it has the
 /// window's files and only administrators can change them.
-fn check(setting: &str) -> Result<PathBuf, String> {
+fn check(setting: &str, sid: Option<&str>) -> Result<PathBuf, String> {
     let path = Path::new(setting);
     if !path.is_absolute() {
         return Err("give the folder's whole path".into());
@@ -242,8 +347,66 @@ fn check(setting: &str) -> Result<PathBuf, String> {
             ));
         }
     }
-    only_administrators_change(&real)?;
+    only_administrators_change(&real, sid)?;
     Ok(real)
+}
+
+fn hash(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Writes the files built in to `root`: those missing, and those that are
+/// still as an earlier version wrote them. One changed there is kept; the
+/// answer is those of them that are of an older version.
+fn fill(root: &Path) -> Result<Vec<&'static str>, String> {
+    let failed = |path: &Path, e: &io::Error| format!("can't write {}: {e}", path.display());
+    let pages = root.join("pages");
+    if !pages.exists() {
+        std::fs::create_dir(&pages).map_err(|e| failed(&pages, &e))?;
+    }
+    for dir in [root, &pages] {
+        // Nothing is written through a link.
+        if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+            return Err(problem("link", &dir.display().to_string()));
+        }
+    }
+    let list = root.join(WRITTEN);
+    let before: Value = read(&list)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    let mut written = serde_json::Map::new();
+    let mut old = Vec::new();
+    for asset in ASSETS {
+        let path = root.join(asset.path.trim_start_matches('/'));
+        let new = hash(asset.body.as_bytes());
+        let was = before[asset.path].as_str().unwrap_or(&new);
+        let there = match read(&path) {
+            Ok(bytes) => Some(hash(&bytes)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(format!("can't read {}: {e}", path.display())),
+        };
+        let kept = there.is_some_and(|there| there != new && there != was);
+        if kept {
+            if was != new {
+                old.push(asset.path);
+            }
+            written.insert(asset.path.into(), was.into());
+            continue;
+        }
+        if read(&path).map_or(true, |bytes| bytes != asset.body.as_bytes()) {
+            private_files::write_private(&path, asset.body.as_bytes())
+                .map_err(|e| failed(&path, &e))?;
+        }
+        written.insert(asset.path.into(), new.into());
+    }
+    let written = Value::Object(written);
+    if written != before {
+        private_files::write_private(&list, written.to_string().as_bytes())
+            .map_err(|e| failed(&list, &e))?;
+    }
+    Ok(old)
 }
 
 /// `C:\…` for Windows' `\\?\C:\…`; `None` for a network path.
@@ -272,9 +435,10 @@ fn read(path: &Path) -> io::Result<Vec<u8>> {
 }
 
 #[cfg(windows)]
-fn only_administrators_change(folder: &Path) -> Result<(), String> {
+fn only_administrators_change(folder: &Path, sid: Option<&str>) -> Result<(), String> {
     let output = crate::private_files::powershell(CHECK_SCRIPT)
         .env("BLUETEETH_CHECK_DIR", folder)
+        .env("BLUETEETH_CHECK_FULL", sid.unwrap_or_default())
         .output()
         .map_err(|e| format!("can't check who may change it: {e}"))?;
     let text = String::from_utf8_lossy(&output.stdout);
@@ -296,7 +460,7 @@ fn only_administrators_change(folder: &Path) -> Result<(), String> {
 /// Everything in it belongs to root (or this program's own account), and
 /// nobody else may write there.
 #[cfg(unix)]
-fn only_administrators_change(folder: &Path) -> Result<(), String> {
+fn only_administrators_change(folder: &Path, _sid: Option<&str>) -> Result<(), String> {
     use std::os::unix::fs::MetadataExt;
     /// Others may only remove what is theirs there, as in `/tmp`.
     const STICKY: u32 = 0o1000;
@@ -342,16 +506,81 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_files_are_written_and_what_was_changed_is_kept() {
+        let dir = std::env::temp_dir().join(format!("bt-window-fill-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(fill(&dir), Ok(vec![]));
+        for asset in ASSETS {
+            let path = dir.join(asset.path.trim_start_matches('/'));
+            assert_eq!(std::fs::read(path).unwrap(), asset.body.as_bytes());
+        }
+        let text = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+        // Changed by hand, and one removed.
+        std::fs::write(dir.join("looks.js"), "mine").unwrap();
+        std::fs::remove_file(dir.join("app.css")).unwrap();
+        assert_eq!(fill(&dir), Ok(vec![]), "changed, but of this version");
+        assert_eq!(text("looks.js"), "mine");
+        assert!(!text("app.css").is_empty());
+        // As an older version left it: its files, and one of them changed.
+        std::fs::write(dir.join("dom.js"), "older").unwrap();
+        let mut written: Value = serde_json::from_str(&text(WRITTEN)).unwrap();
+        written["/dom.js"] = hash(b"older").into();
+        written["/looks.js"] = hash(b"older too").into();
+        std::fs::write(dir.join(WRITTEN), written.to_string()).unwrap();
+        for _ in 0..2 {
+            assert_eq!(fill(&dir), Ok(vec!["/looks.js"]), "said until it's gone");
+        }
+        assert_ne!(text("dom.js"), "older");
+        assert_eq!(text("looks.js"), "mine");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Made for this account, it passes the check.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_it_makes_can_be_used() {
+        use crate::web::settings::Config;
+        let dir = std::env::temp_dir().join(format!("bt-window-made-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let shared = Shared::new(Config::default(), None, std::sync::Arc::default());
+        let folder = shared.make_window_files(&dir, None).unwrap();
+        let _ = shared.edit_settings(|c| {
+            c.settings.advanced.window_files = folder;
+            Ok(())
+        });
+        std::fs::write(dir.join("app.js"), "mine").unwrap();
+        assert_eq!(shared.window_file("/app.js").unwrap().unwrap(), b"mine");
+        assert_eq!(shared.window_files_json()["problem"], Value::Null);
+        let asked = shared.window_files_asked(br#"{"open": true}"#, &|| None);
+        assert!(asked.is_err(), "no tray icon");
+        let _ = shared.popup_after(None); // one asks
+        assert!(shared
+            .window_files_asked(br#"{"open": true}"#, &|| None)
+            .is_ok());
+        shared
+            .window_files_asked(br#"{"on": false}"#, &|| None)
+            .unwrap();
+        assert!(shared.window_file("/app.js").is_none());
+        assert!(dir.join("app.js").is_file(), "left there");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn only_a_folder_of_this_pc_with_the_windows_files_is_taken() {
-        assert!(check("web").is_err(), "not a whole path");
-        assert!(check(&std::env::temp_dir().join("bt-none").to_string_lossy()).is_err());
+        assert!(check("web", None).is_err(), "not a whole path");
+        assert!(check(
+            &std::env::temp_dir().join("bt-none").to_string_lossy(),
+            None
+        )
+        .is_err());
         assert_eq!(plain(Path::new(r"\\?\UNC\nas\web")), None);
         assert_eq!(plain(Path::new(r"\\nas\web")), None);
         let local = plain(Path::new(r"\\?\C:\web"));
         assert_eq!(local, Some(PathBuf::from(r"C:\web")));
         let empty = std::env::temp_dir().join(format!("bt-window-{}", std::process::id()));
         std::fs::create_dir_all(&empty).unwrap();
-        let why = check(&empty.to_string_lossy()).unwrap_err();
+        let why = check(&empty.to_string_lossy(), None).unwrap_err();
         assert!(why.contains("index.html"), "{why}");
         std::fs::remove_dir_all(&empty).unwrap();
     }
@@ -366,7 +595,7 @@ mod tests {
         for file in ["index.html", "app.js", "pages/home.js"] {
             std::fs::write(dir.join(file), "x").unwrap();
         }
-        let own = check(&dir.to_string_lossy());
+        let own = check(&dir.to_string_lossy(), None);
         assert!(own.is_ok(), "{own:?}");
         let open = std::process::Command::new("icacls")
             .arg(dir.join("pages"))
@@ -374,7 +603,7 @@ mod tests {
             .output()
             .unwrap();
         assert!(open.status.success());
-        let why = check(&dir.to_string_lossy()).unwrap_err();
+        let why = check(&dir.to_string_lossy(), None).unwrap_err();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(why.contains("isn't an administrator"), "{why}");
     }

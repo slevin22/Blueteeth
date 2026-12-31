@@ -173,7 +173,9 @@ pub fn requests<S: Read + Write + Timed>(
             }
         }
         let reply = match side {
-            Side::Pc(caller) => window.handle_from(&incoming, &|| caller.administrator()),
+            Side::Pc(caller) => {
+                window.handle_with(&incoming, &|| caller.administrator(), &|| caller.sid())
+            }
             Side::Lan(peer) => window.handle_lan(&incoming, peer),
         };
         incoming.body.fill(0); // it may have held a Wi-Fi password

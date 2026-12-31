@@ -49,6 +49,7 @@ $Places = @(
     @{ File = 'service\Cargo.lock'; Name = 'blueteeth-service'; Pattern = Get-LockPattern 'blueteeth-service' }
     @{ File = 'service\Cargo.lock'; Name = 'blueteeth-platform'; Pattern = Get-LockPattern 'blueteeth-platform' }
     @{ File = 'tray\Cargo.lock'; Name = 'blueteeth-tray'; Pattern = Get-LockPattern 'blueteeth-tray' }
+    @{ File = 'tray\Cargo.lock'; Name = 'blueteeth-platform'; Pattern = Get-LockPattern 'blueteeth-platform' }
 )
 
 # Work out every change before writing any, so a surprise leaves all files as they were.

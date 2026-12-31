@@ -85,6 +85,8 @@ pub struct TraySettings {
     pub open_on_start: OpenOnStart,
     /// "Window opens in".
     pub window: WindowMode,
+    /// "If a window is already open": show it rather than open another.
+    pub reuse_window: bool,
     /// "Notifications".
     pub notifications: Level,
     /// "Warn when battery is below", percent; 0 is off.
@@ -106,8 +108,15 @@ struct GeneralReply {
     open_on_start: String,
     #[serde(default)]
     window: String,
+    #[serde(default = "yes")]
+    reuse_window: bool,
     #[serde(default, deserialize_with = "kinds_or_word")]
     notifications: Level,
+}
+
+/// `reuse_window` from a service that doesn't have it yet.
+const fn yes() -> bool {
+    true
 }
 
 /// The notification switches, or all off for a service from before (one
@@ -252,6 +261,7 @@ impl From<Reply> for TraySettings {
             autostart: reply.general.autostart,
             open_on_start: OpenOnStart::parse(&reply.general.open_on_start),
             window: WindowMode::parse(&reply.general.window),
+            reuse_window: reply.general.reuse_window,
             notifications: reply.general.notifications,
             battery_warning: reply.controllers.battery_warning,
         }
@@ -326,7 +336,7 @@ mod tests {
     #[test]
     fn reads_the_service_settings() {
         let json = r#"{
-            "general": {"autostart": false, "open_on_start": "always", "window": "browser",
+            "general": {"autostart": false, "open_on_start": "always", "window": "browser", "reuse_window": false,
                         "theme": "dark", "notifications": {"on": true, "battery": true}, "check_updates": true},
             "controllers": {"battery_warning": 10, "deadzone": 0},
             "pairing": {}
@@ -338,6 +348,7 @@ mod tests {
                 autostart: false,
                 open_on_start: OpenOnStart::Always,
                 window: WindowMode::Browser,
+                reuse_window: false,
                 notifications: Level {
                     on: true,
                     battery: true,
@@ -356,6 +367,7 @@ mod tests {
         .unwrap();
         assert_eq!(s.open_on_start, OpenOnStart::FirstRun);
         assert_eq!(s.window, WindowMode::App);
+        assert!(s.reuse_window);
         assert_eq!(s.notifications, Level::default(), "all off");
         let old = serde_json::from_str::<TraySettings>(
             r#"{"general": {"autostart": true, "notifications": "connections"}}"#,

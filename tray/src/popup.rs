@@ -80,6 +80,9 @@ pub struct Answer {
     pub n: u64,
     /// The pop-up, if there is a new one.
     pub popup: Option<Popup>,
+    /// A folder to open, asked for in the window.
+    #[serde(default)]
+    pub folder: Option<std::path::PathBuf>,
 }
 
 /// One letter in [`LETTERS`].

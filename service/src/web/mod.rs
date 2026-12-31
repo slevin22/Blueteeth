@@ -308,6 +308,9 @@ pub struct Shared {
     pub started: SystemTime,
     /// Several Blueteeth computers: this one's joins and routed devices.
     computers: Arc<crate::computers::Computers>,
+    /// Where the tray last sent this PC's window: how often, and to which
+    /// page ([`Shared::send_window`]).
+    sent_to: Mutex<(u64, String)>,
     /// The window's files from a folder (`advanced.window_files`).
     window_files: window_files::WindowFiles,
     /// Whether this PC's Wi-Fi scans are held off ([`crate::wifi_quiet`]).
@@ -323,6 +326,30 @@ pub struct Shared {
 // =============================================================================
 
 impl Shared {
+    /// Has the window that is open on this PC go to page `route`, such as `/`
+    /// or `/pair`: the tray has just brought it to the front. `false` if it's
+    /// no page.
+    pub fn send_window(&self, route: &str) -> bool {
+        let rest = route.strip_prefix('/');
+        let page =
+            |r: &str| r.len() <= 40 && r.bytes().all(|b| b.is_ascii_lowercase() || b == b'-');
+        if !rest.is_some_and(page) {
+            return false;
+        }
+        let mut sent = self.sent_to.lock().unwrap_or_else(PoisonError::into_inner);
+        *sent = (sent.0 + 1, route.to_owned());
+        drop(sent);
+        self.state_changed();
+        true
+    }
+
+    /// The state's `service.go`: `{"n", "route"}`.
+    #[must_use]
+    pub fn sent_window(&self) -> serde_json::Value {
+        let sent = self.sent_to.lock().unwrap_or_else(PoisonError::into_inner);
+        serde_json::json!({ "n": sent.0, "route": sent.1 })
+    }
+
     /// Whether this PC's Wi-Fi scans are held off, for the window.
     #[must_use]
     pub fn wifi_quiet(&self) -> crate::wifi_quiet::Status {
@@ -370,6 +397,7 @@ impl Shared {
             rooms: Mutex::new(rooms::Rooms::default()),
             room_sending: Mutex::new(()),
             room_wake: Mutex::new(None),
+            sent_to: Mutex::default(),
             window_files: window_files::WindowFiles::default(),
             wifi_quiet: Mutex::default(),
             upgrades: Arc::default(),

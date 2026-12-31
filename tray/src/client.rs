@@ -165,6 +165,15 @@ impl Client {
         Some(page_address(&page_url, &token, route))
     }
 
+    /// Has the open window go to `route`, or home. A service that can't leaves
+    /// it where it is.
+    pub fn send_window(&self, route: Option<&str>) {
+        let to = json!({ "route": route.unwrap_or("/") });
+        if let Err(e) = self.post("/api/v1/go", Some(&to)) {
+            debug!("the window stays on its page: {e}");
+        }
+    }
+
     /// The window's settings the tray acts on, if the service answers.
     #[must_use]
     pub fn settings(&self) -> Option<TraySettings> {

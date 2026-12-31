@@ -253,10 +253,23 @@ function applyState(st) {
   // Another version of the service: this page is the old one's.
   const had = store.state?.service?.version;
   if (had && st.service?.version && st.service.version !== had && !store.demo) { location.reload(); return false; }
+  sentTo(st.service?.go);
   store.state = st;
   noteSignal(st);
   emit();
   return true;
+}
+
+// The tray brought this window to the front and says which page to show (service: Shared::send_window). It stays where
+// it is while something is being typed.
+let sentN = null;
+function sentTo(to) {
+  if (!to) return;
+  const before = sentN;
+  sentN = to.n;
+  const a = document.activeElement;
+  if (before === null || to.n <= before || a?.matches('textarea, input:not([type=checkbox], [type=radio], [type=range])')) return;
+  location.hash = '#' + to.route;
 }
 
 // Each second's signal strength goes to the graphs' history; whether there was any.
@@ -544,6 +557,10 @@ export async function patchSettings(partial, key = 'settings') {
     emit();
   }
 }
+
+// The window's files from a folder (service: src/web/window_files.rs): { on } makes the folder or turns it off, { open } opens it.
+export const windowFiles = (body) => act('settings', 'POST', '/window-files', body,
+  { applies: 'on' in body ? 'now' : false, after: () => Promise.all([refreshSettings(), refreshState()]) });
 
 // Actions that only exist when the matching feature flag is true.
 export async function post(path, body, key) {

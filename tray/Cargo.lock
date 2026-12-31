@@ -351,9 +351,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "blueteeth-platform"
+version = "0.9.7"
+dependencies = [
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "blueteeth-tray"
 version = "0.9.7"
 dependencies = [
+ "blueteeth-platform",
  "env_logger",
  "log",
  "serde",

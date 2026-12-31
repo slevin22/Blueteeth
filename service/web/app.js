@@ -161,9 +161,10 @@ function clientStrip() {
 function filesStrip() {
   const f = store.state?.service?.window_files;
   if (!f) return null;
-  return h('div', { class: 'notice' + (f.problem ? ' warn' : ' info'), role: 'note', 'data-key': 'files' },
+  return h('div', { class: 'notice' + (f.problem || f.old?.length ? ' warn' : ' info'), role: 'note', 'data-key': 'files' },
     h('span', null, h('b', null, f.problem ? 'The window’s folder isn’t used. ' : f.paused ? 'Built-in window files for now. ' : 'Window files from a folder. '),
       f.problem ? f.problem + '. These are the built-in files. ' : f.paused ? 'The folder’s are back 10 minutes after you asked for these. ' : 'Reload to see a change. ',
+      !f.problem && !f.paused && f.old?.length ? 'You changed these in an older version, so they may not fit this one: ' + f.old.map((x) => x.slice(1)).join(', ') + '. To get the new ones, delete them and turn this off and on. ' : null,
       h('a', { class: 'link', href: '#/settings/advanced' }, 'Settings')));
 }
 
@@ -390,7 +391,9 @@ function keepFocus(before) {
 let lastPage = null;
 function render() {
   const neu = build();
-  document.title = 'Blueteeth: ' + TITLES[route.page];
+  // The tray looks for this title (tray: WINDOW_TITLE): a page that lost the service, or another server's, isn't one to bring back.
+  const lost = store.unauthorized || store.fatal || store.down;
+  document.title = (lost ? 'Blueteeth (not connected)' : LAN ? 'Blueteeth on ' + location.hostname + ': ' + TITLES[route.page] : 'Blueteeth: ' + TITLES[route.page]);
   const a = document.activeElement;
   const before = a && a !== document.body && root.contains(a) ? focusKey(a) : null;
   morph(root, neu);

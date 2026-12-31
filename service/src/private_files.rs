@@ -332,6 +332,28 @@ pub fn readable_folder(dir: &Path) -> Result<(), String> {
     }
 }
 
+/// Makes `dir` (created if needed) changeable by SYSTEM, Administrators and
+/// the account `sid` (else this program's own) only, moving aside what
+/// others put there; owner-only (0700) on Unix.
+///
+/// # Errors
+/// Why it couldn't be done.
+pub fn folder_for(dir: &Path, sid: Option<&str>) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let sid = match sid.filter(|sid| valid_sid(sid)) {
+            Some(sid) => sid.to_owned(),
+            None => windows::user_sid().ok_or("can't tell this user's SID (whoami)")?,
+        };
+        windows::secure(dir, &[&sid, SYSTEM_SID, ADMINISTRATORS_SID], &[]).map(|_| ())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = sid;
+        create_dir(dir).map_err(|e| e.to_string())
+    }
+}
+
 /// Makes the data folder ready for the Windows service, as the setup does
 /// before it first starts: SYSTEM's and Administrators' only. Not even the
 /// administrator's own account is trusted, as programs run by it without
