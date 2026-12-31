@@ -27,6 +27,7 @@
 #include "hardware/watchdog.h"
 #include "hid_classic.h"
 #include "hid_le.h"
+#include "switch2_wake.h"
 #include "identity.h"
 #include "pc_adapter.h"
 #include "pc_address.h"
@@ -726,6 +727,9 @@ static void pc_stack_init(const char *firmware, const char *tlv_path, const char
     gap_random_address_set_mode(GAP_RANDOM_ADDRESS_TYPE_OFF);
     hid_classic_init();
     hid_le_init();
+#if BLUETEETH_USB_LINK
+    switch2_wake_init();
+#endif
     // The ESP32 build's setting, done here so shared code stays as it is: a 2 s link timeout (hid_le.c).
     gap_set_connection_parameters(PC_SCAN_INTERVAL, pc_connect_window, PC_CONNECTION_MIN, PC_CONNECTION_MAX,
                                   PC_CONNECTION_LATENCY, PC_SUPERVISION_TIMEOUT, 0, 0);

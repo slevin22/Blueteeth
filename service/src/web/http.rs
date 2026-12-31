@@ -340,6 +340,9 @@ pub enum Route {
     /// `POST /api/v1/devices/<address>/play-here`: "Steal device", from the
     /// computer it plays on to this one ([`super::plays`]).
     PlayHere(String),
+    /// `POST /api/v1/switch2-wake` `{"node"}`: wakes the Switch 2 that node
+    /// is plugged into ([`super::console_wake`]).
+    WakeSwitch2,
     /// `GET /api/v1/capture?after=<number>&log=<number>` ([`super::capture`]).
     Capture(u64, u64),
     /// `POST /api/v1/capture` `{"seconds"}`: starts one, or stops it (0).
@@ -883,6 +886,8 @@ impl Window {
         let logs = about_logs(method, path);
         // Upgrading this server, for the cluster's servers only (the same).
         let upgrade = matches!(route(method, path), Route::Upgrade);
+        // Waking a console, which any server's nodes may be near.
+        let wake = matches!(route(method, path), Route::WakeSwitch2);
         if passed_on_about(&route(method, path)).is_none()
             && !pairing
             && !buttons
@@ -890,6 +895,7 @@ impl Window {
             && !signal
             && !logs
             && !upgrade
+            && !wake
         {
             warn!(
                 "window: refused {method} {path} passed on from another server: not a node action"
@@ -1747,6 +1753,9 @@ impl Window {
             Route::Radio(node, after) => self.radio(&node, after),
             Route::Capture(after, log) => {
                 ok(&self.shared.capture_json(after, log, SystemTime::now()))
+            }
+            Route::WakeSwitch2 => {
+                self.quick_edit(&request.body, |s, b| s.wake_switch2_asked(b, passed_on))
             }
             Route::StartCapture => {
                 let seconds = serde_json::from_slice::<Value>(&request.body)
@@ -2679,6 +2688,7 @@ pub fn route(method: &str, url: &str) -> Route {
                 let after = query_param(query, "after").and_then(|a| a.parse().ok());
                 only("GET", Route::Log(after.unwrap_or(0)))
             }
+            ["switch2-wake"] => only("POST", Route::WakeSwitch2),
             ["capture"] => {
                 let number = |name| query_param(query, name).and_then(|a| a.parse().ok());
                 match method {

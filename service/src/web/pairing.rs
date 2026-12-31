@@ -34,6 +34,7 @@ use std::time::{Duration, Instant};
 use log::{debug, info, warn};
 use serde_json::{json, Value};
 
+use super::console_wake::ConsoleWake;
 use super::live::Files;
 use super::model::{address_text, Link};
 use super::settings::{Config, Pairing};
@@ -274,6 +275,10 @@ pub struct NodeChange {
     /// nothing (kept by the service, shared).
     #[serde(default, deserialize_with = "double_option::deserialize")]
     pub console_own: Option<Option<Value>>,
+    /// How to wake the console it's plugged into, or `null` to forget that
+    /// (kept by the service, shared).
+    #[serde(default, deserialize_with = "double_option::deserialize")]
+    pub console_wake: Option<Option<ConsoleWake>>,
     /// Clusters: the server it goes back to (an id), or `null` for any
     /// server (kept by the service, shared).
     #[serde(default, deserialize_with = "double_option::deserialize")]
@@ -2522,6 +2527,14 @@ impl Shared {
                 .patch_console_own(serial, own.as_ref())
                 .map_err(|e| refused(400, e.to_string()))?;
         }
+        if let Some(Some(wake)) = &change.console_wake {
+            if wake.call().is_none() {
+                return Err(refused(
+                    400,
+                    "That isn't a Switch 2 controller and its Switch",
+                ));
+            }
+        }
         let restart = change.tx_power_dbm.is_some();
         if !send.is_empty() {
             self.node_can_take(serial, &send)?;
@@ -2535,6 +2548,7 @@ impl Shared {
             || change.room.is_some()
             || change.console_preset.is_some()
             || change.console_own.is_some()
+            || change.console_wake.is_some()
         {
             self.edit_settings(|c| {
                 if let Some(name) = &change.name {
@@ -2554,6 +2568,15 @@ impl Shared {
                 }
                 if let Some(own) = &change.console_own {
                     c.patch_console_own(serial, own.as_ref())?;
+                }
+                match &change.console_wake {
+                    Some(Some(wake)) => {
+                        c.console_wake.insert(serial.to_owned(), wake.clone());
+                    }
+                    Some(None) => {
+                        c.console_wake.remove(serial);
+                    }
+                    None => {}
                 }
                 Ok(())
             })?;

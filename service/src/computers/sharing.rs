@@ -139,6 +139,7 @@ const ENTRIES: &[&str] = &[
     "console_presets",
     "console_nodes",
     "console_own",
+    "console_wake",
     "node_looks",
     "gradients",
     "automations",
@@ -1275,6 +1276,7 @@ impl Sharing {
             }
             for (section, none) in [
                 ("console_own", here.config.console_own.is_empty()),
+                ("console_wake", here.config.console_wake.is_empty()),
                 ("node_looks", here.config.node_looks.is_empty()),
                 ("gradients", here.config.gradients.is_empty()),
             ] {

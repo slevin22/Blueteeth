@@ -220,6 +220,7 @@ set(M4_SOURCES
     src/radio_watch.c
     src/bt_capture.c
     src/bt_steps.c
+    src/switch2_wake.c
     src/pairing.c
     src/room.c
     src/hid_kind.c
@@ -305,8 +306,8 @@ target_include_directories(blueteeth_m4 PRIVATE config/usb src config
 # milestone M4), and kept in the image's binary info (picotool info), where
 # the service reads it before sending the image as an update (docs/ota.md §5).
 set(BLUETEETH_VERSION_MAJOR 0)
-set(BLUETEETH_VERSION_MINOR 21)
-set(BLUETEETH_VERSION_PATCH 4)
+set(BLUETEETH_VERSION_MINOR 22)
+set(BLUETEETH_VERSION_PATCH 0)
 pico_set_program_version(blueteeth_m4
     "${BLUETEETH_VERSION_MAJOR}.${BLUETEETH_VERSION_MINOR}.${BLUETEETH_VERSION_PATCH}")
 

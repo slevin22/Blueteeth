@@ -136,6 +136,10 @@ enum {
     TUNNEL_TYPE_CONSOLE_INPUT_ACK = 0xB1, // node → service: taken u32, shown u32, when u32
     TUNNEL_TYPE_CONSOLE_OUTPUT    = 0xB2, // node → service: size of one, then 4 slots (0.18.0)
     TUNNEL_TYPE_CONSOLE_STATUS    = 0xB3, // node → service: tunnel_console_status_t
+    // Waking a Switch 2 (§24, firmware 0.22.0, switch2_wake.h).
+    TUNNEL_TYPE_SWITCH2_WAKE      = 0xB4, // service → node: controller[6], product u16, console[6]
+    TUNNEL_TYPE_SWITCH2_WAKE_DONE = 0xB5, // node → service: status u8 (TUNNEL_WAKE_*)
+    TUNNEL_TYPE_SWITCH2_HEARD     = 0xB6, // node → service: as SWITCH2_WAKE, then rssi i8
 
     TUNNEL_TRANSPORT_CLASSIC = 1,
     TUNNEL_TRANSPORT_LE      = 2,
@@ -291,6 +295,24 @@ enum {
     TUNNEL_UNKNOWN_DEVICE_FIXED  = 15, // everything but the name
     TUNNEL_UNKNOWN_ANSWER_LEN    = 7,
 };
+
+// §24 statuses and sizes.
+enum {
+    TUNNEL_WAKE_SENT      = 0,
+    TUNNEL_WAKE_RADIO_OFF = 1,
+    TUNNEL_WAKE_BUSY      = 2,
+    TUNNEL_WAKE_REFUSED   = 3, // by the radio
+
+    TUNNEL_SWITCH2_WAKE_LEN  = 14,
+    TUNNEL_SWITCH2_HEARD_LEN = 15,
+};
+
+// SWITCH2_WAKE: the controller to send as, and the console to wake.
+typedef struct {
+    uint8_t  address[TUNNEL_ADDRESS_LEN];
+    uint16_t product_id;
+    uint8_t  host[TUNNEL_ADDRESS_LEN];
+} tunnel_switch2_wake_t;
 
 // §13 setting keys.
 enum {

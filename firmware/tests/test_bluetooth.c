@@ -20,6 +20,7 @@
 #include "radio.h"
 #include "report_log.h"
 #include "room.h"
+#include "switch2_wake.h"
 #include "test_harness.h"
 #include "tunnel_node.h"
 
@@ -198,6 +199,7 @@ static void setup(void)
         fake_reset();
         hid_classic_init();
         hid_le_init();
+        switch2_wake_init();
         discovery_init();
     }
     room_on_sync();
@@ -728,6 +730,43 @@ static void a_scan_names_a_switch2_controller(void)
     teardown();
 }
 
+static void the_node_wakes_a_console_as_its_controller(void)
+{
+    // docs/research: a wake-up as captured, for a console at 98:E2:55:99:1F:97.
+    static const uint8_t        ad[31] = {0x02, 0x01, 0x06, 0x1B, 0xFF, 0x53, 0x05, 0x01, 0x00, 0x03, 0x7E,
+                                          0x05, 0x66, 0x20, 0x00, 0x01, 0x81, 0x97, 0x1F, 0x99, 0x55, 0xE2,
+                                          0x98, 0x0F};
+    const tunnel_switch2_wake_t wake   = {
+          .address = {1, 2, 3, 4, 5, 6}, .product_id = 0x2066, .host = {0x98, 0xE2, 0x55, 0x99, 0x1F, 0x97}};
+    setup();
+    fake_pass(2000);
+    fake_le_advertises_data(wake.address, ad, sizeof ad);
+    fake_le_advertises_data(wake.address, ad, sizeof ad); // told once a second
+    CHECK(sent_count(TUNNEL_TYPE_SWITCH2_HEARD) == 1);
+    const sent_t *heard = &test_sent[test_sent_count - 1];
+    CHECK(heard->length == TUNNEL_SWITCH2_HEARD_LEN && memcmp(heard->payload, wake.address, 6) == 0);
+    CHECK(heard->payload[6] == 0x66 && heard->payload[7] == 0x20);
+    CHECK(memcmp(&heard->payload[8], wake.host, 6) == 0);
+    bd_addr_t connecting;
+    CHECK(!fake_le_connecting(connecting)); // it isn't this node's
+
+    CHECK(fake_le_scans());
+    switch2_wake(&wake);
+    switch2_wake(&wake); // busy with the first
+    CHECK(last_status(TUNNEL_TYPE_SWITCH2_WAKE_DONE) == TUNNEL_WAKE_BUSY);
+    fake_pass(500);
+    const fake_advertising_t *sends = fake_advertises();
+    CHECK(sends->on && sends->length == sizeof ad && memcmp(sends->data, ad, sizeof ad) == 0);
+    CHECK(memcmp(sends->address, wake.address, 6) == 0 && sends->address_type == BD_ADDR_TYPE_LE_RANDOM);
+    CHECK(sends->type == 3 && sends->while_scanning == 1);
+    CHECK(fake_le_scans()); // only stopped for a moment
+    fake_pass(4000);
+    CHECK(!sends->on);
+    CHECK(sent_count(TUNNEL_TYPE_SWITCH2_WAKE_DONE) == 2);
+    CHECK(last_status(TUNNEL_TYPE_SWITCH2_WAKE_DONE) == TUNNEL_WAKE_SENT);
+    teardown();
+}
+
 // =============================================================================
 // Main
 // =============================================================================
@@ -893,6 +932,7 @@ int main(void)
     RUN_TEST(a_device_whose_call_failed_is_answered_the_other_way);
     RUN_TEST(a_scan_started_again_looks_for_classic_devices_too);
     RUN_TEST(a_scan_names_a_switch2_controller);
+    RUN_TEST(the_node_wakes_a_console_as_its_controller);
     RUN_TEST(a_strangers_advertisements_read_no_flash);
     RUN_TEST(bonded_addresses_follow_every_change_here);
     RUN_TEST(bonded_addresses_follow_btstacks_own_changes);

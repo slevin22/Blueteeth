@@ -306,6 +306,7 @@ if(NOT MSVC)
         ${FIRMWARE_SRC}/room.c
         ${FIRMWARE_SRC}/storage.c
         ${FIRMWARE_SRC}/switch2.c
+        ${FIRMWARE_SRC}/switch2_wake.c
         ${FIRMWARE_SRC}/tunnel_msg.c)
     target_include_directories(test_bluetooth PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
     set(BTSTACK_TEST_INCLUDES

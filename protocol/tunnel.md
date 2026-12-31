@@ -152,6 +152,9 @@ than its layout is an error.
 | `0xB1` | `CONSOLE_INPUT_ACK` | node → service | 1 (firmware 0.17.0, §23) |
 | `0xB2` | `CONSOLE_OUTPUT` | node → service | 1 (firmware 0.18.0, §23.4) |
 | `0xB3` | `CONSOLE_STATUS` | node → service | 1 (firmware 0.17.0, §23) |
+| `0xB4` | `SWITCH2_WAKE` | service → node | 1 (firmware 0.22.0, §24) |
+| `0xB5` | `SWITCH2_WAKE_DONE` | node → service | 1 (firmware 0.22.0, §24) |
+| `0xB6` | `SWITCH2_HEARD` | node → service | 1 (firmware 0.22.0, §24) |
 
 In the layouts, `dev` is the node's index for a connected Bluetooth device,
 0 to 254. It's valid from that device's `DEV_CONNECTED` until its
@@ -1702,3 +1705,24 @@ node takes it as over when the console says nothing for 500 ms.
 **The service** gives it to the device in that slot: as it is to a Nintendo controller, as two motor speeds and a
 player number to any other. It stops the rumble by itself after 500 ms without a message, when the link ends, and
 when the device leaves the slot. The player number is the console's, and changes nothing in the service's own.
+
+## 24. Waking a Switch 2 (firmware 0.22.0)
+
+A sleeping Switch 2 listens for the advertisement its own controllers send when a button is pressed, and wakes for one
+that carries its address and comes from a controller it knows. Nothing in it is secret. The layout is from
+[alexvnesta/switch2controller](https://github.com/alexvnesta/switch2controller) and
+[ndeadly/switch2_controller_research](https://github.com/ndeadly/switch2_controller_research); not tried by this
+project yet. The first Switch isn't known to wake for anything like it.
+
+```text
+0  6  controller  the address to send as, as text order (first byte first)
+6  2  product     u16, its USB product: 0x2066 Joy-Con 2 (R), 0x2067 (L), 0x2069 Pro Controller 2
+8  6  console     the Switch's address
+```
+
+- `SWITCH2_WAKE`, service → node: send it for 3 s. The node advertises under the controller's address as a random one,
+  in a form nothing can connect to. Its own address and connections stay; its scan may stop for some milliseconds.
+- `SWITCH2_WAKE_DONE`, node → service: status u8: 0 sent, 1 Bluetooth is off, 2 busy (connecting, or already sending),
+  3 the radio refused.
+- `SWITCH2_HEARD`, node → service: the layout above and rssi i8, at most once a second, when a Switch 2 controller
+  advertises for a console that isn't this node. The service offers it for a minute and keeps it only when told to.

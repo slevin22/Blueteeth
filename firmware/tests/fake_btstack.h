@@ -47,6 +47,20 @@ bool             fake_le_was_cancelled(void);
 void             fake_le_advertises(uint8_t address_type, const uint8_t address[6]);
 void             fake_le_advertises_data(const uint8_t address[6], const uint8_t *data, uint8_t length);
 
+// What the node itself advertises, by direct commands.
+typedef struct {
+    uint8_t address[6];
+    uint8_t address_type;
+    uint8_t type;
+    uint8_t data[31];
+    uint8_t length;
+    bool    on;
+    int     starts;
+    int     while_scanning; // refused for that
+} fake_advertising_t;
+const fake_advertising_t *fake_advertises(void);
+bool                      fake_le_scans(void);
+
 // The Security Manager: the bond slot of a link (-1 none), whether pairing or
 // encryption was asked for on it, and the slot the link's device had then.
 void fake_sm_set_index(hci_con_handle_t handle, int index);

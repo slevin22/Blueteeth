@@ -1,5 +1,5 @@
 import { store, emit, patchSettings, setNodeWifi, forgetNodeWifi, scanNodeWifi, showSetupNetwork, updateNode, setNodeBluetooth, setNodeSettings, nodeAction, useSharedIdentity, isLimited, isAdmin, LAN, wantAdapters, useAdapter, removeAdapter, adapterRun } from '../api.js';
-import { removeNode, borrowNode, setNodeSolo } from '../api.js';
+import { removeNode, borrowNode, setNodeSolo, wakeSwitch } from '../api.js';
 import { roomChoices, spent, h, mark, notice, num, triIcon, group, choose, field, slider, dbm, savedBadge, nodeOf, realNodes, badInput, inputNote, confirmBox, errorLine, saveFailed, refusal, nodeLabel, andList, progressBar, visibleDevices } from '../dom.js';
 import { consoleText } from '../places.js';
 import { nodeIcon } from '../icons.js';
@@ -596,6 +596,43 @@ function consolePreset(st, n, ns, save) {
     h('a', { class: 'link', href: '#/consoles' }, 'Console presets →'));
 }
 
+// Waking a sleeping Switch 2 (service: web/console_wake.rs). The nodes send what one of its own controllers would, so
+// one is needed once: any node that hears it call the Switch offers it here.
+const canWake = (n) => { const [a, b] = (n.firmware || '0.0').split('.').map(Number); return n.plugged_in && (a > 0 || b >= 22); };
+function wakeBox(st, n) {
+  const key = 'wake:' + n.serial;
+  const setting = store.ui.wakeSet === n.serial;
+  const change = (v) => { store.ui.wakeSet = v; store.ui.wakeSent = null; emit(); };
+  const keep = async (wake) => { if (await setNodeSettings(n.serial, { console_wake: wake })) change(null); };
+  const wake = async () => {
+    store.ui.wakeSent = null;
+    if (await wakeSwitch(n.serial)) { store.ui.wakeSent = n.serial; emit(); setTimeout(() => { if (store.ui.wakeSent === n.serial) { store.ui.wakeSent = null; emit(); } }, 10000); }
+  };
+  const nodes = realNodes(st);
+  const heard = nodes.filter((o) => o.plugged_in && o.switch2_heard).map((o) => ({ ...o.switch2_heard, by: nodeLabel(o) }))
+    .sort((a, b) => b.rssi - a.rssi).filter((c, i, all) => all.findIndex((o) => o.controller === c.controller && o.console === c.console) === i);
+  const body = !nodes.some((o) => o.serial !== n.serial && canWake(o)) ? notice('Waking a Switch 2 needs another node near it with firmware 0.22.0, as this one may have no power while the Switch sleeps.', 'info')
+    : setting ? h('div', { class: 'qsform' },
+      h('p', null, 'Take a Joy-Con 2 or Pro Controller 2 that’s paired with the Switch itself. With the Switch asleep, press HOME on it near a node. The Switch wakes, and the controller shows up here for a minute.'),
+      heard.length ? h('div', { class: 'stack gap8' }, heard.map((c) => h('div', { class: 'wrap gap8', 'data-key': c.controller + c.console },
+        h('button', { type: 'button', class: 'pri', onclick: () => keep({ controller: c.controller, product: c.product, console: c.console }) }, 'Use this ' + c.model),
+        h('span', { class: 'sm muted' }, 'heard by ' + c.by + ', ' + dbm(c.rssi)))))
+        : h('p', { class: 'sm muted', role: 'status' }, 'Listening…'),
+      saveFailed(store, 'node:' + n.serial),
+      h('div', { class: 'wrap gap8' }, h('button', { type: 'button', class: 'act', onclick: () => change(null) }, 'Cancel')))
+    : n.console_wake ? h('div', null,
+      h('p', { class: 'note' }, 'Press HOME (PS, Xbox) on a controller that plays here, or Wake now. Every node with Bluetooth on sends the call; one has to be near the Switch.'),
+      h('div', { class: 'wrap gap8' },
+        h('button', { type: 'button', class: 'act', disabled: store.saved[key]?.state === 'saving', onclick: wake }, 'Wake now'),
+        h('button', { type: 'button', class: 'act', onclick: () => change(n.serial) }, 'Set up again…'),
+        h('button', { type: 'button', class: 'act', onclick: () => keep(null) }, 'Remove')),
+      store.ui.wakeSent === n.serial ? h('p', { class: 'sm muted', role: 'status' }, 'Calling the Switch for 3 seconds.') : null,
+      saveFailed(store, key))
+    : h('div', null, h('p', { class: 'note' }, 'Only a Switch 2 can be woken, not the first Switch. You need one of its own controllers once.'),
+      h('button', { type: 'button', class: 'act', onclick: () => change(n.serial) }, 'Set up…'));
+  return h('div', null, h('p', { class: 'lbl block' }, 'Wake the Switch 2'), body);
+}
+
 // What the console sees of this node only: its preset stays as it is.
 function consoleOwn(n, f) {
   const key = 'node:' + n.serial;
@@ -629,6 +666,7 @@ function usbPort(st, n, ns, save) {
     value === 'console' && onConsole ? h('p', { class: 'note' }, consoleText(n.console) + '. Choose who plays there under Plays on, on Home or in Devices.') : null,
     h('p', { class: 'note' }, value === 'console' || wifi ? 'As a console’s node it can’t be reached by USB from a PC, only over Wi-Fi. To get it back without Wi-Fi, hold its BOOTSEL button for 10 seconds: three quick flashes mean PC, five mean Console.' : 'Console needs the node on Wi-Fi, as that’s then the only way to reach it. Set up its Wi-Fi first.'),
     value === 'console' ? consolePreset(st, n, ns, save) : null,
+    value === 'console' && shownBy(st, n)?.shows_as === 'pro' ? wakeBox(st, n) : null,
     h('a', { class: 'link', href: '#/guide/console' }, 'Play on a console →'));
 }
 

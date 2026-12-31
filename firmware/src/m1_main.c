@@ -37,6 +37,7 @@
 #include "hci_dump_embedded_stdout.h"
 #include "hid_classic.h"
 #include "hid_le.h"
+#include "switch2_wake.h"
 #include "identity.h"
 #include "light.h"
 #include "node_settings.h"
@@ -374,6 +375,9 @@ int main(void)
 
     hid_classic_init();
     hid_le_init();
+#if BLUETEETH_USB_LINK
+    switch2_wake_init();
+#endif
     discovery_init();
 
     m1_hci_registration.callback = &m1_on_hci_event;

@@ -107,8 +107,9 @@ enum {
 };
 
 // Legacy advertising event type for ADV_DIRECT_IND (Core 5.3, Vol 4, Part E,
-// 7.7.65.2): the controller reports only those directed at us.
-enum { HID_LE_ADV_DIRECT_IND = 1 };
+// 7.7.65.2): the controller reports only those directed at us. And for one
+// nothing can connect to.
+enum { HID_LE_ADV_DIRECT_IND = 1, HID_LE_ADV_NONCONN_IND = 3 };
 
 // =============================================================================
 // Types and state
@@ -259,6 +260,25 @@ static void hid_le_start_scan(void)
     hid_le_scan_on = true;
 }
 
+bool hid_le_pause_scan(bool pause)
+{
+#if BLUETEETH_PC
+    if (pause) {
+        pc_connect_wait_stop(); // the standing connect; it starts again after
+    }
+#endif
+    if (hid_le_connecting || hid_le_scan_on != pause) {
+        return false;
+    }
+    if (pause) {
+        gap_stop_scan();
+        hid_le_scan_on = false;
+    } else {
+        hid_le_start_scan();
+    }
+    return true;
+}
+
 bool hid_le_scanning(uint16_t *interval, uint16_t *window)
 {
     *interval = HID_LE_SCAN_LEVELS[hid_le_scan_level][0];
@@ -400,6 +420,9 @@ static void hid_le_on_advertisement(const uint8_t *packet)
     if (hid_le_is_connected(address)) {
         return;
     }
+    if (event_type == HID_LE_ADV_NONCONN_IND) {
+        return; // another node waking a console (switch2_wake.c), or a beacon
+    }
     // Mode 1 (room.h): bonded devices are reported, and connected only when
     // the service says so. Otherwise first come, as before.
     bool    decides = room_service_decides();
@@ -408,7 +431,7 @@ static void hid_le_on_advertisement(const uint8_t *packet)
     bool connect_switch2 = false;
     if (switch2_on_advertisement(
             address_type, address, gap_event_advertising_report_get_data(packet),
-            gap_event_advertising_report_get_data_length(packet), &connect_switch2)) {
+            gap_event_advertising_report_get_data_length(packet), rssi, &connect_switch2)) {
         if (connect_switch2 && decides) {
             room_le_heard(address_type, address, address_type, address, rssi, TUNNEL_ADV_SWITCH2,
                           true);

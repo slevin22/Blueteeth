@@ -128,6 +128,7 @@ if(BLUETEETH_PC_TUNNEL)
         ${SHARED}/radio_watch.c
         ${SHARED}/bt_capture.c
         ${SHARED}/bt_steps.c
+        ${SHARED}/switch2_wake.c
         ${SHARED}/pairing.c
         ${SHARED}/room.c
         ${SHARED}/hid_kind.c)

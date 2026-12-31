@@ -52,7 +52,7 @@ enum {
 // Looks at an advert. Returns true if it's from a Switch 2 controller (so
 // hid_le leaves it alone); `*connect` says whether to connect to it now.
 bool switch2_on_advertisement(uint8_t address_type, const bd_addr_t address, const uint8_t *ad,
-                              uint8_t ad_len, bool *connect);
+                              uint8_t ad_len, int8_t rssi, bool *connect);
 
 // The name of the Switch 2 controller whose advert this is ("Joy-Con 2 (R)"),
 // or NULL. They don't advertise a name themselves.

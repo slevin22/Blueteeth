@@ -852,6 +852,8 @@ struct Presenting {
     /// have sent something, and whether they keep their slot through a gap.
     /// By the virtual device it was then: one presented again is another.
     on_console: HashMap<u8, (Playing, bool, String)>,
+    /// Those with HOME held.
+    home_held: HashSet<u8>,
 }
 
 impl Presenting {
@@ -866,6 +868,16 @@ impl Presenting {
         } else {
             address(&announced.address)
         })
+    }
+
+    /// Whether HOME of `dev` has just gone down.
+    fn home_goes_down(&mut self, dev: u8, held: bool) -> bool {
+        if held {
+            self.home_held.insert(dev)
+        } else {
+            self.home_held.remove(&dev);
+            false
+        }
     }
 
     /// Has the devices that went, or play elsewhere now, let go on the
@@ -2816,6 +2828,16 @@ fn run_session(
                         };
                         presenting.hold_on_console(&options.shared, dev, &serial, pad, arrived);
                     }
+                    let home = controls.as_ref().is_some_and(|(held, _)| {
+                        held.buttons & blueteeth::xbox360::button::GUIDE != 0
+                    });
+                    if presenting.home_goes_down(dev, home) {
+                        if let Some((announced, choices)) = presenting.announced.get(&dev) {
+                            let owner = routing_owner(options, announced, choices);
+                            let set_to = options.shared.config().device(&address(&owner)).computer;
+                            options.shared.home_pressed(&set_to);
+                        }
+                    }
                     // After the report went to the PC, and never waiting for
                     // the window's state to be built.
                     later.report(dev, now, tunnel, battery, controls);
@@ -2928,6 +2950,12 @@ fn run_session(
             }) => options
                 .shared
                 .capture_step(node, ago_ms, lost, kind, &bytes),
+            Ok(Message::Switch2Heard { call, rssi }) => {
+                options.shared.switch2_heard(node, call, rssi);
+            }
+            Ok(Message::Switch2WakeDone { status }) => {
+                options.shared.switch2_wake_done(node, status);
+            }
             Ok(Message::RadioStats(stats)) => {
                 options
                     .shared
@@ -7073,6 +7101,86 @@ mod tests {
 
     /// The pad's node and the console's are one here: what matters is the way
     /// from a report to what the console's node is told, and back again.
+    #[test]
+    fn home_wakes_the_switch_2_a_pad_plays_on_while_it_sleeps() {
+        let main = Computer::new("waker", true);
+        let key = main.keys.key_or_new(NODE_SERIAL).unwrap();
+        let node = FakeNode::connect(main.listener.local_addr(), &key);
+        let controller = pad(2, 0x09CC, "Pad");
+        let shared = main.shared();
+        let patch = json!({ "computer": format!("node:{NODE_SERIAL}") });
+        let text = address(&controller.address);
+        assert!(shared.patch_device(&text, &patch, "test").is_ok());
+        wait_until("the node", || {
+            let link = shared.model().node_link(NODE_SERIAL);
+            link.is_some_and(|(_, firmware)| firmware.is_some())
+        });
+        for n in &mut shared.model().nodes {
+            n.firmware = Some([0, 22, 0]);
+        }
+        // Set up from what a node heard.
+        let call = blueteeth::tunnel::message::Switch2Call {
+            controller: [1, 2, 3, 4, 5, 6],
+            product: 0x2066,
+            console: [0x98, 0xE2, 0x55, 0x99, 0x1F, 0x97],
+        };
+        node.give(Message::Switch2Heard { call, rssi: -60 });
+        let heard = || shared.state_now()["nodes"][0]["switch2_heard"].clone();
+        wait_until("the call", || heard()["model"] == "Joy-Con 2 (R)");
+        let set = json!({ "console_wake": heard() });
+        shared
+            .change_node(NODE_SERIAL, &serde_json::from_value(set).unwrap())
+            .unwrap();
+
+        let console = |asleep: bool| {
+            node.give(Message::ConsoleStatus {
+                attached: true,
+                asleep,
+                asked: 1,
+            });
+            wait_until("its status", || {
+                shared.consoles().is_on(NODE_SERIAL) == Some(!asleep)
+            });
+        };
+        // A DS4's short report: sticks centred, PS or nothing.
+        let press = |ps: u8| {
+            node.give(Message::InputReport {
+                dev: 2,
+                report: vec![1, 0x80, 0x80, 0x80, 0x80, 8, 0, ps, 0, 0],
+            });
+        };
+        let wakes = || {
+            let wake = |m: &Message| matches!(m, Message::Switch2Wake(c) if *c == call);
+            node.got.try_iter().filter(wake).count()
+        };
+        node.give(Message::DevConnected(controller.clone()));
+        console(false);
+        for ps in [0, 1, 0] {
+            press(ps);
+        }
+        thread::sleep(Duration::from_millis(200));
+        assert_eq!(wakes(), 0, "it's on already");
+        console(true);
+        press(1);
+        wait_until("the wake-up", || wakes() == 1);
+        for ps in [1, 0, 1, 0] {
+            press(ps);
+        }
+        thread::sleep(Duration::from_millis(200));
+        assert_eq!(wakes(), 0, "held, or again too soon");
+        // The window's button, whatever the console says.
+        let asked = json!({ "node": NODE_SERIAL });
+        assert_eq!(
+            shared.wake_switch2_asked(&asked, false).unwrap()["nodes"],
+            1
+        );
+        wait_until("the button's", || wakes() == 1);
+        // Forgotten.
+        let forget = serde_json::from_value(json!({ "console_wake": null })).unwrap();
+        shared.change_node(NODE_SERIAL, &forget).unwrap();
+        assert!(shared.wake_switch2_asked(&asked, false).is_err());
+    }
+
     #[test]
     fn a_pad_set_to_a_console_plays_there_and_nowhere_else() {
         let main = Computer::new("console", true);

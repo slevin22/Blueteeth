@@ -619,6 +619,19 @@ impl Consoles {
         changed
     }
 
+    /// Whether the console of node `serial` is on: `false` too while the node
+    /// isn't connected, and `None` until it has said.
+    #[must_use]
+    pub fn is_on(&self, serial: &str) -> Option<bool> {
+        let console = self.console(serial);
+        let state = console.lock();
+        if state.link == 0 {
+            Some(false)
+        } else {
+            state.on
+        }
+    }
+
     /// The nodes connected that are plugged into consoles, by serial.
     #[must_use]
     pub fn connected(&self) -> Vec<String> {

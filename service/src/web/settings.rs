@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::console_wake::ConsoleWake;
 use super::looks::{Gradient, NodeLook};
 use crate::automation::{Active, Automation, PlayedBefore};
 use crate::console::presets::{self, ConsolePreset};
@@ -729,6 +730,10 @@ pub struct Config {
     /// for the same reason.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub console_own: BTreeMap<String, ConsolePreset>,
+    /// How to wake the console each node is plugged into
+    /// (`super::console_wake`), by serial. Apart for the same reason.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub console_wake: BTreeMap<String, ConsoleWake>,
     /// How each node looks (`super::looks`), by serial. Apart for the same
     /// reason.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]

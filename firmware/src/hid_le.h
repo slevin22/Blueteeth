@@ -42,6 +42,9 @@ typedef enum {
 } hid_le_scan_t;
 void hid_le_scan_at(hid_le_scan_t level);
 
+// Stops scanning for a moment, and starts it again. Whether it could: not while it connects or doesn't scan.
+bool hid_le_pause_scan(bool pause);
+
 // Whether a connection is being made (one at a time), or one just cancelled hasn't ended yet.
 bool hid_le_busy(void);
 

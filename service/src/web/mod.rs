@@ -66,6 +66,7 @@ pub mod capture;
 pub mod cluster_pairing;
 pub mod computers;
 pub mod console_presets;
+pub mod console_wake;
 pub mod devtools;
 pub mod diagnostics;
 pub mod edit;
@@ -274,6 +275,8 @@ pub struct Shared {
     popups: popup::Popups,
     /// The nodes plugged into game consoles.
     consoles: crate::console::Consoles,
+    /// When HOME last woke each.
+    woken: console_wake::Woken,
     quick: quick::QuickTools,
     /// The battery level each device last said.
     batteries: batteries::Batteries,
@@ -408,6 +411,7 @@ impl Shared {
             device_tools: Mutex::new(devtools::DeviceTools::default()),
             popups: popup::Popups::default(),
             consoles: crate::console::Consoles::default(),
+            woken: console_wake::Woken::default(),
             quick: quick::QuickTools::default(),
             batteries: batteries::Batteries::default(),
             testing: testing::Testing::default(),

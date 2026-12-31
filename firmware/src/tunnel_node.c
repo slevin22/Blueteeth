@@ -36,6 +36,7 @@
 #include "radio_watch.h"
 #include "bt_capture.h"
 #include "room.h"
+#include "switch2_wake.h"
 #include "switch2.h"
 #include "usb_link.h"
 #if BLUETEETH_WIFI
@@ -1501,6 +1502,17 @@ void tunnel_node_on_frame(const tunnel_frame_t *frame)
     case TUNNEL_TYPE_CAPTURE_START:
         if (frame->length >= 2) {
             bt_capture(little_endian_read_16(frame->payload, 0));
+        } else {
+            tunnel_node_send_error(TUNNEL_ERROR_TOO_SHORT, frame);
+        }
+        break;
+    case TUNNEL_TYPE_SWITCH2_WAKE:
+        if (frame->length >= TUNNEL_SWITCH2_WAKE_LEN) {
+            tunnel_switch2_wake_t wake;
+            memcpy(wake.address, frame->payload, TUNNEL_ADDRESS_LEN);
+            wake.product_id = little_endian_read_16(frame->payload, 6);
+            memcpy(wake.host, &frame->payload[8], TUNNEL_ADDRESS_LEN);
+            switch2_wake(&wake);
         } else {
             tunnel_node_send_error(TUNNEL_ERROR_TOO_SHORT, frame);
         }

@@ -4,6 +4,7 @@
 
 #include "fake_btstack.h"
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -584,6 +585,10 @@ int btstack_run_loop_remove_timer(btstack_timer_source_t *timer)
 // =============================================================================
 
 const hci_cmd_t hci_create_connection_cancel = {0x0408, "B"};
+const hci_cmd_t hci_le_set_random_address = {HCI_OPCODE_HCI_LE_SET_RANDOM_ADDRESS, "B"};
+const hci_cmd_t hci_le_set_advertising_parameters = {HCI_OPCODE_HCI_LE_SET_ADVERTISING_PARAMETERS, "22111B11"};
+const hci_cmd_t hci_le_set_advertising_data = {HCI_OPCODE_HCI_LE_SET_ADVERTISING_DATA, "1A"};
+const hci_cmd_t hci_le_set_advertise_enable = {HCI_OPCODE_HCI_LE_SET_ADVERTISE_ENABLE, "1"};
 
 void hci_add_event_handler(btstack_packet_callback_registration_t *registration)
 {
@@ -604,8 +609,59 @@ bool hci_can_send_command_packet_now(void)
     return true;
 }
 
+// A radio that takes a random address only while it doesn't scan, and (as before Bluetooth 5) no fast
+// advertisement that can't be connected to.
+static fake_advertising_t fake_advertising;
+static bool               fake_scanning;
+
+bool fake_le_scans(void)
+{
+    return fake_scanning;
+}
+
+const fake_advertising_t *fake_advertises(void)
+{
+    return &fake_advertising;
+}
+
+static void fake_advertising_command(uint16_t opcode, va_list args)
+{
+    uint8_t status = ERROR_CODE_SUCCESS;
+    if (opcode == HCI_OPCODE_HCI_LE_SET_RANDOM_ADDRESS) {
+        if (fake_scanning) {
+            fake_advertising.while_scanning++;
+            status = ERROR_CODE_COMMAND_DISALLOWED;
+        } else {
+            memcpy(fake_advertising.address, va_arg(args, uint8_t *), BD_ADDR_LEN);
+        }
+    } else if (opcode == HCI_OPCODE_HCI_LE_SET_ADVERTISING_PARAMETERS) {
+        int least = va_arg(args, int);
+        (void)va_arg(args, int);
+        fake_advertising.type         = (uint8_t)va_arg(args, int);
+        fake_advertising.address_type = (uint8_t)va_arg(args, int);
+        status = least < 0xA0 ? ERROR_CODE_INVALID_HCI_COMMAND_PARAMETERS : ERROR_CODE_SUCCESS;
+    } else if (opcode == HCI_OPCODE_HCI_LE_SET_ADVERTISING_DATA) {
+        fake_advertising.length = (uint8_t)va_arg(args, int);
+        memcpy(fake_advertising.data, va_arg(args, uint8_t *), sizeof fake_advertising.data);
+    } else if (opcode == HCI_OPCODE_HCI_LE_SET_ADVERTISE_ENABLE) {
+        fake_advertising.on = va_arg(args, int) != 0;
+        fake_advertising.starts += fake_advertising.on;
+    }
+    uint8_t event[FAKE_EVENT_MAX] = {HCI_EVENT_COMMAND_COMPLETE, 4, 1};
+    little_endian_store_16(event, 3, opcode);
+    event[5] = status;
+    fake_emit(fake_hci, event);
+}
+
 uint8_t hci_send_cmd(const hci_cmd_t *command, ...)
 {
+    if (command->opcode >= HCI_OPCODE_HCI_LE_SET_RANDOM_ADDRESS &&
+        command->opcode <= HCI_OPCODE_HCI_LE_SET_ADVERTISE_ENABLE) {
+        va_list args;
+        va_start(args, command);
+        fake_advertising_command(command->opcode, args);
+        va_end(args);
+    }
     if (command == &hci_create_connection_cancel) {
         fake_page_cancelled    = true;
         hci_connection_t *link = fake_outgoing(true);
@@ -927,8 +983,8 @@ int     gap_ssp_passkey_response(const bd_addr_t a, uint32_t p) { (void)a, (void
 void    gap_ssp_set_authentication_requirement(int r) { (void)r; }
 void    gap_ssp_set_auto_accept(int on) { (void)on; }
 void    gap_ssp_set_io_capability(int c) { (void)c; }
-void    gap_start_scan(void) {}
-void    gap_stop_scan(void) {}
+void    gap_start_scan(void) { fake_scanning = true; }
+void    gap_stop_scan(void) { fake_scanning = false; }
 int     gap_update_connection_parameters(hci_con_handle_t h, uint16_t a, uint16_t b, uint16_t c, uint16_t d) { (void)h, (void)a, (void)b, (void)c, (void)d; return 0; }
 void    device_information_service_client_init(void) {}
 void    hids_host_init(uint8_t *storage, uint16_t size) { (void)storage, (void)size; }

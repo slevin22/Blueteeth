@@ -35,6 +35,7 @@
 #include "esp_system.h"
 #include "hid_classic.h"
 #include "hid_le.h"
+#include "switch2_wake.h"
 #include "identity.h"
 #include "net_link.h"
 #include "node_page.h"
@@ -266,6 +267,7 @@ void app_main(void)
 
     hid_classic_init();
     hid_le_init();
+    switch2_wake_init();
     discovery_init();
 
     node_hci_registration.callback = &node_on_hci_event;

@@ -189,6 +189,8 @@ pub struct NodeState {
     pub wifi: Option<WifiStatus>,
     /// Its Wi-Fi scan, once one was asked for.
     pub wifi_scan: Option<WifiScan>,
+    /// The last Switch 2 controller it heard call its console.
+    pub switch2_heard: Option<super::console_wake::Heard>,
     /// What it last said of a change of its Wi-Fi, and when.
     pub wifi_change: Option<(super::node_wifi::Said, Instant)>,
     /// Its firmware update, once one was started.
@@ -444,6 +446,7 @@ impl NodeState {
             link: Link::Usb,
             wifi: None,
             wifi_scan: None,
+            switch2_heard: None,
             wifi_change: None,
             update: None,
             firmware: None,
@@ -1985,6 +1988,8 @@ fn node_json(n: &NodeState, config: &Config, now: Instant) -> Value {
         "serial": n.serial,
         "name": super::node_name(config, &n.serial),
         "console_preset": config.node_console(&n.serial),
+        "console_wake": config.console_wake.get(&n.serial),
+        "switch2_heard": n.switch2_heard.as_ref().and_then(|heard| heard.json(now)),
         "console_shows": shows.json(shows != config.node_preset_options(&n.serial)),
         "plugged_in": n.plugged_in,
         "firmware": n.firmware.map(|f| format!("{}.{}.{}", f[0], f[1], f[2])),

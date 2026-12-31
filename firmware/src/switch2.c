@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "storage.h"
+#include "switch2_wake.h"
 #include "tunnel_node.h"
 
 // =============================================================================
@@ -446,7 +447,7 @@ const char *switch2_advert_name(const uint8_t *ad, uint8_t ad_len)
 }
 
 bool switch2_on_advertisement(uint8_t address_type, const bd_addr_t address, const uint8_t *ad,
-                              uint8_t ad_len, bool *connect)
+                              uint8_t ad_len, int8_t rssi, bool *connect)
 {
     (void)address_type;
     *connect = false;
@@ -461,7 +462,11 @@ bool switch2_on_advertisement(uint8_t address_type, const bd_addr_t address, con
     reverse_bd_addr(data + SWITCH2_AD_HOST_AT, host);
     bd_addr_t local;
     gap_local_bd_addr(local);
-    *connect = seen->claimed || switch2_is_known(address) || memcmp(host, local, BD_ADDR_LEN) == 0;
+    bool for_us = memcmp(host, local, BD_ADDR_LEN) == 0;
+    *connect    = seen->claimed || switch2_is_known(address) || for_us;
+    if (!for_us && !btstack_is_null_bd_addr(host)) {
+        switch2_wake_heard(address, product_id, host, rssi); // it calls a console
+    }
     return true;
 }
 

@@ -120,6 +120,9 @@ pub mod kind {
     pub const CONSOLE_INPUT_ACK: u8 = 0xB1;
     pub const CONSOLE_OUTPUT: u8 = 0xB2;
     pub const CONSOLE_STATUS: u8 = 0xB3;
+    pub const SWITCH2_WAKE: u8 = 0xB4;
+    pub const SWITCH2_WAKE_DONE: u8 = 0xB5;
+    pub const SWITCH2_HEARD: u8 = 0xB6;
 }
 
 /// `NODE_SETTINGS` keys (`protocol/tunnel.md` §13). `0x80` and up are
@@ -567,6 +570,33 @@ impl Default for PadMotion {
     }
 }
 
+/// A Switch 2 controller calling its console (§24).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Switch2Call {
+    /// The controller's address.
+    pub controller: [u8; 6],
+    /// Its USB product number: which controller it is.
+    pub product: u16,
+    /// The console's address.
+    pub console: [u8; 6],
+}
+
+impl Switch2Call {
+    fn decode(c: &mut Cursor<'_>) -> Result<Self, MessageError> {
+        Ok(Self {
+            controller: c.array()?,
+            product: c.u16()?,
+            console: c.array()?,
+        })
+    }
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.controller);
+        out.extend_from_slice(&self.product.to_le_bytes());
+        out.extend_from_slice(&self.console);
+    }
+}
+
 /// A button change in a [`ConsoleInput`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ConsoleChange {
@@ -997,6 +1027,20 @@ pub enum Message {
         kind: u8,
         /// Its first bytes; never a key.
         bytes: Vec<u8>,
+    },
+    /// Service → node: wake a Switch 2 (firmware 0.22.0, §24).
+    Switch2Wake(Switch2Call),
+    /// Node → service: how that went.
+    Switch2WakeDone {
+        /// 0 sent, 1 Bluetooth is off, 2 busy, 3 the radio refused.
+        status: u8,
+    },
+    /// Node → service: a Switch 2 controller calls its console (§24).
+    Switch2Heard {
+        /// Who calls whom.
+        call: Switch2Call,
+        /// How well it was heard, dBm.
+        rssi: i8,
     },
     /// Service → node: look for devices to pair for `seconds` (1–60; 0 is
     /// the node's default, 20) (firmware 0.10, §12).
@@ -1841,6 +1885,9 @@ impl Message {
             Self::ConsoleInputAck { .. } => kind::CONSOLE_INPUT_ACK,
             Self::ConsoleOutput(_) => kind::CONSOLE_OUTPUT,
             Self::ConsoleStatus { .. } => kind::CONSOLE_STATUS,
+            Self::Switch2Wake(_) => kind::SWITCH2_WAKE,
+            Self::Switch2WakeDone { .. } => kind::SWITCH2_WAKE_DONE,
+            Self::Switch2Heard { .. } => kind::SWITCH2_HEARD,
             Self::Arbitration { .. } => kind::ARBITRATION,
             Self::AdvSeen { .. } => kind::ADV_SEEN,
             Self::Connect { .. } => kind::CONNECT,
@@ -2130,6 +2177,12 @@ impl Message {
             kind::RADIO_STATS => Self::RadioStats(RadioStats::decode(&mut c)?),
             kind::RADIO_WATCH => Self::RadioWatch { seconds: c.u8()? },
             kind::CAPTURE_START => Self::CaptureStart { seconds: c.u16()? },
+            kind::SWITCH2_WAKE => Self::Switch2Wake(Switch2Call::decode(&mut c)?),
+            kind::SWITCH2_WAKE_DONE => Self::Switch2WakeDone { status: c.u8()? },
+            kind::SWITCH2_HEARD => Self::Switch2Heard {
+                call: Switch2Call::decode(&mut c)?,
+                rssi: i8::from_le_bytes([c.u8()?]),
+            },
             kind::CAPTURE_STEP => Self::CaptureStep {
                 ago_ms: c.u16()?,
                 lost: c.u8()?,
@@ -2699,6 +2752,12 @@ impl Message {
             }
             Self::RadioStats(stats) => stats.encode(&mut out)?,
             Self::CaptureStart { seconds } => out.extend_from_slice(&seconds.to_le_bytes()),
+            Self::Switch2Wake(call) => call.encode(&mut out),
+            Self::Switch2WakeDone { status } => out.push(*status),
+            Self::Switch2Heard { call, rssi } => {
+                call.encode(&mut out);
+                out.extend_from_slice(&rssi.to_le_bytes());
+            }
             Self::CaptureStep {
                 ago_ms,
                 lost,
@@ -2956,6 +3015,28 @@ impl Message {
 #[allow(clippy::unwrap_used)] // tests fail loudly by design
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_switch_2_call_is_as_the_nodes_have_it() {
+        let call = Switch2Call {
+            controller: [1, 2, 3, 4, 5, 6],
+            product: 0x2066,
+            console: [0x98, 0xE2, 0x55, 0x99, 0x1F, 0x97],
+        };
+        let bytes = [
+            1, 2, 3, 4, 5, 6, 0x66, 0x20, 0x98, 0xE2, 0x55, 0x99, 0x1F, 0x97,
+        ];
+        assert_eq!(Message::Switch2Wake(call).encode().unwrap(), bytes);
+        let mut heard = bytes.to_vec();
+        heard.push(0xC4);
+        let message = Message::Switch2Heard { call, rssi: -60 };
+        assert_eq!(message.encode().unwrap(), heard);
+        assert_eq!(
+            Message::decode(kind::SWITCH2_HEARD, &heard).unwrap(),
+            message
+        );
+        assert!(Message::decode(kind::SWITCH2_WAKE, &bytes[..13]).is_err());
+    }
 
     #[test]
     fn console_messages_survive_the_wire() {
