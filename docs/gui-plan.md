@@ -45,6 +45,10 @@ DNS rebinding:
   `Host` and `Origin` checks, and `Sec-Fetch-Site` (which browsers send on every request): only
   `same-origin` and `none` pass, so another site's request is refused even when it couldn't read
   the answer (an image or a link firing a GET).
+- **Window files from a folder** (`advanced.window_files`, off by default, this PC only): the window on this PC gets
+  its files from a folder such as `service/web`, read at each load, to try a change without a build. A folder that
+  anyone but an administrator can change is refused. `/?built-in` uses the built-in files for 10 minutes. A new file
+  has to be in `assets.rs` first (`service/src/web/window_files.rs`).
 - **To do (owner, 2026-12-17): a sign-in page with LDAP, OIDC and SAML.** Sign-in to the window
   (owner, 2026-12-17) for other devices: other PCs, phones and tablets on the network. On this
   PC it is optional and off by default (then the token, or nothing when the token is off). Through

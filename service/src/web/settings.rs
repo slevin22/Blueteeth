@@ -306,6 +306,12 @@ pub struct Advanced {
     /// `Sec-Fetch-Site` checks still keep other sites out. Phones and
     /// tablets sign in either way.
     pub tray_only: bool,
+    /// A folder on this PC with the window's files, given to the window on
+    /// this PC instead of those built in; empty: off
+    /// ([`super::window_files`]). Left out while off, as an older version
+    /// can't read it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub window_files: String,
 }
 
 /// Every global setting, as `GET /api/v1/settings` returns them.
@@ -961,6 +967,7 @@ impl Default for Advanced {
             firmware_file: String::new(),
             update_url: String::new(),
             tray_only: true,
+            window_files: String::new(),
         }
     }
 }
@@ -2030,6 +2037,12 @@ impl Settings {
                 problem: "must be a file path, at most 1024 bytes".into(),
             });
         }
+        if a.window_files.len() > 1024 || a.window_files.contains('\0') {
+            return Err(SettingsError::Value {
+                field: "advanced.window_files".into(),
+                problem: "must be a folder's path, at most 1024 bytes".into(),
+            });
+        }
         Ok(())
     }
 }
@@ -2296,7 +2309,7 @@ fn settings_applies(patch: &Value) -> Applies {
             for field in fields.as_object().map(|f| f.keys()).into_iter().flatten() {
                 match (section.as_str(), field.as_str()) {
                     ("general" | "access" | "mqtt", _)
-                    | ("advanced", "update_url" | "tray_only")
+                    | ("advanced", "update_url" | "tray_only" | "window_files")
                     | (
                         "network",
                         "wifi_nodes" | "port" | "discovery" | "lan_window" | "quiet_wifi"

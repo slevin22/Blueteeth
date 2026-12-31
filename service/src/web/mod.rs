@@ -106,6 +106,7 @@ pub mod time;
 pub mod token;
 pub mod tools;
 pub mod upgrade;
+pub mod window_files;
 
 use boards::Boards;
 use logs::LogRing;
@@ -307,6 +308,8 @@ pub struct Shared {
     pub started: SystemTime,
     /// Several Blueteeth computers: this one's joins and routed devices.
     computers: Arc<crate::computers::Computers>,
+    /// The window's files from a folder (`advanced.window_files`).
+    window_files: window_files::WindowFiles,
     /// Whether this PC's Wi-Fi scans are held off ([`crate::wifi_quiet`]).
     wifi_quiet: Mutex<crate::wifi_quiet::Status>,
     /// Upgrading Blueteeth from the window.
@@ -367,6 +370,7 @@ impl Shared {
             rooms: Mutex::new(rooms::Rooms::default()),
             room_sending: Mutex::new(()),
             room_wake: Mutex::new(None),
+            window_files: window_files::WindowFiles::default(),
             wifi_quiet: Mutex::default(),
             upgrades: Arc::default(),
             reconnects: Mutex::new(reconnect::Reconnects::default()),

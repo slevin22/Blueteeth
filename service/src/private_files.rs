@@ -523,6 +523,13 @@ fn set_aside(path: &Path, why: &str) -> bool {
     }
 }
 
+/// The system's own PowerShell, to run `script`: no double quotes in it, and
+/// what it works on goes in the environment.
+#[cfg(windows)]
+pub(crate) fn powershell(script: &str) -> std::process::Command {
+    windows::powershell(script)
+}
+
 #[cfg(windows)]
 mod windows {
     use std::os::windows::process::CommandExt;
@@ -555,18 +562,24 @@ mod windows {
         parse_whoami(&String::from_utf8_lossy(&output.stdout))
     }
 
+    /// Windows PowerShell, to run `script` with no console window.
+    pub(super) fn powershell(script: &str) -> Command {
+        let mut command = Command::new(system32("WindowsPowerShell\\v1.0\\powershell.exe"));
+        command.creation_flags(CREATE_NO_WINDOW).args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            script,
+        ]);
+        command
+    }
+
     /// Runs [`SECURE_SCRIPT`] on `root`.
     fn check(root: &Path, full: &[&str], read: &[&str]) -> Result<Vec<(Finding, PathBuf)>, String> {
-        let mut command = Command::new(system32("WindowsPowerShell\\v1.0\\powershell.exe"));
+        let mut command = powershell(SECURE_SCRIPT);
         command
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-Command",
-                SECURE_SCRIPT,
-            ])
             .env("BLUETEETH_CHECK_DIR", root)
             .env("BLUETEETH_CHECK_FULL", full.join(","))
             .env("BLUETEETH_CHECK_READ", read.join(","))

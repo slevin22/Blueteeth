@@ -83,6 +83,7 @@ const RETIRED: &[&str] = &["mqtt/"];
 /// has borrowed. A field, or a whole section.
 pub const ONLY_HERE: &[&str] = &[
     "advanced/firmware_file",
+    "advanced/window_files",
     "mqtt/ca_file",
     "borrowed_nodes",
     "borrowed_devices",
@@ -107,6 +108,7 @@ pub const LOCAL: &[&str] = &[
     "advanced/log_detail",
     "advanced/keep_logs_days",
     "advanced/firmware_file",
+    "advanced/window_files",
     "advanced/update_url",
     "advanced/tray_only",
     "borrowed_nodes",

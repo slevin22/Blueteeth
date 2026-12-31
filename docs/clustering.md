@@ -732,7 +732,7 @@ A read of the whole (links, slots, sharing, joining, passed-on requests). Fixed:
   `/api/v1/computers/<id>/adapters`, from 0.6.1) only from a server of the cluster, never a client:
   using one can install a driver. `/api/v1/upgrade` likewise, as it replaces the program. (Since
   then a client's requests are held to a short list: [Clients](#clients).) Phones can't ask for them on any server. `rotate` from another server at most once per 10 minutes.
-- Never shared: `advanced/firmware_file` and `mqtt/ca_file` (paths another server could
+- Never shared: `advanced/firmware_file`, `advanced/window_files` and `mqtt/ca_file` (paths another server could
   point at its own image or certificate authority). A node's home must be a current member.
 
 Known and kept:

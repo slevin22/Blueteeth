@@ -1563,7 +1563,34 @@ impl Window {
         if crate::role::is_client() && !client_may_ask(&request.method, path) {
             return Reply::Answer(error(403, CLIENT_ONLY_SHOWS));
         }
+        if let Some(answer) = self.file_from_folder(request) {
+            return Reply::Answer(answer);
+        }
         self.dispatch(request, &asker)
+    }
+
+    /// One of the page's files from the folder the window's files are taken
+    /// from, if it's on. Only for this PC: other devices never get here.
+    fn file_from_folder(&self, request: &Incoming) -> Option<Answer> {
+        let Route::Asset(asset) = route(&request.method, &request.url) else {
+            return None;
+        };
+        let query = request.url.split_once('?').map_or("", |(_, query)| query);
+        if asset.path == "/index.html" && query.split('&').any(|q| q == "built-in") {
+            self.shared.pause_window_files();
+        }
+        Some(match self.shared.window_file(asset.path)? {
+            Ok(body) => Answer {
+                status: 200,
+                content_type: Some(asset.content_type),
+                headers: vec![("Cache-Control", "no-store".into())],
+                body,
+            },
+            Err(e) => {
+                warn!("window: can't read {} from its folder: {e}", asset.path);
+                error(404, "not in the folder the window's files are taken from")
+            }
+        })
     }
 
     /// Answers a request that passed its checks.
@@ -1911,6 +1938,9 @@ impl Window {
         self.review_sessions();
         let mut state = common.clone();
         state["service"] = service_json(self.shared.started);
+        if matches!(asker, Asker::Pc | Asker::PcLimited) {
+            state["service"]["window_files"] = self.shared.window_files_json();
+        }
         let (looking, on) = {
             let config = self.shared.config();
             let settings = &config.settings;
@@ -2273,6 +2303,13 @@ impl Window {
         if let Some(computer) = patch["computers"]["default"].as_str() {
             if let Err(refused) = self.shared.check_plays(computer) {
                 return refusable(Err(refused), 200);
+            }
+        }
+        if let Some(folder) = patch["advanced"]["window_files"].as_str() {
+            if !folder.is_empty() {
+                if let Err(why) = self.shared.check_window_files(folder) {
+                    return error(400, &format!("Not used: {why}"));
+                }
             }
         }
         let edited = match self.shared.edit_settings(|c| c.patch_settings(&patch)) {
@@ -4029,6 +4066,63 @@ mod tests {
         let set = answer(w.handle(&request("PATCH", "/api/v1/settings", &[AUTH], body)));
         assert_eq!(set.status, 200);
         assert_eq!(slots(&w), 8);
+    }
+
+    /// Windows only: the folder is made here, and there its permissions are
+    /// this administrator's.
+    #[cfg(windows)]
+    #[test]
+    fn the_windows_files_come_from_a_folder_on_this_pc_only() {
+        let dir = std::env::temp_dir().join(format!("bt-window-files-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), "edited").unwrap();
+        std::fs::write(dir.join("app.js"), "edited").unwrap();
+        std::fs::write(dir.join("other.js"), "edited").unwrap();
+        let w = lan_window();
+        let peer: IpAddr = PHONE.parse().unwrap();
+        let page = |url: &str| answer(w.handle(&request("GET", url, &[], "")));
+        let set = |folder: &str| {
+            let patch = json!({"advanced": {"window_files": folder}}).to_string();
+            answer(w.handle(&request("PATCH", "/api/v1/settings", &[AUTH], &patch))).status
+        };
+        let built_in = page("/").body;
+        assert_eq!(set("nowhere"), 400);
+        assert_eq!(page("/").body, built_in);
+
+        assert_eq!(set(&dir.to_string_lossy()), 200);
+        assert_eq!(page("/").body, b"edited");
+        assert_eq!(page("/app.css").status, 404, "not there");
+        assert_eq!(page("/other.js").status, 404, "none of the window's");
+        std::fs::write(dir.join("app.js"), "again").unwrap();
+        assert_eq!(page("/app.js").body, b"again", "read each time");
+        // Another device: those built in, and it can't set it.
+        let lan = |url: &str| answer(w.handle_lan(&lan_request("GET", url, &[], ""), peer));
+        assert_eq!(lan("/").body, built_in);
+        let cookie = signed_in(&w);
+        let headers = [("Cookie", cookie.as_str()), LAN_ORIGIN];
+        let off = r#"{"advanced":{"window_files":""}}"#;
+        let refused = lan_request("PATCH", "/api/v1/settings", &headers, off);
+        assert_eq!(answer(w.handle_lan(&refused, peer)).status, 403);
+
+        // The way back from a page that doesn't work.
+        assert_eq!(page("/?built-in").body, built_in);
+        assert_eq!(page("/app.css").status, 200);
+        let state = body(&answer(w.handle(&request(
+            "GET",
+            "/api/v1/state",
+            &[AUTH],
+            "",
+        ))));
+        assert_eq!(state["service"]["window_files"]["paused"], true);
+        assert_eq!(set(""), 200);
+        let state = body(&answer(w.handle(&request(
+            "GET",
+            "/api/v1/state",
+            &[AUTH],
+            "",
+        ))));
+        assert_eq!(state["service"]["window_files"], Value::Null);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

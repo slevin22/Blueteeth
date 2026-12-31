@@ -157,6 +157,16 @@ function clientStrip() {
     h('span', null, h('b', null, 'This PC is a Blueteeth client. '), 'It plays controllers and runs its nodes, but changes are made from one of the cluster’s servers.'));
 }
 
+// The window's files come from a folder (Settings → Advanced): said on every page, so it isn't left on by accident.
+function filesStrip() {
+  const f = store.state?.service?.window_files;
+  if (!f) return null;
+  return h('div', { class: 'notice' + (f.problem ? ' warn' : ' info'), role: 'note', 'data-key': 'files' },
+    h('span', null, h('b', null, f.problem ? 'The window’s folder isn’t used. ' : f.paused ? 'Built-in window files for now. ' : 'Window files from a folder. '),
+      f.problem ? f.problem + '. These are the built-in files. ' : f.paused ? 'The folder’s are back 10 minutes after you asked for these. ' : 'Reload to see a change. ',
+      h('a', { class: 'link', href: '#/settings/advanced' }, 'Settings')));
+}
+
 // Signed in with a role that can't change this page: there as long as the page is, so it may push the rest down.
 function roleStrip() {
   if (isLimited()) {
@@ -313,6 +323,8 @@ function build() {
     // This PC paused: said on every page, since its changes stay here until it's resumed.
     const paused = pausedStrip();
     if (paused) banners.prepend(paused);
+    const files = filesStrip();
+    if (files) banners.prepend(files);
     if (isClient() && clientPage(route.page) && !main.classList.contains('msgmain')) {
       // Joining and leaving stay (Network → Servers); everything else only shows.
       if (route.page !== 'network') holdEdits(main);

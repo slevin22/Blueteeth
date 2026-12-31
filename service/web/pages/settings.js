@@ -277,6 +277,9 @@ function sectionBody(sec, set) {
     perServer('advanced/update_url', { label: 'Update address', id: 'a-upd', hint: 'Where Blueteeth looks for new versions: an https:// address. Empty: Blueteeth’s own releases on GitHub. To stop checking, turn it off in General.',
       mine: a.update_url || '', setMine: (x) => p({ update_url: x }),
       make: ({ value, onPick, id, disabled }) => h('div', null, field({ id, mono: true, value: value || '', label: 'Update address', width: 260, disabled, onCommit: (v) => { const x = v.trim(); if (!badInput(store.ui.portErr, 'update_url', x === '' || /^https:\/\/\S+$/.test(x), 'Leave it empty, or start with https://.')) onPick(x); else emit(); } }), inputNote(store.ui.portErr, 'update_url')) }),
+    // This PC's own, never another server's (service: src/web/window_files.rs).
+    LAN ? null : row({ label: 'Window files from a folder', forId: 'a-files', hint: 'On this PC only. To try changes to this window without a new build: the folder with its files (service/web in the source). Empty: off. Reload the window to see a change. Only administrators may be able to change the folder. If the window no longer opens, go to http://127.0.0.1:' + a.window_port + '/?built-in, which uses the built-in files for 10 minutes.',
+      control: field({ id: 'a-files', mono: true, value: a.window_files || '', label: 'Window files from a folder', width: 260, onCommit: (v) => p({ window_files: v.trim() }) }) }),
   ];
   // The diagnostics row stays usable over the network.
   return [...lock(top), diagnosticsRow(), ...lock([resetRow()], true)];
