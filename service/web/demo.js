@@ -85,7 +85,8 @@ export function createBackend() {
     console_presets: consolePresets(fresh ? [] : [{ id: '0c0c0c01', name: 'Two on the TV', from: 'switch2', controllers: 2, faces: 'label' }]),
     // As service/src/web/looks.rs tells it.
     looks: fresh ? { nodes: {}, gradients: {} } : { nodes: { [A]: { icon: 'sofa', color: '#f97316' }, [B]: { icon: 'bed', color: '#a855f7' }, [C]: { icon: 'desk', color: '' } },
-      gradients: { '4C:B9:9B:11:2A:01': { angle: 135, stops: [{ at: 0, color: '#3b82f6' }, { at: 50, color: '#a855f7' }, { at: 100, color: '#ec4899' }] } } },
+      gradients: { '4C:B9:9B:11:2A:01': { angle: 135, stops: [{ at: 0, color: '#3b82f6' }, { at: 50, color: '#a855f7' }, { at: 100, color: '#ec4899' }] },
+        '04:03:D6:00:00:EC': { angle: 180, stops: [{ at: 0, color: '#0ea5e9' }, { at: 100, color: '#22c55e' }] } } },
     button_profiles: fresh ? [] : [{ id: '0b0b0b01', name: 'Swapped triggers', buttons: { LB: 'LT', LT: 'LB', RB: 'RT', RT: 'RB' } }],
     rooms: fresh ? [] : [{ id: '0a0a0a01', name: 'Living room', inside: null, pc: null, pc_chosen: '' }, { id: '0a0a0a04', name: 'Upstairs', inside: null, pc: null, pc_chosen: '' }, { id: '0a0a0a02', name: 'Bedroom', inside: '0a0a0a04', pc: null, pc_chosen: '' }, { id: '0a0a0a03', name: 'Office', inside: '0a0a0a04', pc: null, pc_chosen: '' }],
     quick_switches: [{ id: '3f0c9a12', name: 'Desk set', device: 'E4:17:D8:30:5B:02', devices: ['E4:17:D8:30:5B:02', 'D3:55:6E:0A:C2:77'], buttons: ['key:E0', 'key:45'], hold_ms: 0, computers: [] },
@@ -110,9 +111,9 @@ export function createBackend() {
     ],
     devices: [
       dev('4C:B9:9B:11:2A:01', 'DualSense', { family: 'DualSense Wireless Controller', vendor_id: 0x054c, product_id: 0x0ce6, busid: '1-2', rssi: -52, battery: 80, reports_per_s: 250, latency_ms: 0.8, settings: { name: null, presentation: 'native', player: '1', joycon: 'pair', color: '#3b82f6' } }),
-      dev('04:03:D6:00:00:EC', 'Joy-Con (L)', { label: 'Joy-Con (L) + (R)', family: 'Switch Pro Controller, from Joy-Con', pair_with: '58:2F:40:00:00:D3', rssi: -63, battery: 55 }),
+      dev('04:03:D6:00:00:EC', 'Joy-Con (L)', { label: 'Joy-Con (L) + (R)', family: 'Switch Pro Controller, from Joy-Con', pair_with: '58:2F:40:00:00:D3', rssi: -63, battery: 55, settings: { name: null, presentation: 'native', player: 'auto', joycon: 'pair', joycon_partner: '', handoff: 'default', color: '#0ea5e9' } }),
       // The right half dropped and came back through the Bedroom node: still one pair.
-      dev('58:2F:40:00:00:D3', 'Joy-Con (R)', { node: B, label: 'Joy-Con (L) + (R)', family: 'Switch Pro Controller, from Joy-Con', busid: '1-1', pair_with: '04:03:D6:00:00:EC', rssi: -66, battery: 60 }),
+      dev('58:2F:40:00:00:D3', 'Joy-Con (R)', { node: B, label: 'Joy-Con (L) + (R)', family: 'Switch Pro Controller, from Joy-Con', busid: '1-1', pair_with: '04:03:D6:00:00:EC', rssi: -66, battery: 60, settings: { name: null, presentation: 'native', player: 'auto', joycon: 'pair', joycon_partner: '', handoff: 'default', color: '#ef4444' } }),
       // Plays on the desk PC (several Blueteeth computers).
       dev('E4:17:D8:30:5B:02', 'TH80 keyboard', { family: 'Keyboard', kind: 'keyboard', identify: false, transport: 'le', rssi: -58, reports_per_s: 12, settings: { name: null, presentation: 'native', player: 'auto', joycon: 'pair', computer: DESK, handoff: 'never' } }),
       dev('7C:BB:8A:44:90:13', 'Xbox Wireless Controller', { node: B, held_by: { id: DESK, name: 'DESK-PC' }, family: 'Xbox controller', transport: 'le', rssi: -77, battery: 45, reports_per_s: 125, latency_ms: 1.1, busid: '2-1', settings: { name: null, presentation: 'native', player: '3', joycon: 'pair' },

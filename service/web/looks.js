@@ -1,8 +1,8 @@
 // The editors for how things look: a device's icon, colour or gradient, and a node's icon and colour (service:
 // src/web/looks.rs).
 import { store, emit, patchDevice, setNodeLook } from './api.js';
-import { h, group, field, slider, savedBadge } from './dom.js';
-import { DEVICE_ICONS, DEVICE_COLORS, NODE_ICONS, autoIcon, gradientOf, gradientCss, iconById, nodeLook } from './icons.js';
+import { h, group, field, slider, savedBadge, halves } from './dom.js';
+import { DEVICE_ICONS, JOYCON_ICONS, DEVICE_COLORS, NODE_ICONS, autoIcon, gradientOf, gradientCss, iconById, nodeLook } from './icons.js';
 
 const FIRST = '#3b82f6';
 const MOST = 8;
@@ -153,7 +153,30 @@ function gradientEditor(d, saved) {
 
 // ---------- a device's ----------
 // Its icon and colour: in the window, and in Home Assistant (docs/mqtt.md). Folded: chosen once, if at all.
-export function deviceLookBox(d, set) {
+// Joy-Cons used together: each half's own, one at a time.
+export function deviceLookBox(d) {
+  const both = halves(store.state, d);
+  if (both.length < 2) return h('details', { class: 'lookbox', 'data-key': 'look-' + d.address }, h('summary', null, 'Icon and colour'), lookEditor(d));
+  const at = store.ui.lookHalf === 'left' ? 0 : 1;
+  const half = both[at], other = both[1 - at];
+  const same = () => {
+    const color = half.settings.color || '', gradient = gradientOf(half.address, color);
+    patchDevice(other.address, { icon: half.settings.icon || 'auto', ...(gradient ? { gradient } : { color }) });
+  };
+  return h('details', { class: 'lookbox', 'data-key': 'look-' + d.address },
+    h('summary', null, 'Icon and colour'),
+    h('div', { class: 'wrap gap8' },
+      group({ label: 'Which half', view: true, value: at, options: [[0, 'Left half'], [1, 'Right half']], onPick: (v) => { store.ui.lookHalf = v ? 'right' : 'left'; emit(); } }),
+      h('button', { type: 'button', class: 'act', onclick: same }, at ? 'Use on the left half too' : 'Use on the right half too'),
+      both.filter((x) => x !== d).map((x) => savedBadge(store, 'device:' + x.address))),
+    h('p', { class: 'note' }, 'Each half keeps its own look. Together they’re shown side by side.'),
+    lookEditor(half));
+}
+
+const iconName = (id) => DEVICE_ICONS.concat(JOYCON_ICONS).find(([i]) => i === id)[1];
+
+function lookEditor(d) {
+  const set = d.settings || {};
   const auto = autoIcon(d);
   const color = set.color || '';
   const gradient = gradientOf(d.address, color);
@@ -165,10 +188,10 @@ export function deviceLookBox(d, set) {
     const at = DEVICE_COLORS.findIndex(([c]) => c === from);
     patchDevice(d.address, { gradient: { angle: 90, stops: [{ at: 0, color: from }, { at: 100, color: DEVICE_COLORS[(at + 3) % DEVICE_COLORS.length][0] }] } });
   };
-  return h('details', { class: 'lookbox', 'data-key': 'look-' + d.address },
-    h('summary', null, 'Icon and colour'),
+  // Keyed: what is typed or dragged for one half is never saved for the other.
+  return h('div', { 'data-key': 'lookof-' + d.address },
     h('p', { class: 'lbl' }, 'Icon'),
-    iconGrid({ groups: [['Icon', DEVICE_ICONS]], chosen: set.icon && set.icon !== 'auto' ? set.icon : 'auto', auto, autoTitle: 'Auto: by what it is (' + DEVICE_ICONS.find(([i]) => i === auto)[1] + ')', color: gradient || color,
+    iconGrid({ groups: [['Icon', DEVICE_ICONS]], chosen: set.icon && set.icon !== 'auto' ? set.icon : 'auto', auto, autoTitle: 'Auto: by what it is (' + iconName(auto) + ')', color: gradient || color,
       onPick: (icon) => patchDevice(d.address, { icon }) }),
     h('p', { class: 'lbl' }, 'Colour'),
     h('div', { class: 'mb14' }, group({ label: 'Colour', value: gradient ? 'gradient' : 'one', options: [['one', 'One colour'], ['gradient', 'Gradient']],

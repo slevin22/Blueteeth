@@ -456,7 +456,7 @@ function detail(st, d, features, weakDbm) {
         stats.map(([k, v]) => h('div', { class: 'between sm srow' }, h('span', { class: 'muted' }, k), h('span', { class: 'mono' }, v))),
         h('details', { class: 'techbox', 'data-key': 'tech-' + d.address }, h('summary', null, 'Details'),
           tech.map(([k, v]) => h('div', { class: 'between sm srow' }, h('span', { class: 'muted' }, k), h('span', { class: 'mono' }, v)))))),
-    deviceLookBox(d, set),
+    deviceLookBox(d),
     h('div', { class: 'actions' },
       isLimited() ? null : h('a', { class: 'act', href: '#/test/' + d.address }, 'Test'),
       h('button', { type: 'button', class: 'act', 'data-limited': '', disabled: !canRc || rcBusy, title: canRc ? RECONNECT_HINT : rcWhy,

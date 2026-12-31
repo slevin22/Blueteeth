@@ -757,6 +757,7 @@ button.dev{width:100%}
 .devicon{flex:none;color:var(--text)}
 .iconrow{display:flex;align-items:center;gap:10px;min-width:0}
 .headicon{display:flex;align-items:center;padding-top:18px}
+.duoicon{display:inline-flex;gap:2px;flex:none}
 .icongrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(40px,1fr));gap:6px;margin-bottom:14px}
 .iconhead{margin:0 0 6px}
 .iconpick{position:relative;display:flex;align-items:center;justify-content:center;height:40px;border-radius:8px;border:1px solid var(--line,transparent);background:var(--raised);cursor:pointer}

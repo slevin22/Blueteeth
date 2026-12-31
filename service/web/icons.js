@@ -3,7 +3,7 @@
 // Material Design icon of each. These are Blueteeth's own line drawings, in the
 // window's 24×24 stroke style; the controller makers' choices are shapes, not logos.
 import { store } from './api.js';
-import { h, icon, s } from './dom.js';
+import { h, halves, icon, s } from './dom.js';
 
 const PAD = 'M7 7h10a5 5 0 0 1 4.8 6.4l-.6 2.2a2.6 2.6 0 0 1-4.5 1L15 15H9l-1.7 1.6a2.6 2.6 0 0 1-4.5-1l-.6-2.2A5 5 0 0 1 7 7z';
 const ring = (x, y, r) => `M${x + r} ${y}a${r} ${r} 0 1 1-${2 * r} 0a${r} ${r} 0 1 1 ${2 * r} 0z`;
@@ -59,6 +59,22 @@ export const DEVICE_ICONS = [
   ['music', 'Music', 'M9 18V5l11-2v13' + ring(6, 18, 3) + ring(17, 16, 3)],
 ];
 
+// What a Joy-Con half is unless another icon was chosen; not offered to others. Used together, the two are drawn side
+// by side, each in its own colours.
+export const JOYCON_ICONS = [
+  ['joycon-left', 'Left Joy-Con', 'M16 2.5h-3.5A4.5 4.5 0 0 0 8 7v10a4.5 4.5 0 0 0 4.5 4.5H16z' + ring(12, 8, 1.5) + dot(12, 13.4) + dot(12, 17) + dot(10.4, 15.2) + dot(13.6, 15.2)],
+  ['joycon-right', 'Right Joy-Con', 'M8 2.5h3.5A4.5 4.5 0 0 1 16 7v10a4.5 4.5 0 0 1-4.5 4.5H8z' + dot(12, 7) + dot(12, 10.6) + dot(10.4, 8.8) + dot(13.6, 8.8) + ring(12, 16, 1.5)],
+];
+// Half their width and height: a gradient goes from edge to edge of the drawing.
+const JOYCON_BOX = [4, 9.5];
+
+// The icon of a Joy-Con half, or null for anything else.
+function joyconIcon(d) {
+  const named = /^Joy-Con (?:2 )?\((L|R)\)/.exec(d.name || '');
+  const side = d.joycon?.side || (named ? (named[1] === 'L' ? 'left' : 'right') : null);
+  return side && 'joycon-' + side;
+}
+
 // All but white and black read on both the light and the dark theme.
 export const DEVICE_COLORS = [
   ['#ef4444', 'Red'], ['#f97316', 'Orange'], ['#eab308', 'Yellow'], ['#84cc16', 'Lime'],
@@ -67,11 +83,14 @@ export const DEVICE_COLORS = [
   ['#ffffff', 'White'], ['#000000', 'Black'],
 ];
 
-// What a device is, as src/mqtt/snapshot.rs device_icon judges it: by USB vendor, else its name.
+// What a device is, as src/mqtt/snapshot.rs device_icon judges it: by USB vendor, else its name. (Home Assistant has no
+// icon for one Joy-Con: it gets the Switch's.)
 export function autoIcon(d) {
   if (d.kind === 'keyboard') return 'keyboard';
   if (d.kind === 'mouse') return 'mouse';
   if (d.kind === 'other') return 'bluetooth';
+  const half = joyconIcon(d);
+  if (half) return half;
   const byVendor = { 0x045e: 'xbox', 0x054c: 'playstation', 0x057e: 'switch', 0x28de: 'steam' }[d.vendor_id];
   if (byVendor) return byVendor;
   const n = String(d.name || '').toLowerCase();
@@ -162,7 +181,7 @@ export const NODE_ICONS = [
   ['Other', fromDevices('gamepad', 'joystick', 'wheel', 'speaker', 'headphones', 'fitness', 'music', 'bluetooth', 'person', 'baby', 'star', 'heart', 'crown', 'bolt', 'fire', 'rocket', 'ghost', 'robot', 'cat', 'dog', 'flower')],
 ];
 
-const ALL = new Map(DEVICE_ICONS.concat(...NODE_ICONS.map(([, icons]) => icons)).map(([id, , path]) => [id, path]));
+const ALL = new Map(DEVICE_ICONS.concat(JOYCON_ICONS, ...NODE_ICONS.map(([, icons]) => icons)).map(([id, , path]) => [id, path]));
 const isColor = (c) => /^#[0-9a-f]{6}$/i.test(c || '');
 
 // ---------- gradients (service: src/web/looks.rs) ----------
@@ -176,12 +195,12 @@ export const gradientCss = (g) => 'linear-gradient(' + g.angle + 'deg, ' + g.sto
 // Each drawing has its own, as one in a hidden part of the page isn't drawn elsewhere. Numbered from the start for every
 // drawing of the page, so that an unchanged page stays unchanged.
 let drawn = 0;
-function gradientStroke(g) {
+function gradientStroke(g, [wide, high]) {
   if (!drawn) queueMicrotask(() => { drawn = 0; });
   const id = 'grad-' + ++drawn + '-' + g.angle + '-' + g.stops.map((s) => s.color.slice(1) + s.at).join('-');
-  // As CSS draws it in a square: through the middle, long enough for the corners.
+  // As CSS draws it in a box: through the middle, long enough for the corners.
   const a = (g.angle * Math.PI) / 180, x = Math.sin(a), y = -Math.cos(a);
-  const half = 10 * (Math.abs(x) + Math.abs(y));
+  const half = wide * Math.abs(x) + high * Math.abs(y);
   const n = (v) => v.toFixed(2);
   return [id, s('linearGradient', { id, gradientUnits: 'userSpaceOnUse', x1: n(12 - x * half), y1: n(12 - y * half), x2: n(12 + x * half), y2: n(12 + y * half) },
     g.stops.map((stop) => s('stop', { offset: stop.at + '%', 'stop-color': stop.color })))];
@@ -189,16 +208,36 @@ function gradientStroke(g) {
 
 // ---------- drawing ----------
 // A device's icon in its colour or gradient (`settings`: its own, or a forgotten device's kept ones).
+// Joy-Cons used together: both halves.
 export function deviceIcon(d, size = 20, settings = d.settings || {}) {
-  const id = settings.icon && settings.icon !== 'auto' ? settings.icon : autoIcon(d);
-  return iconById(id, size, gradientOf(d.address || settings.address, settings.color) || settings.color);
+  const both = d.address && store.state ? halves(store.state, d) : [d];
+  if (both.length === 2) return pairIcon(both, size);
+  return iconById(chosenIcon(settings) || autoIcon(d), size, colorOf(d, settings));
+}
+
+const chosenIcon = (settings) => (settings?.icon && settings.icon !== 'auto' ? settings.icon : null);
+const colorOf = (d, settings = d.settings || {}) => gradientOf(d.address || settings.address, settings.color) || settings.color;
+
+// The left and the right half as one drawing, or, if another icon was chosen for one of them, as two. The Switch's icon
+// is both halves already.
+function pairIcon(both, size) {
+  const own = both.map((d) => { const id = chosenIcon(d.settings); return id === 'switch' ? null : id; });
+  if (own.some(Boolean)) return h('span', { class: 'duoicon' }, both.map((d, i) => iconById(own[i] || autoIcon(d), Math.round(size * 0.8), colorOf(d))));
+  const out = icon('', size, { class: 'devicon' });
+  out.replaceChildren(...both.map((d, i) => {
+    const color = colorOf(d);
+    const [stroke, gradient] = color?.stops ? gradientStroke(color, JOYCON_BOX) : [];
+    return s('g', { transform: 'translate(' + (i ? 5.5 : -5.5) + ' 0)', stroke: stroke ? 'url(#' + stroke + ')' : isColor(color) ? color : null },
+      gradient, s('path', { d: JOYCON_ICONS[i][2] }));
+  }));
+  return out;
 }
 
 // `color`: #rrggbb, a gradient, or nothing.
 export function iconById(id, size = 20, color = null) {
   const path = ALL.get(id) || ALL.get('gamepad');
   if (!color?.stops) return icon(path, size, { class: 'devicon', style: { color: isColor(color) ? color : '' } });
-  const [stroke, gradient] = gradientStroke(color);
+  const [stroke, gradient] = gradientStroke(color, id.startsWith('joycon-') ? JOYCON_BOX : [10, 10]);
   const out = icon(path, size, { class: 'devicon', stroke: 'url(#' + stroke + ')' });
   out.prepend(gradient);
   return out;
