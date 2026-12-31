@@ -40,6 +40,13 @@ enum {
     HID_CLASSIC_UNKNOWN_WAIT_MS = 20000,
     // The same call and answer is in the service's log at most this often.
     HID_CLASSIC_SAY_AGAIN_MS = 60000,
+    // Paired devices whose last call is remembered until it could be used.
+    HID_CLASSIC_CALLS = 4,
+    // A call this soon after one that failed is answered the other way.
+    HID_CLASSIC_CALL_AGAIN_MS = 60000,
+    // An accepted call has connected or failed by then: the adapter gives up
+    // after about 5 s (Core 5.3, Vol 4, Part E, 6.7).
+    HID_CLASSIC_CALL_WAIT_MS = 8000,
 };
 
 // Device ID profile 1.3 attributes (PnP Information record).
@@ -104,6 +111,7 @@ typedef struct {
     bool                                    announced;
     bool                                    came_up; // announced at least once on this link
     bool                                    called;  // a paired device's own connection
+    bool                                    encrypted;
     uint8_t                                 key_status; // why its key was refused, 0 if it wasn't
     bool                                    signal_ok; // passed (or skipped) the weak-link check
     // §17: an unknown device (no link key here) let in to ask the owner.
@@ -121,6 +129,17 @@ typedef struct {
     btstack_timer_source_t                  unknown_timer; // asks to pair in time, or is dropped
 } hid_classic_link_t;
 
+// A paired device's last call, until the device could be used.
+typedef struct {
+    bool                   used;
+    bool                   waiting; // accepted, not connected or failed yet
+    bool                   gentle;  // how it was answered (hid_classic_answer_call)
+    bd_addr_t              address;
+    uint32_t               since_ms;
+    btstack_timer_source_t timer;
+} hid_classic_call_t;
+
+static hid_classic_call_t hid_classic_calls[HID_CLASSIC_CALLS];
 static uint8_t            hid_classic_descriptors[HID_CLASSIC_DESCRIPTOR_STORAGE];
 static hid_classic_link_t hid_classic_links[HID_CLASSIC_MAX_LINKS];
 static int                hid_classic_open;
@@ -142,6 +161,7 @@ static btstack_timer_source_t hid_classic_fallback_timer;
 static hid_classic_link_t *hid_classic_ids_link;
 // Device ID attribute being reassembled from SDP's byte-at-a-time events.
 static uint8_t                                hid_classic_attribute[8];
+static uint16_t                               hid_classic_ids_events; // of any kind, in this query
 static btstack_packet_callback_registration_t hid_classic_hci_registration;
 
 // =============================================================================
@@ -197,6 +217,7 @@ static hid_classic_link_t *hid_classic_link_add(hci_con_handle_t handle, const b
             link->announced        = false;
             link->came_up          = false;
             link->called           = false;
+            link->encrypted        = false;
             link->key_status       = ERROR_CODE_SUCCESS;
             link->signal_ok        = true;
             link->unknown          = false;
@@ -221,12 +242,85 @@ static hid_classic_link_t *hid_classic_link_add(hci_con_handle_t handle, const b
 // service's log too, as otherwise it only seems not to wake up.
 static void hid_classic_call_failed(const bd_addr_t address, const char *what, uint8_t status)
 {
-    char text[96];
-    snprintf(text, sizeof text, "%s called, but %s (0x%02x)", bd_addr_to_str(address), what, status);
+    char text[112];
+    if (status != ERROR_CODE_SUCCESS) {
+        snprintf(text, sizeof text, "%s called, but %s (0x%02x)", bd_addr_to_str(address), what, status);
+    } else {
+        snprintf(text, sizeof text, "%s called, but %s", bd_addr_to_str(address), what);
+    }
     printf("[classic] %s\n", text);
 #if BLUETEETH_USB_LINK
     tunnel_node_log(TUNNEL_LOG_WARNING, text);
 #endif
+}
+
+static hid_classic_call_t *hid_classic_call_find(const bd_addr_t address)
+{
+    for (int i = 0; i < HID_CLASSIC_CALLS; i++) {
+        if (hid_classic_calls[i].used &&
+            memcmp(hid_classic_calls[i].address, address, BD_ADDR_LEN) == 0) {
+            return &hid_classic_calls[i];
+        }
+    }
+    return NULL;
+}
+
+// BTstack passes on nothing when an accepted call ends in some ways (a page
+// timeout, say), so silence is said here.
+static void hid_classic_on_call_timeout(btstack_timer_source_t *timer)
+{
+    hid_classic_call_t *call = btstack_run_loop_get_timer_context(timer);
+    if (call->used && call->waiting) {
+        call->waiting = false;
+        hid_classic_call_failed(call->address, "the adapter never finished connecting", 0);
+    }
+}
+
+// How to answer a paired device's call. Normally the node asks to be central
+// in the answer itself, best for several devices at once. If the device's
+// last call came to nothing, this one is answered the other way: the device
+// stays central, as Linux does it, and the node asks for encryption itself.
+// The two take turns. Returns whether this one is the gentle way.
+static bool hid_classic_answer_call(const bd_addr_t address)
+{
+    uint32_t            now    = btstack_run_loop_get_time_ms();
+    hid_classic_call_t *call   = hid_classic_call_find(address);
+    bool                gentle = false;
+    if (call != NULL) {
+        gentle = !call->gentle && now - call->since_ms < HID_CLASSIC_CALL_AGAIN_MS;
+    } else {
+        call = &hid_classic_calls[0]; // a free one, else the oldest
+        for (int i = 0; i < HID_CLASSIC_CALLS; i++) {
+            if (!hid_classic_calls[i].used) {
+                call = &hid_classic_calls[i];
+                break;
+            }
+            if (now - hid_classic_calls[i].since_ms > now - call->since_ms) {
+                call = &hid_classic_calls[i];
+            }
+        }
+    }
+    btstack_run_loop_remove_timer(&call->timer);
+    call->used     = true;
+    call->waiting  = true;
+    call->gentle   = gentle;
+    call->since_ms = now;
+    memcpy(call->address, address, BD_ADDR_LEN);
+    btstack_run_loop_set_timer_handler(&call->timer, &hid_classic_on_call_timeout);
+    btstack_run_loop_set_timer_context(&call->timer, call);
+    btstack_run_loop_set_timer(&call->timer, HID_CLASSIC_CALL_WAIT_MS);
+    btstack_run_loop_add_timer(&call->timer);
+    return gentle;
+}
+
+// The adapter finished a call, one way or the other.
+static void hid_classic_call_answered(const bd_addr_t address)
+{
+    hid_classic_call_t *call = hid_classic_call_find(address);
+    if (call != NULL) {
+        call->waiting = false;
+        btstack_run_loop_remove_timer(&call->timer);
+    }
 }
 
 // Announces the device once its descriptor, Device ID and name are all in
@@ -242,6 +336,11 @@ static void hid_classic_maybe_announce(hid_classic_link_t *link)
     }
     link->announced = true;
     link->came_up   = true;
+    hid_classic_call_t *call = hid_classic_call_find(link->address);
+    if (call != NULL) {
+        btstack_run_loop_remove_timer(&call->timer);
+        call->used = false; // its way worked
+    }
     btstack_run_loop_remove_timer(&link->name_timer);
     uint16_t cid = link->hid_cid;
     tunnel_node_device_up(TUNNEL_TRANSPORT_CLASSIC, cid, 0, link->address, &link->ids, link->name,
@@ -321,6 +420,20 @@ static void hid_classic_on_name(const uint8_t *packet)
     hid_classic_request_names();
 }
 
+// Without IDs a controller may be taken for a plain gamepad: said in the
+// service's log, with how much came, so "it has none" can be told from "the
+// query failed" and from an answer this node didn't understand.
+static void hid_classic_say_no_ids(const bd_addr_t address, uint8_t status)
+{
+    char text[112];
+    snprintf(text, sizeof text, "%s: no vendor and product ID (status 0x%02x, %u bytes answered)",
+             bd_addr_to_str(address), status, (unsigned)(hid_classic_ids_events > 0 ? hid_classic_ids_events - 1 : 0));
+    printf("[classic] %s\n", text);
+#if BLUETEETH_USB_LINK
+    tunnel_node_log(TUNNEL_LOG_WARNING, text);
+#endif
+}
+
 // Device ID record answers, one attribute byte at a time.
 static void hid_classic_on_sdp_event(uint8_t packet_type, uint16_t channel, uint8_t *packet,
                                      uint16_t size)
@@ -332,8 +445,10 @@ static void hid_classic_on_sdp_event(uint8_t packet_type, uint16_t channel, uint
     if (link == NULL) {
         return;
     }
+    hid_classic_ids_events++;
     switch (hci_event_packet_get_type(packet)) {
-    // One byte of a value; the getters are named after the event's old name.
+    // One byte of a value. The getters say "byte", but BTstack sends no
+    // SDP_EVENT_QUERY_ATTRIBUTE_BYTE.
     case SDP_EVENT_QUERY_ATTRIBUTE_VALUE: {
         if (sdp_event_query_attribute_byte_get_record_id(packet) != 0) {
             break; // only the primary record
@@ -377,6 +492,9 @@ static void hid_classic_on_sdp_event(uint8_t packet_type, uint16_t channel, uint
         printf("[classic] %s: IDs %04x:%04x v%04x (source %u)\n", bd_addr_to_str(link->address),
                link->ids.vendor_id, link->ids.product_id, link->ids.version,
                (unsigned)link->ids.source);
+        if (link->ids.source == 0) {
+            hid_classic_say_no_ids(link->address, sdp_event_query_complete_get_status(packet));
+        }
         link->ids_done = true;
         hid_classic_maybe_announce(link);
         break;
@@ -392,9 +510,12 @@ static void hid_classic_start_ids_query(void *context)
     if (!link->used || link->ids_done) {
         return;
     }
-    hid_classic_ids_link = link;
-    if (sdp_client_query_uuid16(&hid_classic_on_sdp_event, link->address,
-                                BLUETOOTH_SERVICE_CLASS_PNP_INFORMATION) != ERROR_CODE_SUCCESS) {
+    hid_classic_ids_link   = link;
+    hid_classic_ids_events = 0;
+    uint8_t status = sdp_client_query_uuid16(&hid_classic_on_sdp_event, link->address,
+                                             BLUETOOTH_SERVICE_CLASS_PNP_INFORMATION);
+    if (status != ERROR_CODE_SUCCESS) {
+        hid_classic_say_no_ids(link->address, status);
         hid_classic_ids_link = NULL;
         link->ids_done       = true;
         hid_classic_maybe_announce(link);
@@ -557,7 +678,7 @@ static void hid_classic_say_call(const bd_addr_t address, const char *answer)
     static bd_addr_t   last_address;
     static const char *last_answer;
     static uint32_t    last_ms;
-    char               text[80];
+    char               text[96];
     snprintf(text, sizeof text, "%s called: %s", bd_addr_to_str(address), answer);
     printf("[classic] %s\n", text);
     uint32_t now = btstack_run_loop_get_time_ms();
@@ -604,7 +725,11 @@ static int hid_classic_accept_connection(bd_addr_t address, hci_link_type_t link
         printf("[classic] %s: refused, too many connections starting\n", bd_addr_to_str(address));
         return 0;
     }
-    hid_classic_say_call(address, "let in");
+    bool gentle = !unknown && hid_classic_answer_call(address);
+    // BTstack reads this when it sends the answer, right after this.
+    hci_set_master_slave_policy(gentle ? HCI_ROLE_SLAVE : HCI_ROLE_MASTER);
+    hid_classic_say_call(address, gentle ? "let in, staying peripheral (its last call failed)"
+                                         : "let in");
     return 1;
 }
 
@@ -621,6 +746,7 @@ static void hid_classic_on_encryption(const uint8_t *packet)
                hci_event_encryption_change_get_status(packet));
         return;
     }
+    link->encrypted = true;
     printf("[classic] %s: encrypted %s\n", bd_addr_to_str(link->address),
            link->paired_now ? "after a NEW pairing" : "with a STORED link key (no pairing)");
 }
@@ -676,6 +802,7 @@ static void hid_classic_on_hci_event(uint8_t packet_type, uint16_t channel, uint
         if (fresh) {
             hid_classic_fresh = false; // this attempt's connection is over, one way or the other
         }
+        hid_classic_call_answered(address);
         if (hci_event_connection_complete_get_status(packet) != ERROR_CODE_SUCCESS) {
             if (incoming && !entry.unknown) {
                 hid_classic_call_failed(address, "the connection failed",
@@ -699,6 +826,10 @@ static void hid_classic_on_hci_event(uint8_t packet_type, uint16_t channel, uint
         if (incoming) {
             link->class_of_device = entry.class_of_device;
             link->called          = !entry.unknown;
+        }
+        const hid_classic_call_t *call = hid_classic_call_find(address);
+        if (link->called && call != NULL && call->gentle) {
+            gap_request_security_level(handle, LEVEL_2);
         }
         if (incoming && entry.unknown) {
             link->unknown = true;
@@ -823,16 +954,19 @@ static void hid_classic_on_hci_event(uint8_t packet_type, uint16_t channel, uint
     case HCI_EVENT_DISCONNECTION_COMPLETE: {
         hid_classic_link_t *link = hid_classic_link_by_handle(
             hci_event_disconnection_complete_get_connection_handle(packet));
-        room_classic_link_gone(hci_event_disconnection_complete_get_connection_handle(packet));
+        bool checking = room_classic_link_gone(
+            hci_event_disconnection_complete_get_connection_handle(packet));
         if (link != NULL && link->unknown && !link->allowed) {
             pairing_unknown_gone(link->address);
         }
         // Not a link dropped for its signal, which room.c reports.
-        if (link != NULL && link->called && !link->came_up && link->signal_ok) {
+        if (link != NULL && link->called && !link->came_up && (link->signal_ok || checking)) {
             if (link->key_status != ERROR_CODE_SUCCESS) {
                 hid_classic_call_failed(link->address, "its key was refused", link->key_status);
             } else {
-                hid_classic_call_failed(link->address, "its link ended before it could be used",
+                hid_classic_call_failed(link->address,
+                                        link->encrypted ? "its link ended before it could be used"
+                                                        : "its link ended before it was encrypted",
                                         hci_event_disconnection_complete_get_reason(packet));
             }
         }

@@ -106,8 +106,8 @@ void room_le_unusable(uint8_t address_type, const uint8_t address[6], hci_con_ha
 // announcing it. False: no check (off, or no room for one).
 bool room_classic_check_start(hci_con_handle_t handle, const uint8_t address[6]);
 
-// The link went away (stops its check, if any).
-void room_classic_link_gone(hci_con_handle_t handle);
+// The link went away. Returns whether its signal was still being checked.
+bool room_classic_link_gone(hci_con_handle_t handle);
 
 #else
 
@@ -155,9 +155,10 @@ static inline bool room_classic_check_start(hci_con_handle_t handle, const uint8
     (void)handle, (void)address;
     return false;
 }
-static inline void room_classic_link_gone(hci_con_handle_t handle)
+static inline bool room_classic_link_gone(hci_con_handle_t handle)
 {
     (void)handle;
+    return false;
 }
 
 #endif

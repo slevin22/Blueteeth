@@ -68,6 +68,8 @@ hci_con_handle_t fake_classic_connects(void);
 bool             fake_classic_requests(const uint8_t address[6]); // whether it's let in
 hci_con_handle_t fake_classic_comes_in(const uint8_t address[6]);
 void             fake_classic_asks_to_pair(const uint8_t address[6]);
+uint8_t          fake_classic_role(void); // asked for in the last answer
+int              fake_classic_encryption_asked(void);
 int              fake_classic_accepted(void); // confirmations said yes to
 int              fake_classic_refused(void);  // ...and no
 void             fake_hid_opens(hci_con_handle_t handle, uint16_t cid);

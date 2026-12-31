@@ -601,7 +601,14 @@ static void a_device_that_calls_and_cant_be_used_is_logged(void)
     test_last_log[0] = '\0';
     hci_con_handle_t handle = fake_classic_comes_in(KEYBOARD);
     fake_disconnects(handle, ERROR_CODE_REMOTE_USER_TERMINATED_CONNECTION);
-    CHECK(strstr(test_last_log, "ended before it could be used (0x13)") != NULL);
+    CHECK(strstr(test_last_log, "ended before it was encrypted (0x13)") != NULL);
+    // Also while its signal is still being checked, as by default.
+    node_settings_set_room(TUNNEL_SETTING_WEAK_BELOW, (uint8_t)-85);
+    test_last_log[0] = '\0';
+    handle           = fake_classic_comes_in(KEYBOARD);
+    fake_disconnects(handle, ERROR_CODE_REMOTE_USER_TERMINATED_CONNECTION);
+    CHECK(strstr(test_last_log, "ended before it was encrypted (0x13)") != NULL);
+    node_settings_set_room(TUNNEL_SETTING_WEAK_BELOW, 0);
     // One that was used just ends.
     test_last_log[0] = '\0';
     handle           = fake_classic_comes_in(KEYBOARD);
@@ -610,7 +617,39 @@ static void a_device_that_calls_and_cant_be_used_is_logged(void)
     CHECK(test_devices_up == 1);
     fake_hid_closes(7);
     fake_disconnects(handle, ERROR_CODE_REMOTE_USER_TERMINATED_CONNECTION);
-    CHECK(test_last_log[0] == '\0');
+    CHECK(strstr(test_last_log, "called, but") == NULL);
+    teardown();
+}
+
+static void a_device_whose_call_failed_is_answered_the_other_way(void)
+{
+    setup();
+    bond_record_t bond = classic_bond(KEYBOARD, 0x11);
+    CHECK(push(&bond) == TUNNEL_BOND_PUSH_STORED);
+    fake_pass(120000); // calls of the tests before are forgotten
+    int asked = fake_classic_encryption_asked();
+    test_last_log[0] = '\0';
+    CHECK(fake_classic_requests(KEYBOARD)); // accepted, and then nothing
+    CHECK(fake_classic_role() == HCI_ROLE_MASTER);
+    fake_pass(10000);
+    CHECK(strstr(test_last_log, "never finished connecting") != NULL);
+    hci_con_handle_t handle = fake_classic_comes_in(KEYBOARD);
+    CHECK(fake_classic_role() == HCI_ROLE_SLAVE);
+    CHECK(fake_classic_encryption_asked() == asked + 1);
+    fake_disconnects(handle, ERROR_CODE_REMOTE_USER_TERMINATED_CONNECTION);
+    handle = fake_classic_comes_in(KEYBOARD); // that failed too: they take turns
+    CHECK(fake_classic_role() == HCI_ROLE_MASTER);
+    CHECK(fake_classic_encryption_asked() == asked + 1);
+    fake_name_arrives(KEYBOARD, "Keyboard");
+    fake_hid_opens(handle, 7);
+    CHECK(test_devices_up == 1);
+    test_last_log[0] = '\0';
+    fake_pass(10000);
+    CHECK(strstr(test_last_log, "called, but") == NULL);
+    fake_hid_closes(7);
+    fake_disconnects(handle, ERROR_CODE_REMOTE_USER_TERMINATED_CONNECTION);
+    CHECK(fake_classic_requests(KEYBOARD)); // it worked: the usual way again
+    CHECK(fake_classic_role() == HCI_ROLE_MASTER);
     teardown();
 }
 
@@ -630,6 +669,17 @@ static void a_classic_device_is_announced_with_its_ids(void)
     CHECK(test_last_ids.source == TUNNEL_ID_SOURCE_USB);
     CHECK(test_last_ids.vendor_id == 0x054C && test_last_ids.product_id == 0x0CE6);
     CHECK(test_last_ids.version == 0x0100);
+    // One that gives none is in the log.
+    static const fake_device_id_t NONE = {.source = 0};
+    fake_classic_device_id(&NONE);
+    fake_hid_closes(7);
+    fake_disconnects(handle, ERROR_CODE_REMOTE_USER_TERMINATED_CONNECTION);
+    handle = fake_classic_comes_in(KEYBOARD);
+    fake_name_arrives(KEYBOARD, "Keyboard");
+    test_last_log[0] = '\0';
+    fake_hid_opens(handle, 8);
+    CHECK(test_devices_up == 2);
+    CHECK(strstr(test_last_log, "no vendor and product ID (status 0x00") != NULL);
     teardown();
 }
 
@@ -817,6 +867,7 @@ int main(void)
     RUN_TEST(a_device_that_opens_hid_again_is_announced_again);
     RUN_TEST(a_classic_device_is_announced_with_its_ids);
     RUN_TEST(a_device_that_calls_and_cant_be_used_is_logged);
+    RUN_TEST(a_device_whose_call_failed_is_answered_the_other_way);
     RUN_TEST(a_scan_started_again_looks_for_classic_devices_too);
     RUN_TEST(a_scan_names_a_switch2_controller);
     RUN_TEST(a_strangers_advertisements_read_no_flash);

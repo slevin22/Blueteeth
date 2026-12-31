@@ -34,6 +34,8 @@ typedef struct {
 
 static uint32_t                                fake_now;
 static btstack_timer_source_t                 *fake_timers[FAKE_TIMERS];
+static uint8_t                                 fake_role;
+static int                                     fake_encryption_asked;
 static bool                                    fake_twice;
 static fake_tag_t                              fake_tags[FAKE_TAGS];
 static hci_connection_t                        fake_pool[FAKE_LINKS];
@@ -907,7 +909,10 @@ uint8_t gatt_client_read_value_of_characteristics_by_uuid16(btstack_packet_handl
 // clang-format off
 void    hci_dump_log(int level, const char *format, ...) { (void)level, (void)format; }
 void    hci_set_inquiry_mode(inquiry_mode_t mode) { (void)mode; }
-void    hci_set_master_slave_policy(uint8_t policy) { (void)policy; }
+void    hci_set_master_slave_policy(uint8_t policy) { fake_role = policy; }
+uint8_t fake_classic_role(void) { return fake_role; }
+int     fake_classic_encryption_asked(void) { return fake_encryption_asked; }
+void    gap_request_security_level(hci_con_handle_t h, gap_security_level_t l) { (void)h, (void)l; fake_encryption_asked++; }
 void    gap_connectable_control(uint8_t on) { (void)on; }
 void    gap_delete_all_link_keys(void) {}
 int     gap_pin_code_negative(bd_addr_t a) { (void)a; return 0; }

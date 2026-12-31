@@ -871,11 +871,14 @@ bool room_classic_check_start(hci_con_handle_t handle, const uint8_t address[6])
     return false;
 }
 
-void room_classic_link_gone(hci_con_handle_t handle)
+bool room_classic_link_gone(hci_con_handle_t handle)
 {
+    bool checking = false;
     for (int i = 0; i < ROOM_MAX_CHECKS; i++) {
         if (room_checks[i].used && room_checks[i].handle == handle) {
             room_checks[i].used = false;
+            checking            = true;
         }
     }
+    return checking;
 }

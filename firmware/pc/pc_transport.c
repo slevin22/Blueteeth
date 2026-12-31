@@ -240,6 +240,13 @@ static void pc_transport_check_read(const uint8_t *packet, uint16_t size)
         }
         pc_hearing_event(piece, length, pieces > 0, pc_os_ticks_ms());
         radio_counts_event(piece, length, pieces > 0, btstack_run_loop_get_time_ms());
+        // BTstack passes some of these on to nobody.
+        if (length >= 13 && piece[0] == HCI_EVENT_CONNECTION_COMPLETE && piece[2] != ERROR_CODE_SUCCESS) {
+            printf("[usb] a Classic connection failed (status 0x%02x)\n", piece[2]);
+        } else if (length >= 6 && piece[0] == HCI_EVENT_COMMAND_STATUS && piece[2] != ERROR_CODE_SUCCESS &&
+                   little_endian_read_16(piece, 4) == HCI_OPCODE_HCI_ACCEPT_CONNECTION_REQUEST) {
+            printf("[usb] the adapter wouldn't accept a Classic connection (status 0x%02x)\n", piece[2]);
+        }
         size_t used = strlen(text);
         if (pc_transport_usb_log && used + 40 < sizeof text) {
             snprintf(text + used, sizeof text - used, "%s", pieces > 0 ? " + " : "");
