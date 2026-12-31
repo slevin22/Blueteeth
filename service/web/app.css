@@ -777,6 +777,7 @@ button.dev{width:100%}
 .gradstop{position:absolute;top:50%;width:20px;height:36px;padding:0;transform:translate(-50%,-50%);border:2px solid var(--panel);border-radius:8px;box-shadow:0 0 0 1px var(--edge);cursor:ew-resize;touch-action:none}
 .gradstop::after{content:'';position:absolute;inset:-6px -4px}
 .gradstop[data-sel]{z-index:1;box-shadow:0 0 0 3px var(--text)}
+.gradpick{bottom:0}
 .gradrow{align-items:center;margin-bottom:12px}
 .act.pick{position:relative;cursor:pointer}
 .act.pick:focus-within{outline:2px solid var(--text);outline-offset:2px}

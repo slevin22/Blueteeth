@@ -94,8 +94,19 @@ function gradientEditor(d, saved) {
     for (let i = 1; i < ends.length - 1; i++) if (ends[i + 1] - ends[i] > ends[best + 1] - ends[best]) best = i;
     return (ends[best] + ends[best + 1]) / 2;
   };
+  // The chooser for a marker's own colour, opened there: a double click, or Enter.
+  const choose = (i) => {
+    const input = document.querySelector('.gradbar .gradpick');
+    if (!input) return;
+    ui.sel = ui.picking = i;
+    input.value = live().stops[i].color;
+    input.style.left = live().stops[i].at + '%';
+    try { input.showPicker(); } catch (e) { input.click(); }
+    emit();
+  };
   const along = (e) => { const r = e.currentTarget.closest('.gradbar').getBoundingClientRect(); return ((e.clientX - r.left) / r.width) * 100; };
   const keys = (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); choose(at()); return; }
     const i = at(), from = live().stops[i].at, by = e.shiftKey ? 10 : 1;
     const to = { ArrowLeft: from - by, ArrowDown: from - by, ArrowRight: from + by, ArrowUp: from + by, Home: 0, End: 100 }[e.key];
     if (to !== undefined) { e.preventDefault(); moveTo(i, to); } else if (e.key === 'Delete' && live().stops.length > 2) { e.preventDefault(); remove(); }
@@ -112,13 +123,15 @@ function gradientEditor(d, saved) {
     h('p', { class: 'lbl' }, 'Colours'),
     h('div', { class: 'gradbar', title: full ? null : 'Click to add a colour here', style: { background: gradientCss({ angle: 90, stops: shown.stops }) },
       onclick: (e) => { if (e.target === e.currentTarget) add(along(e)); } },
-    stops.map((s, i) => h('button', { type: 'button', role: 'slider', class: 'gradstop', 'data-key': 'gs-' + i, 'aria-label': 'Colour ' + (i + 1) + ' of ' + stops.length, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': s.at, 'aria-valuetext': s.at + ' %, ' + s.color,
+    stops.map((s, i) => h('button', { type: 'button', role: 'slider', class: 'gradstop', 'data-key': 'gs-' + i, 'aria-label': 'Colour ' + (i + 1) + ' of ' + stops.length, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': s.at, 'aria-valuetext': s.at + ' %, ' + s.color, title: 'Drag to move, double-click to choose its colour',
       'data-sel': i === sel, style: { left: s.at + '%', background: s.color },
       onpointerdown: (e) => { if (e.button) return; e.currentTarget.setPointerCapture(e.pointerId); if (ui.sel !== i) { ui.sel = i; emit(); } },
       onpointermove: (e) => { if (e.currentTarget.hasPointerCapture(e.pointerId) && within(along(e)) !== live().stops[i]?.at) moveTo(i, along(e)); },
       onpointerup: letGo, onpointercancel: () => { ui.draft = null; emit(); },
       onfocus: () => { if (!ui.draft && ui.sel !== i) { ui.sel = i; emit(); } },
-      onkeydown: keys, onkeyup: letGo, onblur: letGo }))),
+      onkeydown: keys, onkeyup: letGo, onblur: letGo, ondblclick: () => choose(i) })),
+    // Kept as it is while the page is drawn again: the chooser may be open.
+    h('input', { type: 'color', class: 'sr gradpick', 'data-key': 'gs-pick', 'data-keep': '', tabindex: -1, 'aria-hidden': 'true', style: { left: cur.at + '%' }, onchange: (e) => change(ui.picking, { color: e.target.value }) })),
     h('div', { class: 'wrap gap8 gradrow' },
       h('span', { class: 'strong500' }, 'Colour ' + (sel + 1) + ' of ' + stops.length),
       h('label', { class: 'inl' }, 'at', field({ id: 'gradat', type: 'number', min: 0, max: 100, width: 72, value: cur.at, label: 'Where this colour is, in percent',
