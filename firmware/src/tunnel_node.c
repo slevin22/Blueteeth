@@ -178,12 +178,10 @@ static void tunnel_node_send_log(uint8_t level, const char *text)
     tunnel_node_send(TUNNEL_TYPE_LOG, length, time_us_32());
 }
 
-#if BLUETEETH_CONSOLE_USB
 void tunnel_node_log(uint8_t level, const char *text)
 {
     tunnel_node_send_log(level, text);
 }
-#endif
 
 #if BLUETEETH_PC
 void tunnel_node_log_info(const char *text)

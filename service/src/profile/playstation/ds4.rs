@@ -55,8 +55,10 @@ use crate::xbox360::{self, Output};
 // Constants
 // =============================================================================
 
+/// DS4 v2, which a DS4 without IDs is taken for.
+pub(super) const V2: u16 = 0x09CC;
 /// DS4 v1 and v2 product IDs (the same over Bluetooth and USB).
-const PRODUCT_IDS: [u16; 2] = [0x05C4, 0x09CC];
+const PRODUCT_IDS: [u16; 2] = [0x05C4, V2];
 
 /// Endpoints of the real controller's HID interface.
 pub const IN_ENDPOINT: u8 = 4;

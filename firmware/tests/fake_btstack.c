@@ -51,6 +51,8 @@ static const uint8_t                          *fake_hids_writing; // the report 
 static btstack_packet_handler_t                fake_hid_handler;
 static int (*fake_filter)(bd_addr_t address, hci_link_type_t type);
 static const btstack_link_key_db_t *fake_keys;
+static const fake_device_id_t      *fake_device_id; // what the device's Device ID record says
+static btstack_packet_handler_t     fake_sdp_handler;
 static bool                         fake_page_cancelled;
 static int                          fake_yes, fake_no;
 static enum { FAKE_IDLE, FAKE_ACTIVE, FAKE_STOPPING } fake_inquiry;
@@ -211,6 +213,7 @@ void fake_reset(void)
     fake_sm_count       = 0;
     fake_yes            = 0;
     fake_hids_writing   = NULL;
+    fake_device_id      = NULL;
     fake_no             = 0;
     fake_inquiry        = FAKE_IDLE;
     fake_twice          = false;
@@ -823,12 +826,66 @@ uint8_t hid_host_connect(bd_addr_t address, hid_protocol_mode_t mode, uint16_t *
     return ERROR_CODE_SUCCESS;
 }
 
-// No Device ID record, no Device Information Service and no name to read: the
-// modules go on without them.
+void fake_classic_device_id(const fake_device_id_t *device_id)
+{
+    fake_device_id = device_id;
+}
+
+// One attribute of the Device ID record: its data element, a byte at a time.
+static void fake_sdp_attribute(uint16_t attribute, const uint8_t *element, uint16_t length)
+{
+    for (uint16_t i = 0; i < length; i++) {
+        uint8_t event[FAKE_EVENT_MAX] = {SDP_EVENT_QUERY_ATTRIBUTE_BYTE, 9};
+        little_endian_store_16(event, 4, attribute);
+        little_endian_store_16(event, 6, length);
+        little_endian_store_16(event, 8, i);
+        event[10] = element[i];
+        fake_sdp_handler(HCI_EVENT_PACKET, 0, event, sizeof event);
+    }
+}
+
+static void fake_sdp_uint16(uint16_t attribute, uint16_t value)
+{
+    uint8_t element[3] = {DE_UINT << 3 | DE_SIZE_16};
+    big_endian_store_16(element, 1, value);
+    fake_sdp_attribute(attribute, element, sizeof element);
+}
+
+// The Device ID record as a device sends it (Device ID profile 1.3 §5), if the
+// test gave one. Without: no Device ID record, and the modules go on without
+// it, as without a Device Information Service or a name to read.
 uint8_t sdp_client_register_query_callback(btstack_context_callback_registration_t *registration)
 {
-    (void)registration;
-    return ERROR_CODE_COMMAND_DISALLOWED;
+    if (fake_device_id == NULL) {
+        return ERROR_CODE_COMMAND_DISALLOWED;
+    }
+    registration->callback(registration->context);
+    return ERROR_CODE_SUCCESS;
+}
+
+uint8_t sdp_client_query_uuid16(btstack_packet_handler_t handler, bd_addr_t address, uint16_t uuid)
+{
+    (void)address, (void)uuid;
+    static const uint8_t PRIMARY[2] = {DE_BOOL << 3 | DE_SIZE_8, 1};
+    fake_sdp_handler                = handler;
+    fake_sdp_uint16(BLUETOOTH_ATTRIBUTE_SPECIFICATION_ID, 0x0103);
+    fake_sdp_uint16(BLUETOOTH_ATTRIBUTE_VENDOR_ID, fake_device_id->vendor);
+    fake_sdp_uint16(BLUETOOTH_ATTRIBUTE_PRODUCT_ID, fake_device_id->product);
+    fake_sdp_uint16(BLUETOOTH_ATTRIBUTE_VERSION, fake_device_id->version);
+    fake_sdp_attribute(BLUETOOTH_ATTRIBUTE_PRIMARY_RECORD, PRIMARY, sizeof PRIMARY);
+    fake_sdp_uint16(BLUETOOTH_ATTRIBUTE_VENDOR_ID_SOURCE, fake_device_id->source);
+    uint8_t event[FAKE_EVENT_MAX] = {SDP_EVENT_QUERY_COMPLETE, 1, ERROR_CODE_SUCCESS};
+    handler(HCI_EVENT_PACKET, 0, event, sizeof event);
+    return ERROR_CODE_SUCCESS;
+}
+
+bool de_element_get_uint16(const uint8_t *element, uint16_t *value)
+{
+    if (element[0] != (DE_UINT << 3 | DE_SIZE_16)) {
+        return false;
+    }
+    *value = big_endian_read_16(element, 1);
+    return true;
 }
 
 uint8_t device_information_service_client_query(hci_con_handle_t         handle,
@@ -882,8 +939,6 @@ uint8_t hid_host_accept_connection(uint16_t cid, hid_protocol_mode_t mode) { (vo
 uint8_t hid_host_send_get_report(uint16_t c, hid_report_type_t t, uint16_t i) { (void)c, (void)t, (void)i; return 0; }
 uint8_t hid_host_send_report(uint16_t c, uint16_t i, const uint8_t *r, uint16_t n) { (void)c, (void)i, (void)r, (void)n; return 0; }
 uint8_t hid_host_send_set_report(uint16_t c, hid_report_type_t t, uint16_t i, const uint8_t *r, uint8_t n) { (void)c, (void)t, (void)i, (void)r, (void)n; return 0; }
-uint8_t sdp_client_query_uuid16(btstack_packet_handler_t h, bd_addr_t a, uint16_t u) { (void)h, (void)a, (void)u; return 0; }
-bool    de_element_get_uint16(const uint8_t *e, uint16_t *v) { (void)e, (void)v; return 0; }
 void    sm_bonding_decline(hci_con_handle_t h) { (void)h; }
 void    sm_just_works_confirm(hci_con_handle_t h) { (void)h; }
 void    sm_numeric_comparison_confirm(hci_con_handle_t h) { (void)h; }

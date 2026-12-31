@@ -6,6 +6,7 @@
  */
 
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "bonds.h"
@@ -49,18 +50,31 @@ void tunnel_node_send_message(uint8_t type, const uint8_t *payload, size_t lengt
     }
 }
 
-static uint16_t test_last_id;
+static uint16_t          test_last_id;
+static tunnel_node_ids_t test_last_ids;
 
 void tunnel_node_device_up(uint8_t transport, uint16_t id, uint8_t address_type,
                            const uint8_t address[TUNNEL_ADDRESS_LEN], const tunnel_node_ids_t *ids,
                            const char *name, const uint8_t *descriptor, uint16_t descriptor_length)
 {
-    (void)transport, (void)address_type, (void)ids, (void)name, (void)descriptor;
+    (void)transport, (void)address_type, (void)name, (void)descriptor;
     test_last_id = id;
+    memset(&test_last_ids, 0, sizeof test_last_ids);
+    if (ids != NULL) {
+        test_last_ids = *ids;
+    }
     (void)descriptor_length;
     test_devices_up++;
     memcpy(test_last_up, address, 6);
     pairing_device_up(address);
+}
+
+static char test_last_log[128];
+
+void tunnel_node_log(uint8_t level, const char *text)
+{
+    (void)level;
+    snprintf(test_last_log, sizeof test_last_log, "%s", text);
 }
 
 // clang-format off
@@ -578,6 +592,47 @@ static void a_device_that_opens_hid_again_is_announced_again(void)
     teardown();
 }
 
+// Otherwise it only seems not to wake up.
+static void a_device_that_calls_and_cant_be_used_is_logged(void)
+{
+    setup();
+    bond_record_t bond = classic_bond(KEYBOARD, 0x11);
+    CHECK(push(&bond) == TUNNEL_BOND_PUSH_STORED);
+    test_last_log[0] = '\0';
+    hci_con_handle_t handle = fake_classic_comes_in(KEYBOARD);
+    fake_disconnects(handle, ERROR_CODE_REMOTE_USER_TERMINATED_CONNECTION);
+    CHECK(strstr(test_last_log, "ended before it could be used (0x13)") != NULL);
+    // One that was used just ends.
+    test_last_log[0] = '\0';
+    handle           = fake_classic_comes_in(KEYBOARD);
+    fake_name_arrives(KEYBOARD, "Keyboard");
+    fake_hid_opens(handle, 7);
+    CHECK(test_devices_up == 1);
+    fake_hid_closes(7);
+    fake_disconnects(handle, ERROR_CODE_REMOTE_USER_TERMINATED_CONNECTION);
+    CHECK(test_last_log[0] == '\0');
+    teardown();
+}
+
+// Without its IDs a DualSense is a gamepad like any other: wrong buttons.
+static void a_classic_device_is_announced_with_its_ids(void)
+{
+    setup();
+    static const fake_device_id_t DUALSENSE = {
+        .source = TUNNEL_ID_SOURCE_USB, .vendor = 0x054C, .product = 0x0CE6, .version = 0x0100};
+    fake_classic_device_id(&DUALSENSE);
+    bond_record_t bond = classic_bond(KEYBOARD, 0x11);
+    CHECK(push(&bond) == TUNNEL_BOND_PUSH_STORED);
+    hci_con_handle_t handle = fake_classic_comes_in(KEYBOARD);
+    fake_name_arrives(KEYBOARD, "DualSense Wireless Controller");
+    fake_hid_opens(handle, 7);
+    CHECK(test_devices_up == 1);
+    CHECK(test_last_ids.source == TUNNEL_ID_SOURCE_USB);
+    CHECK(test_last_ids.vendor_id == 0x054C && test_last_ids.product_id == 0x0CE6);
+    CHECK(test_last_ids.version == 0x0100);
+    teardown();
+}
+
 // =============================================================================
 // Tests: discovery
 // =============================================================================
@@ -760,6 +815,8 @@ int main(void)
     RUN_TEST(classic_pairing_lets_go_of_a_connected_device_first);
     RUN_TEST(cancelling_a_classic_pairing_keeps_the_old_bond);
     RUN_TEST(a_device_that_opens_hid_again_is_announced_again);
+    RUN_TEST(a_classic_device_is_announced_with_its_ids);
+    RUN_TEST(a_device_that_calls_and_cant_be_used_is_logged);
     RUN_TEST(a_scan_started_again_looks_for_classic_devices_too);
     RUN_TEST(a_scan_names_a_switch2_controller);
     RUN_TEST(a_strangers_advertisements_read_no_flash);

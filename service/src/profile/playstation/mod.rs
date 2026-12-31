@@ -27,8 +27,9 @@ pub mod dualsense;
 
 use super::pad::dpad;
 use super::{motion_step, MOTION_DEGREE, MOTION_G};
+use crate::hid_report::{page, InputMap};
 use crate::sync::lock;
-use crate::tunnel::message::PadMotion;
+use crate::tunnel::message::{DevConnected, IdSource, PadMotion};
 use crate::xbox360::{button, State};
 
 // =============================================================================
@@ -70,9 +71,51 @@ pub mod seed {
     pub const FEATURE : u8 = 0xA3;
 }
 
+/// The full Bluetooth input reports: ID, and bits after it (research §3.2,
+/// §4.2). Each only that pad has, in its Game Pad collection.
+const DS4_REPORT: (u8, u32) = (0x11, 77 * 8);
+const DUALSENSE_REPORT: (u8, u32) = (0x31, 77 * 8);
+/// How a DualSense Edge's name starts.
+const EDGE_NAME: &str = "DualSense Edge";
+
 // =============================================================================
 // Public API
 // =============================================================================
+
+/// `dev`, with a PlayStation controller's IDs filled in if it came without
+/// any: nodes before firmware 0.21.2 lost every Classic device's. It's told
+/// by its reports, as its name can be missing too.
+pub fn with_ids(mut dev: DevConnected) -> DevConnected {
+    const GAME_PAD: (u16, u16) = (page::GENERIC_DESKTOP, super::pad::usage::GAME_PAD);
+    if dev.id_source != IdSource::Unknown {
+        return dev;
+    }
+    let Ok(map) = InputMap::parse(&dev.descriptor) else {
+        return dev;
+    };
+    let has = |(id, bits): (u8, u32)| {
+        map.reports.iter().any(|r| {
+            r.report_id == id
+                && r.bits == bits
+                && map.applications.get(usize::from(r.application)) == Some(&GAME_PAD)
+        })
+    };
+    let product_id = if has(DUALSENSE_REPORT) {
+        if dev.name.starts_with(EDGE_NAME) {
+            dualsense::EDGE
+        } else {
+            dualsense::DUALSENSE
+        }
+    } else if has(DS4_REPORT) {
+        ds4::V2
+    } else {
+        return dev;
+    };
+    dev.id_source = IdSource::UsbIf;
+    dev.vendor_id = SONY_VENDOR_ID;
+    dev.product_id = product_id;
+    dev
+}
 
 /// The light bar colour for player slot `slot` (1-8; more shows 8's).
 pub fn lightbar(slot: u8) -> [u8; 3] {
@@ -233,6 +276,54 @@ fn stick(value: u8, invert: bool) -> i16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tunnel::message::Transport;
+
+    /// A pad as an older node announces it: without IDs. Its descriptor has
+    /// the controls of report 1 and 77 bytes of `report_id`.
+    fn unknown(name: &str, report_id: u8) -> DevConnected {
+        #[rustfmt::skip]
+        let descriptor = [
+            0x05, 0x01, 0x09, 0x05, 0xA1, 0x01, 0x85, 0x01,
+            0x09, 0x30, 0x09, 0x31, 0x09, 0x32, 0x09, 0x35, // X, Y, Z, Rz
+            0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x95, 0x04, 0x81, 0x02,
+            0x09, 0x39, 0x25, 0x07, 0x75, 0x04, 0x95, 0x01, 0x81, 0x42, // hat
+            0x05, 0x09, 0x19, 0x01, 0x29, 0x0E, 0x25, 0x01, 0x75, 0x01, 0x95, 0x0E, 0x81, 0x02,
+            0x75, 0x06, 0x95, 0x01, 0x81, 0x01,
+            0x05, 0x01, 0x09, 0x33, 0x09, 0x34, // Rx, Ry
+            0x26, 0xFF, 0x00, 0x75, 0x08, 0x95, 0x02, 0x81, 0x02,
+            0x06, 0x00, 0xFF, 0x85, report_id, 0x09, 0x20, 0x95, 0x4D, 0x81, 0x02,
+            0xC0,
+        ];
+        DevConnected {
+            dev: 0,
+            transport: Transport::Classic,
+            address_type: 0,
+            address: [0x28, 0xCD, 0xC1, 0x00, 0x00, 0xA1],
+            id_source: IdSource::Unknown,
+            vendor_id: 0,
+            product_id: 0,
+            version: 0,
+            name: name.to_owned(),
+            descriptor: descriptor.to_vec(),
+        }
+    }
+
+    #[test]
+    fn a_pad_without_ids_is_told_by_its_reports() {
+        assert!(dualsense::matches(&with_ids(unknown("", 0x31))));
+        let edge = with_ids(unknown("DualSense Edge Wireless Controller", 0x31));
+        assert_eq!(edge.product_id, dualsense::EDGE);
+        assert!(ds4::matches(&with_ids(unknown(
+            "Wireless Controller",
+            0x11
+        ))));
+        // Another gamepad, and one that says what it is, stay as they are.
+        let other = unknown("Gamepad", 0x07);
+        assert_eq!(with_ids(other.clone()), other);
+        let mut known = unknown("Gamepad", 0x31);
+        (known.id_source, known.vendor_id) = (IdSource::UsbIf, 0x1234);
+        assert_eq!(with_ids(known.clone()), known);
+    }
 
     #[test]
     fn crc32_is_zlibs() {

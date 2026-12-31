@@ -2581,6 +2581,7 @@ fn run_session(
                 }
             }
             Ok(Message::DevConnected(dev)) => {
+                let dev = profile::playstation::with_ids(dev);
                 // Its lights are shown its player number once it's in.
                 shown_players.lights.remove(&dev.dev);
                 idle.forget(dev.dev);

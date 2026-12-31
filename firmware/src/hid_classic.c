@@ -45,7 +45,7 @@ enum {
     HID_CLASSIC_DID_VENDOR_ID        = 0x0201,
     HID_CLASSIC_DID_PRODUCT_ID       = 0x0202,
     HID_CLASSIC_DID_VERSION          = 0x0203,
-    HID_CLASSIC_DID_VENDOR_ID_SOURCE = 0x0204,
+    HID_CLASSIC_DID_VENDOR_ID_SOURCE = 0x0205, // 0x0204 says which record is the primary one
 };
 
 // Remote name request: page scan repetition mode R1, no clock offset.
@@ -100,6 +100,9 @@ typedef struct {
     bool                                    name_done;
     bool                                    pin_pending; // PIN asked for before the name came
     bool                                    announced;
+    bool                                    came_up; // announced at least once on this link
+    bool                                    called;  // a paired device's own connection
+    uint8_t                                 key_status; // why its key was refused, 0 if it wasn't
     bool                                    signal_ok; // passed (or skipped) the weak-link check
     // §17: an unknown device (no link key here) let in to ask the owner.
     bool                                    unknown;
@@ -190,6 +193,9 @@ static hid_classic_link_t *hid_classic_link_add(hci_con_handle_t handle, const b
             link->name_done        = false;
             link->pin_pending      = false;
             link->announced        = false;
+            link->came_up          = false;
+            link->called           = false;
+            link->key_status       = ERROR_CODE_SUCCESS;
             link->signal_ok        = true;
             link->unknown          = false;
             link->allowed          = false;
@@ -209,6 +215,18 @@ static hid_classic_link_t *hid_classic_link_add(hci_con_handle_t handle, const b
 // Helpers: what the device is (Device ID and name), then announcing it
 // =============================================================================
 
+// A paired device that called this node couldn't be used: said in the
+// service's log too, as otherwise it only seems not to wake up.
+static void hid_classic_call_failed(const bd_addr_t address, const char *what, uint8_t status)
+{
+    char text[96];
+    snprintf(text, sizeof text, "%s called, but %s (0x%02x)", bd_addr_to_str(address), what, status);
+    printf("[classic] %s\n", text);
+#if BLUETEETH_USB_LINK
+    tunnel_node_log(TUNNEL_LOG_WARNING, text);
+#endif
+}
+
 // Announces the device once its descriptor, Device ID and name are all in
 // (the ID and name may have failed; it's announced without them then).
 static void hid_classic_maybe_announce(hid_classic_link_t *link)
@@ -221,6 +239,7 @@ static void hid_classic_maybe_announce(hid_classic_link_t *link)
         return; // never without the owner's yes (it can't get this far unpaired anyway)
     }
     link->announced = true;
+    link->came_up   = true;
     btstack_run_loop_remove_timer(&link->name_timer);
     uint16_t cid = link->hid_cid;
     tunnel_node_device_up(TUNNEL_TRANSPORT_CLASSIC, cid, 0, link->address, &link->ids, link->name,
@@ -558,6 +577,7 @@ static int hid_classic_accept_connection(bd_addr_t address, hci_link_type_t link
         printf("[classic] %s: refused, too many connections starting\n", bd_addr_to_str(address));
         return 0;
     }
+    printf("[classic] %s is calling; let in\n", bd_addr_to_str(address));
     return 1;
 }
 
@@ -630,6 +650,10 @@ static void hid_classic_on_hci_event(uint8_t packet_type, uint16_t channel, uint
             hid_classic_fresh = false; // this attempt's connection is over, one way or the other
         }
         if (hci_event_connection_complete_get_status(packet) != ERROR_CODE_SUCCESS) {
+            if (incoming && !entry.unknown) {
+                hid_classic_call_failed(address, "the connection failed",
+                                        hci_event_connection_complete_get_status(packet));
+            }
             pairing_failed(address, hci_event_connection_complete_get_status(packet));
             break;
         }
@@ -647,6 +671,7 @@ static void hid_classic_on_hci_event(uint8_t packet_type, uint16_t channel, uint
         }
         if (incoming) {
             link->class_of_device = entry.class_of_device;
+            link->called          = !entry.unknown;
         }
         if (incoming && entry.unknown) {
             link->unknown = true;
@@ -751,6 +776,15 @@ static void hid_classic_on_hci_event(uint8_t packet_type, uint16_t channel, uint
         }
         break;
 
+    case HCI_EVENT_AUTHENTICATION_COMPLETE: {
+        hid_classic_link_t *link = hid_classic_link_by_handle(
+            hci_event_authentication_complete_get_connection_handle(packet));
+        if (link != NULL) {
+            link->key_status = hci_event_authentication_complete_get_status(packet);
+        }
+        break;
+    }
+
     case HCI_EVENT_ENCRYPTION_CHANGE:
         hid_classic_on_encryption(packet);
         break;
@@ -765,6 +799,15 @@ static void hid_classic_on_hci_event(uint8_t packet_type, uint16_t channel, uint
         room_classic_link_gone(hci_event_disconnection_complete_get_connection_handle(packet));
         if (link != NULL && link->unknown && !link->allowed) {
             pairing_unknown_gone(link->address);
+        }
+        // Not a link dropped for its signal, which room.c reports.
+        if (link != NULL && link->called && !link->came_up && link->signal_ok) {
+            if (link->key_status != ERROR_CODE_SUCCESS) {
+                hid_classic_call_failed(link->address, "its key was refused", link->key_status);
+            } else {
+                hid_classic_call_failed(link->address, "its link ended before it could be used",
+                                        hci_event_disconnection_complete_get_reason(packet));
+            }
         }
         if (link != NULL) {
             link->used = false;

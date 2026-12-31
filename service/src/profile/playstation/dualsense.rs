@@ -64,8 +64,8 @@ use crate::xbox360::{self, Output};
 // Constants
 // =============================================================================
 
-const DUALSENSE: u16 = 0x0CE6;
-const EDGE: u16 = 0x0DF2;
+pub(super) const DUALSENSE: u16 = 0x0CE6;
+pub(super) const EDGE: u16 = 0x0DF2;
 
 /// Endpoints of the real controller's HID interface.
 pub const IN_ENDPOINT: u8 = 4;

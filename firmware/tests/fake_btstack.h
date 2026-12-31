@@ -74,6 +74,12 @@ void             fake_hid_opens(hci_con_handle_t handle, uint16_t cid);
 void             fake_hid_closes(uint16_t cid);
 void             fake_name_arrives(const uint8_t address[6], const char *name);
 
+// Classic: the Device ID record devices have (NULL: none).
+typedef struct {
+    uint16_t source, vendor, product, version;
+} fake_device_id_t;
+void fake_classic_device_id(const fake_device_id_t *device_id);
+
 // Whether the node has asked for the link to be dropped; and its end.
 bool fake_is_dropping(hci_con_handle_t handle);
 void fake_disconnects(hci_con_handle_t handle, uint8_t reason);
