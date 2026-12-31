@@ -8,12 +8,15 @@ const FIRST = '#3b82f6';
 const MOST = 8;
 
 // ---------- icon and colour ----------
-function iconGrid({ icons, chosen, auto, autoTitle, color, onPick }) {
+// `groups`: [heading, icons]; with one, the heading isn't shown.
+function iconGrid({ groups, chosen, auto, autoTitle, color, onPick }) {
   const pick = (id, label, shown) => h('button', {
     type: 'button', class: 'iconpick' + (shown ? ' auto' : ''), 'aria-pressed': id === chosen ? 'true' : 'false', title: label, 'aria-label': label,
     onclick: () => onPick(id),
   }, iconById(shown || id, 22, color), shown ? h('span', null, 'Auto') : null);
-  return h('div', { class: 'icongrid', role: 'group', 'aria-label': 'Icon' }, pick('auto', autoTitle, auto), icons.map(([id, label]) => pick(id, label)));
+  return groups.map(([heading, icons], i) => [
+    groups.length > 1 ? h('p', { class: 'sm muted iconhead' }, heading) : null,
+    h('div', { class: 'icongrid', role: 'group', 'aria-label': heading }, i ? null : pick('auto', autoTitle, auto), icons.map(([id, label]) => pick(id, label)))]);
 }
 
 // The presets, and any other colour. `none`: whether it can have no colour.
@@ -138,7 +141,7 @@ export function deviceLookBox(d, set) {
   return h('details', { class: 'lookbox', 'data-key': 'look-' + d.address },
     h('summary', null, 'Icon and colour'),
     h('p', { class: 'lbl' }, 'Icon'),
-    iconGrid({ icons: DEVICE_ICONS, chosen: set.icon && set.icon !== 'auto' ? set.icon : 'auto', auto, autoTitle: 'Auto: by what it is (' + DEVICE_ICONS.find(([i]) => i === auto)[1] + ')', color: gradient || color,
+    iconGrid({ groups: [['Icon', DEVICE_ICONS]], chosen: set.icon && set.icon !== 'auto' ? set.icon : 'auto', auto, autoTitle: 'Auto: by what it is (' + DEVICE_ICONS.find(([i]) => i === auto)[1] + ')', color: gradient || color,
       onPick: (icon) => patchDevice(d.address, { icon }) }),
     h('p', { class: 'lbl' }, 'Colour'),
     h('div', { class: 'mb14' }, group({ label: 'Colour', value: gradient ? 'gradient' : 'one', options: [['one', 'One colour'], ['gradient', 'Gradient']],
@@ -154,7 +157,7 @@ export function nodeLookBox(n) {
   return h('details', { class: 'lookbox', 'data-key': 'nlook-' + n.serial },
     h('summary', null, 'Icon and colour'),
     h('p', { class: 'lbl inl' }, 'Icon', savedBadge(store, 'look:' + n.serial)),
-    iconGrid({ icons: NODE_ICONS, chosen: icon || 'auto', auto: 'node', autoTitle: 'Auto: a node', color, onPick: (id) => save({ icon: id === 'auto' ? '' : id }) }),
+    iconGrid({ groups: NODE_ICONS, chosen: icon || 'auto', auto: 'node', autoTitle: 'Auto: a node', color, onPick: (id) => save({ icon: id === 'auto' ? '' : id }) }),
     h('p', { class: 'lbl' }, 'Colour'),
     swatches({ label: 'Colour', color, none: true, onPick: (c) => save({ color: c }) }),
     h('p', { class: 'note' }, 'Shown wherever this node is, on every server. Its line on the Signal page has the colour too.'));

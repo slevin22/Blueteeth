@@ -83,12 +83,61 @@ export function autoIcon(d) {
   return 'gamepad';
 }
 
-// What a node can have, by where it is: these, then the devices' that suit one.
-const ROOM_ICONS = [
+// What a node can have besides the devices' that suit one. The consoles are shapes too, and the raspberry isn't anyone's logo.
+const BOARD_ICONS = [
   ['node', 'Node', 'M7 3h10v18H7zM10 7h4' + dot(12, 17)],
-  ['router', 'Router', 'M4 14h16v6H4zM8 14V6M16 14V6' + dot(8, 17) + dot(11, 17) + 'M5.5 4a4 4 0 0 1 5 0M13.5 4a4 4 0 0 1 5 0'],
-  ['usb', 'USB stick', 'M8 9h8v12H8zM9.5 9V3h5v6' + dot(11, 6) + dot(13, 6)],
+  ['node-case', 'Node in its case', 'M9 2.5h6a3 3 0 0 1 3 3v13a3 3 0 0 1-3 3H9a3 3 0 0 1-3-3v-13a3 3 0 0 1 3-3zM10 21.5v-2h4v2M12 11.2v1.6' + ring(12, 8.2, 3) + dot(12, 8.2) + dot(9.8, 16) + dot(14.2, 16)],
+  ['pimoroni', 'Pimoroni board', 'M7 4h10v17H7zM10 4V2.5h4V4M4.5 8H7M4.5 12H7M4.5 16H7M17 8h2.5M17 12h2.5M17 16h2.5M10 8.5h4v4.5h-4z' + dot(10.5, 17.2) + dot(13.5, 17.2)],
+  ['raspberry', 'Raspberry', 'M12 7.5C10.8 4.4 8.3 2.8 5.5 3c.2 2.8 2.6 4.7 6.5 4.5zM12 7.5C13.2 4.4 15.7 2.8 18.5 3c-.2 2.8-2.6 4.7-6.5 4.5zM7.5 8C4.7 9.6 4.5 13 6 16c1.3 2.5 3.6 4.8 6 5.5 2.4-.7 4.7-3 6-5.5 1.5-3 1.3-6.4-1.5-8M12 11v2.5M8.7 13.5l1.8 2M15.3 13.5l-1.8 2M12 17.5v.5'],
+  ['usb', 'USB stick', 'M7.5 9h9v10.5a2 2 0 0 1-2 2h-5a2 2 0 0 1-2-2zM9 9V2.5h6V9M12 13v3' + dot(11, 5.8) + dot(13, 5.8)],
+  ['usb-antenna', 'USB adapter with antenna', 'M3.5 7.5h8V17h-8zM5.2 17v4.5h4.6V17M11.5 12h3M14.5 14.5V4a1.6 1.6 0 0 1 3.2 0v10.5zM20.7 3.5a5 5 0 0 1 0 5' + dot(7.5, 10.5)],
   ['chip', 'Chip', 'M7 7h10v10H7zM10 7V3M14 7V3M10 21v-4M14 21v-4M7 10H3M7 14H3M21 10h-4M21 14h-4'],
+  ['router', 'Router', 'M4 14h16v6H4zM8 14V6M16 14V6' + dot(8, 17) + dot(11, 17) + 'M5.5 4a4 4 0 0 1 5 0M13.5 4a4 4 0 0 1 5 0'],
+];
+const COMPUTER_ICONS = [
+  ['desktop', 'Desktop', 'M2 5h12v9H2zM5 18h6M8 14v4M17 4h5v15h-5zM19 15.5h1' + dot(19.5, 7.5)],
+  ['tower', 'Tower PC', 'M6.5 2.5h11v19h-11zM9.5 6h5M9.5 9h5' + ring(12, 16, 1.6)],
+  ['monitor', 'Monitor', 'M2.5 4h19v12.5h-19zM12 16.5v4M8 20.5h8'],
+  ['all-in-one', 'All-in-one PC', 'M2.5 3.5h19v13h-19zM2.5 13h19M10 16.5l-1 4h6l-1-4'],
+  ['mini-pc', 'Mini PC', 'M5 8h14a2.5 2.5 0 0 1 2.5 2.5v4A2.5 2.5 0 0 1 19 17H5a2.5 2.5 0 0 1-2.5-2.5v-4A2.5 2.5 0 0 1 5 8zM6.5 17v2M17.5 17v2M6.5 12.5h4' + dot(17.5, 12.5)],
+  ['two-in-one', 'Tablet with keyboard', 'M6 3.5h12v11H6zM3.5 20.5 6 14.5h12l2.5 6zM9.5 17.5h5'],
+  ['server', 'Server', 'M4 3h16v6H4zM4 9h16v6H4zM4 15h16v6H4zM12 6h4.5M12 12h4.5M12 18h4.5' + dot(7.5, 6) + dot(7.5, 12) + dot(7.5, 18)],
+  ['nas', 'Network storage', 'M4 4h16v15H4zM9.3 4v11M14.7 4v11M4 15h16M6.5 19v2M17.5 19v2' + dot(6.7, 7.5) + dot(12, 7.5) + dot(17.3, 7.5)],
+];
+const CONSOLE_ICONS = [
+  ['console', 'Console', 'M2.5 9h19v7.5h-19zM5.5 12.7h6M5 16.5v2M19 16.5v2' + dot(18, 12.7)],
+  ['console-upright', 'Console, upright', 'M8 2.5h8V18H8zM12 18v3.5M5 21.5h14M11 6v5' + dot(13.5, 14.5)],
+  ['console-pad', 'Console and controller', 'M3 3.5h18v6H3zM6 6.5h5M8 13h8a4 4 0 0 1 3.9 5l-.4 1.5a2 2 0 0 1-3.5.8L14.8 19H9.2l-1.2 1.3a2 2 0 0 1-3.5-.8L4.1 18A4 4 0 0 1 8 13z' + dot(17.5, 6.5) + dot(9, 16) + dot(15, 16)],
+  ['switch-console', 'Switch', 'M7 6H5a3 3 0 0 0-3 3v6a3 3 0 0 0 3 3h2zM17 6h2a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3h-2zM7 6h10v12H7z' + dot(4.5, 10) + dot(19.5, 14)],
+  ['switch-two', 'Switch 2', 'M6 5.5H4.5A2.5 2.5 0 0 0 2 8v8a2.5 2.5 0 0 0 2.5 2.5H6zM18 5.5h1.5A2.5 2.5 0 0 1 22 8v8a2.5 2.5 0 0 1-2.5 2.5H18zM6 5.5h12v13H6zM10.2 10.3a1.8 1.8 0 1 1 3.3 1L10.2 15h3.7'],
+  ['wii', 'Wii', 'M8.5 2.5h6V17h-6zM11.5 5.5v5M6.5 21.5h11L15.5 17h-7z'],
+  ['wii-pad', 'Wii U', 'M4 5.5h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2zM7.5 8.5h9v6.5h-9zM12 18.5' + dot(4.7, 9.5) + dot(19.3, 9.5) + dot(19.3, 13)],
+  ['cube', 'GameCube', 'M4 8h16v13H4zM7.5 8V3h9v5M4 13.5h16' + dot(7.5, 17.3) + dot(10.5, 17.3) + dot(13.5, 17.3) + dot(16.5, 17.3)],
+  ['ps-three', 'PlayStation 3', 'M2.5 17.5V12c0-3 4-5 9.5-5s9.5 2 9.5 5v5.5zM2.5 13h19M6 15.3h5' + dot(17.5, 15.3)],
+  ['ps-four', 'PlayStation 4', 'M5 7.5h17l-3 9H2zM3.5 12h17M14.5 7.5 13 12'],
+  ['ps-five', 'PlayStation 5', 'M6 2.5c2.8 1 3.5 2.8 3.5 5V20L6 18zM18 2.5c-2.8 1-3.5 2.8-3.5 5V20l3.5-2zM9.5 7h5M8 21.5h8'],
+  ['xbox-old', 'Xbox 360', 'M7.5 2.5h9c-1 3-1.4 6-1.4 9.5s.4 6.5 1.4 9.5h-9c1-3 1.4-6 1.4-9.5S8.5 5.5 7.5 2.5zM12 6v5' + ring(12, 16.5, 1.2)],
+  ['xbox-one', 'Xbox One', 'M2 7.5h20v9H2zM12 7.5v9M4.8 12H9' + dot(18.8, 12)],
+  ['xbox-tower', 'Xbox Series X', 'M6.5 2.5h11v19h-11zM9.7 13v5.5' + dot(9.7, 6) + dot(12, 6) + dot(14.3, 6) + dot(14.3, 18.5)],
+  ['xbox-small', 'Xbox Series S', 'M2 6.5h20v11H2zM16 14.5h3' + ring(8, 12, 2.8) + dot(18.9, 9.7)],
+  ['retro', 'Retro console', 'M2 7h20v10.5H2zM2 11.5h20M9.5 7v4.5M5 14.5h4' + dot(15.5, 14.5) + dot(18.5, 14.5)],
+  ['cartridge', 'Game cartridge', 'M5 3h14v14.5h-2V21H7v-3.5H5zM8 6.5h8v6H8zM10 21v-2M14 21v-2'],
+  ['arcade', 'Arcade cabinet', 'M6 2.5h12v5l-1.5 5L19 15v6.5H5V15l2.5-2.5L6 7.5zM8.5 5.5h7M7.5 12.5h9M10 18.5h4'],
+];
+const HANDHELD_ICONS = [
+  ['handheld', 'Handheld', 'M6 2.5h12v16a3 3 0 0 1-3 3H6zM9 5.5h6v6H9zM8.7 16.5h3M10.2 15v3' + dot(15, 15.5) + dot(14, 18)],
+  ['handheld-wide', 'Wide handheld', 'M6 6.5h12a4 4 0 0 1 4 4v3a4 4 0 0 1-4 4H6a4 4 0 0 1-4-4v-3a4 4 0 0 1 4-4zM8.5 9.5h7v5h-7zM4.5 12H6' + dot(18.5, 10.8) + dot(18.5, 13.5)],
+  ['handheld-fold', 'Folding handheld', 'M5 2.5h14v9H5zM5 12.5h14v9H5zM8.5 5h7v4h-7zM9.5 15h5v4h-5z' + dot(7, 17) + dot(17, 17)],
+  ['handheld-slim', 'Slim handheld', 'M4 8h16a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2zM7 8v8M17 8v8' + dot(4.5, 12) + dot(19.5, 12)],
+  ['deck', 'Steam Deck', 'M4.5 6.5h15A2.5 2.5 0 0 1 22 9v6a2.5 2.5 0 0 1-2.5 2.5h-15A2.5 2.5 0 0 1 2 15V9a2.5 2.5 0 0 1 2.5-2.5zM7.5 6.5v11M16.5 6.5v11M4 14h1.5M18.5 14H20' + dot(4.7, 10) + dot(19.3, 10)],
+];
+const PHONE_ICONS = [
+  ['smartphone', 'Smartphone', 'M8.5 2h7A2.5 2.5 0 0 1 18 4.5v15a2.5 2.5 0 0 1-2.5 2.5h-7A2.5 2.5 0 0 1 6 19.5v-15A2.5 2.5 0 0 1 8.5 2zM10.5 19h3' + dot(12, 5)],
+  ['phone-back', 'Smartphone, back', 'M8.5 2h7A2.5 2.5 0 0 1 18 4.5v15a2.5 2.5 0 0 1-2.5 2.5h-7A2.5 2.5 0 0 1 6 19.5v-15A2.5 2.5 0 0 1 8.5 2z' + ring(9.7, 6, 1.1) + ring(9.7, 10, 1.1) + dot(13.5, 8)],
+  ['phone-fold', 'Folding phone', 'M3 3.5h9v17H3zM12 3.5l8.5-1.5v20L12 20.5M16.5 18.5v.01' + dot(7.5, 6.5)],
+  ['phone-old', 'Phone with keys', 'M7 2h10v20H7zM9.7 5h4.6v5H9.7z' + dot(9.7, 13.5) + dot(12, 13.5) + dot(14.3, 13.5) + dot(9.7, 16) + dot(12, 16) + dot(14.3, 16) + dot(9.7, 18.5) + dot(12, 18.5) + dot(14.3, 18.5)],
+];
+const ROOM_ICONS = [
   ['home', 'House', 'M3 11l9-8 9 8M5.5 9v11h13V9M10 20v-6h4v6'],
   ['sofa', 'Sofa', 'M5 11V7a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v4M3 11a2 2 0 0 1 4 0v3h10v-3a2 2 0 0 1 4 0v7H3zM6 18v2M18 18v2'],
   ['bed', 'Bed', 'M3 5v15M3 17h18M21 20v-6a3 3 0 0 0-3-3h-8v6' + ring(6.5, 12.5, 1.6)],
@@ -100,10 +149,19 @@ const ROOM_ICONS = [
   ['tree', 'Outside', 'M12 3l5 7h-3l4 6H6l4-6H7zM12 16v5'],
   ['book', 'Books', 'M12 6c-2-1.5-5-2-9-2v14c4 0 7 .5 9 2 2-1.5 5-2 9-2V4c-4 0-7 .5-9 2zM12 6v14'],
 ];
-const FOR_NODES = ['tv', 'gamepad', 'joystick', 'wheel', 'laptop', 'speaker', 'headphones', 'light', 'fitness', 'music', 'bluetooth', 'person', 'baby', 'star', 'heart', 'crown', 'bolt', 'fire', 'rocket', 'ghost', 'robot', 'cat', 'dog', 'flower'];
-export const NODE_ICONS = ROOM_ICONS.concat(DEVICE_ICONS.filter(([id]) => FOR_NODES.includes(id)));
+const fromDevices = (...ids) => DEVICE_ICONS.filter(([id]) => ids.includes(id));
+// [heading, icons]
+export const NODE_ICONS = [
+  ['Boards and adapters', BOARD_ICONS],
+  ['Computers', fromDevices('laptop').concat(COMPUTER_ICONS)],
+  ['Consoles', CONSOLE_ICONS],
+  ['Handhelds', HANDHELD_ICONS],
+  ['Phones and tablets', PHONE_ICONS.concat(fromDevices('tablet'))],
+  ['Rooms', ROOM_ICONS.concat(fromDevices('tv', 'light'))],
+  ['Other', fromDevices('gamepad', 'joystick', 'wheel', 'speaker', 'headphones', 'fitness', 'music', 'bluetooth', 'person', 'baby', 'star', 'heart', 'crown', 'bolt', 'fire', 'rocket', 'ghost', 'robot', 'cat', 'dog', 'flower')],
+];
 
-const ALL = new Map(DEVICE_ICONS.concat(ROOM_ICONS).map(([id, , path]) => [id, path]));
+const ALL = new Map(DEVICE_ICONS.concat(...NODE_ICONS.map(([, icons]) => icons)).map(([id, , path]) => [id, path]));
 const isColor = (c) => /^#[0-9a-f]{6}$/i.test(c || '');
 
 // ---------- gradients (service: src/web/looks.rs) ----------

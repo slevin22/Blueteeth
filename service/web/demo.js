@@ -1261,7 +1261,7 @@ export function createBackend() {
       const lk = path.match(/^\/nodes\/([^/]+)\/look$/);
       if (lk && method === 'PATCH') {
         const serial = decodeURIComponent(lk[1]);
-        if (body.icon && !NODE_ICONS.some(([i]) => i === body.icon)) throw err(400, 'icon: must be one of the icons the window offers');
+        if (body.icon && !NODE_ICONS.some(([, icons]) => icons.some(([i]) => i === body.icon))) throw err(400, 'icon: must be one of the icons the window offers');
         Object.assign(state.looks.nodes[serial] ||= {}, body);
         return { applies: 'now' };
       }
