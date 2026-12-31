@@ -88,7 +88,7 @@ button.bad{border-color:var(--acc);color:light-dark(#a62c15,#f08a70)}
 <p class="lede">Tick a test once it worked. Nothing here is needed to keep using Blueteeth.</p>
 <div class="bar">
 <div class="grp" role="group" aria-label="Show">
-<button type="button" data-f="open">To do</button><button type="button" data-f="alone">On your own</button><button type="button" data-f="help">With Claude</button><button type="button" data-f="claude">Without you</button><button type="button" data-f="done">Done</button>
+<button type="button" data-f="open">To do</button><button type="button" data-f="claude">Claude can do alone</button><button type="button" data-f="done">Done</button>
 </div>
 <button type="button" id="sel">Select several</button>
 </div>
@@ -612,11 +612,11 @@ const tab=()=>{const at=location.hash==='#tests'?'tests':'progress';for(const n 
 addEventListener('hashchange',tab);tab();
 
 // ---------- tests: what was ticked or deleted is in the page's database (tests/<id>: done, doneAt, deleted) ----------
-// Newest first. An id never changes: ticks and deletions are kept under it. why: what Claude is needed for; claude: how Claude
-// can do it without the owner.
+// Newest first. An id never changes: ticks and deletions are kept under it. why: what Claude is needed for; claude: Claude
+// can do it without the owner, and how.
 const tests=[
 {"id": "dualsense-reconnect-0-9-8-dev-40", "title": "DualSense reconnect (0.9.8-dev.40)", "how": "Update the node to firmware 0.21.4, let the DualSense go to sleep, then press the PS button once"},
-{"id": "developer-mode-0-9-8-dev-40", "title": "Developer mode (0.9.8-dev.40)", "how": "Settings → Advanced: turn it on and paste this page’s address under Progress page: Progress is in the sidebar and opens in the browser"},
+{"id": "developer-mode-0-9-8-dev-40", "title": "Developer mode (0.9.8-dev.40)", "how": "Settings → Advanced: turn it on and paste this page’s address under Progress page: Progress is in the sidebar and opens in the browser", "claude": "on a test copy of Blueteeth; not the link opening from the tray’s window"},
 {"id": "capture-page-0-9-8-dev-37", "title": "Capture page (0.9.8-dev.37)", "how": "Diagnose → Capture: start it and wake any controller. Its try is listed with what came of it, for nodes on every server"},
 {"id": "joy-con-icons-and-colours-together-0-9-8-dev-29", "title": "Joy-Con icons and colours together (0.9.8-dev.29)", "how": "Give each half its own icon and colour, then use them as a pair: both are shown side by side"},
 {"id": "window-files-from-a-folder-0-9-8-dev-25", "title": "Window files from a folder (0.9.8-dev.25)", "how": "Settings → Advanced: turn it on, open the folder with the button, change something small, press reload"},
@@ -646,19 +646,19 @@ const tests=[
 {"id": "take-a-node-to-update-it-0-9-3", "title": "Take a node to update it (0.9.3)", "how": "Firmware page on a PC with newer firmware than the node’s server: Take it to update; it should come over, update and go back within a few minutes"},
 {"id": "borrow-for-a-test-0-9-3", "title": "Borrow for a test (0.9.3)", "how": "Test page: pick a controller that plays on another PC, press Borrow for this test, then leave the page: it should go back"},
 {"id": "nearest-node-0-9-2", "title": "Nearest node (0.9.2)", "how": "Turn on a controller beside the desktop PC: it should connect there, not through the Theater. The Signal page and the log say why"},
-{"id": "logs-of-all-servers-0-9-2", "title": "Logs of all servers (0.9.2)", "how": "Log page: choose All servers; each one should show its lines. Needs 0.9.2 on every server"},
+{"id": "logs-of-all-servers-0-9-2", "title": "Logs of all servers (0.9.2)", "how": "Log page: choose All servers; each one should show its lines. Needs 0.9.2 on every server", "claude": "on two test copies of Blueteeth"},
 {"id": "node-firmware-0-14-8-after-0-9-1", "title": "Node firmware 0.14.8 (after 0.9.1)", "how": "Wi-Fi setup of a node still works; plug a Wi-Fi node into USB; fast mouse and keyboard through a USB adapter node"},
-{"id": "two-servers-on-0-9-1-and-one-still-on-0-9-0", "title": "Two servers on 0.9.1, and one still on 0.9.0", "how": "Each keeps showing the other’s nodes and devices; a device moved while one reconnects arrives", "claude": "copies of both versions on one PC, with a made-up device"},
+{"id": "two-servers-on-0-9-1-and-one-still-on-0-9-0", "title": "Two servers on 0.9.1, and one still on 0.9.0", "how": "Each keeps showing the other’s nodes and devices; a device moved while one reconnects arrives", "why": "needs old versions side by side, and a controller"},
 {"id": "pop-ups-automations-and-dragging-0-9-0", "title": "Pop-ups, automations and dragging (0.9.0)", "how": "A quick-switch pop-up shows over a full-screen game, an automation runs, and dragging a controller to a node moves it"},
 {"id": "identify-from-the-desktop", "title": "Identify from the desktop", "how": "Open the window on the desktop PC and press Identify on a controller connected through this laptop's node"},
-{"id": "sign-in-code-on-another-server", "title": "Sign-in code on another server", "how": "With 0.6.3 on both servers: show a code on one (Network → Sign in another device), type it at the other's address", "claude": "two copies of Blueteeth on one PC, no device needed"},
+{"id": "sign-in-code-on-another-server", "title": "Sign-in code on another server", "how": "With 0.6.3 on both servers: show a code on one (Network → Sign in another device), type it at the other's address", "claude": "on two test copies of Blueteeth"},
 {"id": "software-node-on-linux", "title": "Software node on Linux", "how": "Install the .deb or .rpm, plug in a supported adapter, Nodes → Use as a node, pair a controller; then Give back to Linux"},
 {"id": "software-node-unplug-windows", "title": "Software node: unplug (Windows)", "how": "Pull the adapter out and put it back in the same port: its node comes back by itself"},
 {"id": "icons-and-colours", "title": "Icons and colours", "how": "After installing: give a controller an icon and a colour on its page; check the Devices list and Home Assistant (State icon, Colour sensor)"},
 {"id": "forget-keeps-settings", "title": "Forget keeps settings", "how": "Forget a controller with a name you gave it, pair it again: the name, icon and Player come back. Then try Forget completely"},
 {"id": "disconnect-bluetooth", "title": "Disconnect Bluetooth", "how": "On a connected controller press Disconnect Bluetooth: it should switch off and show asleep"},
 {"id": "plugged-in-nodes-first", "title": "Plugged-in nodes first", "how": "Signal page: tick Controllers. An LE controller near a Wi-Fi node should still connect through a plugged-in node that hears it above the level"},
-{"id": "roles", "title": "Roles", "how": "Settings → Sign-in → Roles: put a test account in Operators, sign in on a phone: device changes work, Settings changes are refused", "claude": "one Blueteeth on a PC with a test account, no device needed"},
+{"id": "roles", "title": "Roles", "how": "Settings → Sign-in → Roles: put a test account in Operators, sign in on a phone: device changes work, Settings changes are refused", "claude": "on a test copy of Blueteeth, with a test account"},
 {"id": "home-assistant-selects", "title": "Home Assistant selects", "how": "After the next install: on a device in Home Assistant, change Player to 3 and Plays on to the other PC; the window shows both, and the pad moves"},
 {"id": "software-node-give-back-0-4-1", "title": "Software node, Give back (0.4.1)", "how": "On the Adapters card press Give back to Windows: the node leaves the Nodes page on both servers. Then Use as a node again: it starts by itself"},
 {"id": "installer-on-a-clean-pc", "title": "Installer on a clean PC", "how": "Run Blueteeth-0.3.0-setup.exe where usbip-win2 is missing: one admin prompt, restart, devices attach"},
@@ -693,7 +693,7 @@ const make=(tag,props,...kids)=>{const n=Object.assign(document.createElement(ta
 const btn=(text,onclick,cls='')=>make('button',{type:'button',className:cls,onclick},text);
 let db=null,rows=null,show='open',picking=false,asking=null,stay=new Set();const picked=new Set(),items=new Map();
 const say=t=>{$('said').textContent=t};
-const fits=r=>stay.has(r.id)||(show==='done'?r.done:!r.done&&(show==='open'||(show==='claude'?!!r.claude:(show==='alone')===r.alone)));
+const fits=r=>stay.has(r.id)||(show==='done'?r.done:!r.done&&(show==='open'||!!r.claude));
 const put1=(id,done,deleted=false)=>db.doc('tests/'+id).set({done,doneAt:done?Date.now():null,deleted});
 async function save(what,work){try{await work();say('')}catch(err){say(what+' didn’t work: '+(err?.message||err)+'. Try again.')}}
 function tick(r,done){stay.add(r.id);save('Saving',()=>put1(r.id,done))}
@@ -705,7 +705,7 @@ function row(r){
   box.onchange=()=>{if(picking){box.checked?picked.add(r.id):picked.delete(r.id);asking=null;draw()}else tick(r,box.checked)};
   const label=make('label',{htmlFor:box.id},make('b',{},r.title),picking?make('span',{className:'sr'},' (select)'):null);
   const next=make('li',{className:(r.done?'did ':'')+(picking&&picked.has(r.id)?'on':'')},box,
-    make('div',{},label,make('p',{},r.how),make('p',{className:'who '+(r.alone?'alone':'help')},(r.alone?'You can do this on your own':'You and Claude together: '+r.why)+(r.claude?'. Claude can also do it without you: '+r.claude:''))),
+    make('div',{},label,make('p',{},r.how),...(r.claude?[make('p',{className:'who alone'},'Claude can do this alone, '+r.claude)]:r.why?[make('p',{className:'who help'},'You and Claude together: '+r.why)]:[])),
     picking?make('span'):asking===r.id
       ?make('div',{className:'ask'},make('span',{},'Delete this test?'),btn('Delete',()=>remove([r.id]),'bad'),btn('Keep',()=>{asking=null;draw()}))
       :btn('Delete',()=>{asking=r.id;draw();items.get(r.id)?.querySelector('.ask button:last-child')?.focus()}));
@@ -717,9 +717,9 @@ function row(r){
 }
 function draw(){
   if(!rows)return;
-  const n=f=>rows.filter(f).length,count={open:n(r=>!r.done),alone:n(r=>!r.done&&r.alone),help:n(r=>!r.done&&!r.alone),claude:n(r=>!r.done&&r.claude),done:n(r=>r.done)};
+  const n=f=>rows.filter(f).length,count={open:n(r=>!r.done),claude:n(r=>!r.done&&r.claude),done:n(r=>r.done)};
   $('open').textContent=count.open;
-  for(const b of document.querySelectorAll('[data-f]')){b.setAttribute('aria-pressed',b.dataset.f===show);b.textContent={open:'To do',alone:'On your own',help:'With Claude',claude:'Without you',done:'Done'}[b.dataset.f]+' '+count[b.dataset.f]}
+  for(const b of document.querySelectorAll('[data-f]')){b.setAttribute('aria-pressed',b.dataset.f===show);b.textContent={open:'To do',claude:'Claude can do alone',done:'Done'}[b.dataset.f]+' '+count[b.dataset.f]}
   const list=rows.filter(fits),ul=$('tests');
   $('sel').hidden=picking||!list.length;
   for(const id of[...picked])if(!rows.some(r=>r.id===id))picked.delete(id);
@@ -747,7 +747,7 @@ const late=setTimeout(()=>{if(!rows)say('The tests take long to load. They need 
     if(snap.metadata?.fromCache&&!snap.docs.length)return;
     clearTimeout(late);if(!rows)say('');
     const kept=new Map(snap.docs.map(d=>[d.id,d.data()]));
-    rows=tests.filter(t=>!kept.get(t.id)?.deleted).map(t=>({...t,alone:!t.why,done:!!kept.get(t.id)?.done}));draw();
+    rows=tests.filter(t=>!kept.get(t.id)?.deleted).map(t=>({...t,done:!!kept.get(t.id)?.done}));draw();
   },err=>{clearTimeout(late);say('Couldn’t read the tests: '+(err?.message||err))});
 })();
 }
