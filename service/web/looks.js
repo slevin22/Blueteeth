@@ -20,15 +20,15 @@ function iconGrid({ groups, chosen, auto, autoTitle, color, onPick }) {
 }
 
 // The presets, and any other colour. `none`: whether it can have no colour. `onOpen`: the chooser for another opens;
-// `onCustom`: what was chosen there (else `onPick`).
-function swatches({ label, color, none, onPick, onOpen, onCustom = onPick }) {
+// `onCustom`: what was chosen there (else `onPick`). `noneName`: what no colour is called.
+export function swatches({ label, color, none, noneName = 'No colour', onPick, onOpen, onCustom = onPick }) {
   const one = (c, name) => h('button', {
     type: 'button', class: 'swatch' + (c ? '' : ' none'), 'aria-pressed': c === color ? 'true' : 'false', title: name, 'aria-label': name,
     style: c ? { background: c } : null, onclick: () => onPick(c),
   });
   const custom = !!color && !DEVICE_COLORS.some(([c]) => c === color);
   return h('div', { class: 'swatches', role: 'group', 'aria-label': label },
-    none ? one('', 'No colour') : null,
+    none ? one('', noneName) : null,
     DEVICE_COLORS.map(([c, name]) => one(c, name)),
     h('label', { class: 'swatch custom' + (custom ? ' on' : ''), title: 'Another colour', style: { background: custom ? color : '' } },
       h('input', { type: 'color', class: 'sr', value: color || FIRST, 'aria-label': 'Another colour', onclick: onOpen, onchange: (e) => onCustom(e.target.value) }),
@@ -197,7 +197,7 @@ function lookEditor(d) {
     h('div', { class: 'mb14' }, group({ label: 'Colour', value: gradient ? 'gradient' : 'one', options: [['one', 'One colour'], ['gradient', 'Gradient']],
       onPick: (v) => { if (v === 'one' && gradient) { kept[d.address] = gradient; editing(d.address).draft = null; patchDevice(d.address, { color }); } else if (v === 'gradient' && !gradient) start(); } })),
     gradient ? gradientEditor(d, gradient) : swatches({ label: 'Colour', color, none: true, onPick: (c) => patchDevice(d.address, { color: c }) }),
-    h('p', { class: 'note' }, gradient ? 'Home Assistant, and servers with an older Blueteeth, get the first colour only.' : 'Shown in the list here and in Home Assistant, which also gets the colour.'));
+    h('p', { class: 'note' }, gradient ? 'Home Assistant, and servers with an older Blueteeth, get the first colour only.' : 'Shown in the lists here and in Home Assistant, which also gets the colour. The light of a DualSense or DualShock 4 has it too, unless its player has a colour of its own on the Players page.'));
 }
 
 // ---------- a node's ----------

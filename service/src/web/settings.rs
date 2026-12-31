@@ -133,6 +133,11 @@ pub struct Controllers {
     /// Minutes without input before a controller is disconnected (0:
     /// never).
     pub idle_minutes: u16,
+    /// Players' own colours, `#rrggbb`, by player number: their light bars',
+    /// and the first four's grips on a console. The others have their
+    /// controller's ([`DeviceSettings::color`]), else the usual one.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub player_colours: BTreeMap<String, String>,
 }
 
 /// Player numbers.
@@ -890,6 +895,7 @@ impl Default for Controllers {
             rumble: 100,
             battery_warning: 20,
             idle_minutes: 15,
+            player_colours: BTreeMap::new(),
         }
     }
 }
@@ -1281,6 +1287,40 @@ impl Config {
         presets::find(id).is_some() || self.console_presets.contains_key(id)
     }
 
+    /// The colour of the light of the device at `address`, player `slot`: that
+    /// player's own, else the device's, else a light bar's usual one.
+    #[must_use]
+    pub fn player_colour(&self, address: &str, slot: u8) -> [u8; 3] {
+        let own = &self.settings.controllers.player_colours;
+        let device = self.devices.get(address).map(|d| &d.color);
+        own.get(&slot.to_string())
+            .and_then(|colour| presets::rgb(colour))
+            .or_else(|| device.and_then(|colour| presets::rgb(colour)))
+            .unwrap_or_else(|| crate::profile::playstation::lightbar(slot))
+    }
+
+    /// The grips of a console's four controllers, where its preset has none
+    /// of its own: the player's own colour, else that of the device always
+    /// given this number, else the usual one. Never by who plays now: a
+    /// console reads them only as its node is plugged in.
+    #[must_use]
+    pub fn grip_colours(&self) -> Vec<String> {
+        let own = &self.settings.controllers.player_colours;
+        let usual = presets::COLOURS.iter().zip(1..);
+        usual
+            .map(|(usual, player): (_, u8)| {
+                let device = || {
+                    let mut all = self.devices.values();
+                    let given =
+                        all.find(|d| d.player_on_consoles() == Some(player) && !d.color.is_empty());
+                    given.map(|d| &d.color)
+                };
+                let own = own.get(&player.to_string()).or_else(device);
+                own.map_or_else(|| (*usual).to_owned(), |own| own.to_ascii_lowercase())
+            })
+            .collect()
+    }
+
     /// What node `serial` shows a console it's plugged into.
     #[must_use]
     pub fn console_options(&self, serial: &str) -> presets::Options {
@@ -1297,7 +1337,7 @@ impl Config {
     pub fn node_preset_options(&self, serial: &str) -> presets::Options {
         let id = self.node_console(serial);
         let preset = self.console_presets.get(id).cloned().unwrap_or_default();
-        preset.options(id)
+        preset.options(id, &self.grip_colours())
     }
 
     /// The id of node `serial`'s console preset.
@@ -1356,15 +1396,19 @@ impl Config {
     pub fn patch_console_preset(&mut self, id: &str, patch: &Value) -> Result<(), SettingsError> {
         let current = self.console_presets.get(id).cloned().unwrap_or_default();
         let next: ConsolePreset = merged(&current, patch)?;
-        let next = next.checked(id).map_err(preset_error)?;
-        let name = next.options(id).name.to_lowercase();
+        let grips = self.grip_colours();
+        let next = next.checked(id, &grips).map_err(preset_error)?;
+        let name = next.options(id, &grips).name.to_lowercase();
         let built_in = presets::BUILT_IN.iter().map(|b| b.id);
         let mut others = built_in
             .chain(self.console_presets.keys().map(String::as_str))
             .filter(|other| *other != id);
         let named = |other: &str| {
             let own = self.console_presets.get(other).cloned();
-            own.unwrap_or_default().options(other).name.to_lowercase()
+            own.unwrap_or_default()
+                .options(other, &grips)
+                .name
+                .to_lowercase()
         };
         if others.any(|other| named(other) == name) {
             return Err(SettingsError::Value {
@@ -1486,10 +1530,24 @@ impl Config {
     /// # Errors
     /// [`SettingsError`] if the patch is invalid; nothing changes then.
     pub fn patch_settings(&mut self, patch: &Value) -> Result<Applies, SettingsError> {
-        let next: Settings = merged(&self.settings, patch)?;
+        let mut patch = patch.clone();
+        let given = patch.pointer_mut("/controllers/player_colours");
+        let mut none = Vec::new();
+        if let Some(Value::Object(colours)) = given {
+            colours.retain(|player, colour| {
+                if colour.is_null() {
+                    none.push(player.clone()); // its own no longer
+                }
+                !colour.is_null()
+            });
+        }
+        let mut next: Settings = merged(&self.settings, &patch)?;
+        next.controllers
+            .player_colours
+            .retain(|player, _| !none.contains(player));
         next.check()?;
         self.settings = next;
-        Ok(settings_applies(patch))
+        Ok(settings_applies(&patch))
     }
 
     /// The rules player slots are given by (`crate::players`): the
@@ -1933,6 +1991,17 @@ impl Settings {
         within("controllers.rumble", c.rumble, 0, 100)?;
         within("controllers.battery_warning", c.battery_warning, 0, 50)?;
         within("controllers.idle_minutes", c.idle_minutes, 0, 120)?;
+        for (player, colour) in &c.player_colours {
+            if player == "auto"
+                || !PLAYERS.contains(&player.as_str())
+                || presets::rgb(colour).is_none()
+            {
+                return Err(SettingsError::Value {
+                    field: "controllers.player_colours".into(),
+                    problem: "must be colours such as #0089eb for players 1 to 8".into(),
+                });
+            }
+        }
         let popup = &self.quick_popup;
         one_of(
             "quick_popup.show_on",
@@ -2168,6 +2237,15 @@ impl DeviceSettings {
     pub fn player_at(&self, computer: &str) -> &str {
         self.player_on.get(computer).unwrap_or(&self.player)
     }
+
+    /// The player number it has on consoles, if it was given one: the one for
+    /// every PC, else the lowest it has on any. The same on every server, as a
+    /// console's node can go from one to another.
+    #[must_use]
+    pub fn player_on_consoles(&self) -> Option<u8> {
+        let own = self.player_on.values().filter_map(|n| n.parse().ok()).min();
+        self.player.parse().ok().or(own)
+    }
 }
 
 impl QuickSwitch {
@@ -2375,7 +2453,7 @@ fn settings_applies(patch: &Value) -> Applies {
                     | (
                         "controllers",
                         "presentation" | "joycon" | "deadzone" | "rumble" | "nintendo_layout"
-                        | "idle_minutes" | "battery_warning",
+                        | "idle_minutes" | "battery_warning" | "player_colours",
                     )
                     | ("advanced", "log_detail" | "keep_logs_days")
                     | ("network", "latency_warn_ms")

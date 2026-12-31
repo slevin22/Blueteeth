@@ -1007,6 +1007,8 @@ impl Shared {
     pub fn player_rules_changed(&self, config: &Config) {
         let rules = config.player_rules(&self.computers().own_id());
         self.model().set_player_rules(rules);
+        // Their colours may have too.
+        self.players_epoch.fetch_add(1, Ordering::Relaxed);
         self.live_settings_changed(config);
     }
 

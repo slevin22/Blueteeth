@@ -374,22 +374,24 @@ impl Converter {
     /// Shows player number `slot` (1-8) on the device's own player
     /// indicator, where its presentation has one Blueteeth sets: a Switch
     /// controller's player lights, a DualSense's player LEDs and light bar,
-    /// a DualShock 4's light bar. As an Xbox 360 controller (and for Wii U
-    /// Pro Controllers, always presented as one) the lights follow the
+    /// a DualShock 4's light bar, in `colour`; those two as an Xbox 360
+    /// controller too, as no game sets them then. As one, a Switch controller's
+    /// (and a Wii U Pro Controller's, always presented as one) follow the
     /// number Windows gives instead, and the rest have none. Returns
     /// whether it showed it. Sent once per change: a game that sets the
     /// lights afterwards wins.
-    pub fn show_player(&mut self, slot: u8) -> bool {
+    pub fn show_player(&mut self, slot: u8, colour: [u8; 3]) -> bool {
         match self {
-            Self::Ds4(converter) => converter.show_player(slot),
-            Self::DualSense(converter) => converter.show_player(slot),
-            Self::Switch(converter) => converter.show_player(slot),
+            Self::Ds4(converter) => converter.show_player(colour),
+            Self::DualSense(converter) => converter.show_player(slot, colour),
+            Self::Switch(converter) => return converter.show_player(slot),
             Self::Passthrough
             | Self::Xbox(_)
             | Self::Generic(_)
             | Self::Steam(_)
-            | Self::Wii(_) => false,
+            | Self::Wii(_) => return false,
         }
+        true
     }
 
     /// The device's battery charge in percent, where its profile knows it.
@@ -772,7 +774,7 @@ mod tests {
     }
 
     #[test]
-    fn player_numbers_go_to_native_presentations_only() {
+    fn player_numbers_go_to_lights_nothing_else_sets() {
         for (dev, native) in [
             (dev(0x054C, 0x09CC, "Wireless Controller", &GAMEPAD), true),
             (
@@ -788,11 +790,19 @@ mod tests {
             (dev(0x046D, 0xB35B, "Keyboard", &KEYBOARD), false),
         ] {
             let mut own = presented(&dev, false);
-            assert_eq!(own.converter.show_player(2), native, "{}", dev.name);
+            assert_eq!(
+                own.converter.show_player(2, [1, 2, 3]),
+                native,
+                "{}",
+                dev.name
+            );
             let mut xbox = presented(&dev, true);
-            assert!(
-                !xbox.converter.show_player(2),
-                "{}: Windows' number",
+            // Windows' number, but on a light bar.
+            let bar = dev.vendor_id == 0x054C;
+            assert_eq!(
+                xbox.converter.show_player(2, [1, 2, 3]),
+                bar,
+                "{}",
                 dev.name
             );
         }
@@ -1051,7 +1061,7 @@ mod tests {
         let (mut presented, rx) = back(&ds4, &Choices::default(), |p| {
             host_sends(p, 3, &output);
         });
-        presented.converter.show_player(1);
+        presented.converter.show_player(1, [0, 0, 0xC0]);
         let sent = reports(&rx);
         assert_eq!(&sent.last().unwrap()[6..11], &[0x10, 0x80, 0, 0xFF, 0]);
 

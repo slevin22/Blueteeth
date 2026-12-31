@@ -479,15 +479,10 @@ impl Converter {
     }
 
     /// Shows player number `slot` on the player LEDs ([`player_leds`]) and
-    /// as the light bar's colour ([`super::lightbar`]), touching nothing
-    /// else (rumble and triggers stay). Not as an Xbox 360 controller,
-    /// whose lights stay as the pad sets them. Returns whether it did.
-    pub fn show_player(&mut self, slot: u8) -> bool {
-        if self.xbox360 {
-            return false;
-        }
-        lock(&self.shared).show_player(slot);
-        true
+    /// `colour` on the light bar, touching nothing else (rumble and triggers
+    /// stay).
+    pub fn show_player(&mut self, slot: u8, colour: [u8; 3]) {
+        lock(&self.shared).show_player(slot, colour);
     }
 
     /// Identify: rumbles the pad (`on`) or stops it, and as the wired
@@ -743,8 +738,8 @@ impl DeviceHandler for XboxHandler {
 
     /// The console's player number is on the player LEDs and the light bar.
     fn console_output(&mut self, output: ConsoleOutput) {
-        if let Some(player) = output.player() {
-            lock(&self.shared).show_player(player);
+        if let Some((player, colour)) = output.player().zip(output.light_colour()) {
+            lock(&self.shared).show_player(player, colour);
         } else if let Some(message) = output.for_xbox360() {
             self.interrupt_out(xbox360::OUT_ENDPOINT, &message);
         }
@@ -752,12 +747,12 @@ impl DeviceHandler for XboxHandler {
 }
 
 impl Shared {
-    fn show_player(&mut self, slot: u8) {
+    fn show_player(&mut self, slot: u8, colour: [u8; 3]) {
         let mut usb = vec![0u8; report::USB_OUTPUT_LEN];
         usb[0] = report::USB_OUTPUT;
         usb[output::VALID_FLAG1] = output::LIGHTBAR_COLOUR | output::PLAYER_INDICATOR;
         usb[output::PLAYER_LEDS] = player_leds(slot);
-        usb[output::LIGHTBAR..output::LIGHTBAR + 3].copy_from_slice(&super::lightbar(slot));
+        usb[output::LIGHTBAR..output::LIGHTBAR + 3].copy_from_slice(&colour);
         self.send(&usb);
         self.player = Some(usb);
     }
@@ -1099,7 +1094,7 @@ mod tests {
     #[test]
     fn identify_rumbles_lights_everything_then_gives_the_lights_back() {
         let (_device, mut converter, mut handler, rx) = built();
-        converter.show_player(1);
+        converter.show_player(1, crate::profile::playstation::lightbar(1));
         handler.interrupt_out(OUT_ENDPOINT, &rumble(0, 0));
         sent(&rx);
         converter.identify(true);
@@ -1151,7 +1146,7 @@ mod tests {
     fn a_player_slot_sets_the_player_leds_and_light_bar_after_the_animation_too() {
         let (_device, mut converter, mut handler, rx) = built();
         sent(&rx);
-        assert!(converter.show_player(3));
+        converter.show_player(3, crate::profile::playstation::lightbar(3));
         let reports = sent(&rx);
         assert_eq!(reports.len(), 1);
         // Bluetooth byte = USB byte + 2. No rumble or trigger flags.
@@ -1176,13 +1171,15 @@ mod tests {
         assert_eq!(again.len(), 2);
         assert_eq!(again[0][46], 0x15);
         assert_eq!(again[1][48], 0xFF, "the host's green");
-        // As an Xbox 360 controller the lights are left alone.
+        // As an Xbox 360 controller too: no game sets them then.
         let (tx, rx) = mpsc::channel();
         let (_device, mut xbox) =
             build_xbox360(&dualsense(DUALSENSE), tx, TuningCell::default()).unwrap();
         sent(&rx);
-        assert!(!xbox.show_player(1));
-        assert!(sent(&rx).is_empty());
+        xbox.show_player(1, [1, 2, 3]);
+        let reports = sent(&rx);
+        assert_eq!(reports.len(), 1);
+        assert!(reports[0].windows(3).any(|part| part == [1, 2, 3]));
     }
 
     #[test]

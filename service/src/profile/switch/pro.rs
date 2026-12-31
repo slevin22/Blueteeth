@@ -402,7 +402,7 @@ impl Pad {
     fn console_output(&mut self, output: ConsoleOutput, now: Instant) {
         match output {
             ConsoleOutput::Rumble(rumble) => self.set_rumble(&rumble, true),
-            ConsoleOutput::Lights(lights) => {
+            ConsoleOutput::Lights(lights, _) => {
                 self.lights = Some(lights & 0x0F);
                 for half in &mut self.halves {
                     half.link.request_latest(sub::PLAYER_LIGHTS, &[lights]); // flashing too

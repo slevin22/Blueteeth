@@ -139,6 +139,8 @@ const todo=[
 ["low", "2026-12-17", "RGB and dimmable lights on ESP32 boards"]];
 // [day, 1 if it waits to be tried, what]
 const done=[
+["2026-12-31", 1, "Players’ colours, on the Players page: on the light of a DualSense or DualShock 4 and on a Switch’s picture of the controller. Without one, the controller’s own colour counts"],
+["2026-12-31", 1, "The Players page shows each player’s device icon: in colour while it’s connected, greyed out while it’s away"],
 ["2026-12-31", 1, "A tap of + (Options, Menu) wakes the Switch 2 too, not only HOME; and the wake-up can be set up and used while the console’s node is off"],
 ["2026-12-31", 0, "Wake a sleeping Switch 2: nodes near it call it as one of its own controllers does, from the node’s page or with HOME on a controller that plays there. Set up once with a controller paired with the Switch (firmware 0.22.0)"],
 ["2026-12-31", 1, "The sidebar’s Progress link opens in the default browser, not in Edge as Blueteeth’s own window does"],
@@ -635,6 +637,7 @@ addEventListener('hashchange',tab);tab();
 // Newest first. An id never changes: the log and deletions are kept under it. why: what Claude is needed for; claude: Claude
 // can do it without the owner, and how.
 const tests=[
+{"id": "player-colours-0-9-8-dev-51", "title": "Player colours (0.9.8-dev.51)", "how": "On Play → Players choose player 1, then a colour. A DualSense playing as player 1 should light up in it at once. With the Switch on, open its Controllers screen after the console’s node has restarted: the first controller’s grips and the light of the DualSense playing there should have that colour"},
 {"id": "wake-with-plus-0-9-8-dev-50", "title": "Wake the Switch 2 with + (0.9.8-dev.50)", "how": "With the Switch asleep, connect a controller that plays there with one short press, then tap + (Options, Menu) once without holding it. The Switch should start in about 7 seconds. Also open the console node’s page while the Switch sleeps: Wake now should be there"},
 {"id": "wake-switch-2-0-9-8-dev-47", "title": "Wake the Switch 2 (0.9.8-dev.47)", "how": "Update a node near the Switch, other than the one plugged into it, to firmware 0.22.0. On the console’s node: Wake the Switch 2 → Set up, then press HOME on a Joy-Con 2 paired with the Switch while it sleeps. Put the Switch to sleep and press Wake now; then once more with HOME on a controller that plays there"},
 {"id": "dualsense-reconnect-0-9-8-dev-40", "title": "DualSense reconnect (0.9.8-dev.40)", "how": "Update the node to firmware 0.21.4, let the DualSense go to sleep, then press the PS button once"},

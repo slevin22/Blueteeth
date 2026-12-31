@@ -469,15 +469,10 @@ impl Converter {
         });
     }
 
-    /// Shows player number `slot` as the light bar's colour
-    /// ([`super::lightbar`]), touching nothing else (rumble stays). Not as
-    /// an Xbox 360 controller, whose light bar stays as the pad sets it.
-    /// Returns whether it did.
-    pub fn show_player(&mut self, slot: u8) -> bool {
-        if self.xbox360 {
-            return false;
-        }
-        self.lightbar = super::lightbar(slot);
+    /// Shows a player's `colour` on the light bar, touching nothing else
+    /// (rumble stays).
+    pub fn show_player(&mut self, colour: [u8; 3]) {
+        self.lightbar = colour;
         let usb = lightbar_output(self.lightbar);
         let _ = self.outputs.send(Message::OutputReport {
             dev: self.dev,
@@ -487,7 +482,6 @@ impl Converter {
         if std::mem::take(&mut self.host_output_due) {
             self.send_host_output();
         }
-        true
     }
 
     /// Identify: rumbles the pad (`on`) or stops it, and as the wired DS4
@@ -667,11 +661,11 @@ impl DeviceHandler for XboxHandler {
 
     /// The console's player number is the light bar's colour.
     fn console_output(&mut self, output: ConsoleOutput) {
-        if let Some(player) = output.player() {
+        if let Some(colour) = output.light_colour() {
             let _ = self.outputs.send(Message::OutputReport {
                 dev: self.dev,
                 report_type: 2,
-                report: output_to_bt(&lightbar_output(super::lightbar(player))),
+                report: output_to_bt(&lightbar_output(colour)),
             });
         } else if let Some(message) = output.for_xbox360() {
             self.interrupt_out(xbox360::OUT_ENDPOINT, &message);
@@ -840,7 +834,7 @@ mod tests {
     fn a_player_slot_sets_only_the_light_bar_colour() {
         let (_device, mut converter, rx) = built();
         sent(&rx); // the switch to full reports
-        assert!(converter.show_player(2));
+        converter.show_player(crate::profile::playstation::lightbar(2));
         let reports = sent(&rx);
         assert_eq!(reports.len(), 1);
         // Light bar colour flag only: the motors aren't touched.
@@ -855,12 +849,14 @@ mod tests {
         let reports = sent(&rx);
         assert_eq!(reports[0][3], VALID_ALL);
         assert_eq!(&reports[0][8..11], &[0xC0, 0x00, 0x00]);
-        // As an Xbox 360 controller the light bar is left alone.
+        // As an Xbox 360 controller too: no game sets it then.
         let (tx, rx) = mpsc::channel();
         let (_device, mut xbox) = build_xbox360(&ds4(), tx, TuningCell::default()).unwrap();
         sent(&rx);
-        assert!(!xbox.show_player(1));
-        assert!(sent(&rx).is_empty());
+        xbox.show_player([1, 2, 3]);
+        let reports = sent(&rx);
+        assert_eq!(reports.len(), 1);
+        assert!(reports[0].windows(3).any(|part| part == [1, 2, 3]));
     }
 
     #[test]
@@ -1047,7 +1043,7 @@ mod tests {
     fn identify_rumbles_and_flashes_the_light_bar_then_restores_it() {
         let (_device, mut converter, rx) = built();
         let _ = sent(&rx);
-        converter.show_player(2);
+        converter.show_player(crate::profile::playstation::lightbar(2));
         converter.identify(true);
         converter.identify(false);
         let reports = sent(&rx);

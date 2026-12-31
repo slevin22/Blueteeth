@@ -1,5 +1,7 @@
 import { store, patchDevice, patchSettings, emit, isAdmin, ONLY_ADMIN } from '../api.js';
-import { h, group, choose, savedBadge, devLabel, nodeName, nodeOf, visibleDevices, isPlayer, liveSlots, playPcs, playersAt, notice } from '../dom.js';
+import { h, group, choose, savedBadge, devLabel, nodeName, nodeOf, visibleDevices, isPlayer, liveSlots, playPcs, playersAt, notice, consoles } from '../dom.js';
+import { deviceIcon } from '../icons.js';
+import { swatches } from '../looks.js';
 
 // The service's player slots (service/src/players.rs): pinned devices own their slot, Auto ones
 // take the lowest free one when they connect. Choosing a slot then a device pins it there.
@@ -18,6 +20,9 @@ export default function players({ chip }) {
   // A device's name: its label if the service knows it, else the name the slot gives.
   const nameOf = (p) => { const d = byAddr(p.address); return d ? devLabel(d) : p.name || 'Device …' + p.address.slice(-5); };
   const pinnedName = (n) => { const d = byAddr(assigned[n]); return d ? devLabel(d) : st.players?.names?.[n] || 'Device …' + assigned[n].slice(-5); };
+  // A player's device: in its colour while it's connected, else greyed out.
+  const pic = (address, name, on) => h('span', { class: 'bigicon' + (on ? ' on' : ' off'), 'aria-hidden': 'true' }, deviceIcon(byAddr(address) || { name: name || '' }, 40));
+  const colours = set?.controllers?.player_colours || {};
   let sel = store.ui.slot;
   if (!(sel >= 1 && sel <= slots)) sel = store.ui.slot = 1;
   const here = live[sel - 1];
@@ -39,22 +44,22 @@ export default function players({ chip }) {
     if (p && p.held) {
       // Pinned to a device that's asleep: the slot is held for it.
       aria = 'held for ' + nameOf(p) + ' (asleep)';
-      body = [h('span', { class: 'bigdisc off', 'aria-hidden': 'true' }), h('span', { class: 'strong center' }, nameOf(p)), h('span', { class: 'sm muted' }, 'held (asleep)')];
+      body = [pic(p.address, p.name, false), h('span', { class: 'strong center' }, nameOf(p)), h('span', { class: 'sm muted' }, 'held (asleep)')];
     } else if (p) {
       const how = (p.pinned ? 'pinned' : p.lent_by ? 'auto, borrowing' : p.given ? 'auto, set by the PC' : 'auto') + ' · ' + (p.connected ? 'playing' : 'asleep a moment');
       aria = nameOf(p) + ', ' + how + (p.lent_by ? ', lent by ' + pinnedName(n) : '');
-      body = [h('span', { class: 'bigdisc' + (p.connected ? ' on' : ' off'), 'aria-hidden': 'true' }),
+      body = [pic(p.address, p.name, p.connected),
         h('span', { class: 'strong center' }, nameOf(p)),
         h('span', { class: 'sm muted' }, how)];
     } else {
       aria = 'free' + (assigned[n] ? ', lent out while ' + pinnedName(n) + ' is asleep' : '');
-      body = [h('span', { class: 'bigdisc free', 'aria-hidden': 'true' }), h('span', { class: 'muted' }, 'Free'),
+      body = [assigned[n] ? pic(assigned[n], pinnedName(n), false) : h('span', { class: 'bigdisc free', 'aria-hidden': 'true' }), h('span', { class: 'muted' }, 'Free'),
         h('span', { class: 'sm muted' }, assigned[n] ? 'lent out while ' + pinnedName(n) + ' is asleep' : 'next device to connect')];
     }
     return h('button', {
       type: 'button', class: 'slot' + (chosen ? ' chosen' : ''), 'aria-pressed': chosen, 'data-view': '',
       'aria-label': 'Player ' + n + ': ' + aria, onclick: () => { store.ui.slot = n; emit(); },
-    }, h('span', { class: 'bignum' }, n), body);
+    }, h('span', { class: 'bignum' }, n, colours[n] ? h('span', { class: 'pcolour', title: 'Its own colour', style: { background: colours[n] } }) : null), body);
   });
 
   const hereAuto = here && !here.pinned && !here.held;
@@ -73,7 +78,11 @@ export default function players({ chip }) {
           ...(pinnedHere && !pool.some((d) => d.address === pinnedHere) ? [[pinnedHere, pinnedName(sel)]] : [])],
         onPick: (v) => { if (v) give(v, String(sel)); else if (pinnedHere) give(pinnedHere, 'auto'); } }),
       hereAuto ? h('p', { class: 'sm muted' }, nameOf(here) + ' is here on Auto' + (here.lent_by ? ', borrowing ' + pinnedName(sel) + '’s slot while it’s asleep' : '') + '. Pin another device to move it to the next free slot, or pin it to keep it here.')
-        : pinnedHere ? null : h('p', { class: 'sm muted' }, 'Auto: the next controller to connect takes the lowest free number.')));
+        : pinnedHere ? null : h('p', { class: 'sm muted' }, 'Auto: the next controller to connect takes the lowest free number.'),
+      set && isAdmin() ? h('div', { class: 'pcolours' }, h('p', { class: 'lbl inl' }, 'Colour of player ' + sel, savedBadge(store, 'player_colours')),
+        swatches({ label: 'Colour of player ' + sel, color: colours[sel] || '', none: true, noneName: 'Auto: the controller’s colour, or the usual one', onPick: (c) => patchSettings({ controllers: { player_colours: { [sel]: c || null } } }, 'player_colours') }),
+        h('p', { class: 'note' }, (colours[sel] ? '' : 'Auto: the controller’s own colour if it has one, else the usual one. ') + 'It’s on the light of a DualSense or DualShock 4' + (sel <= 4 ? ', and on the grips of controller ' + sel + ' as a Switch draws it' : '') + (several ? ', on every PC' : '') + '.'),
+        sel <= 4 && consoles(st).length ? h('p', { class: 'note' }, 'A Switch reads colours only as its controllers are plugged in: on a change, the console’s node restarts and play there stops for some seconds. On Auto it gets a controller’s colour only if that is pinned here, and a console preset’s own grip colours come first.') : null) : null));
 
   const dis = !set || !isAdmin();
   const rules = h('section', { class: 'panel col2', 'aria-labelledby': 'r-h' },
@@ -89,9 +98,9 @@ export default function players({ chip }) {
     h('h2', { id: 'w-h', class: 'h2' }, 'What a number does'),
     h('div', { class: 'kv' },
       h('span', { class: 'muted' }, 'Switch'), h('span', null, 'Pro Controller, Joy-Con (each half, also when used together) and Switch 2 controllers: the player lights show the number. 1-4 light the first lights; 5-8 use the Switch’s own patterns.'),
-      h('span', { class: 'muted' }, 'PlayStation'), h('span', null, 'DualSense: the player dots and the light bar. DualShock 4: the light bar. Colours: 1 blue, 2 red, 3 green, 4 pink, 5 yellow, 6 cyan, 7 purple, 8 white.'),
+      h('span', { class: 'muted' }, 'PlayStation'), h('span', null, 'DualSense: the player dots and the light bar. DualShock 4: the light bar. The usual colours: 1 blue, 2 red, 3 green, 4 pink, 5 yellow, 6 cyan, 7 purple, 8 white. On a console the light has the colour the console draws that controller in.'),
       h('span', { class: 'muted' }, 'When it’s set'), h('span', null, 'When a controller connects and whenever its number changes. A game that sets the lights afterwards wins.'),
-      h('span', { class: 'muted' }, 'Xbox 360 mode'), h('span', null, 'Xbox, Wii U Pro, Steam and other controllers, and anything set to Xbox 360: Blueteeth attaches the virtual controllers in slot order when several start together, so the player numbers games see usually match. The PC has the last word, so this is best effort. Switch and Wii U player lights follow the number the PC gives; PlayStation light bars stay as the controller sets them.'),
+      h('span', { class: 'muted' }, 'Xbox 360 mode'), h('span', null, 'Xbox, Wii U Pro, Steam and other controllers, and anything set to Xbox 360: Blueteeth attaches the virtual controllers in slot order when several start together, so the player numbers games see usually match. The PC has the last word, so this is best effort. Switch and Wii U player lights follow the number the PC gives; PlayStation lights show the number here.'),
       h('span', { class: 'muted' }, 'Keyboards, mice'), h('span', null, 'No player number.')));
 
   return h('main', { class: 'main' }, top, h('div', { class: 'row grow' }, rules, what));

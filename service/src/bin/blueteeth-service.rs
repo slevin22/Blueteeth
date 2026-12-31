@@ -939,7 +939,12 @@ impl Presenting {
             .or_insert_with(|| {
                 let device = handle.clone();
                 let feel: Feel = Arc::new(move |output| device.console_output(output));
+                // Its slot is that of the number chosen for it, whose colour
+                // the console has.
+                let owner = self.announced.get(&dev).map(|(d, _)| address(&d.address));
+                let number = owner.and_then(|a| shared.config().device(&a).player_on_consoles());
                 let playing = shared.consoles().play(serial, &key, Some(feel));
+                let playing = playing.as_player(number);
                 (
                     playing,
                     converter.pair().is_none(),
@@ -1349,8 +1354,8 @@ impl Testers {
 /// device number.
 #[derive(Debug, Default)]
 struct ShownPlayers {
-    /// The slot it was last shown on its lights.
-    lights: HashMap<u8, u8>,
+    /// The slot it was last shown on its lights, and its colour.
+    lights: HashMap<u8, (u8, [u8; 3])>,
     /// Its virtual device's bus ID and the player number the computer had
     /// given it, as last passed to the player table.
     given: HashMap<u8, (String, Option<u8>)>,
@@ -1370,8 +1375,8 @@ impl ShownPlayers {
 
 /// Hands the player table the number the computer gives each presented
 /// device (in Auto the device takes it), then shows each device's player
-/// slot on its own lights when the slot is new to it (it has just
-/// connected, or its slot changed). Sent once, so a game that sets the
+/// slot on its own lights when that or its colour is new to it (it has just
+/// connected, or one of them changed). A console sets those of its own. Sent once, so a game that sets the
 /// lights afterwards wins (`Converter::show_player`).
 fn show_players(
     node: &str,
@@ -1405,17 +1410,20 @@ fn show_players(
         .given
         .retain(|dev, _| presenting.devices.contains_key(dev));
     for (dev, (_, converter)) in &mut presenting.devices {
-        let Some((announced, _)) = presenting.announced.get(dev) else {
+        let Some((announced, choices)) = presenting.announced.get(dev) else {
             continue;
         };
-        let Some(slot) = shared.player_slot(&address(&announced.address)) else {
+        let address = address(&announced.address);
+        let slot = shared.player_slot(&address);
+        let Some(slot) = slot.filter(|_| choices.console.is_none()) else {
             shown.lights.remove(dev);
             continue;
         };
-        if shown.lights.insert(*dev, slot) == Some(slot) {
+        let colour = shared.config().player_colour(&address, slot);
+        if shown.lights.insert(*dev, (slot, colour)) == Some((slot, colour)) {
             continue;
         }
-        if converter.show_player(slot) {
+        if converter.show_player(slot, colour) {
             info!("node {node} dev {dev}: player {slot}, shown on its lights");
         } else {
             debug!("node {node} dev {dev}: player {slot}");
@@ -2747,6 +2755,9 @@ fn run_session(
                 debug!("node {node}: console: attached {attached}, asleep {asleep}, asked for {asked:#x}");
                 let console = console.get_or_insert_with(|| {
                     let consoles = options.shared.consoles();
+                    // Also of a node whose firmware has only the usual ones.
+                    let shows = options.shared.config().console_options(node);
+                    consoles.set_colours(node, shows.rgb());
                     consoles.connect(node, outputs.clone(), reader.road())
                 });
                 console.is_on(attached && !asleep);
@@ -4486,7 +4497,14 @@ mod tests {
             .collect();
         assert_eq!(ds4_out.len(), 1);
         assert_eq!(&ds4_out[0][8..11], &[0x00, 0x00, 0xC0], "player 1: blue");
-        assert_eq!(shown.lights, HashMap::from([(0, 1), (1, 2), (2, 2)]));
+        assert_eq!(
+            shown.lights,
+            HashMap::from([
+                (0, (1, [0, 0, 0xC0])),
+                (1, (2, [0xC0, 0, 0])),
+                (2, (2, [0xC0, 0, 0]))
+            ])
+        );
         // Nothing changed: nothing sent.
         show_players(NODE, &mut presenting, &mut shown, &options.shared);
         assert!(lights(&sent).is_empty());
@@ -4502,6 +4520,40 @@ mod tests {
         let out = lights(&sent);
         assert_eq!(out.len(), 1);
         assert_eq!(&out[0].1[8..11], &[0x00, 0xC0, 0x00], "player 3: green");
+        // Another colour for player 3: only that one is told.
+        let mut config = options.shared.config();
+        let mine = json!({"controllers": {"player_colours": {"3": "#0A141E"}}});
+        config.patch_settings(&mine).unwrap();
+        let epoch = options.shared.players_epoch();
+        options.shared.player_rules_changed(&config);
+        assert_ne!(options.shared.players_epoch(), epoch);
+        assert_eq!(config.grip_colours()[1..3], ["#e63946", "#0a141e"]);
+        for bad in [json!({"9": "#000000"}), json!({"1": "blue"})] {
+            let bad = json!({"controllers": {"player_colours": bad}});
+            assert!(config.patch_settings(&bad).is_err());
+        }
+        drop(config);
+        show_players(NODE, &mut presenting, &mut shown, &options.shared);
+        let out = lights(&sent);
+        assert_eq!(out.len(), 1);
+        assert_eq!(&out[0].1[8..11], &[10, 20, 30]);
+        let mut config = options.shared.config();
+        let none = json!({"controllers": {"player_colours": {"3": null}}});
+        config.patch_settings(&none).unwrap();
+        assert_eq!(config.player_colour(&address, 3), [0x00, 0xC0, 0x00]);
+        // The controller's own colour, where the player has none.
+        config
+            .patch_device(&address, &json!({"color": "#010203"}))
+            .unwrap();
+        assert_eq!(config.player_colour(&address, 3), [1, 2, 3]);
+        assert_eq!(config.grip_colours()[2], "#010203");
+        // Given a number on one PC only, as with several.
+        let one = json!({"player": "auto", "player_on": {"RC00000000000001": "4"}});
+        config.patch_device(&address, &one).unwrap();
+        assert_eq!(config.grip_colours()[2..], ["#f6c945", "#010203"]);
+        config.patch_settings(&mine).unwrap();
+        assert_eq!(config.player_colour(&address, 3), [10, 20, 30]);
+        assert_eq!(config.grip_colours()[2], "#0a141e");
     }
 
     #[test]
@@ -7291,9 +7343,9 @@ mod tests {
         node.give(Message::ConsoleOutput(wants));
         // After the header: flags, two bytes, the motors, the colour.
         wait_until("the weak motor", || tells(6, &[255, 0]));
-        wait_until("player 2's colour", || {
-            tells(8, &blueteeth::profile::playstation::lightbar(2))
-        });
+        // The first controller of the console, whatever number it gives it:
+        // the colour of its picture there.
+        wait_until("its colour there", || tells(8, &[0x00, 0x89, 0xEB]));
         // Nothing more from the console's node: it stops by itself.
         told.borrow_mut().clear();
         wait_until("no rumble", || tells(3, &[1, 0, 0, 0, 0]));

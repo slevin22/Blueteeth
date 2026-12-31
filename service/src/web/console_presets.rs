@@ -38,6 +38,7 @@ const MAX_ADDED: usize = 32;
 #[must_use]
 pub fn presets_json(config: &Config) -> Value {
     let plain = ConsolePreset::default();
+    let grips = config.grip_colours();
     let mut all: Vec<Value> = BUILT_IN
         .iter()
         .map(|b| {
@@ -45,14 +46,14 @@ pub fn presets_json(config: &Config) -> Value {
                 .console_presets
                 .get(b.id)
                 .unwrap_or(&plain)
-                .json(b.id)
+                .json(b.id, &grips)
         })
         .collect();
     let mut added: Vec<Value> = config
         .console_presets
         .iter()
         .filter(|(_, preset)| !preset.from.is_empty())
-        .map(|(id, preset)| preset.json(id))
+        .map(|(id, preset)| preset.json(id, &grips))
         .collect();
     added.sort_by_key(|preset| preset["name"].as_str().unwrap_or_default().to_lowercase());
     all.append(&mut added);
@@ -142,6 +143,7 @@ impl Shared {
                 self.send_to_node(&serial, message);
             }
             self.consoles().set_most(&serial, most);
+            self.consoles().set_colours(&serial, options.rgb());
         }
     }
 }

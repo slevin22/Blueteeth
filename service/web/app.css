@@ -336,6 +336,12 @@ button.dev{width:100%}
 .bigdisc.on{background:var(--live);box-shadow:var(--halo)}
 .bigdisc.off{border:3px solid var(--skipped)}
 .bigdisc.free{border:2px dashed var(--edge)}
+.bigicon{width:56px;height:56px;display:flex;align-items:center;justify-content:center;flex-shrink:0;border-radius:50%}
+.bigicon.on{box-shadow:0 0 0 3px var(--live)}
+.bigicon.off{box-shadow:0 0 0 2px var(--edge)}
+.bigicon.off>*{filter:grayscale(1);opacity:.45}
+.pcolour{display:inline-block;width:14px;height:14px;border-radius:50%;margin-left:8px;vertical-align:middle;border:1px solid var(--edge)}
+.pcolours{margin-top:20px}
 .baseline{height:3px;background:var(--edge);box-shadow:0 6px 0 var(--line)}
 .putbox{margin-top:28px}
 .kv{display:grid;grid-template-columns:140px 1fr;gap:8px 14px;font-size:13px}

@@ -59,7 +59,7 @@ export function optionFields(f, set) {
     f.shows_as === 'pro' ? h('div', null, h('p', { class: 'lbl' }, 'Grip colours'),
       h('div', { class: 'wrap gap8' }, f.colours.slice(0, f.controllers).map((c, i) => h('label', { class: 'swatch custom on', title: 'Controller ' + (i + 1), style: { background: c } },
         h('input', { type: 'color', class: 'sr', value: c, 'aria-label': 'Grip colour of controller ' + (i + 1), onchange: (e) => { f.colours[i] = e.target.value; emit(); } })))),
-      h('p', { class: 'note' }, 'How the console draws each controller, first to last.')) : null,
+      h('p', { class: 'note' }, 'How the console draws each controller, first to last. The light of a DualSense or DualShock 4 playing there has the same colour. Unless changed here, they are the players’ colours, from the Players page.')) : null,
     NO_LABELS.includes(f.shows_as) ? null : h('div', null, h('p', { class: 'lbl' }, 'Face buttons'),
       group({ label: 'Face buttons', value: f.faces, onPick: (v) => set({ faces: v }), options: [['same', 'As in Settings'], ['label', 'By label'], ['position', 'By position']] }),
       h('p', { class: 'note' }, 'By label: A is A, wherever it is on the controller. By position: the bottom button is the bottom one. As in Settings: as Nintendo buttons on an Xbox layout, under Controller defaults.')),

@@ -31,7 +31,7 @@ pub const DEFAULT: &str = "switch2";
 
 /// The Pro Controllers' grips unless chosen: the firmware's own
 /// (`CONSOLE_KINDS_DEFAULT`).
-const COLOURS: [&str; CONSOLE_SLOTS] = ["#0089eb", "#e63946", "#f6c945", "#2ecc71"];
+pub const COLOURS: [&str; CONSOLE_SLOTS] = ["#0089eb", "#e63946", "#f6c945", "#2ecc71"];
 
 /// What [`ConsolePreset::faces`] can be. `same`: as
 /// `controllers.nintendo_layout`.
@@ -221,12 +221,13 @@ pub fn find(id: &str) -> Option<BuiltIn> {
 }
 
 impl BuiltIn {
-    fn options(&self) -> Options {
+    /// `grips`: the four grips unless the preset has its own.
+    fn options(&self, grips: &[String]) -> Options {
         Options {
             name: self.name.to_owned(),
             kind: self.kind,
             controllers: self.kind.most(),
-            colours: COLOURS.map(str::to_owned).to_vec(),
+            colours: grips.to_vec(),
             faces: FACES[0].to_owned(),
         }
     }
@@ -239,10 +240,11 @@ impl ConsolePreset {
     }
 
     /// What it comes to. `id` is its own. Another version's values that this
-    /// one doesn't know are as in the built-in one.
+    /// one doesn't know are as in the built-in one. `grips` are the players'
+    /// colours (`Config::grip_colours`), for a preset without its own.
     #[must_use]
-    pub fn options(&self, id: &str) -> Options {
-        self.over(self.base(id).options())
+    pub fn options(&self, id: &str, grips: &[String]) -> Options {
+        self.over(self.base(id).options(grips))
     }
 
     /// `base` with what is given here instead.
@@ -293,12 +295,16 @@ impl ConsolePreset {
     ///
     /// # Errors
     /// The field that isn't valid, and what it must be.
-    pub fn checked(mut self, id: &str) -> Result<Self, (&'static str, &'static str)> {
+    pub fn checked(
+        mut self,
+        id: &str,
+        grips: &[String],
+    ) -> Result<Self, (&'static str, &'static str)> {
         let own = find(id);
         if own.is_some() != self.from.is_empty() || (own.is_none() && find(&self.from).is_none()) {
             return Err(("from", "must be a built-in preset, for an added one only"));
         }
-        let base = self.base(id).options();
+        let base = self.base(id).options(grips);
         self.name = self.name.map(|name| name.trim().to_owned());
         let good = |name: &String| {
             (1..=64).contains(&name.chars().count()) && !name.chars().any(char::is_control)
@@ -361,8 +367,8 @@ impl ConsolePreset {
 
     /// As the window's state has it.
     #[must_use]
-    pub fn json(&self, id: &str) -> Value {
-        let options = self.options(id);
+    pub fn json(&self, id: &str, grips: &[String]) -> Value {
+        let options = self.options(id, grips);
         let mut json = options.json(self.changed());
         json["id"] = id.into();
         json["from"] = self.base(id).id.into();
@@ -396,13 +402,20 @@ impl Options {
         })
     }
 
+    /// The colours as red, green, blue.
+    #[must_use]
+    pub fn rgb(&self) -> [[u8; 3]; CONSOLE_SLOTS] {
+        std::array::from_fn(|at| {
+            let own = self.colours.get(at).and_then(|colour| rgb(colour));
+            own.or_else(|| rgb(COLOURS[at])).unwrap_or_default()
+        })
+    }
+
     /// The node's setting for it (`protocol/tunnel.md` §13 key `0x13`).
     #[must_use]
     pub fn setting(&self) -> NodeSetting {
         let mut value = vec![self.kind as u8, self.controllers];
-        for colour in &self.colours {
-            value.extend(rgb(colour).unwrap_or_default());
-        }
+        value.extend(self.rgb().concat());
         NodeSetting {
             key: setting::CONSOLE_KINDS,
             value,
@@ -456,7 +469,9 @@ fn colours_ok(colours: &[String]) -> bool {
     colours.len() == CONSOLE_SLOTS && colours.iter().all(|colour| rgb(colour).is_some())
 }
 
-fn rgb(colour: &str) -> Option<[u8; 3]> {
+/// `#rrggbb` as red, green, blue.
+#[must_use]
+pub fn rgb(colour: &str) -> Option<[u8; 3]> {
     let digits = colour.strip_prefix('#').filter(|d| d.len() == 6)?;
     if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
@@ -474,15 +489,19 @@ fn rgb(colour: &str) -> Option<[u8; 3]> {
 mod tests {
     use super::*;
 
+    fn grips() -> Vec<String> {
+        COLOURS.map(str::to_owned).to_vec()
+    }
+
     #[test]
     fn a_node_nobody_changed_is_as_its_firmware_starts() {
-        let options = ConsolePreset::default().options(DEFAULT);
+        let options = ConsolePreset::default().options(DEFAULT, &grips());
         let wanted = [
             0, 4, 0x00, 0x89, 0xEB, 0xE6, 0x39, 0x46, 0xF6, 0xC9, 0x45, 0x2E, 0xCC, 0x71,
         ];
         assert_eq!(options.setting().value, wanted);
         for preset in BUILT_IN {
-            let options = ConsolePreset::default().options(preset.id);
+            let options = ConsolePreset::default().options(preset.id, &grips());
             assert_eq!(options.controllers, preset.kind.most(), "{}", preset.id);
             assert_eq!(Kind::of_number(preset.kind as u8), preset.kind);
             assert_eq!(Kind::of_word(preset.kind.word()), Some(preset.kind));
@@ -499,7 +518,7 @@ mod tests {
             faces: Some("same".into()),
             ..ConsolePreset::default()
         };
-        let same = same.checked("pc").unwrap();
+        let same = same.checked("pc", &grips()).unwrap();
         assert_eq!(same, ConsolePreset::default());
         assert!(!same.changed());
 
@@ -509,20 +528,20 @@ mod tests {
             controllers: Some(2),
             ..ConsolePreset::default()
         };
-        let added = added.checked("0000000a").unwrap();
+        let added = added.checked("0000000a", &grips()).unwrap();
         assert!(added.changed());
-        assert_eq!(added.options("0000000a").controllers, 2);
+        assert_eq!(added.options("0000000a", &grips()).controllers, 2);
         let back = added.put_back();
         assert!(!back.changed());
-        assert_eq!(back.options("0000000a").name, "Two on the TV");
-        assert_eq!(back.options("0000000a").controllers, 4);
+        assert_eq!(back.options("0000000a", &grips()).name, "Two on the TV");
+        assert_eq!(back.options("0000000a", &grips()).controllers, 4);
     }
 
     #[test]
     fn what_cant_be_is_refused() {
         let refused = |id: &str, patch: Value| {
             let preset: ConsolePreset = serde_json::from_value(patch).unwrap();
-            preset.checked(id).unwrap_err().0
+            preset.checked(id, &grips()).unwrap_err().0
         };
         assert_eq!(refused("0000000a", json!({"name": "Mine"})), "from");
         assert_eq!(refused("pc", json!({"from": "ps3"})), "from");

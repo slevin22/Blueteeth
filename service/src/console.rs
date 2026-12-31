@@ -28,6 +28,7 @@ use log::{info, warn};
 use serde_json::{json, Value};
 
 use crate::host_player::switch_player;
+use crate::profile::playstation::lightbar;
 use crate::profile::switch::rumble::{frame, motors};
 use crate::profile::switch::NEUTRAL_RUMBLE;
 use crate::tunnel::input::Road;
@@ -113,8 +114,9 @@ pub mod pro_button {
 pub enum ConsoleOutput {
     /// HD rumble in its plain two-band form, the left actuator first.
     Rumble([u8; 8]),
-    /// The player lights: bits 0-3 on, bits 4-7 flashing.
-    Lights(u8),
+    /// The player lights: bits 0-3 on, bits 4-7 flashing. And the colour the
+    /// console draws this controller in, if that's known: for a light bar.
+    Lights(u8, Option<[u8; 3]>),
 }
 
 /// Hands a device what the console asks of it.
@@ -125,8 +127,17 @@ impl ConsoleOutput {
     #[must_use]
     pub fn player(self) -> Option<u8> {
         match self {
-            Self::Lights(lights) => switch_player(lights),
+            Self::Lights(lights, _) => switch_player(lights),
             Self::Rumble(_) => None,
+        }
+    }
+
+    /// The light bar's colour for it, if this is lights.
+    #[must_use]
+    pub fn light_colour(self) -> Option<[u8; 3]> {
+        match self {
+            Self::Lights(_, Some(colour)) => Some(colour),
+            _ => self.player().map(lightbar),
         }
     }
 
@@ -139,7 +150,7 @@ impl ConsoleOutput {
                 let (strong, weak) = motors(rumble);
                 Some(xbox360::rumble_message(strong, weak).to_vec())
             }
-            Self::Lights(_) => self
+            Self::Lights(..) => self
                 .player()
                 .filter(|player| *player <= 4)
                 .map(|player| xbox360::ring_message(player).to_vec()),
@@ -429,6 +440,8 @@ struct ConsoleState {
     waiting: Vec<String>,
     /// How many controllers its node is; `None`: all it can be.
     most: Option<usize>,
+    /// What the console draws each in, once that's known.
+    colours: Option<[[u8; 3]; CONSOLE_SLOTS]>,
     /// How many times that has changed: everyone takes a slot anew then.
     dealt: u64,
 }
@@ -454,14 +467,18 @@ impl ConsoleState {
         self.players.iter().position(mine)
     }
 
-    /// The first slot nobody has, or whose player stayed away too long.
-    fn free_slot(&self, now: Instant) -> Option<usize> {
+    /// Slot `wanted` if nobody has it or its player stayed away too long, else
+    /// the first such one.
+    fn free_slot(&self, wanted: Option<usize>, now: Instant) -> Option<usize> {
         let free = |player: &Option<Player>| {
             player
                 .as_ref()
                 .is_none_or(|p| p.hands == 0 && p.kept.is_none_or(|until| now >= until))
         };
-        self.players[..self.most()].iter().position(free)
+        let slots = &self.players[..self.most()];
+        wanted
+            .filter(|slot| slots.get(*slot).is_some_and(free))
+            .or_else(|| slots.iter().position(free))
     }
 
     fn most(&self) -> usize {
@@ -472,19 +489,27 @@ impl ConsoleState {
     /// is again and again while it lasts.
     fn asks(&mut self, wants: [ConsoleWants; CONSOLE_SLOTS], now: Instant) -> Handing {
         let mut handing = Vec::new();
-        for ((player, before), wants) in self.players.iter().zip(&self.wants).zip(&wants) {
+        let before = self.players.iter().zip(&self.wants).zip(&wants);
+        for (slot, ((player, before), wants)) in before.enumerate() {
             let feel = player.as_ref().and_then(|p| p.feel.as_ref());
             let Some(feel) = feel else { continue };
             if wants.rumble != before.rumble || rumbles(wants) {
                 handing.push((feel.clone(), ConsoleOutput::Rumble(wants.rumble)));
             }
             if wants.lights != before.lights && wants.lights != 0 {
-                handing.push((feel.clone(), ConsoleOutput::Lights(wants.lights)));
+                handing.push((
+                    feel.clone(),
+                    ConsoleOutput::Lights(wants.lights, self.colour(slot)),
+                ));
             }
         }
         self.rumbled = wants.iter().any(rumbles).then_some(now);
         self.wants = wants;
         handing
+    }
+
+    fn colour(&self, slot: usize) -> Option<[u8; 3]> {
+        self.colours.map(|colours| colours[slot])
     }
 
     /// Stops all rumble: nothing says it goes on.
@@ -582,6 +607,8 @@ pub struct Playing {
     feel: Option<Feel>,
     /// It's one of its player's hands ([`Player::hands`]).
     playing: bool,
+    /// The slot it takes if that's free.
+    wanted: Option<usize>,
     /// How long its slot is kept once it's dropped.
     keep: Option<Duration>,
     /// Whether it has been said that all slots are taken.
@@ -708,6 +735,7 @@ impl Consoles {
             key: key.to_owned(),
             feel,
             playing: false,
+            wanted: None,
             keep: None,
             full: false,
             dealt: 0,
@@ -740,6 +768,26 @@ impl Consoles {
         drop(state);
         hand(handing);
         console.changed.notify_all();
+    }
+
+    /// The console draws the controllers of node `serial` in `colours`: the
+    /// lights of those who play there follow.
+    pub fn set_colours(&self, serial: &str, colours: [[u8; 3]; CONSOLE_SLOTS]) {
+        let console = self.console(serial);
+        let mut state = console.lock();
+        if state.colours.replace(colours) == Some(colours) {
+            return;
+        }
+        let lit = state.players.iter().zip(&state.wants).zip(colours);
+        let handing: Handing = lit
+            .filter(|((_, wants), _)| wants.lights != 0)
+            .filter_map(|((player, wants), colour)| {
+                let feel = player.as_ref()?.feel.clone()?;
+                Some((feel, ConsoleOutput::Lights(wants.lights, Some(colour))))
+            })
+            .collect();
+        drop(state);
+        hand(handing);
     }
 
     /// The console's node `serial` is connected: its frames go to `outputs`,
@@ -829,6 +877,14 @@ impl Playing {
         self.serial == serial && self.key == key
     }
 
+    /// It takes the slot of player `number` (from 1) if that's free: the one
+    /// chosen for it.
+    #[must_use]
+    pub fn as_player(mut self, number: Option<u8>) -> Self {
+        self.wanted = number.and_then(|n| usize::from(n).checked_sub(1));
+        self
+    }
+
     /// What it holds now. `arrived`: when that report came to its node, µs on
     /// this PC's clock, for the delay.
     pub fn hold(&mut self, pad: PadState, arrived: Option<i64>) {
@@ -841,7 +897,7 @@ impl Playing {
         let slot = match state.slot_of(&self.key) {
             Some(slot) => slot,
             None => {
-                let Some(free) = state.free_slot(now) else {
+                let Some(free) = state.free_slot(self.wanted, now) else {
                     if !self.full {
                         self.full = true;
                         state.waiting.push(self.key.clone());
@@ -883,13 +939,14 @@ impl Playing {
             player.kept = None;
             player.feel.clone_from(&self.feel);
         }
-        let lights = state.wants[slot].lights;
+        let lights = ConsoleOutput::Lights(state.wants[slot].lights, state.colour(slot));
+        let lit = state.wants[slot].lights != 0;
         state.sender.set(slot, Some(pad), arrived, now);
         drop(state);
         self.console.changed.notify_all();
         // The console set them before it came, and won't again.
-        if let Some(feel) = self.feel.as_ref().filter(|_| comes && lights != 0) {
-            feel(ConsoleOutput::Lights(lights));
+        if let Some(feel) = self.feel.as_ref().filter(|_| comes && lit) {
+            feel(lights);
         }
     }
 
@@ -1261,6 +1318,19 @@ mod tests {
     }
 
     #[test]
+    fn a_chosen_player_takes_its_own_slot_while_that_is_free() {
+        let consoles = Consoles::default();
+        let play = |key: &str, number| consoles.play("A1", key, None).as_player(number);
+        let mut third = play("1-1", Some(3));
+        let mut also = play("1-2", Some(3));
+        let mut beyond = play("1-3", Some(8));
+        third.hold(held(3), None);
+        also.hold(held(1), None);
+        beyond.hold(held(2), None);
+        assert_eq!(slots(&consoles), [Some(1), Some(2), Some(3), None]);
+    }
+
+    #[test]
     fn a_pairs_halves_are_one_player_and_an_absent_one_keeps_its_slot() {
         let consoles = Consoles::default();
         let mut left = consoles.play("A1", "1-1", None);
@@ -1318,7 +1388,15 @@ mod tests {
         connection.wants(wants);
         let mut player = consoles.play("A1", "1-1", Some(feel));
         player.hold(held(0), None);
-        assert_eq!(telling.try_recv(), Ok(ConsoleOutput::Lights(3)));
+        assert_eq!(telling.try_recv(), Ok(ConsoleOutput::Lights(3, None)));
+        // Another colour from the window: the light follows, once.
+        let mut colours = [[1, 2, 3]; CONSOLE_SLOTS];
+        colours[0] = [9, 8, 7];
+        consoles.set_colours("A1", colours);
+        consoles.set_colours("A1", colours);
+        let mine = ConsoleOutput::Lights(3, Some([9, 8, 7]));
+        assert_eq!(telling.try_iter().collect::<Vec<_>>(), [mine]);
+        assert_eq!(mine.light_colour(), Some([9, 8, 7]));
         connection.wants(wants);
         assert!(telling.try_recv().is_err(), "nothing new");
 
@@ -1373,11 +1451,11 @@ mod tests {
         });
         assert_eq!(xbox360::parse_output(&message), both);
         for (lights, player) in [(0x01, 1), (0x70, 3), (0x0F, 4)] {
-            let ring = ConsoleOutput::Lights(lights).for_xbox360().unwrap();
+            let ring = ConsoleOutput::Lights(lights, None).for_xbox360().unwrap();
             assert_eq!(xbox360::ring_player(ring[2]), Some(player));
         }
         for lights in [0, 0x09] {
-            assert_eq!(ConsoleOutput::Lights(lights).for_xbox360(), None);
+            assert_eq!(ConsoleOutput::Lights(lights, None).for_xbox360(), None);
         }
     }
 }
