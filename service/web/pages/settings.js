@@ -222,7 +222,7 @@ function sectionBody(sec, set) {
       G('autostart', 'Start at sign-in', ON_OFF, 'The tray icon. The service always runs.'),
       G('open_on_start', 'Open the window when it starts', [['always', 'Always'], ['first_run', 'First run only'], ['never', 'Never']], 'When the tray icon starts, as at sign-in.'),
       G('window', 'Window opens in', [['app', 'Its own app window'], ['browser', 'My browser']], 'From the tray icon. Its own app window needs Microsoft Edge on Windows, or a Chromium browser on Linux; without one, your browser.'),
-      G('reuse_window', 'If a window is already open', [[true, 'Show that one'], [false, 'Open another']], 'What the tray icon does. Shown from there, the window goes to its home page, unless you are typing in it. Windows only: on Linux another one opens.'),
+      G('reuse_window', 'If a window is already open', [[true, 'Show that one'], [false, 'Open another']], 'What the tray icon does. Showing it brings it to the front on the page it’s on; if it’s in front already, it goes to its home page, unless you are typing in it. Windows only: on Linux another one opens.'),
       G('theme', 'Look', [['dark', 'Dark'], ['light', 'Light'], ['system', 'Follow the system']], 'Follow the system: light or dark as this PC, phone or tablet is set. Changes at once.'),
       G('check_updates', 'Check for new versions of Blueteeth', ON_OFF, 'Once a day. Only a version signed by Blueteeth’s release key is shown, on Home and the Firmware page. Nothing is installed until you ask for it below.' + checkedText()),
       channelRow(set, p),

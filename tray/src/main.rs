@@ -228,8 +228,7 @@ fn open_window(port: u16) -> Result<(), Box<dyn Error>> {
         }
     }
     let reuse = client.settings().is_none_or(|s| s.reuse_window);
-    if reuse && platform::show_open_window() {
-        client.send_window(None);
+    if reuse && platform::show_open_window().is_some() {
         return Ok(());
     }
     // The address holds the token, so it is never logged.
@@ -854,8 +853,9 @@ impl App {
         Ok(())
     }
 
-    /// Brings the open window to the front, on its home page or `route`; with
-    /// none, opens one where "Window opens in" says.
+    /// Brings the open window to the front, or to `route`; one that was in
+    /// front already goes to its home page. With none, opens one where "Window
+    /// opens in" says.
     fn open_page(&self, route: Option<&str>) {
         match self.state {
             ServiceState::Running(_) => {}
@@ -865,9 +865,13 @@ impl App {
                 return say("Blueteeth is still starting", "Try again in a moment.");
             }
         }
-        if self.reuse_window && platform::show_open_window() {
-            let (client, route) = (Arc::clone(&self.client), route.map(str::to_owned));
-            thread::spawn(move || client.send_window(route.as_deref()));
+        let open = self.reuse_window.then(platform::show_open_window);
+        if let Some(in_front) = open.flatten() {
+            // Only brought forward, it stays on the page it's on.
+            if in_front || route.is_some() {
+                let (client, route) = (Arc::clone(&self.client), route.map(str::to_owned));
+                thread::spawn(move || client.send_window(route.as_deref()));
+            }
             return;
         }
         let Some(url) = self.client.page(route) else {

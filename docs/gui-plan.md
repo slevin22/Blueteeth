@@ -11,7 +11,7 @@ Version 0.1 — 2026-12-15. A plan for review; nothing here is built yet. Look a
 | Surface | What it does |
 |---|---|
 | **Tray icon, left or right click** | The quick menu (`tray/`: status line, devices, nodes, Open Blueteeth, Add device…, start with Windows, quit). Today a left click opens the page; it changes to show the menu, as Windows does for most tray apps. |
-| **Tray icon, double click** | Opens the **Blueteeth window**. If it's open, brings it to the front, on its home page ("Add device…": on that page); it stays on its page while something is being typed. "Open Blueteeth" in the menu does the same. Windows only: on Linux another window opens. The tray finds it by its title, `Blueteeth: …`, so a window that lost the service is left alone, and so is a browser window that shows another tab. |
+| **Tray icon, double click** | Opens the **Blueteeth window**. If it's open, brings it to the front on the page it's on; if it was in front already, it goes to its home page (owner, 2026-12-31), but not while something is being typed. "Add device…" always goes to that page. "Open Blueteeth" in the menu does the same. Windows only: on Linux another window opens. The tray finds it by its title, `Blueteeth: …`, so a window that lost the service is left alone, and so is a browser window that shows another tab. |
 | **Blueteeth window** | A local web page served by the service on `127.0.0.1:47800` (the tray's existing default), opened in an app-style browser window (Edge or Chrome `--app=`, so there is no address bar or tabs). If neither exists, the default browser. |
 | **Node console (COM port)** | Stays, for development and recovery. Everything in it that a person needs gets a place in the window. |
 

@@ -367,16 +367,17 @@ pub fn open_app_window(url: &str) -> io::Result<()> {
 }
 
 /// Brings the Blueteeth window that is already open to the front, if there
-/// is one. Windows only: elsewhere the browser decides.
+/// is one, and says whether it was there already. Windows only: elsewhere the
+/// browser decides.
 #[must_use]
-pub fn show_open_window() -> bool {
+pub fn show_open_window() -> Option<bool> {
     #[cfg(target_os = "windows")]
     {
         blueteeth_platform::window::bring_forward(WINDOW_TITLE)
     }
     #[cfg(not(target_os = "windows"))]
     {
-        false
+        None
     }
 }
 
