@@ -357,7 +357,10 @@ static void tunnel_node_share_antenna(void)
     bool rare    = (tunnel_node_flow_left > 0 || console) && !looking;
     hid_le_scan_at(!playing ? HID_LE_SCAN_FULL : rare ? HID_LE_SCAN_RARE : HID_LE_SCAN_LIGHT);
 #if BLUETEETH_ESP32
-    wifi_timed_sharing(!playing);
+    // Off, it lets a Bluetooth LE controller's reports through sooner. A Classic
+    // one's link takes all the time it is given, and Wi-Fi then got none: a
+    // DualSense's node lost its server every few seconds.
+    wifi_timed_sharing(!playing || hid_classic_connected_count() > 0);
 #endif
 }
 #endif

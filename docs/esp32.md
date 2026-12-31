@@ -115,7 +115,8 @@ ESP32 nodes keep both (the owner's decision, 2026-12-16).
   firmware 0.14.4 the node turns it off (`coex_disable`) while one of its devices is connected and
   its link to the PC is up over Wi-Fi, and on again after. In a test of 5.6 s each way with that
   controller, 497 inputs reached the PC rather than 261, with 9 gaps over 40 ms rather than 47.
-  Not tried with Classic controllers (PlayStation, Switch) or several devices at once.
+  With a Classic controller it stays on from firmware 0.23.1: off, a DualSense's link left Wi-Fi no time, and the node
+  lost its server every 5 to 10 seconds (0.23.0, 2026-12-31). Whether that is enough is not yet tried.
   `esp_coex_preference_set` does nothing in ESP-IDF 5.5.
 - **Built for speed.** From firmware 0.14.6 Wi-Fi's task runs on the second core, away from Bluetooth
   and the run loop, the code is optimised for speed, and Wi-Fi's busiest code runs from fast
