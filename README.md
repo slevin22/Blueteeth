@@ -172,8 +172,8 @@ Wi-Fi. Details: [boards](docs/boards.md), [ESP32](docs/esp32.md),
 | [Print file (3MF)](hardware/cases/pico-plus-2-w-case.3mf) | [Print file (3MF)](hardware/cases/pico-w-case.3mf) |
 
 Small snap-together cases that hang from the USB cable, with buttons in the lid. Each has a slim tray for
-a bare board and a deep one for a board with header pins. **They're new:** the Pimoroni case has been printed
-once and its corners rounded since, and the Pico W case hasn't been printed yet. See
+a bare board and a deep one for a board with header pins. The Pimoroni case has been
+printed and works well. **The Pico W case hasn't been printed yet.** See
 [printing and assembly](hardware/cases/README.md).
 
 ## Install
