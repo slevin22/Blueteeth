@@ -72,7 +72,7 @@ textarea{display:block;width:100%;font:inherit;font-size:16px;color:var(--ink);b
 </style><script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 </head><body><main>
 <h1>Blueteeth progress</h1>
-<p class="lede">Newest release: <b>0.9.7</b> (30 Dec). Newest dev build: <b>0.9.8-dev.102</b> (1 Jan), with node firmware 0.25.0.</p>
+<p class="lede">Newest release: <b>0.9.7</b> (30 Dec). Newest dev build: <b>0.9.8-dev.103</b> (1 Jan), with node firmware 0.25.0.</p>
 
 <div class="tabs" role="tablist" aria-label="Pages">
 <a role="tab" id="t-progress" href="#progress" aria-controls="p-progress">Progress</a>
@@ -138,7 +138,7 @@ const todo=[
 ["low", "2026-12-17", "RGB and dimmable lights on ESP32 boards"]];
 // [day, 1 if it waits to be tried, what]
 const done=[
-["2027-01-01", 1, "Rebalance leaves out servers that are on Wi-Fi themselves, unless there is no other. In the next dev build"],
+["2027-01-01", 1, "Rebalance leaves out servers that are on Wi-Fi themselves, unless there is no other. Since 0.9.8-dev.103"],
 ["2027-01-01", 1, "Google TV and Android TV boxes as a place to play, without USB: controllers as remotes or for games, keyboards, mice and Bluetooth remotes, through a node near the TV (a Pico or a PC’s own Bluetooth, not an ESP32), or over the home network for keys only. Under Play → TV boxes. Nothing tried on a real box yet. Since 0.9.8-dev.102, with node firmware 0.25.0"],
 ["2027-01-01", 0, "The Pair page has a button that opens the phone controller. Since 0.9.8-dev.102"],
 ["2026-12-31", 1, "Bluetooth headphones and speakers: pair them on the Pair page and the PC has a sound output with their name, on any of your PCs. Only to listen: no microphone. They need a node with a Pico 2 board or a PC’s own Bluetooth, one pair for each node, and don’t change nodes by themselves. Since 0.9.8-dev.92"],
