@@ -72,7 +72,7 @@ textarea{display:block;width:100%;font:inherit;font-size:16px;color:var(--ink);b
 </style><script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 </head><body><main>
 <h1>Blueteeth progress</h1>
-<p class="lede">Newest release: <b>0.9.7</b> (30 Dec). Newest dev build: <b>0.9.8-dev.103</b> (1 Jan), with node firmware 0.25.0.</p>
+<p class="lede">Newest release: <b>0.9.7</b> (30 Dec). Newest dev build: <b>0.9.8-dev.110</b> (1 Jan), with node firmware 0.26.0.</p>
 
 <div class="tabs" role="tablist" aria-label="Pages">
 <a role="tab" id="t-progress" href="#progress" aria-controls="p-progress">Progress</a>
@@ -138,12 +138,12 @@ const todo=[
 ["low", "2026-12-17", "RGB and dimmable lights on ESP32 boards"]];
 // [day, 1 if it waits to be tried, what]
 const done=[
-["2027-01-01", 1, "Buttons that always go to one place: mute one PC, pause the TV box, or turn one PC’s volume with a keyboard’s knob, wherever the device plays. Under Play → Quick switches. Not for consoles. In the next dev build"],
-["2027-01-01", 1, "Console mode over Bluetooth, without a cable: a node acts as a Bluetooth controller, for one player. That node takes no controllers itself, so it needs a second node. Either converted, or passed on as it is. In the next dev build"],
-["2027-01-01", 1, "Choose what each button does on a TV box, for each controller, keyboard or Bluetooth remote: under Play → TV boxes. For a remote, press the button you mean. Only on TV boxes, not on PCs. In the next dev build"],
-["2027-01-01", 1, "TV boxes: edit the name and address, and choose whether Bluetooth or the home network goes first. A box that gets another address on the home network is found again by itself. In the next dev build"],
-["2027-01-01", 0, "The Pair page links to everything that is added in another way: phones, TV boxes, consoles, nodes and other PCs. In the next dev build"],
-["2027-01-01", 1, "Firmware page: after both servers are upgraded, a node no longer shows Update beside a message that its server lacks the new firmware. In the next dev build"],
+["2027-01-01", 1, "Buttons that always go to one place: mute one PC, pause the TV box, or turn one PC’s volume with a keyboard’s knob, wherever the device plays. Under Play → Quick switches. Not for consoles. In 0.9.8-dev.110"],
+["2027-01-01", 1, "Console mode over Bluetooth, without a cable: a node acts as a Bluetooth controller, for one player. That node takes no controllers itself, so it needs a second node. Either converted, or passed on as it is. In 0.9.8-dev.110"],
+["2027-01-01", 1, "Choose what each button does on a TV box, for each controller, keyboard or Bluetooth remote: under Play → TV boxes. For a remote, press the button you mean. Only on TV boxes, not on PCs. In 0.9.8-dev.110"],
+["2027-01-01", 1, "TV boxes: edit the name and address, and choose whether Bluetooth or the home network goes first. A box that gets another address on the home network is found again by itself. In 0.9.8-dev.110"],
+["2027-01-01", 0, "The Pair page links to everything that is added in another way: phones, TV boxes, consoles, nodes and other PCs. In 0.9.8-dev.110"],
+["2027-01-01", 1, "Firmware page: after both servers are upgraded, a node no longer shows Update beside a message that its server lacks the new firmware. In 0.9.8-dev.110"],
 ["2027-01-01", 1, "Rebalance leaves out servers that are on Wi-Fi themselves, unless there is no other. Since 0.9.8-dev.103"],
 ["2027-01-01", 1, "Google TV and Android TV boxes as a place to play, without USB: controllers as remotes or for games, keyboards, mice and Bluetooth remotes, through a node near the TV (a Pico or a PC’s own Bluetooth, not an ESP32), or over the home network for keys only. Under Play → TV boxes. It works on your TV box since 1 January. Since 0.9.8-dev.102, with node firmware 0.25.0"],
 ["2027-01-01", 0, "The Pair page has a button that opens the phone controller. Since 0.9.8-dev.102"],
@@ -672,8 +672,8 @@ addEventListener('hashchange',tab);tab();
 // Newest first. An id never changes: the log and deletions are kept under it. why: what Claude is needed for; claude: Claude
 // can do it without the owner, and how.
 const tests=[
-{"id": "bt-console-0-26-0", "title": "Console mode over Bluetooth (next dev build)", "how": "Needs two nodes, one of them with firmware 0.26.0. On that node’s page, open Bluetooth controller and turn it on, then pair it on the Switch 2. Send a controller there with Plays on. Tell Claude whether it pairs, whether all buttons and sticks work, and whether it comes back after the console slept"},
-{"id": "one-place-keys", "title": "Buttons that always go to one place (next dev build)", "how": "In Play → Quick switches, add one with Press a key in one place: two controller buttons that mute another PC. Play on a different PC and press them. Then try your keyboard’s volume knob with The same key, and a pause button for the TV box"},
+{"id": "bt-console-0-26-0", "title": "Console mode over Bluetooth (0.9.8-dev.110)", "how": "Needs two nodes, one of them with firmware 0.26.0. On that node’s page, open Bluetooth controller and turn it on, then pair it on the Switch 2. Send a controller there with Plays on. Tell Claude whether it pairs, whether all buttons and sticks work, and whether it comes back after the console slept"},
+{"id": "one-place-keys", "title": "Buttons that always go to one place (0.9.8-dev.110)", "how": "In Play → Quick switches, add one with Press a key in one place: two controller buttons that mute another PC. Play on a different PC and press them. Then try your keyboard’s volume knob with The same key, and a pause button for the TV box"},
 {"id": "tv-box-0-9-8-dev-102", "title": "A Google TV box (0.9.8-dev.102)", "how": "Needs a node with firmware 0.25.0 (a Pico 2 board is best) a few metres from the TV. In Play → TV boxes, add one through that node and pair it from the TV’s Pair accessory page. Under Plays on, send a controller there and move around the menus, then a mouse or keyboard. Tell Claude if a press wakes the box, and if a controller playing elsewhere through the same node got slower"},
 {"id": "headphones-0-24-0", "title": "Headphones and speakers (0.9.8-dev.92)", "how": "Update the servers and a Pimoroni node on USB to 0.24.0. Pair headphones on the Pair page, choose them as the PC’s sound output and play music for some minutes with a controller connected too. Try the volume, the headphones’ buttons, and Plays on another PC. Then look at Since it connected on their page, and tell Claude about dropouts or a slower controller"},
 {"id": "update-one-by-one-0-9-8-dev-80", "title": "Updating servers one by one (0.9.8-dev.80)", "how": "Update one server, wait a few minutes, then update the next. Names, rooms and each device’s settings should be the same on all of them afterwards"},
