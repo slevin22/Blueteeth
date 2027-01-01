@@ -120,7 +120,7 @@ CI (§4), so:
 - Pin the toolchain in `service/rust-toolchain.toml` and set `rust-version` in
   `Cargo.toml`.
 
-- **The service is several crates**, so that a change compiles only its own part and
+- **The service is several crates** (docs/service-crates.md has diagrams), so that a change compiles only its own part and
   what is built on it. Each is built on those before it, and re-exports them, so
   `crate::tunnel` means the same everywhere:
 
