@@ -1,0 +1,102 @@
+# Bluetooth audio: plan
+
+Status: **proposed 2026-12-31, nothing built.** Each stage needs the owner's go-ahead and starts only
+when the one before has passed its test.
+
+## 1. Goal
+
+Headphones, speakers and headsets connect to a node and are an ordinary sound device on the PC they
+play on. They're paired once and moved between PCs as controllers are.
+
+**First version: listening only, in good quality.** Microphones come after it, for the reasons in §5.
+
+## 2. What it can't do
+
+- **It lags.** Ordinary Bluetooth headphones are 100 to 250 ms behind with the standard codec (SBC),
+  whoever sends the sound: RTINGS measured 113, 173 and 241 ms on three. Blueteeth adds its own
+  buffers. Good for music and films (players can shift the picture), poor for shooters and rhythm
+  games.
+- **A Wi-Fi node needs more buffer.** Wi-Fi hold-ups of 95 to 155 ms have been measured here
+  (wifi-latency.md). Sound can't wait like an input can: either it's buffered that much longer, or it
+  drops out. USB nodes come first.
+- **Moving isn't seamless.** Changing nodes or PCs means connecting again: expect a gap of seconds.
+  While sound plays, a node is only changed when the connection is lost.
+- **It takes radio time from controllers.** Sound is sent all the time. A node that plays it may make
+  its controllers slower. How much is not known; stage 1 measures it.
+- **A headset's microphone lowers the sound.** With classic Bluetooth, opening the microphone switches
+  the whole headset to phone-call quality in mono. It's so on every PC.
+- **No first version on** the Pico W (about 28 KB of memory free), the ESP32 (Wi-Fi dropouts and low
+  memory are still open) or consoles.
+- **Not planned:** aptX, AAC and LDAC (licences and work), surround sound, the sound of a DualSense.
+
+## 3. What was checked
+
+| Question | Answer |
+|---|---|
+| Can our Bluetooth library send sound? | Yes: the BTstack version we ship has A2DP, AVRCP, HFP and the SBC codec |
+| Can the Pimoroni node? | Yes: [pico-link](https://github.com/coroiu/pico-link) does USB sound to Bluetooth headphones on a Pico Plus 2 W and a Pico 2 W, up to 990 kbit/s. It uses no Wi-Fi and has no controllers beside it |
+| Can a PC's Realtek adapter? | The library supports it. Not tried |
+| Does the Windows driver carry sound? | Yes, isochronous transfers work in usbip-win2 ([#68](https://github.com/vadimgrn/usbip-win2/issues/68), [#207](https://github.com/vadimgrn/usbip-win2/issues/207)), with one timing rule to follow ([#35](https://github.com/vadimgrn/usbip-win2/issues/35)). A timing fix for sound ([#200](https://github.com/vadimgrn/usbip-win2/issues/200)) came after 0.9.8.1: stage 0 shows whether it's needed |
+| Is it safe there? | **Playing: not before 0.9.8.0**, as 0.9.7.8 could crash the PC ([#181](https://github.com/vadimgrn/usbip-win2/issues/181)). We ship 0.9.8.1. **Recording: not yet.** 0.9.8.1 has a confirmed crash when data comes in ([#209](https://github.com/vadimgrn/usbip-win2/issues/209)), seen with exported Bluetooth adapters; the fix was not in a release on 2026-12-31 |
+| Microphone on a Pico? | The radio's own firmware crashes ([pico-sdk #1461](https://github.com/raspberrypi/pico-sdk/issues/1461), open since 2023). An unofficial [patch](https://github.com/coroiu/cyw43439-btpatch) exists since December 2026, tried with two headsets |
+| Our own USB code? | Refuses isochronous transfers today (`service/devices/src/usbip.rs`): has to be written |
+| LE Audio (less delay, better microphone)? | Not with these radios as far as known: it needs Bluetooth 5.2 isochronous channels. Not confirmed for each |
+
+## 4. Design
+
+```
+PC plays sound → virtual USB sound card → service: SBC encoder → tunnel → node: A2DP → headphones
+headphones' buttons and volume → node → service → media keys and the sound card's volume
+```
+
+- **The service encodes, the node only passes it on.** SBC is about 345 kbit/s against 1,536 for plain
+  48 kHz stereo, and a node's memory and processor stay free for controllers.
+- **One clock.** The service's virtual sound card sets the pace, and the node sends at that pace.
+  Nothing has to be resampled.
+- **A buffer on the node**, as short as the link allows: short over USB, longer over Wi-Fi. Each
+  frame has a number and a time; late ones are dropped, so the delay can't grow. The node reports how
+  full its buffer is.
+- **Controllers first.** Sound gets its own small queue in the tunnel and never goes ahead of an input
+  or a rumble.
+- **New tunnel messages** for the sound, its format, start, stop, volume and the buffer. The node says
+  in `HELLO` that it can play sound; older nodes and servers are offered none.
+- **Where it plays** is the setting `computer`, as for every device. Servers pass sound over the
+  encrypted links they have. Consoles aren't offered.
+- **Old drivers.** The service checks the version and turns audio off below 0.9.8.0, and says why.
+- **The encoder** is either our own in Rust or BTstack's in C. To be decided in stage 2; a
+  third-party crate needs the owner's approval.
+
+## 5. Microphones
+
+Left for later because three things are against them today: the crash in the Windows driver (§3), the
+unofficial patch to the Pico's radio, and the quality. Once the driver is fixed in a release:
+
+- Off by default, per headset: **Microphone: off / on**. Off means good sound all the time. Windows and
+  games like to open any microphone they find, which would spoil it.
+- On: the PC sees a headset. While a program listens, the sound is in phone-call quality (mSBC, 16 kHz).
+- First on a PC's own Realtek adapter, which needs no patch.
+- A microphone is sensitive: only admins turn it on, and the window shows when it's in use.
+
+## 6. Stages
+
+| Stage | What | Passed when |
+|---|---|---|
+| **0. Sound card only** | A virtual USB sound card that writes what it gets to a file. No Bluetooth | On Windows and Linux: an hour without a gap, no crash in 200 starts and stops, and controllers on the same PC no slower |
+| **1. Radio only** | A test firmware plays a tone to real headphones, from a Pimoroni node and a Realtek adapter, with controllers connected | No dropouts in 10 minutes, and the controllers' delay is known. **It decides whether sound may share a node with controllers** |
+| **2. Listening** | Both joined, over USB nodes. Pairing, connecting again, encoder, buffer | Music and a film for an evening without a dropout; the added delay is measured |
+| **3. Everyday use** | The window: kind "Audio", where it plays, volume both ways, media buttons, battery where the headset tells it. Moving between PCs | The owner uses it for a week |
+| **4. Wi-Fi nodes** | The longer buffer, measured on the owner's network | An evening over Wi-Fi without a dropout |
+| **5. Microphones** | §5 | Only after a fixed driver release |
+
+Later, if wanted: LE Audio with a radio that has it, and headphones on a console through a node's USB
+(pico-link has a mode for consoles).
+
+**Stage 0 and 1 are small and answer the two risky questions.** If either fails, the plan ends there
+with little lost. They don't depend on each other.
+
+## 7. Questions for the owner
+
+1. Is listening only, with a lag of 100 ms and more, useful? If it's mainly for games, this plan
+   won't satisfy.
+2. Which headphones or speakers are there to test with? Two makes at least.
+3. May a node be set aside for sound if stage 1 shows that it slows controllers?

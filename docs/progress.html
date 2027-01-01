@@ -72,7 +72,7 @@ textarea{display:block;width:100%;font:inherit;font-size:16px;color:var(--ink);b
 </style><script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 </head><body><main>
 <h1>Blueteeth progress</h1>
-<p class="lede">Newest release: <b>0.9.7</b> (30 Dec). Newest dev build: <b>0.9.8-dev.80</b> (31 Dec), with node firmware 0.23.2.</p>
+<p class="lede">Newest release: <b>0.9.7</b> (30 Dec). Newest dev build: <b>0.9.8-dev.86</b> (31 Dec), with node firmware 0.23.2.</p>
 
 <div class="tabs" role="tablist" aria-label="Pages">
 <a role="tab" id="t-progress" href="#progress" aria-controls="p-progress">Progress</a>
@@ -131,17 +131,17 @@ const todo=[
 ["medium", "2026-12-29", "Bug: a Joy-Con 2 pair’s sticks fought each other on the console, menus too, then stopped by themselves (29 Dec): cause not known"],
 ["medium", "2026-12-29", "Bug: an Xbox controller wouldn’t move to a node that had both Joy-Con 2 on it (seen 29 Dec): cause not known yet"],
 ["medium", "2026-12-29", "Bluetooth remote controls (TV and media remotes)"],
-["medium", "2026-12-31", "Bluetooth audio devices (headphones, speakers, headsets)"],
+["high", "2026-12-31", "Bluetooth audio devices (headphones, speakers, headsets). There is a plan (docs/audio-plan.md): listening first, microphones later. It lags 100 ms or more, so not for fast games. Waits for your go-ahead"],
 ["medium", "2026-12-31", "Wake the first Switch too: a different, undocumented call that ordinary Bluetooth chips can’t send. A demo exists for the original ESP32 only, so it would need such a board near the Switch. First step: try that call on a real Switch"],
 ["medium", "2026-12-17", "“Sign in on this PC too” (without SAML)"],
 ["low", "2026-12-29", "Bug: a node seems to fail to join Wi-Fi when the network’s name is typed in instead of picked from the search (seen 29 Dec, firmware 0.17.0)"],
 ["low", "2026-12-17", "RGB and dimmable lights on ESP32 boards"]];
 // [day, 1 if it waits to be tried, what]
 const done=[
-["2026-12-31", 1, "A phone is a controller like any other: a player number, its own settings, and moving to another PC or a console. It goes through the PC whose code it scanned, so that PC has to stay on, and its settings go when it leaves. In the next dev build"],
-["2026-12-31", 1, "An admin’s code can let a guest choose on the phone where to play. In the next dev build"],
-["2026-12-31", 0, "A phone is only a controller: its keyboard and mouse are taken out again, as they let too many people type on your PCs. In the next dev build"],
-["2026-12-31", 1, "Phones as controllers can be turned off under Network → Servers, and only admins can add one unless you let operators too. In the next dev build"],
+["2026-12-31", 1, "A phone is a controller like any other: a player number, its own settings, and moving to another PC or a console. It goes through the PC whose code it scanned, so that PC has to stay on, and its settings go when it leaves. Since 0.9.8-dev.86"],
+["2026-12-31", 1, "An admin’s code can let a guest choose on the phone where to play. Since 0.9.8-dev.86"],
+["2026-12-31", 0, "A phone is only a controller: its keyboard and mouse are taken out again, as they let too many people type on your PCs. Since 0.9.8-dev.86"],
+["2026-12-31", 1, "Phones as controllers can be turned off under Network → Servers, and only admins can add one unless you let operators too. Since 0.9.8-dev.86"],
 ["2026-12-31", 1, "A thorough bug check of everything: firmware, service, window, tray and installers. The worst finds: updating a cluster’s servers one by one could undo new settings, devices could stay shown as connected after a node’s Bluetooth was turned off, and rumble could go on after a PC let go of a controller"],
 ["2026-12-31", 1, "A server of the cluster that gets a new address on another subnet still gets in"],
 ["2026-12-31", 1, "Going back to an older version keeps the settings it knows, from this version on. Before, it set them all aside"],
