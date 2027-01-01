@@ -3,7 +3,7 @@ import { h, group, choose, savedBadge, devLabel, nodeName, nodeOf, visibleDevice
 import { deviceIcon } from '../icons.js';
 import { swatches } from '../looks.js';
 
-// The service's player slots (service/src/players.rs): pinned devices own their slot, Auto ones
+// The service's player slots (service/devices/src/players.rs): pinned devices own their slot, Auto ones
 // take the lowest free one when they connect. Choosing a slot then a device pins it there.
 export default function players({ chip }) {
   // Each PC counts its own players: which one this page shows.

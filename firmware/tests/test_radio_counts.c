@@ -10,7 +10,7 @@ static void advert(uint8_t sender, bool behind, uint32_t now)
     radio_counts_event(event, sizeof event, behind, now);
 }
 
-// What the window's Radio page gets. service/src/tunnel/message.rs tests the same bytes.
+// What the window's Radio page gets. service/core/src/tunnel/message.rs tests the same bytes.
 int main(void)
 {
     radio_counts_t live;

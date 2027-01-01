@@ -28,7 +28,6 @@ pub mod client;
 pub mod commands;
 pub mod discovery;
 pub mod secrets;
-pub mod settings;
 pub mod snapshot;
 pub mod topics;
 pub mod web;
@@ -36,5 +35,5 @@ pub mod web;
 #[cfg(test)]
 mod fake_broker;
 
+pub use blueteeth_config::mqtt::MqttSettings;
 pub use client::start;
-pub use settings::MqttSettings;

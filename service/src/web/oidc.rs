@@ -18,14 +18,13 @@
 //! last two is taken if it has an `@`, so no one passes as an address the
 //! provider hasn't verified.
 
+pub use blueteeth_config::oidc::{allowed, OidcSettings};
+use blueteeth_config::oidc::{https_url, MAX_TEXT};
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
-
-use super::settings::SettingsError;
 
 /// Where the browser starts an account sign-in.
 pub const START: &str = "/api/v1/lan/oidc/start";
@@ -39,10 +38,6 @@ const PENDING_FOR: Duration = Duration::from_secs(600);
 const MAX_PENDING: usize = 32;
 /// Leeway for the provider's clock (`iat`, `exp`).
 const LEEWAY_S: u64 = 300;
-/// At most this many entries in `allowed`.
-const MAX_ALLOWED: usize = 64;
-/// The longest text field.
-const MAX_TEXT: usize = 512;
 /// The most read from the provider.
 const MAX_ANSWER: u64 = 256 * 1024;
 /// Why an account named only by an unverified e-mail address isn't let in
@@ -51,70 +46,6 @@ pub const UNVERIFIED_EMAIL: &str = "the provider doesn't mark your e-mail addres
      so it can't be used as your account. In the provider, send \"email_verified\": true for \
      verified addresses (in Authentik: a property mapping (scope mapping) for the \"email\" scope \
      that returns \"email_verified\": True)";
-
-/// `access.oidc`: sign-in with an OpenID Connect provider.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct OidcSettings {
-    /// Offered on the sign-in page.
-    pub on: bool,
-    /// The button's name, such as "Authentik".
-    pub name: String,
-    /// The issuer, such as `https://auth.example.com/application/o/blueteeth/`.
-    pub issuer: String,
-    /// The client id the provider gave Blueteeth (a public client).
-    pub client_id: String,
-    /// Who may sign in: accounts (e-mail or user name), or `group:<name>`.
-    /// Empty lets nobody in.
-    pub allowed: Vec<String>,
-}
-
-impl OidcSettings {
-    /// # Errors
-    /// The first field that's wrong.
-    pub fn check(&self) -> Result<(), SettingsError> {
-        let bad = |field: &str, problem: &str| {
-            Err(SettingsError::Value {
-                field: format!("access.oidc.{field}"),
-                problem: problem.into(),
-            })
-        };
-        for (field, text) in [
-            ("name", &self.name),
-            ("issuer", &self.issuer),
-            ("client_id", &self.client_id),
-        ] {
-            if text.len() > MAX_TEXT || text.chars().any(char::is_control) {
-                return bad(field, "too long, or has a line break");
-            }
-        }
-        if !self.issuer.is_empty() && !https_url(&self.issuer) {
-            return bad("issuer", "must start with https://");
-        }
-        if self.allowed.len() > MAX_ALLOWED
-            || self.allowed.iter().any(|a| {
-                a.trim().is_empty() || a.len() > MAX_TEXT || a.chars().any(char::is_control)
-            })
-        {
-            return bad("allowed", "at most 64 accounts or groups, none empty");
-        }
-        if self.on && (self.issuer.is_empty() || self.client_id.is_empty()) {
-            return bad("on", "needs the issuer and the client id first");
-        }
-        Ok(())
-    }
-
-    /// The button's text: "Sign in with <name>".
-    #[must_use]
-    pub fn label(&self) -> String {
-        let name = if self.name.trim().is_empty() {
-            "your account"
-        } else {
-            self.name.trim()
-        };
-        format!("Sign in with {name}")
-    }
-}
 
 /// The provider's endpoints, from its discovery document.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -447,19 +378,6 @@ pub fn account_from(
     })
 }
 
-/// Whether `account` (in `groups`) may sign in: named in `allowed`
-/// (letter case aside), or one of its groups is (`group:<name>`).
-#[must_use]
-pub fn allowed(allowed: &[String], account: &str, groups: &[String]) -> bool {
-    allowed.iter().any(|entry| {
-        let entry = entry.trim();
-        match entry.strip_prefix("group:") {
-            Some(group) => groups.iter().any(|g| g == group.trim()),
-            None => entry.eq_ignore_ascii_case(account),
-        }
-    })
-}
-
 /// The provider's discovery document, fetched now (no redirects).
 ///
 /// # Errors
@@ -532,11 +450,6 @@ pub fn query_value(url: &str, name: &str) -> Option<String> {
 // =============================================================================
 // Helpers
 // =============================================================================
-
-fn https_url(url: &str) -> bool {
-    url.strip_prefix("https://")
-        .is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/'))
-}
 
 /// `name=value&…`, percent-encoded (application/x-www-form-urlencoded,
 /// spaces as `%20`).

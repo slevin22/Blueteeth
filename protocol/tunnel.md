@@ -2,7 +2,7 @@
 
 How a node and the service talk over the node's USB tunnel interface
 (plan §4.3). This file is the reference: the C code (`firmware/src/tunnel_*`)
-and the Rust code (`service/src/tunnel/`) both follow it, and both are tested
+and the Rust code (`service/core/src/tunnel/`) both follow it, and both are tested
 against `vectors.txt` in this folder. Change all three together.
 
 The key and signature labels (`roamba v2 n2s`, `roamba discovery`, `roamba join v2 …`,
@@ -484,7 +484,7 @@ phone has a password of the node's own (docs/gui-plan.md, "First-time Wi-Fi setu
 ### 8.1 Test vectors
 
 Known answers for the key derivation and the records, computed by the service
-(`service/src/tunnel/net.rs`, RustCrypto) and checked against OpenSSL. All hex.
+(`service/core/src/tunnel/net.rs`, RustCrypto) and checked against OpenSSL. All hex.
 
 Link version 1:
 
@@ -1260,7 +1260,7 @@ computer id), its id as the serial, and the link key; reconnects with backoff (1
 
 ### 19.3 Test vectors
 
-Join version 2, computed by the service (`service/src/computers/join.rs`, `x25519-dalek`) and
+Join version 2, computed by the service (`service/cluster/src/computers/join.rs`, `x25519-dalek`) and
 checked by `protocol/check_link_v2.py` (plain Python from the RFCs). All hex unless quoted.
 
 ```text
@@ -1409,7 +1409,7 @@ characters; addresses are `a.b.c.d`; ports, timestamps and slots are decimal.
 ## 21. Sharing between servers
 
 Servers of a cluster keep one shared table of items (docs/clustering.md, "Sharing: how it
-works"; `service/src/share.rs`). These messages go only between servers, and from a server to a
+works"; `service/cluster/src/share.rs`). These messages go only between servers, and from a server to a
 client, over the encrypted links between them; a node never sends or receives them.
 
 Every share message has the same payload: the sender's **sharing version** (u8, now 1), a

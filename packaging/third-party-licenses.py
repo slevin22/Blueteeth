@@ -42,6 +42,8 @@ def crates(manifest, target):
                 todo.append(dep["pkg"])
     for pid in seen:
         p = packages[pid]
+        if p["source"] is None:
+            continue  # a part of Blueteeth itself
         yield (p["name"], p["version"], p.get("license") or "(no licence given)",
                os.path.dirname(p["manifest_path"]))
 

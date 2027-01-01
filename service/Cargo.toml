@@ -34,6 +34,51 @@ path = "src/bin/tunnel-check.rs"
 test = false
 
 [dependencies]
+blueteeth-cluster.workspace = true
+blueteeth-config.workspace = true
+blueteeth-core.workspace = true
+blueteeth-devices.workspace = true
+chacha20poly1305.workspace = true
+env_logger.workspace = true
+getrandom.workspace = true
+hmac.workspace = true
+log.workspace = true
+nusb.workspace = true
+p256.workspace = true
+qrcode.workspace = true
+rcgen.workspace = true
+rumqttc.workspace = true
+rustls.workspace = true
+rustls-native-certs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+ureq.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+blueteeth-cluster = { workspace = true, features = ["testing"] }
+blueteeth-core = { workspace = true, features = ["testing"] }
+
+[target."cfg(windows)".dependencies]
+# Windows' media streaming mode for Wi-Fi (docs/wifi-quiet.md): this project's
+# own crate for the calls that need unsafe code (standards §2.3).
+blueteeth-platform = { path = "platform" }
+
+[workspace]
+members = ["cluster", "config", "core", "devices", "platform"]
+# So that plain `cargo test`, `cargo clippy` and `cargo build` take in all.
+default-members = [".", "cluster", "config", "core", "devices", "platform"]
+
+[workspace.dependencies]
+blueteeth-cluster = { path = "cluster" }
+blueteeth-config = { path = "config" }
+blueteeth-core = { path = "core" }
+blueteeth-devices = { path = "devices" }
+# Running as a Windows service.
+windows-service = "0.8"
 # Typed error enums in the library (standards §2.2).
 thiserror = "2"
 # Logging facade (standards §2.6).
@@ -137,9 +182,3 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.aws-lc-sys]
 opt-level = 3
-
-[target."cfg(windows)".dependencies]
-# Windows' media streaming mode for Wi-Fi (docs/wifi-quiet.md): this project's
-# own crate for the calls that need unsafe code (standards §2.3).
-blueteeth-platform = { path = "platform" }
-windows-service = "0.8"

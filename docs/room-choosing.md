@@ -138,7 +138,7 @@ can choose which devices move.
   any Gamepad or Joystick → controller; else Keyboard or Keypad → keyboard; else Mouse or
   Pointer → mouse; else other. A device not yet classified (its descriptor not read) is
   never moved. The node does it in `firmware/src/hid_kind.c` (pure, host-tested), the service
-  in `service/src/hid_kind.rs` with the same rules, both tested against
+  in `service/core/src/hid_kind.rs` with the same rules, both tested against
   `protocol/hid-kind-vectors.txt`.
 - **Each device.** A device's page has "Move mid-session: Default · Always · Never",
   saved in the service's device settings (`handoff`, left out when Default). Default follows
@@ -191,7 +191,7 @@ where this hardware or BTstack forced something close but different:
 
 ## Service 0.11 side (built 2026-12-16): where it differs
 
-`service/src/web/rooms.rs` (rules and state), `service/src/grace.rs` (grace period):
+`service/src/web/rooms.rs` (rules and state), `service/devices/src/grace.rs` (grace period):
 
 - **Mode 1 at HELLO.** SYNC goes out before `HELLO` in each session, so `ARBITRATION 1` is
   sent when a node on 0.11 or later says `HELLO` (never to older nodes), and again (0 or 1)

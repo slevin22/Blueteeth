@@ -1,0 +1,41 @@
+[package]
+name = "blueteeth-core"
+# Not Blueteeth's version, which is in service/Cargo.toml: this part is built
+# again only when it changes.
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Blueteeth service: the link to the nodes, and what the rest of the service needs of the system: files, keys, bytes as text"
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+doctest = false
+
+# What the tests of the parts built on this one use.
+[features]
+testing = []
+
+# What each is for: service/Cargo.toml.
+[dependencies]
+chacha20poly1305.workspace = true
+getrandom.workspace = true
+hmac.workspace = true
+if-addrs.workspace = true
+log.workspace = true
+nusb.workspace = true
+p256.workspace = true
+rustls.workspace = true
+rustls-native-certs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serialport.workspace = true
+sha2.workspace = true
+socket2.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+x25519-dalek.workspace = true
+zeroize.workspace = true
+
+[target."cfg(windows)".dependencies]
+windows-service.workspace = true

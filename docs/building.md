@@ -31,7 +31,8 @@ strangers in radio range and on the network send, so look for newer releases bef
 release.
 
 **Tests:**
-- Service and tray: `cargo test` and `cargo clippy --all-targets -- -D warnings`.
+- Service and tray: `cargo test` and `cargo clippy --all-targets -- -D warnings`. The service is
+  several crates (docs/CODING_STANDARDS.md §2.1): `cargo test -p blueteeth-devices` tests one.
 - Firmware logic on the PC: `firmware/tests`, preset `host`, then `ctest --preset host`.
 
 **Releases:**

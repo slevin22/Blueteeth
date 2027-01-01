@@ -352,7 +352,7 @@ if ($missing) { throw "missing before building:`n  - $($missing -join "`n  - ")"
 $UpgradeTest = ''
 $since = & git -C $Repo describe --tags --abbrev=0 --match 'v[0-9]*' --exclude "v$Version"
 if ($since) {
-    & git -C $Repo diff --quiet $since -- service/src/upgrade service/src/web/upgrade.rs service/src/updates.rs service/src/signing.rs `
+    & git -C $Repo diff --quiet $since -- service/src/upgrade service/src/web/upgrade.rs service/src/updates.rs service/core/src/signing.rs `
         packaging/linux/blueteeth-upgrade.service packaging/linux/50-blueteeth-upgrade.rules `
         packaging/linux/blueteeth.service packaging/linux/blueteeth.spec packaging/linux/maintainer
 }

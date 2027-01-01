@@ -33,7 +33,7 @@ other USB hosts such as a TV box. The last is a later addition to the same desig
 | A Pico can be four Pro Controllers on one USB device: four HID interfaces, `057E:2009`, each polled every 8 ms | [switch-pico](https://github.com/jyapayne/switch-pico) (MIT): its README and descriptors, read 2026-12-29. Not tried here |
 | The Switch needs **System Settings → Controllers and Sensors → Pro Controller Wired Communication** on | Same README |
 | A Switch 2 can cut USB power for a moment when it goes to sleep or wakes, which restarts the node | Same README, "hardware testing" |
-| The service already answers the wired Pro Controller's handshake and commands, for a PC | `service/src/profile/switch/pro.rs` |
+| The service already answers the wired Pro Controller's handshake and commands, for a PC | `service/devices/src/profile/switch/pro.rs` |
 | Wi-Fi from a Pico node to the PC: about 8 ms typically, up to 0.7–2 gaps over 40 ms a second, worst 98–168 ms | `docs/wifi-latency.md` §1, §3, §5 |
 
 **Open, and settled by step 1:** whether the owner's Switch takes all four, whether an unused one shows up
@@ -257,7 +257,7 @@ none of them: each one's class descriptor named the first controller's endpoints
 four are there. From 0.20.2 each has a name of its own, "Blueteeth player 1" to 4 (its interface's), which Steam shows.
 Playing through it is still to be tried.
 
-- **Presets:** one per console in the table (`service/src/console/presets.rs`). The settings hold only what was changed
+- **Presets:** one per console in the table (`service/devices/src/console/presets.rs`). The settings hold only what was changed
   (`console_presets`), so putting one back is dropping that. An added one is made from a built-in one and is put back to that one's options.
   All servers of a cluster share them, and which node has which (`console_nodes`).
 - **For one node only** (owner, 2026-12-30): a node can have changes of its own to its preset (`console_own`, by serial),

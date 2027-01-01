@@ -1,6 +1,6 @@
 # Steam Controllers (plan §6 step 6)
 
-`service/src/profile/steam.rs` presents a Steam Controller (2015, BLE
+`service/devices/src/profile/steam.rs` presents a Steam Controller (2015, BLE
 firmware) or Steam Controller (2026) as a wired Xbox 360 controller. The
 module docs give the mapping; the research is
 `docs/research/controllers-steam-xbox-generic.md` §1-§2.

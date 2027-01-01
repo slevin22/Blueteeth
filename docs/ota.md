@@ -90,7 +90,7 @@ Every message is a normal tunnel frame; over Wi-Fi it's inside the encrypted rec
   version (`pico_set_program_version` in `firmware/CMakeLists.txt`, from the same
   `BLUETEETH_VERSION_*` as `HELLO`) must be `major.minor.patch`. Nothing else travels with the
   `.uf2`.
-- The update runs inside the node's session loop (`service/src/ota.rs`), one chunk per
+- The update runs inside the node's session loop (`service/core/src/ota.rs`), one chunk per
   `UPDATE_ACK`, so reports keep flowing. No answer for 5 s sends the chunk again, 3 times, then
   the update fails; `UPDATE_DONE` may take 15 s. Nodes before 0.9.0 are refused up front.
 - State gains `update: {state: idle|sending|verifying|restarting|confirming|done|failed, percent, error}`

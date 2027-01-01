@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use zeroize::{Zeroize, Zeroizing};
 
-use super::settings::MqttSettings;
+use super::MqttSettings;
 use crate::hex;
 use crate::private_files;
 

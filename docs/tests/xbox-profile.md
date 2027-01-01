@@ -9,7 +9,7 @@ and rumble reaches the controller.
 
 1. The node reads the LE device's PnP ID from its Device Information Service before
    starting HID, and sends the vendor/product IDs in `DEV_CONNECTED` (source USB-IF).
-2. The service (`service/src/profile/xbox.rs`) picks the Xbox profile when the vendor is
+2. The service (`service/devices/src/profile/xbox.rs`) picks the Xbox profile when the vendor is
    Microsoft (045E), or the IDs are unknown, *and* the report descriptor has the
    firmware 5 layout: X/Y/Z/Rz sticks, Simulation Brake/Accelerator triggers, a hat,
    exactly 15 buttons. Anything else stays on passthrough.

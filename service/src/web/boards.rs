@@ -1037,7 +1037,7 @@ fn wait<T>(timing: &Timing, limit: Duration, mut check: impl FnMut() -> Option<T
 #[allow(clippy::unwrap_used)] // tests fail loudly by design
 mod tests {
     use super::*;
-    use crate::firmware::tests::{image, image_for, table_uf2, uf2, uf2_family};
+    use crate::firmware::test_images::{image, image_for, table_uf2, uf2, uf2_family};
     use crate::web::logs::LogRing;
     use crate::web::model::Link;
     use crate::web::settings::Config;

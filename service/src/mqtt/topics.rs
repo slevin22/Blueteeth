@@ -22,8 +22,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use super::settings::MqttSettings;
 use super::snapshot::{DeviceView, NodeView, Snapshot};
+use super::MqttSettings;
 
 // =============================================================================
 // Constants

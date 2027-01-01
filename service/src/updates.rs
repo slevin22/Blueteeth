@@ -36,6 +36,7 @@
 // Imports
 // =============================================================================
 
+pub use blueteeth_config::updates::{url_ok, DEV_CHANNEL, MAX_URL, RELEASE_CHANNEL};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -95,11 +96,6 @@ pub const DEFAULT_URL: &str =
 pub const DEV_URL: &str =
     "https://github.com/slevin22/Blueteeth/releases/download/dev/release-manifest.json";
 
-/// The `general.update_channel` setting for finished versions.
-pub const RELEASE_CHANNEL: &str = "release";
-/// The one for test builds with the newest changes.
-pub const DEV_CHANNEL: &str = "dev";
-
 /// How often a manifest is fetched while checking is on.
 pub const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -109,9 +105,6 @@ pub const RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
 
 /// Largest manifest read.
 pub const MAX_MANIFEST: u64 = 64 * 1024;
-
-/// Longest update address.
-pub const MAX_URL: usize = 2048;
 
 /// This service's version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -430,18 +423,6 @@ pub fn newer(version: &str, current: &str) -> bool {
         (Some(a), Some(b)) => a.cmp(&b) == Ordering::Greater,
         _ => false,
     }
-}
-
-/// Whether `url` may be an update address: empty (don't check), or
-/// `https://` with no spaces or control characters, at most [`MAX_URL`].
-#[must_use]
-pub fn url_ok(url: &str) -> bool {
-    url.is_empty()
-        || (url.len() <= MAX_URL
-            && url
-                .strip_prefix("https://")
-                .is_some_and(|rest| !rest.is_empty())
-            && !url.chars().any(|c| c.is_whitespace() || c.is_control()))
 }
 
 /// The address to look at for the `advanced.update_url` setting: that, or if

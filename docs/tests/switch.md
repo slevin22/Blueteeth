@@ -1,6 +1,6 @@
 # Switch Pro Controller and Joy-Con pair (plan §6 step 5)
 
-`service/src/profile/switch/` presents a Switch Pro Controller, or a Joy-Con
+`service/devices/src/profile/switch/` presents a Switch Pro Controller, or a Joy-Con
 (L) and (R) merged, as a wired Pro Controller (057E:2009). The module docs
 say what is answered locally, forwarded or kept back; the research is
 `docs/research/controllers-nintendo.md` §2-§4 and §12.

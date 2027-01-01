@@ -477,7 +477,7 @@ export function slotOf(st, d) {
   }
   return 0;
 }
-// The number a device is given on a PC (service/src/web/settings.rs): that PC's own, else the one for every PC.
+// The number a device is given on a PC (service/config/src/settings.rs): that PC's own, else the one for every PC.
 export const playerOn = (d, pc) => d.settings?.player_on?.[pc] || d.settings?.player || 'auto';
 // The PCs that play devices, this one first.
 export const playPcs = (st) => (st.computers?.cluster?.members || []).filter((m) => m.state !== 'removed' && m.plays_devices !== false).sort((a, b) => !!b.this - !!a.this);

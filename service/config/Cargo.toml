@@ -1,0 +1,25 @@
+[package]
+name = "blueteeth-config"
+# Not Blueteeth's version, which is in service/Cargo.toml: this part is built
+# again only when it changes.
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Blueteeth service: the settings file, and the rules in it (automations, rooms, sign-in)"
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+doctest = false
+
+# What each is for: service/Cargo.toml.
+[dependencies]
+blueteeth-core.workspace = true
+blueteeth-devices.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+blueteeth-core = { workspace = true, features = ["testing"] }

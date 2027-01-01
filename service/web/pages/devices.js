@@ -152,7 +152,7 @@ function presentation(d, set, single) {
 
 const short = (address) => '…' + String(address).slice(-5);
 
-// The Player note: what the number does for this device (service/src/players.rs and each
+// The Player note: what the number does for this device (service/devices/src/players.rs and each
 // profile's show_player), and which number it has now.
 function playerNote(st, d, set, kind) {
   if (kind === 'none') return 'Keyboards, mice and other devices that aren’t game controllers get no player number.';

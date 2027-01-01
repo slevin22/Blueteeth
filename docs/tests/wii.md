@@ -1,6 +1,6 @@
 # Wii U Pro Controller (plan §6 step 8)
 
-The Wii U Pro Controller has no wired form, so `service/src/profile/wii.rs`
+The Wii U Pro Controller has no wired form, so `service/devices/src/profile/wii.rs`
 presents it as an Xbox 360 controller. It pairs with the Wii binary PIN,
 which node firmware 0.7 answers (`firmware/src/hid_classic.c`). Research:
 `docs/research/controllers-nintendo.md` §8.

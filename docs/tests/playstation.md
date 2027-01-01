@@ -1,6 +1,6 @@
 # PlayStation controllers (plan §6 step 4)
 
-`service/src/profile/playstation/` presents a DualShock 4 (v1 054C:05C4, v2
+`service/devices/src/profile/playstation/` presents a DualShock 4 (v1 054C:05C4, v2
 054C:09CC), DualSense (054C:0CE6) or DualSense Edge (054C:0DF2) as the wired
 controller's HID interface. The module docs say what is converted and how;
 the research is `docs/research/controllers-playstation.md`.

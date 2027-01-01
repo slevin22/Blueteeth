@@ -27,6 +27,7 @@
 // Imports
 // =============================================================================
 
+pub use blueteeth_config::id::valid_id;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -639,15 +640,6 @@ impl Shared {
                 thread::spawn(move || shared.quick_asked(&from, &id, &device));
             }));
     }
-}
-
-/// Checks `id` as a request names it: what [`new_id`] makes.
-#[must_use]
-pub fn valid_id(id: &str) -> bool {
-    id.len() == 8
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 // =============================================================================

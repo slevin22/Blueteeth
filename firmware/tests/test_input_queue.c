@@ -371,7 +371,7 @@ typedef struct {
 } network_t;
 
 // Runs a session: a mouse's movements (never let go of here) numbered in
-// their reports. The service's rules are those of service/src/tunnel/input.rs.
+// their reports. The service's rules are those of service/core/src/tunnel/input.rs.
 static void run(network_t net, unsigned seed)
 {
     srand(seed);

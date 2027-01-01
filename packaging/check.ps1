@@ -14,7 +14,7 @@
     Check everything, whatever changed.
 
 .PARAMETER Tests
-    A test name filter. Runs `cargo test --lib -- <filter>` in service/.
+    A test name filter. Runs `cargo test --lib -- <filter>` in service/, in all its crates.
 
 .PARAMETER Firmware
     Run the firmware commands. Without it they are only printed.
@@ -94,9 +94,9 @@ function Test-Assets {
 $changed = @()
 if (-not $All) { $changed = @(Get-ChangedFiles) }
 
-$platform = $All -or @($changed -like 'service/platform/*').Count -gt 0
-$service = $All -or $platform -or [bool]$Tests -or
-    @($changed -match '^service/(src/|tests/|Cargo\.)').Count -gt 0
+# service/ and the crates in it, but not the window's files.
+$service = $All -or [bool]$Tests -or
+    @($changed -match '^service/(?!web/|README)').Count -gt 0
 $tray = $All -or @($changed -like 'tray/*').Count -gt 0
 $window = $All -or @($changed -like 'service/web/*').Count -gt 0
 $nodes = $All -or @($changed -like 'firmware/*').Count -gt 0
@@ -111,9 +111,7 @@ if (-not ($service -or $tray -or $window -or $nodes)) {
 # =============================================================================
 
 if ($service) {
-    Invoke-Check 'service: format' 'service' { cargo fmt --check }
-    # `cargo fmt` leaves path dependencies out. Clippy takes them in.
-    if ($platform) { Invoke-Check 'service/platform: format' 'service' { cargo fmt --check --manifest-path platform/Cargo.toml } }
+    Invoke-Check 'service: format' 'service' { cargo fmt --all --check }
     Invoke-Check 'service: lints' 'service' { cargo clippy --all-targets '--' -D warnings }
     if ($Tests) { Invoke-Check "service: tests '$Tests'" 'service' { cargo test --lib '--' $Tests } }
 }

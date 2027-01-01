@@ -99,7 +99,7 @@ pub mod reconnect;
 pub mod reset;
 pub mod rooms;
 pub mod serial_flash;
-pub mod settings;
+pub use blueteeth_config::settings;
 pub mod signal;
 pub mod standing;
 pub mod testing;
@@ -1315,7 +1315,7 @@ mod tests {
 
     #[test]
     fn updates_are_signed_for_nodes_that_check() {
-        use crate::firmware::tests::{image, uf2};
+        use crate::firmware::test_images::{image, uf2};
         use crate::web::model::Link;
         let dir =
             std::env::temp_dir().join(format!("blueteeth-sign-update-{}", std::process::id()));

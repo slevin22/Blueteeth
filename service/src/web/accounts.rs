@@ -10,13 +10,12 @@
 //! Checking a user that doesn't exist costs the same as a real one, so the
 //! time a refusal takes doesn't tell which names exist.
 
+pub use blueteeth_config::settings::ACCOUNTS_PREFIX as PREFIX;
 use serde_json::{json, Value};
 
 use super::oidc::{b64url, from_b64url};
 use super::pbkdf2::derive;
 
-/// The shared items' prefix.
-pub const PREFIX: &str = "secret/accounts/";
 /// Where the sign-in page sends a user name and password (local accounts,
 /// then LDAP).
 pub const SIGN_IN: &str = "/api/v1/lan/password/sign-in";

@@ -1,6 +1,6 @@
 # Generic gamepads as Xbox 360 controllers (plan §6 step 3)
 
-`service/src/profile/generic.rs` presents a standard Bluetooth gamepad as a
+`service/devices/src/profile/generic.rs` presents a standard Bluetooth gamepad as a
 wired Xbox 360 controller. The module docs list what counts as a standard
 gamepad and how its controls are mapped.
 

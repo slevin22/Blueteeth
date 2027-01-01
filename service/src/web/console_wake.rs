@@ -12,13 +12,13 @@
 // Imports
 // =============================================================================
 
+pub use blueteeth_config::console_wake::ConsoleWake;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use log::{debug, info, warn};
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::pairing::{refused, Refused};
@@ -44,18 +44,6 @@ const AGAIN_AFTER: Duration = Duration::from_secs(8);
 // Types
 // =============================================================================
 
-/// How to wake one Switch 2: as which of its controllers.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ConsoleWake {
-    /// The controller's address.
-    pub controller: String,
-    /// Its product number.
-    pub product: u16,
-    /// The Switch's address.
-    pub console: String,
-}
-
 /// A call a node heard last.
 #[derive(Debug, Clone)]
 pub struct Heard {
@@ -71,20 +59,6 @@ pub struct Woken(Mutex<HashMap<String, Instant>>);
 // =============================================================================
 // Public API
 // =============================================================================
-
-impl ConsoleWake {
-    /// `None` if it isn't one.
-    #[must_use]
-    pub fn call(&self) -> Option<Switch2Call> {
-        let call = Switch2Call {
-            controller: hex::address(&self.controller)?,
-            product: self.product,
-            console: hex::address(&self.console)?,
-        };
-        let controller = (0x2060..=0x207F).contains(&call.product);
-        (controller && call.console != [0; 6] && call.controller != [0; 6]).then_some(call)
-    }
-}
 
 impl Heard {
     /// For the window, while it's offered.

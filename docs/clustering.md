@@ -180,7 +180,7 @@ window, for any server. It lasts over restarts and updates, until somebody press
 - A server from before this (0.5.0) doesn't know it is paused: the others send it nothing and take
   nothing from it. It still holds the nodes it holds.
 - **By itself, for versions that don't fit.** Every status has the server's version and the oldest it
-  can work with (`service/src/computers/pause.rs`, `OLDEST`). Two servers of which one is too old for
+  can work with (`service/cluster/src/computers/pause.rs`, `OLDEST`). Two servers of which one is too old for
   the other are paused towards each other, and go on by themselves once it's updated. 0.5.0 fits every
   version so far. `OLDEST` is raised with a change an older server would take wrongly or spoil.
 - It's shown wherever servers are: a red **Paused** on Home and Network, "1 server is paused" at the top
@@ -203,7 +203,7 @@ It is greyed out, with the reason, on a client and on the last server that plays
 - A device whose PC is off waits rather than fall back to a server that plays none, whatever **When a server is
   offline** says.
 - One server has to play devices: the last one can't be set. Outside a cluster the setting means nothing.
-- **How it's told:** an item in the shared table, `plays_nothing/<server id>` (`service/src/computers/players.rs`).
+- **How it's told:** an item in the shared table, `plays_nothing/<server id>` (`service/cluster/src/computers/players.rs`).
   A server before 0.7.0 keeps it without using it, so if one holds a node, it can still send a device
   there: update them all.
 
@@ -326,7 +326,7 @@ away longer still finds the marker when it's back, and doesn't revive the item. 
   and `identity.bin` become the starting table (stamped with that moment), and the old files are
   kept as they are, unused, for going back.
 
-**As built (2026-12-17, `service/src/computers/sharing.rs`).**
+**As built (2026-12-17, `service/cluster/src/computers/sharing.rs`).**
 
 - Every second each server looks for changes to its settings, pairings and secrets, and in any
   case every minute compares them all with what it last saw, and stamps what changed
@@ -412,7 +412,7 @@ away longer still finds the marker when it's back, and doesn't revive the item. 
   a server joining a cluster of such servers, and only written while there is none. The first
   server to be updated gives the cluster its identity; the others take it when they're updated.
   Two clusters' servers linked together settle on the later one.
-- **Members and slots (step 5, `service/src/computers/cluster.rs`, `protocol/tunnel.md`
+- **Members and slots (step 5, `service/cluster/src/computers/cluster.rs`, `protocol/tunnel.md`
   §21.5):** each server claims a slot with its own slot signing key (`slots/<n>`) and keeps
   its member item (`members/<id>`). When two claim one slot (two PCs that both default to slot
   0), the one that held nodes before clusters keeps it, else the earlier claim; the other moves
@@ -427,7 +427,7 @@ away longer still finds the marker when it's back, and doesn't revive the item. 
 - **Missing links:** a member that was off or out of reach just then has no link with the new one:
   each shows the other as not linked, and not the nodes it holds. From 0.6.4 every server's status
   says whom it links with (`links`: id → whether the link is up), and a server connected to both of
-  such a pair introduces them again (`service/src/computers/mend.rs`): after a minute, then twice as
+  such a pair introduces them again (`service/cluster/src/computers/mend.rs`): after a minute, then twice as
   long after each try, up to 30 minutes. Of several that could, the first by id does it, and the two
   take turns at connecting to the other, in case a firewall lets only one through. One of the pair
   and the one introducing them need 0.6.4. A join code you opened is never replaced by this.

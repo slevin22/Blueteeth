@@ -1,0 +1,33 @@
+[package]
+name = "blueteeth-cluster"
+# Not Blueteeth's version, which is in service/Cargo.toml: this part is built
+# again only when it changes.
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Blueteeth service: several Blueteeth computers: joining, sharing and the servers of a cluster"
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+doctest = false
+
+# What the tests of the parts built on this one use.
+[features]
+testing = []
+
+# What each is for: service/Cargo.toml.
+[dependencies]
+blueteeth-config.workspace = true
+blueteeth-core.workspace = true
+getrandom.workspace = true
+hmac.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+blueteeth-core = { workspace = true, features = ["testing"] }

@@ -103,7 +103,7 @@ fn is_ordinary(window: HWND) -> bool {
         (IsIconic(window) != 0, GetWindowLongW(window, GWL_EXSTYLE))
     };
     let apart = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-    !minimised && cloaked == 0 && style.cast_unsigned() & apart == 0
+    !minimised && cloaked == 0 && u32::from_ne_bytes(style.to_ne_bytes()) & apart == 0
 }
 
 fn text(buffer: &[u16], length: i32) -> String {

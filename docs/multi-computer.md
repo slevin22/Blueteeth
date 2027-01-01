@@ -1,6 +1,6 @@
 # Several Blueteeth computers — design (2026-12-16), built 2026-12-16
 
-**Status: built** (service: `service/src/computers/`, `service/src/web/computers.rs`, routing in
+**Status: built** (service: `service/cluster/src/computers/`, `service/src/web/computers.rs`, routing in
 `service/src/bin/blueteeth-service.rs`; window: Network → Blueteeth computers, Devices → Plays on, Home;
 wire format: `protocol/tunnel.md` §19). The design below is kept as written; what changed while
 building it is in [As built](#as-built) at the end.

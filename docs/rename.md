@@ -30,7 +30,7 @@ colour.
 **Keeps the name `roambt`:**
 
 - The ESP32 image's project name, `roambt_esp32_<board>` (`firmware/esp32/CMakeLists.txt`,
-  `ota_esp32.c`, `service/src/firmware.rs`). A node takes only an update with the project name it
+  `ota_esp32.c`, `service/core/src/firmware.rs`). A node takes only an update with the project name it
   runs, so a renamed image would be refused by every ESP32 node in use.
 - The MQTT base topic of a setup made before: it's in the settings file. New ones get `blueteeth`.
 - Nothing else: the repository became <https://github.com/slevin22/Blueteeth> the same day.
@@ -91,19 +91,19 @@ computers, or Home Assistant. Each is commented where it is defined.
 
 | Constant | Where | Why it stays |
 |---|---|---|
-| `roamba n2s`, `roamba s2n`, `roamba v2 n2s`, `roamba v2 s2n` | `firmware/src/net_kx.h`, `service/src/tunnel/net.rs` | Tunnel session-key labels (HKDF-style HMAC inputs). The node and service must derive the same keys. |
-| `roamba discovery` | `firmware/src/beacon.h`, `service/src/discovery.rs` | Beacon key label; nodes only accept beacons keyed with it. |
-| `roamba join v2 main`, `… joined`, `… m2j`, `… j2m` | `service/src/computers/join.rs` | Joining computers: a computer on an older version must derive the same keys. |
-| `roamba-fw-sig-v1` | `firmware/src/fw_sign.h`, `service/src/signing.rs` | The signed message every firmware update carries; 0.11.16 nodes verify updates over it. |
+| `roamba n2s`, `roamba s2n`, `roamba v2 n2s`, `roamba v2 s2n` | `firmware/src/net_kx.h`, `service/core/src/tunnel/net.rs` | Tunnel session-key labels (HKDF-style HMAC inputs). The node and service must derive the same keys. |
+| `roamba discovery` | `firmware/src/beacon.h`, `service/core/src/discovery.rs` | Beacon key label; nodes only accept beacons keyed with it. |
+| `roamba join v2 main`, `… joined`, `… m2j`, `… j2m` | `service/cluster/src/computers/join.rs` | Joining computers: a computer on an older version must derive the same keys. |
+| `roamba-fw-sig-v1` | `firmware/src/fw_sign.h`, `service/core/src/signing.rs` | The signed message every firmware update carries; 0.11.16 nodes verify updates over it. |
 | `roamba-release-v1` | `service/src/updates.rs` | First line of the signed release manifest; older versions check new manifests with it. |
 | `RMBA`, `RMBB`, `RMBJ` | hello, beacon and join magics | Wire format (they never said "roamba" in full, but come from it). |
 | `RoambaPF` | `service/src/web/backup.rs` | Pairings-file magic: files saved before the rename still import. |
 | Flash TLV tags (`BRAD`, `RNET`, `RNDB`, `RWIF`, `RWAM`, `RMDV`, …) | firmware | Stored in the nodes' flash: changing them would lose Wi-Fi, keys and settings. Their mnemonics now read "Roam …". |
-| USB VID:PID `1209:0002`, interface numbers, WinUSB GUID | firmware, `service/src/tunnel/link.rs` | What the service and Windows match the node on. The service never matches the USB strings, so those changed. |
+| USB VID:PID `1209:0002`, interface numbers, WinUSB GUID | firmware, `service/core/src/tunnel/link.rs` | What the service and Windows match the node on. The service never matches the USB strings, so those changed. |
 | Settings keys in `config.toml` | service | Unchanged; a settings file from before the rename stays valid as it is. |
 | Home Assistant object ids `roamba_hub_…`, `roamba_node_…`, `roamba_device_…` (so the `unique_id`s and discovery topics) | `service/src/mqtt/discovery.rs` (`OBJECT_PREFIX`) | Home Assistant knows the entities by them; new ids would duplicate every entity. Only display names changed ("Roam BT on GAMING-PC", manufacturer "Roam BT"). |
 | MQTT client id `roamba-<12 hex>` | `service/src/mqtt/secrets.rs` (`CLIENT_ID_PREFIX`) | The broker knows this computer by it (ACLs, its session). It is derived from the id key (`mqtt-id.key`), also unchanged. |
-| Firmware program names starting `roamba` | `service/src/firmware.rs` | Still accepted as node images (0.11.16 and older); new builds are `roambt_m4`. |
+| Firmware program names starting `roamba` | `service/core/src/firmware.rs` | Still accepted as node images (0.11.16 and older); new builds are `roambt_m4`. |
 
 **MQTT base topic.** The default is `roambt` for a new setup. The settings file stores the base
 topic, so a setup made before the rename keeps `base_topic = "roamba"` and keeps working (on the

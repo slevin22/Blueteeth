@@ -184,7 +184,7 @@ blueteeth/
 
 ### 4.2 Service (Windows and Linux)
 - One Rust codebase. **Built (2026-12-17) on Windows: the service is a Windows service named
-  "Blueteeth", started at boot as LocalSystem** (`service/src/winservice.rs`), so nodes and devices
+  "Blueteeth", started at boot as LocalSystem** (`service/core/src/winservice.rs`), so nodes and devices
   work before anyone signs in. What was chosen from the plan below: the window token and port file
   are in `%ProgramData%\Blueteeth Window\`, readable by the Users group and changeable only by
   SYSTEM and Administrators (any signed-in user may open the window; owner decision); the signing

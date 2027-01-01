@@ -73,13 +73,13 @@ Operator. Only setting the buttons takes an admin there, since it listens to wha
   place of `computers` (a room's id, or `here`; servers before 0.9.0 take it for all). At most 16,
   each with up to 8 devices, 4 buttons and 16 PCs. In place of `device`, `device_match` says a kind, and
   `device_except` which devices not; `devices_match` and `devices_except` do the same for `devices`. With
-  neither `devices` nor `devices_match`, the device pressed on moves. A kind (`service/src/traits.rs`) is
+  neither `devices` nor `devices_match`, the device pressed on moves. A kind (`service/core/src/traits.rs`) is
   `type:controller`, `console:playstation`, `model:<name>` or `maker:sony` (a vendor ID in hex for a maker
   without a name). Servers before 0.7.0 ignore these fields and don't act on such a quick switch. A button is `pad:LB`, `key:E0` (a keyboard usage, hex),
   `media:00E9` (a consumer usage, hex) or `button:4`. One left incomplete by changes on two servers at
   once does nothing, and the window says so.
 - **Where it's watched:** on the PC the device plays on, in its node's thread
-  (`service/src/quick_switch.rs`), from the converted controls, or for a keyboard or mouse from its own
+  (`service/devices/src/quick_switch.rs`), from the converted controls, or for a keyboard or mouse from its own
   reports by its descriptor. A hold fires on time even though a held key sends nothing.
 - **Moving** (`service/src/web/quick.rs`): one settings edit for all the devices. The server holding each
   device's node then moves it.

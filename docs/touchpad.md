@@ -45,8 +45,8 @@ edge doesn't glide, so a thumb resting there does nothing.
 
 ## How it works
 
-`service/src/touchpad.rs` reads the touches of each report, with the node's timestamps, and says what they do. The
-service adds that to the report after the button profile. `service/src/touch_mouse.rs` is the virtual USB mouse on this
+`service/devices/src/touchpad.rs` reads the touches of each report, with the node's timestamps, and says what they do. The
+service adds that to the report after the button profile. `service/devices/src/touch_mouse.rs` is the virtual USB mouse on this
 computer: one for all controllers, plugged in with the first that uses it and out a minute after the last.
 
 To a console's node the mouse's movement goes as running totals in `CONSOLE_INPUT` (protocol/tunnel.md §23.1), so a lost

@@ -29,7 +29,7 @@ from `packaging/build-release.ps1` and `packaging/test-release.sh`. Nothing that
   any use. (Blueteeth's own install is now per machine; see below.)
 - **For the whole PC, with administrator approval once** (`PrivilegesRequired=admin`, into
   `{autopf}\Blueteeth`, so Program Files). The service is a Windows service named "Blueteeth"
-  (`service/src/winservice.rs`), started at boot as LocalSystem, so nodes and devices work before
+  (`service/core/src/winservice.rs`), started at boot as LocalSystem, so nodes and devices work before
   anyone signs in. Before installing, the installer stops the service (`net stop Blueteeth`) and
   the tray. **It runs and takes nothing from a user's own folders**, which any program of theirs can
   change. An install for one user (0.2.0 and before, never public) is left alone; the installer says
@@ -40,7 +40,7 @@ from `packaging/build-release.ps1` and `packaging/test-release.sh`. Nothing that
   `%ProgramData%\Blueteeth` that isn't owned by SYSTEM or Administrators is moved aside whole
   (`Blueteeth.untrusted-<random>`) and a new one made, and the installer says so at the end. Every
   install since 0.3.0 has the right owner, so upgrades keep their data. The service checks the same
-  at each start, for this folder and `Blueteeth Window` (`service/src/private_files.rs`): it closes
+  at each start, for this folder and `Blueteeth Window` (`service/core/src/private_files.rs`): it closes
   the folder first, moves aside links and what others own, and never follows a link. It doesn't use
   `icacls /T`, which does. To use data that was moved aside, an administrator checks it, then copies
   (not moves) its files into the new folder while the service is stopped.

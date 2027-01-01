@@ -29,6 +29,7 @@
 // Imports
 // =============================================================================
 
+pub use blueteeth_config::access::Role;
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, ErrorKind};
 use std::net::IpAddr;
@@ -136,37 +137,6 @@ pub struct Session {
     /// the code, nor in a session from 0.9.4 or older until it's reviewed).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     who: Option<Account>,
-}
-
-/// What a signed-in device may do (`docs/sign-in.md` "Roles").
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Role {
-    /// Everything other devices may do.
-    #[default]
-    Admin,
-    /// Look, and change devices: their settings and buttons, pairing,
-    /// forgetting.
-    Operator,
-    /// Look only.
-    ReadOnly,
-    /// Another account of this PC than its administrators', in the window on
-    /// this PC: look at devices and nodes, and move, reconnect and identify
-    /// devices ([`super::limited`]). No one signs in with it.
-    Limited,
-}
-
-impl Role {
-    /// The word the window shows.
-    #[must_use]
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Admin => "Admin",
-            Self::Operator => "Operator",
-            Self::ReadOnly => "Read only",
-            Self::Limited => "Limited",
-        }
-    }
 }
 
 /// Whether `role` may send `method` to `path`, without its query (over the

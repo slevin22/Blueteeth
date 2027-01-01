@@ -174,7 +174,7 @@ Pro Controller" / "Keep". Undo for 30 s restores the bond if the device hasn't p
 Built 2026-12-16 without the undo (§6.4).
 
 ### 4.4 Assign players
-Built 2026-12-16 (`service/src/players.rs`, the slot table, is the one source of truth).
+Built 2026-12-16 (`service/devices/src/players.rs`, the slot table, is the one source of truth).
 - Players page: 4 or 8 slots. Click a slot, then a device: that pins it there (the device that
   had the number goes back to Auto). "Unpin" frees a pinned slot. Each device can be **pinned**
   to a slot (always player 2) or **auto**.
@@ -193,7 +193,7 @@ Built 2026-12-16 (`service/src/players.rs`, the slot table, is the one source of
     slot, in connect order, when one frees up.
   - A device away for its grace period (`roaming.grace_s`) keeps its slot, so a
     handoff between nodes doesn't renumber anyone.
-  - **The computer's number** (added 2026-12-16, `service/src/host_player.rs`): when Windows,
+  - **The computer's number** (added 2026-12-16, `service/devices/src/host_player.rs`): when Windows,
     Steam or a game sets an Auto player's lights to a player number, the player takes that
     number. Read from the virtual controller's output: the Xbox 360 ring (XInput, Steam), a
     DualSense's player LEDs, a Pro Controller's or Joy-Con's player lights. A DualShock 4 has only
@@ -251,7 +251,7 @@ Built 2026-12-16 (`service/src/players.rs`, the slot table, is the one source of
   **Automatic (the most recently connected)** (default), or any Joy-Con of the other side the
   service knows, connected or remembered, labelled by name and short address and whether it's
   connected. Below it: "Together with Joy-Con (R) …00:D3, connected in Bedroom", or what it's waiting
-  for. The rule (`service/src/profile/switch/partners.rs`):
+  for. The rule (`service/devices/src/profile/switch/partners.rs`):
   1. a chosen partner, its own or a Joy-Con's that chose it (a choice works both ways): it joins
      only that one, if it's connected in pair mode and not waiting for or paired by choice with
      a different one; if an automatic match has it, it takes that place and the displaced half
@@ -351,7 +351,7 @@ every device whatever it says (`docs/room-choosing.md`, "By device type").
 Actions: **Reconnect**, **Reconnect Bluetooth**, **Identify** (rumble or blink), **Diagnose**,
 **Forget device…**. Built 2026-12-16 (`service/src/web/reconnect.rs`, `service/src/web/devtools.rs`).
 
-Controller tuning, as built (2026-12-16, `service/src/profile/tuning.rs`): one shared cell per
+Controller tuning, as built (2026-12-16, `service/devices/src/profile/tuning.rs`): one shared cell per
 device address, set from the settings at every change, so each applies at once (no rebuild)
 and survives the grace period. The device's own `deadzone`, `rumble` and `idle_minutes` (the
 Devices page's Tuning list; unset follows `controllers.*`, and isn't written to the file)
@@ -409,7 +409,7 @@ Read-only detail: address, transport, IDs (VID:PID), firmware family, node now, 
 history, report rate, dropped reports, latency through the tunnel, battery, virtual device
 (bus id, presented as), paired on (date, node).
 
-Presentation, as built (2026-12-16, `service/src/profile`): **Xbox 360** applies to
+Presentation, as built (2026-12-16, `service/devices/src/profile`): **Xbox 360** applies to
 PlayStation (DualShock 4, DualSense, Edge) and Switch controllers (Pro Controller, Joy-Con
 pair, single sideways Joy-Con, Switch 2 pads); each becomes a wired Xbox 360 controller
 (045E:028E, XInput). Buttons by position (cross/B south → A, circle/A east → B, square/Y west
@@ -1017,7 +1017,7 @@ The Network page and node "Connection" setting above are its UI.
   2026-12-17: Home's Servers panel shows each server's link state, not the node entry).** On the main computer's Home page a joined computer's room said "Blueteeth computer
   · offline" with a dashed light, while a mouse routed to it ("Plays on" that computer) was
   working there. The computer's state on Home doesn't follow the link that carries the devices.
-  Check what sets a computer's online state (`service/src/computers/`, the link to it as a node)
+  Check what sets a computer's online state (`service/cluster/src/computers/`, the link to it as a node)
   against what Devices and routing use.
 - **Blueteeth server and Blueteeth client (owner, 2026-12-16 and 2026-12-17; built
   2026-12-17).** One program and one installer, with a "Server or client" choice (the owner was

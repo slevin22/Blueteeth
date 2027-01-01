@@ -139,7 +139,11 @@ fn owner(peer: SocketAddrV4, own: SocketAddrV4) -> io::Result<(u32, i64)> {
                 let bytes = size as usize + 16 * size_of::<MIB_TCPROW_OWNER_MODULE>();
                 buffer = vec![0; bytes.div_ceil(size_of::<u64>())];
             }
-            code => return Err(io::Error::from_raw_os_error(code.cast_signed())),
+            code => {
+                return Err(io::Error::from_raw_os_error(i32::from_ne_bytes(
+                    code.to_ne_bytes(),
+                )))
+            }
         }
     }
     Err(io::Error::other("the table of connections keeps growing"))

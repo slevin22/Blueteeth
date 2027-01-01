@@ -7,7 +7,7 @@ const COUCH = 'RC1B77D2095EC3A8'; // a client of the cluster
 // A node's Bluetooth identity (tunnel §15): its address, the board's own, and whether it's the shared one.
 const ident = (address, factory, bonds, o) => Object.assign({ address, factory, shared: address === SHARED, own_address: address !== SHARED, imported: address !== factory, keys_ready: true, own_bonds: bonds, pushing: false, push: null }, o);
 
-// The console presets as the service lists them (service/src/console/presets.rs): `own` are changed or added ones.
+// The console presets as the service lists them (service/devices/src/console/presets.rs): `own` are changed or added ones.
 const GRIPS = ['#0089eb', '#e63946', '#f6c945', '#2ecc71'];
 const CONSOLES = [['switch2', 'Nintendo Switch 2 or Switch', 'pro', 4], ['pc', 'PC', 'xbox360', 4], ['ps3', 'PlayStation 3', 'dualshock3', 1],
   ['wiiu', 'Wii U', 'gamecube', 4], ['xbox', 'Xbox (the first one)', 'xbox', 1], ['psclassic', 'PlayStation Classic', 'psclassic', 1]];
@@ -34,7 +34,7 @@ function consolePresets(own) {
 }
 
 function dev(address, name, o) {
-  // As service/src/traits.rs tells them.
+  // As service/core/src/traits.rs tells them.
   const vendor = { 0x054c: ['playstation', 'sony', 'Sony'], 0x045e: ['xbox', 'microsoft', 'Microsoft'], 0x057e: ['switch', 'nintendo', 'Nintendo'] }[o?.vendor_id] || [];
   const type = o?.kind || 'controller';
   const byName = /xbox/i.test(name) ? 'xbox' : /joy-con|pro controller/i.test(name) ? 'switch' : /dualsense/i.test(name) ? 'playstation' : null;
@@ -216,7 +216,7 @@ export function createBackend() {
       d.joycon = { side: joySide(d), choices: joys.filter((x) => joySide(x) !== joySide(d)).map((x) => ({ address: x.address, name: x.settings.name || x.name, connected: x.connected })) };
     }
   }
-  // Player slots as the service gives them (service/src/players.rs): pinned devices own their
+  // Player slots as the service gives them (service/devices/src/players.rs): pinned devices own their
   // slot; Auto ones keep theirs, or take the lowest free one in connect order; `close` moves Auto
   // players down into gaps; `hold` keeps an away pinned device's slot empty, `lend` doesn't.
   // A Joy-Con pair (one bus ID) is one player; keyboards and mice are none.
@@ -293,7 +293,7 @@ export function createBackend() {
     for (const d of state.devices) if ((d.plays_on || null) === pc) d.player_slot = players.find((p) => p.members.includes(d.address))?.slot || null;
     return pl;
   }
-  // Where each connected device plays (service/src/computers): its own `computer` setting, else the default;
+  // Where each connected device plays (service/cluster/src/computers): its own `computer` setting, else the default;
   // a computer that's away has its devices play here (fallback) or nowhere (wait).
   function routeDevices() {
     const c = state.computers;
@@ -337,7 +337,7 @@ export function createBackend() {
       r.pc = there.includes(r.pc_chosen) ? r.pc_chosen : there.length === 1 ? there[0] : there.length ? null : real(r.inside)?.pc || null;
     }
   }
-  // The cluster as the service shows it (service/src/computers/cluster.rs cluster_json).
+  // The cluster as the service shows it (service/cluster/src/computers/cluster.rs cluster_json).
   function ran(ask, outcome, text) {
     state.automation_asks = state.automation_asks.filter((x) => x !== ask);
     state.automation_runs.unshift({ at: new Date().toISOString(), automation: ask.automation, name: ask.title, why: 'Eldenring started on DESK-PC', outcome, text });

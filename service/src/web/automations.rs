@@ -546,68 +546,6 @@ impl Runner {
 // Public API: the settings
 // =============================================================================
 
-impl Config {
-    /// Applies a patch to an automation, or adds one. A list in it replaces
-    /// the whole list.
-    ///
-    /// # Errors
-    /// [`super::settings::SettingsError`] if it's invalid; nothing changes.
-    pub fn patch_automation(
-        &mut self,
-        id: &str,
-        patch: &Value,
-    ) -> Result<(), super::settings::SettingsError> {
-        let current = self.automations.get(id).cloned().unwrap_or_default();
-        let next: Automation = super::settings::merged(&current, patch)?;
-        let next =
-            next.checked()
-                .map_err(|(field, problem)| super::settings::SettingsError::Value {
-                    field: field.into(),
-                    problem: problem.into(),
-                })?;
-        self.automations.insert(id.to_owned(), next);
-        Ok(())
-    }
-
-    /// Gives devices the player numbers they had: not one that was given
-    /// another since, nor a number another device has now.
-    fn put_numbers_back(&mut self, back: &[Back]) {
-        // The one that was given a number first: the others lost it to that.
-        let (lost, given): (Vec<&Back>, Vec<&Back>) = back.iter().partition(|b| b.set == "auto");
-        for b in given.into_iter().chain(lost) {
-            let there = |d: &super::settings::DeviceSettings| {
-                if b.pc.is_empty() {
-                    d.player.clone()
-                } else {
-                    d.player_on.get(&b.pc).cloned().unwrap_or_default()
-                }
-            };
-            let taken = |(address, d): (&String, &super::settings::DeviceSettings)| {
-                let has = if b.pc.is_empty() {
-                    &d.player
-                } else {
-                    d.player_at(&b.pc)
-                };
-                *address != b.about && has == b.was
-            };
-            let free = matches!(b.was.as_str(), "" | "auto") || !self.devices.iter().any(taken);
-            let Some(device) = self.devices.get_mut(&b.about) else {
-                continue;
-            };
-            if !free || there(device) != b.set {
-                continue;
-            }
-            if b.pc.is_empty() {
-                device.player.clone_from(&b.was);
-            } else if b.was.is_empty() {
-                device.player_on.remove(&b.pc);
-            } else {
-                device.player_on.insert(b.pc.clone(), b.was.clone());
-            }
-        }
-    }
-}
-
 impl Shared {
     /// The automations, as the state lists them.
     #[must_use]

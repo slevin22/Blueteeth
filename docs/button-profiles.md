@@ -15,4 +15,4 @@ A is Cross on a PlayStation controller and B on a Nintendo one.
 
 In the settings: `[button_profiles.<id>]` with `name` and `buttons` (`A = "B"`, `Guide = "none"`), and per device
 `buttons = "<id>"` and `[devices."<address>".buttons_on]` with `<computer id> = "<id>"` or `"none"`. The cluster
-shares them. The code is `service/src/profile/remap.rs` and `service/src/web/buttons.rs`.
+shares them. The code is `service/devices/src/profile/remap.rs` and `service/src/web/buttons.rs`.

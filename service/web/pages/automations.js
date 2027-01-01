@@ -1,5 +1,5 @@
 // Play → Automations (docs/automations.md): when something happens, only if conditions hold, do things. The parts and
-// what they need are the service's (service/src/automation.rs); it checks them again.
+// what they need are the service's (service/config/src/automation.rs); it checks them again.
 import { store, emit, saveAutomation, removeAutomation, tryAutomation, listPrograms, listenQuick, stopQuick, LAN, ONLY_HERE } from '../api.js';
 import { roomWithin, roomChoices, h, group, choose, notice, savedBadge, saveFailed, devLabel, visibleDevices, realNodes, hhmm, nodeLabel, confirmBox } from '../dom.js';
 import { combo, ruleChoices, ruleName, inRule, HOLDS } from './quick.js';

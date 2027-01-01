@@ -26,6 +26,7 @@
 // Imports
 // =============================================================================
 
+pub use blueteeth_config::refused::{refused, Refused};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::MutexGuard;
@@ -336,27 +337,9 @@ mod double_option {
     }
 }
 
-/// Why a window request about pairing or a node wasn't done: an HTTP status
-/// and the words the window shows.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Refused {
-    /// HTTP status.
-    pub status: u16,
-    /// The words.
-    pub text: String,
-}
-
 // =============================================================================
 // Helpers
 // =============================================================================
-
-/// A [`Refused`] with `status` and `text`.
-pub(crate) fn refused(status: u16, text: impl Into<String>) -> Refused {
-    Refused {
-        status,
-        text: text.into(),
-    }
-}
 
 /// The node settings (§17 keys) the `pairing` settings ask for.
 #[must_use]

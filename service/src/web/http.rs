@@ -37,6 +37,7 @@
 // Imports
 // =============================================================================
 
+pub use blueteeth_core::hex::parse_address;
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::io::{self, Read, Write};
@@ -2944,12 +2945,6 @@ pub fn fetch_site_ok(site: Option<&str>) -> bool {
     site.is_none_or(|s| matches!(s.trim(), "same-origin" | "none"))
 }
 
-/// A Bluetooth address, `AA:BB:CC:DD:EE:FF` (either case), in capitals.
-#[must_use]
-pub fn parse_address(text: &str) -> Option<String> {
-    crate::hex::address(text).map(|a| crate::hex::address_text(&a))
-}
-
 /// One server-sent event. Each line of `data` gets its own `data:` field.
 #[must_use]
 pub fn sse_frame(event: &str, data: &str) -> String {
@@ -5104,7 +5099,7 @@ mod tests {
 
     #[test]
     fn node_update_starts_once_for_a_node_that_can_take_it() {
-        use crate::firmware::tests::{image, uf2};
+        use crate::firmware::test_images::{image, uf2};
         use crate::web::model::{Link, UpdatePhase};
         let dir = std::env::temp_dir().join(format!("blueteeth-ota-http-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

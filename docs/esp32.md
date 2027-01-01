@@ -227,7 +227,7 @@ parts in `firmware/esp32/main/`:
 
 A board needs, in `firmware/esp32/main/boards.h`: its LED (GPIO, RGB or plain), its button
 (GPIO), whether its USB-serial chip is an FTDI (for the padding), and the fastest baud rate its
-serial path takes reliably; and in the service (`service/src/firmware.rs`, `BOARDS`) its name,
+serial path takes reliably; and in the service (`service/core/src/firmware.rs`, `BOARDS`) its name,
 folder and file. Then build with `-DBLUETEETH_ESP32_BOARD=<name>` into
 `…\firmware\esp32_<name>`. The Firmware page asks which board it is when there's more than one,
 since the chip doesn't say. Only the ATOM U is built for now.

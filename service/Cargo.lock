@@ -188,6 +188,70 @@ dependencies = [
 ]
 
 [[package]]
+name = "blueteeth-cluster"
+version = "0.0.0"
+dependencies = [
+ "blueteeth-config",
+ "blueteeth-core",
+ "getrandom 0.4.4",
+ "hmac",
+ "log",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "zeroize",
+]
+
+[[package]]
+name = "blueteeth-config"
+version = "0.0.0"
+dependencies = [
+ "blueteeth-core",
+ "blueteeth-devices",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "toml",
+]
+
+[[package]]
+name = "blueteeth-core"
+version = "0.0.0"
+dependencies = [
+ "chacha20poly1305",
+ "getrandom 0.4.4",
+ "hmac",
+ "if-addrs",
+ "log",
+ "nusb",
+ "p256",
+ "rustls",
+ "rustls-native-certs",
+ "serde",
+ "serde_json",
+ "serialport",
+ "sha2",
+ "socket2",
+ "thiserror",
+ "toml",
+ "windows-service",
+ "x25519-dalek",
+ "zeroize",
+]
+
+[[package]]
+name = "blueteeth-devices"
+version = "0.0.0"
+dependencies = [
+ "blueteeth-core",
+ "log",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "blueteeth-platform"
 version = "0.9.7"
 dependencies = [
@@ -198,12 +262,15 @@ dependencies = [
 name = "blueteeth-service"
 version = "0.9.7"
 dependencies = [
+ "blueteeth-cluster",
+ "blueteeth-config",
+ "blueteeth-core",
+ "blueteeth-devices",
  "blueteeth-platform",
  "chacha20poly1305",
  "env_logger",
  "getrandom 0.4.4",
  "hmac",
- "if-addrs",
  "log",
  "nusb",
  "p256",
@@ -214,14 +281,10 @@ dependencies = [
  "rustls-native-certs",
  "serde",
  "serde_json",
- "serialport",
  "sha2",
- "socket2",
  "thiserror",
  "toml",
  "ureq",
- "windows-service",
- "x25519-dalek",
  "zeroize",
 ]
 

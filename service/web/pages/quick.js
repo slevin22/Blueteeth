@@ -7,7 +7,7 @@ const MAX = 16;
 export const HOLDS = [[0, 'At once'], [500, '½ s'], [1000, '1 s'], [2000, '2 s']];
 
 // ---------- button names ----------
-// The settings' text for a button (service/src/quick_switch.rs) as a person knows it.
+// The settings' text for a button (service/devices/src/quick_switch.rs) as a person knows it.
 const KEYS = {
   '28': 'Enter', '29': 'Esc', '2A': 'Backspace', '2B': 'Tab', '2C': 'Space', '2D': '-', '2E': '=', '2F': '[', '30': ']', '31': '\\',
   '33': ';', '34': "'", '35': '`', '36': ',', '37': '.', '38': '/', '39': 'Caps Lock', '46': 'Print Screen', '47': 'Scroll Lock', '48': 'Pause',
@@ -62,7 +62,7 @@ const isPc = (st, id) => members(st).concat(consoles(st)).some((m) => m.id === i
 const isMouse = (st, address) => st.devices.find((x) => x.address === address)?.kind === 'mouse';
 
 // ---------- devices of a kind ----------
-// A rule as the settings keep it (service/src/traits.rs): 'type:controller', 'console:playstation', 'model:…', 'maker:sony'.
+// A rule as the settings keep it (service/core/src/traits.rs): 'type:controller', 'console:playstation', 'model:…', 'maker:sony'.
 const TYPES = { controller: 'controllers', keyboard: 'keyboards', mouse: 'mice' };
 const CONSOLES = { playstation: 'PlayStation', xbox: 'Xbox', switch: 'Nintendo Switch', wii: 'Wii', steam: 'Steam' };
 const MAKERS = { '8bitdo': '8BitDo', apple: 'Apple', google: 'Google', keychron: 'Keychron', logitech: 'Logitech', microsoft: 'Microsoft', nintendo: 'Nintendo', razer: 'Razer', sony: 'Sony', valve: 'Valve' };

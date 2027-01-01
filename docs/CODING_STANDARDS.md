@@ -104,7 +104,8 @@ CI (§4), so:
 - **Override (general §7, "tests live in `tests/`"):** Rust unit tests go in a
   `#[cfg(test)] mod tests` at the bottom of the file they test, as Rust convention
   expects (it is the only way to reach private items). Integration tests that use only the
-  public API, such as the TCP enumeration client, go in `service/tests/`. Firmware host
+  public API, such as the TCP enumeration client, go in `tests/` of their crate
+  (`service/devices/tests/`). Firmware host
   tests go in `firmware/tests/`.
 
 ---
@@ -119,9 +120,26 @@ CI (§4), so:
 - Pin the toolchain in `service/rust-toolchain.toml` and set `rust-version` in
   `Cargo.toml`.
 
+- **The service is several crates**, so that a change compiles only its own part and
+  what is built on it. Each is built on those before it, and re-exports them, so
+  `crate::tunnel` means the same everywhere:
+
+  | Crate (`service/…`) | Has |
+  |---|---|
+  | `core` | The link to the nodes, keys, firmware images, private files, system helpers |
+  | `devices` | Virtual USB devices, profiles, consoles, players |
+  | `config` | `config.toml` and its rules: automations, rooms, looks, sign-in settings |
+  | `cluster` | Joined computers, and what they share |
+  | `service` itself | The window, MQTT, upgrades, the programs |
+
+  New code goes in the lowest one it fits. Only `service/Cargo.toml` has Blueteeth's
+  version, so a new version leaves `core`, `devices` and `config` as they were built.
+  While working on one: `cargo test -p blueteeth-devices`. `cargo test` in `service/`
+  tests all. What other crates' tests need of one is behind its `testing` feature.
+
 ### 2.2 Errors
 
-- The library (`blueteeth`) returns **typed error enums**, one per module where they
+- The libraries return **typed error enums**, one per module where they
   differ, deriving `thiserror::Error`. No `Box<dyn Error>` or `anyhow` in library APIs.
 - Binaries may use `anyhow` in `main` to add context.
 - **No `unwrap`/`expect`/`panic!`/indexing that can panic** outside tests and startup
@@ -132,7 +150,7 @@ CI (§4), so:
 
 ### 2.3 Unsafe and platform code
 
-- `#![forbid(unsafe_code)]` in `lib.rs` and every binary.
+- `#![forbid(unsafe_code)]` in every `lib.rs` (but `service/platform`) and binary.
 - Platform code (uhid ioctls, Windows service control) lives in **backend modules behind
   `cfg`**: `backend/uhid.rs` (`#[cfg(target_os = "linux")]`) and so on, behind one
   shared trait. Only those modules may use `unsafe`. Because `forbid` cannot be relaxed

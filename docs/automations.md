@@ -64,7 +64,7 @@ answer in the Blueteeth window.
 
 ## How it works
 
-- `service/src/automation.rs` has the rules (no I/O); `service/src/web/automations.rs` runs them once a second
+- `service/config/src/automation.rs` has the rules (no I/O); `service/src/web/automations.rs` runs them once a second
   and on button presses, and keeps the questions and the last runs. Settings: `[automations.<id>]`, shared in
   the cluster. What there is to put back is in `[automations_active.<id>]` and `[played_before.<device>]`,
   shared too, so it holds across a restart or another server taking over.

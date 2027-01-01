@@ -1,0 +1,24 @@
+[package]
+name = "blueteeth-devices"
+# Not Blueteeth's version, which is in service/Cargo.toml: this part is built
+# again only when it changes.
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Blueteeth service: virtual USB devices and how each Bluetooth device is presented, on PCs and consoles"
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+doctest = false
+
+# What each is for: service/Cargo.toml.
+[dependencies]
+blueteeth-core.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+blueteeth-core = { workspace = true, features = ["testing"] }

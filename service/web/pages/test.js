@@ -28,7 +28,7 @@ function presented(id) {
   if (ids === '045e:028e' || (!ids && /xbox 360|xinput/i.test(id || ''))) return 'xbox360';
   return ids;
 }
-// What the PC sees for a Blueteeth device (service/src/profile/mod.rs, build): most are an Xbox 360 controller to it,
+// What the PC sees for a Blueteeth device (service/devices/src/profile/mod.rs, build): most are an Xbox 360 controller to it,
 // Xbox ones among them. The rest are told by their own ids; Joy-Con and Switch controllers are all a Pro Controller.
 function devicePresented(d) {
   const p = d.settings?.presentation;

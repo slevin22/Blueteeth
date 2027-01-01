@@ -3,7 +3,7 @@
 Joy-Con 2 (L)/(R), the Switch 2 Pro Controller and the NSO GameCube
 controller are BLE devices with Nintendo's own GATT service, not HID. Node
 firmware 0.6 (`firmware/src/switch2.c`) connects them without pairing and
-relays the service; the service (`service/src/profile/switch/gen2.rs`) runs
+relays the service; the service (`service/devices/src/profile/switch/gen2.rs`) runs
 their init and presents them as a wired Switch Pro Controller (057E:2009),
 Joy-Con 2 (L)+(R) on one node merged into one, as for the original Joy-Con.
 Research: `docs/research/controllers-nintendo.md` §9 and §13.

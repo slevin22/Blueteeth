@@ -483,9 +483,9 @@ fn finish(
 #[cfg(test)]
 #[allow(clippy::unwrap_used)] // tests fail loudly by design
 mod tests {
-    use super::super::settings::MqttSettings;
     use super::super::snapshot::tests::{key, state};
     use super::super::snapshot::Snapshot;
+    use super::super::MqttSettings;
     use super::*;
 
     fn topics() -> Topics {

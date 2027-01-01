@@ -3,7 +3,7 @@
  * other), from its report descriptor's top-level collections, for "Move
  * devices mid-session" by device type (protocol/tunnel.md §14, key 0x0E;
  * docs/room-choosing.md "By device type"). The service classifies with the
- * same rules (service/src/hid_kind.rs); both are tested against
+ * same rules (service/core/src/hid_kind.rs); both are tested against
  * protocol/hid-kind-vectors.txt.
  *
  * Rules, first match wins:

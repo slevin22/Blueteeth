@@ -545,8 +545,8 @@ fn pass_on(shared: &Shared, id: &str, path: &str, body: &Value) -> Result<(), St
 pub(crate) mod tests {
     use std::sync::Mutex;
 
-    use super::super::settings::MqttSettings;
     use super::super::snapshot::tests::{key, state};
+    use super::super::MqttSettings;
     use super::*;
     use serde_json::json;
 
