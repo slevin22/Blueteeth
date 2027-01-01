@@ -1,7 +1,7 @@
 //! One node's session: from its open tunnel until it's gone. Messages go
 //! both ways between the node, its devices here and the window.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::error::Error;
 use std::net::SocketAddrV4;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -29,8 +29,8 @@ use blueteeth::touchpad;
 use blueteeth::tunnel::input::INPUT_FIRMWARE;
 use blueteeth::tunnel::link::{self, LinkReader, LinkWriter};
 use blueteeth::tunnel::message::{
-    kind, DevConnected, Hello, Message, MessageError, PadState, ReplyStatus, SlotInfo, WifiNetwork,
-    SLOT_USB,
+    kind, AudioFormat, AudioStatus, DevConnected, Hello, Message, MessageError, PadState,
+    ReplyStatus, SlotInfo, WifiNetwork, SLOT_USB,
 };
 use blueteeth::web::devtools::IDENTIFY_FOR;
 
@@ -97,7 +97,11 @@ fn reports_to_read(dev: &DevConnected, converter: &Converter, options: &Options)
 }
 
 /// Sends the host's output reports and the latency `PING`s to the node,
-/// until every sender is gone or the tunnel fails. A failure sets `failed`,
+/// until every sender is gone or the tunnel fails. What waits goes before
+/// sound, and of sound that waits only the newest [`MAX_SOUND`]: a slow link
+/// must not hold input's answers up, nor play what is long over.
+///
+/// A failure sets `failed`,
 /// which ends the node's session, so the node is found again and reopened
 /// (it may have restarted).
 fn run_writer(
@@ -107,14 +111,60 @@ fn run_writer(
     sync: Arc<Mutex<ClockSync>>,
     failed: Arc<AtomicBool>,
 ) {
-    for message in outputs {
+    let mut waiting = Waited::default();
+    while let Some(message) = waiting.next(&outputs) {
         if let Message::Ping { cookie } = message {
             lock_sync(&sync).ping_sent(cookie, host_us());
         }
         if let Err(e) = writer.send(&message) {
-            warn!("node {node}: can't send {message:?}: {e}; closing the tunnel");
+            let kind = message.kind();
+            warn!("node {node}: can't send message {kind:#04x}: {e}; closing the tunnel");
             failed.store(true, Ordering::Relaxed);
             return;
+        }
+    }
+}
+
+/// The most packets of sound that wait to be written: about 100 ms.
+const MAX_SOUND: usize = 8;
+
+/// Messages taken from the channel and not written yet.
+#[derive(Default)]
+struct Waited {
+    /// In order, but for sound.
+    others: VecDeque<Message>,
+    sound: VecDeque<Message>,
+}
+
+impl Waited {
+    /// The next to write; waits for one. `None` once every sender is gone.
+    fn next(&mut self, outputs: &mpsc::Receiver<Message>) -> Option<Message> {
+        if self.others.is_empty() && self.sound.is_empty() {
+            self.take(outputs.recv().ok()?);
+        }
+        while let Ok(message) = outputs.try_recv() {
+            self.take(message);
+        }
+        self.others.pop_front().or_else(|| self.sound.pop_front())
+    }
+
+    fn take(&mut self, message: Message) {
+        match message {
+            Message::AudioData { .. } => {
+                if self.sound.len() == MAX_SOUND {
+                    self.sound.pop_front();
+                }
+                self.sound.push_back(message);
+            }
+            // Starting and stopping: what waits is of before.
+            Message::AudioPlay { dev, playing, .. } => {
+                if !playing {
+                    self.sound
+                        .retain(|m| !matches!(m, Message::AudioData { dev: d, .. } if *d == dev));
+                }
+                self.others.push_back(message);
+            }
+            other => self.others.push_back(other),
         }
     }
 }
@@ -249,6 +299,7 @@ fn run_session(
         waiting: Waiting::new(),
         allowed: Vec::new(),
         remembering: HashMap::new(),
+        sounds: HashMap::new(),
         requests: ReportRequests::default(),
         later: Later::default(),
         latency: HashMap::new(),
@@ -339,6 +390,9 @@ struct Session<'a> {
     /// until they have.
     remembering: HashMap<u8, (DevConnected, HostPairing)>,
 
+    /// What the headphones here take, and how loud they are: for where they
+    /// play next, as their node says it once.
+    sounds: HashMap<u8, AudioFormat>,
     requests: ReportRequests,
     later: Later,
     latency: HashMap<u8, DeviceLatency>,
@@ -535,6 +589,9 @@ impl Session<'_> {
                     }
                 }
             }
+            for dev in rebuild {
+                self.sound_again(dev);
+            }
         }
     }
 
@@ -588,6 +645,7 @@ impl Session<'_> {
             if target != Target::Here {
                 self.routing
                     .place(options, node, &announced, target, &self.outputs);
+                self.sound_again(dev);
                 continue;
             }
             info!("node {node} dev {dev}: plays here now");
@@ -613,6 +671,7 @@ impl Session<'_> {
                 }
                 continue;
             }
+            self.sound_again(dev);
             if let (true, Some((_, converter))) =
                 (self.can_get_reports, self.presenting.devices.get(&dev))
             {
@@ -853,5 +912,48 @@ impl Session<'_> {
         self.requests.forget(dev);
         self.idle.forget(dev);
         self.identifying.remove(&dev);
+    }
+}
+
+// =============================================================================
+// Tests
+// =============================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_waits_goes_before_sound_and_old_sound_is_dropped() {
+        let (outputs, queue) = mpsc::channel();
+        let sound = |number| Message::AudioData {
+            dev: 1,
+            number,
+            frames: 1,
+            data: Vec::new(),
+        };
+        let play = |playing| Message::AudioPlay {
+            dev: 1,
+            playing,
+            keep_ms: 80,
+        };
+        let send = |message| assert!(outputs.send(message).is_ok());
+        let mut waited = Waited::default();
+        send(play(true));
+        for number in 0..12 {
+            send(sound(number));
+        }
+        send(Message::Ping { cookie: 7 });
+        assert_eq!(waited.next(&queue), Some(play(true)));
+        assert_eq!(waited.next(&queue), Some(Message::Ping { cookie: 7 }));
+        assert_eq!(waited.next(&queue), Some(sound(4)));
+        send(play(false));
+        send(play(true));
+        send(sound(20));
+        assert_eq!(waited.next(&queue), Some(play(false)));
+        assert_eq!(waited.next(&queue), Some(play(true)));
+        assert_eq!(waited.next(&queue), Some(sound(20)));
+        drop(outputs);
+        assert_eq!(waited.next(&queue), None);
     }
 }

@@ -23,7 +23,9 @@ use crate::descriptors::{
 };
 use crate::hid_report::InputMap;
 use crate::host_player::HostPlayer;
-use crate::usbip::{code, Direction, ExportedDevice, SubmitCommand, SubmitReply, SETUP_LEN};
+use crate::usbip::{
+    code, Direction, ExportedDevice, IsoPacket, SubmitCommand, SubmitReply, SETUP_LEN,
+};
 use crate::xbox360;
 
 // =============================================================================
@@ -74,6 +76,13 @@ const MAX_BUFFERED_REPORTS: usize = 32;
 /// presses and movement from before a pause (a game that wasn't reading, the
 /// computer asleep) aren't played back.
 const REPORT_STALE: Duration = Duration::from_millis(500);
+
+/// How long one packet of sound lasts ([`crate::descriptors::ConfigurationBuilder::sound_endpoint`]).
+const SOUND_PACKET: Duration = Duration::from_millis(1);
+
+/// Sound whose turn was this long ago isn't caught up with: the computer was
+/// asleep or stopped sending.
+const SOUND_BEHIND: Duration = Duration::from_millis(100);
 
 /// IN URBs one endpoint may hold. Clients keep a handful in flight; this only
 /// bounds what a misbehaving client can make us store.
@@ -210,6 +219,19 @@ pub trait DeviceHandler: Send {
         );
     }
 
+    /// Sound the host sent on an isochronous OUT endpoint, its packets one
+    /// after another.
+    fn sound_out(&mut self, endpoint: u8, data: &[u8]) {
+        let _ = (endpoint, data);
+    }
+
+    /// The host chose setting `alternate` of `interface`. Returns whether
+    /// there is one.
+    fn set_interface(&mut self, interface: u8, alternate: u8) -> bool {
+        let _ = interface;
+        alternate == 0
+    }
+
     /// What a game console asks of the device that plays there instead of on
     /// a computer. Unless it knows better, it's given as an Xbox 360
     /// controller is, which is how every device that plays there is presented.
@@ -303,6 +325,15 @@ struct PendingUrb {
     max_length: usize,
 }
 
+/// A transfer of sound: done when it would have been played.
+#[derive(Debug)]
+struct PendingSound {
+    seqnum: u32,
+    length: u32,
+    packets: Vec<IsoPacket>,
+    due: Instant,
+}
+
 /// Per-interface HID state the host can set and read back.
 #[derive(Debug, Clone, Copy)]
 struct HidInterfaceState {
@@ -317,6 +348,12 @@ pub struct VirtualDevice {
     active_configuration: u8,
     in_endpoints: HashMap<u8, InEndpointQueue>,
     out_endpoints: Vec<u8>,
+    sound_endpoints: Vec<u8>,
+    /// Sound the host has sent, in order, and when the last of it ends.
+    sound: VecDeque<PendingSound>,
+    sound_until: Option<Instant>,
+    /// The setting of each interface that isn't on its first.
+    alternates: HashMap<u8, u8>,
     hid_state: HashMap<u8, HidInterfaceState>,
     /// Whether its input reports start with an ID (or a message type).
     report_ids: bool,
@@ -363,6 +400,12 @@ impl VirtualDevice {
             .filter(|e| !e.is_in())
             .map(|e| e.number())
             .collect();
+        let sound_endpoints = descriptors
+            .configuration
+            .sound_endpoints
+            .iter()
+            .map(|e| e.number())
+            .collect();
         let hid_state = descriptors
             .report_descriptors
             .iter()
@@ -389,6 +432,10 @@ impl VirtualDevice {
             active_configuration: 0,
             in_endpoints,
             out_endpoints,
+            sound_endpoints,
+            sound: VecDeque::new(),
+            sound_until: None,
+            alternates: HashMap::new(),
             hid_state,
             report_ids,
             completed: Vec::new(),
@@ -428,7 +475,12 @@ impl VirtualDevice {
             busid: busid.to_owned(),
             busnum,
             devnum,
-            speed: code::SPEED_FULL,
+            speed: if self.takes_sound() {
+                // At full speed usbip-win2 takes no isochronous transfers.
+                code::SPEED_HIGH
+            } else {
+                code::SPEED_FULL
+            },
             vendor_id: device.vendor_id,
             product_id: device.product_id,
             bcd_device: device.bcd_device,
@@ -441,8 +493,32 @@ impl VirtualDevice {
         }
     }
 
+    /// Whether the host sends it sound, whose transfers end at the sound's
+    /// pace ([`Self::take_played`]).
+    #[must_use]
+    pub fn takes_sound(&self) -> bool {
+        !self.sound_endpoints.is_empty()
+    }
+
+    /// The sound that has ended by `now`, and when the next ends.
+    pub fn take_played(&mut self, now: Instant) -> (Vec<SubmitReply>, Option<Instant>) {
+        let mut played = Vec::new();
+        while self.sound.front().is_some_and(|sound| sound.due <= now) {
+            let Some(sound) = self.sound.pop_front() else {
+                break;
+            };
+            played.push(SubmitReply::iso_done(
+                sound.seqnum,
+                sound.length,
+                sound.packets,
+            ));
+        }
+        (played, self.sound.front().map(|sound| sound.due))
+    }
+
     /// Handles one `CMD_SUBMIT`. Returns the reply to send now, or `None` if
-    /// the URB is queued until [`push_input`](Self::push_input) completes it.
+    /// the URB is queued until [`push_input`](Self::push_input) or
+    /// [`take_played`](Self::take_played) completes it.
     ///
     /// Input the device sent on its own while handling the command
     /// ([`DeviceHandler::take_input`]) is delivered too: URBs it completed
@@ -456,6 +532,9 @@ impl VirtualDevice {
             match command.direction {
                 Direction::In => {
                     self.queue_in(endpoint, command.seqnum, command.transfer_buffer_length)
+                }
+                Direction::Out if self.sound_endpoints.contains(&endpoint) => {
+                    self.sound_out(endpoint, command, Instant::now())
                 }
                 Direction::Out => Some(self.interrupt_out(endpoint, &command)),
             }
@@ -508,7 +587,8 @@ impl VirtualDevice {
                 return true;
             }
         }
-        false
+        let sound = self.sound.iter().position(|s| s.seqnum == seqnum);
+        sound.and_then(|at| self.sound.remove(at)).is_some()
     }
 
     /// The host has gone: [`reset`](Self::reset), and the device stops what
@@ -526,6 +606,9 @@ impl VirtualDevice {
             queue.buffered.clear();
         }
         self.completed.clear();
+        self.sound.clear();
+        self.sound_until = None;
+        self.alternates.clear();
         self.active_configuration = 0;
     }
 
@@ -565,6 +648,44 @@ impl VirtualDevice {
         SubmitReply::out_done(command.seqnum, command.transfer_buffer_length)
     }
 
+    /// Hands the sound on at once and keeps the transfer until its time has
+    /// passed: that is the clock the host plays by.
+    fn sound_out(
+        &mut self,
+        endpoint: u8,
+        command: SubmitCommand,
+        now: Instant,
+    ) -> Option<SubmitReply> {
+        let sent = |packet: &IsoPacket| {
+            let start = packet.offset as usize;
+            let end = start.checked_add(packet.length as usize)?;
+            command.out_data.get(start..end)
+        };
+        let mut data = Vec::with_capacity(command.out_data.len());
+        for packet in &command.packets {
+            data.extend_from_slice(sent(packet).unwrap_or_default());
+        }
+        self.handler.sound_out(endpoint, &data);
+
+        if self.sound.len() == MAX_PENDING_URBS {
+            return Some(SubmitReply::stall(command.seqnum));
+        }
+        let start = self
+            .sound_until
+            .filter(|until| now.saturating_duration_since(*until) < SOUND_BEHIND)
+            .unwrap_or(now);
+        let packets = u32::try_from(command.packets.len()).unwrap_or(0);
+        let due = start + SOUND_PACKET * packets;
+        self.sound_until = Some(due);
+        self.sound.push_back(PendingSound {
+            seqnum: command.seqnum,
+            length: command.transfer_buffer_length,
+            packets: command.packets,
+            due,
+        });
+        None
+    }
+
     // -------------------------------------------------------------------------
     // Control endpoint
     // -------------------------------------------------------------------------
@@ -598,8 +719,18 @@ impl VirtualDevice {
             request::SET_CONFIGURATION => self.set_configuration(setup.value_low()),
             request::GET_CONFIGURATION => ControlResponse::Data(vec![self.active_configuration]),
             request::GET_STATUS => ControlResponse::Data(vec![0, 0]),
-            request::GET_INTERFACE => ControlResponse::Data(vec![0]),
-            request::SET_INTERFACE if setup.value == 0 => ControlResponse::Ack,
+            request::GET_INTERFACE => {
+                let alternate = self.alternates.get(&setup.interface()).copied();
+                ControlResponse::Data(vec![alternate.unwrap_or(0)])
+            }
+            request::SET_INTERFACE
+                if self
+                    .handler
+                    .set_interface(setup.interface(), setup.value_low()) =>
+            {
+                self.alternates.insert(setup.interface(), setup.value_low());
+                ControlResponse::Ack
+            }
             request::CLEAR_FEATURE | request::SET_FEATURE => ControlResponse::Ack,
             _ => self.handler.other_control(setup, out_data),
         }
@@ -819,6 +950,7 @@ mod tests {
             interval: 0,
             setup,
             out_data,
+            packets: Vec::new(),
         }
     }
 
@@ -839,6 +971,7 @@ mod tests {
             interval: 1,
             setup: [0; 8],
             out_data: data,
+            packets: Vec::new(),
         }
     }
 

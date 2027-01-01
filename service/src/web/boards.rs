@@ -412,6 +412,8 @@ impl Shared {
     /// A node said which board it is (`NODE_BOARD`).
     pub fn node_board(&self, serial: &str, features: u8, sdk: String) {
         let updates = features & crate::tunnel::message::NODE_BOARD_UPDATES != 0;
+        let sound = features & crate::tunnel::message::NODE_BOARD_AUDIO != 0;
+        self.radio().node_plays_sound(serial, sound);
         let name = firmware::board(&sdk).map_or(sdk.as_str(), |b| b.name);
         debug!(
             "node {serial}: {name}{}",
@@ -421,8 +423,14 @@ impl Shared {
                 ", updated by USB drive only"
             }
         );
-        self.model()
-            .node_board(serial, super::model::NodeBoard { sdk, updates });
+        self.model().node_board(
+            serial,
+            super::model::NodeBoard {
+                sdk,
+                updates,
+                sound,
+            },
+        );
     }
 
     /// Adds each node's `firmware_available`: the version the service would

@@ -41,6 +41,7 @@ use super::model::{address_text, Link};
 use super::settings::{Config, Pairing};
 use super::Shared;
 use crate::hex;
+use crate::profile::tuning::SoundDelay;
 use crate::tunnel::bonds::{
     Address, BondBook, BondFileError, PUSHED_FULL, PUSHED_OK, PUSHED_PAIRING,
 };
@@ -215,6 +216,8 @@ type Sends = Vec<(String, Message)>;
 /// What each node can do and its last settings.
 #[derive(Debug, Clone, Default)]
 struct NodeRadio {
+    /// It plays sound (`NODE_BOARD`).
+    sound: bool,
     /// Takes pairing and bond messages: `None` until its firmware is known.
     pairing: Option<bool>,
     /// Its last `NODE_SETTINGS` (`None`: it never sent one).
@@ -239,6 +242,8 @@ pub struct Radio {
     next_ask: u32,
     /// Switch 2 controllers paired here that haven't stored their node yet.
     host_wanted: BTreeSet<Address>,
+    /// Devices that play sound: only nodes that do get their bonds.
+    sound: BTreeSet<Address>,
 }
 
 /// A change to a node's settings, from the window.
@@ -588,6 +593,19 @@ impl Radio {
         }
         node.settings_refused = false;
         node.pushed.clear();
+        node.sound = false; // until its `NODE_BOARD`, which comes next
+    }
+
+    /// A node said whether it plays sound.
+    pub fn node_plays_sound(&mut self, serial: &str, sound: bool) {
+        self.node(serial).sound = sound;
+    }
+
+    /// Whether the bond of `address` is of no use to a node: it plays sound
+    /// and the node can't. The node would answer headphones that look for
+    /// one that can.
+    fn bond_is_not_for(&self, serial: &str, address: &Address) -> bool {
+        self.sound.contains(address) && !self.nodes.get(serial).is_some_and(|n| n.sound)
     }
 
     /// Whether a node takes pairing messages: `None` until known.
@@ -769,6 +787,24 @@ impl Radio {
                 "No node has heard this device. Start looking again",
             ));
         };
+        let audio = found.kind() == "audio";
+        if audio && found.transport != Transport::Classic {
+            return Err(refused(
+                409,
+                "This is a Bluetooth LE device. Blueteeth plays sound over classic Bluetooth; \
+                 if it has both, look again with it in pairing mode",
+            ));
+        }
+        let plays = |n: &str| !audio || self.nodes.get(n).is_some_and(|n| n.sound);
+        let able = |n: &str| usable(n) && plays(n);
+        let usable: &dyn Fn(&str) -> bool = &able;
+        if audio && !node.map_or_else(|| found.heard.keys().any(|n| able(n)), plays) {
+            return Err(refused(
+                409,
+                "Sound needs a node with a Pico 2 board, or a PC's own Bluetooth, with \
+                 firmware 0.24 or newer",
+            ));
+        }
         let node = match node {
             Some(node) if usable(node) => node.to_owned(),
             Some(_) => return Err(refused(409, "That node can't pair now. Pick another, or All nodes")),
@@ -780,7 +816,11 @@ impl Radio {
             transport: found.transport,
             address_type: found.address_type,
             address,
+            audio,
         };
+        if audio {
+            self.sound.insert(address);
+        }
         self.pair = Some(PairJob {
             address,
             node: node.clone(),
@@ -1633,9 +1673,17 @@ impl Shared {
         // A node pairing a device again isn't sent its old pairing meanwhile
         // (it would pair with the old keys): the new one replaces it. Locks:
         // the bonds, then the radio, as elsewhere.
-        let pairing = self.radio().pairing_now(Instant::now());
+        let (pairing, sends) = {
+            let radio = self.radio();
+            let mut sends = outcome.sends;
+            sends.retain(|(node, message)| {
+                !matches!(message, Message::BondPush(record)
+                    if radio.bond_is_not_for(node, &record.address()))
+            });
+            (radio.pairing_now(Instant::now()), sends)
+        };
         let outputs = self.outputs();
-        for (node, message) in outcome.sends {
+        for (node, message) in sends {
             if let (Some((on, asked, bond)), Message::BondPush(record)) = (&pairing, &message) {
                 let address = record.address();
                 if *on == node && (address == *asked || Some(address) == *bond) {
@@ -1661,10 +1709,36 @@ impl Shared {
         if firmware < PAIRING_FIRMWARE {
             return;
         }
+        self.note_sound_devices();
         let mut book = self.bonds();
         let outcome = book.node_connected(serial);
         debug!("node {serial}: syncing bonds");
         self.apply_bonds(&book, outcome);
+    }
+
+    /// Takes the devices that play sound from the settings.
+    fn note_sound_devices(&self) {
+        let sound = |c: &Config| -> BTreeSet<Address> {
+            let plays = c.devices.iter().filter(|(_, d)| !d.sound.is_empty());
+            plays.filter_map(|(a, _)| hex::address(a)).collect()
+        };
+        let noted = sound(&self.config());
+        self.radio().sound = noted;
+    }
+
+    /// The device at `address` plays sound: its settings say so from now on.
+    pub fn plays_sound(&self, address: &Address) {
+        let text = address_text(address);
+        if !self.config().device(&text).sound.is_empty() {
+            return;
+        }
+        self.edit_settings_anyway(|config| {
+            config.restore_device(&text); // paired again
+            let mut device = config.device(&text);
+            device.sound = SoundDelay::default().word().to_owned();
+            config.devices.insert(text, device);
+        });
+        self.note_sound_devices();
     }
 
     /// A node's session ended.
@@ -1766,6 +1840,9 @@ impl Shared {
                     self.bond_name(address, &name);
                 }
                 if status == PAIRED {
+                    if self.radio().sound.contains(&address) {
+                        self.plays_sound(&address);
+                    }
                     // Now, not with its bond: a Switch 2 controller makes none.
                     self.restore_after_pairing(&address);
                     let named = self.radio().name_for(&address);
@@ -1943,6 +2020,9 @@ impl Shared {
             self.give_bond_back(&node, address);
         }
         self.approve_known();
+        if !self.radio().pairing(now) {
+            self.note_sound_devices();
+        }
         self.take_forgets();
         self.drop_forgotten_switch2();
         let mut book = self.bonds();

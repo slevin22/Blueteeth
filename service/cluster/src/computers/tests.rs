@@ -1,5 +1,5 @@
 use super::*;
-use crate::tunnel::message::{IdSource, Transport};
+use crate::tunnel::message::{AudioFormat, IdSource, Transport};
 use serde_json::json;
 
 fn pad(dev: u8) -> DevConnected {
@@ -232,6 +232,42 @@ fn the_snapshot_covers_what_was_routed() {
         .filter(|s| *s > seq)
         .collect();
     assert_eq!(after.len(), 1, "only the device routed after it");
+}
+
+#[test]
+fn a_server_that_links_again_is_told_what_headphones_take() {
+    let hub = hub();
+    let (outputs, sent) = mpsc::channel();
+    let route = hub.route(DESK, "N1", &pad(3), &outputs).unwrap();
+    let format = |dev, volume| AudioFormat {
+        dev,
+        codec: 0,
+        rate: 48_000,
+        channels: 3,
+        blocks: 16,
+        subbands: 8,
+        allocation: 0,
+        bitpool_min: 2,
+        bitpool_max: 53,
+        max_payload: 679,
+        volume: Some(volume),
+    };
+    hub.forward(&route, Message::AudioFormat(format(3, 50)));
+    assert_eq!(drain(&hub)[1], Message::AudioFormat(format(0, 50)));
+    let louder = |dev| Message::AudioVolume { dev, volume: 70 };
+    assert_eq!(hub.output_of_joined(DESK, louder(0)), Ok(()));
+    assert_eq!(sent.try_recv().unwrap(), louder(3));
+    let (_, devices) = hub.snapshot(DESK);
+    assert_eq!(devices[1], Message::AudioFormat(format(0, 70)));
+
+    let data = |dev| Message::AudioData {
+        dev,
+        number: 9,
+        frames: 1,
+        data: vec![0x9C; 119],
+    };
+    assert_eq!(hub.output_of_joined(DESK, data(0)), Ok(()));
+    assert_eq!(sent.try_recv().unwrap(), data(3));
 }
 
 #[test]

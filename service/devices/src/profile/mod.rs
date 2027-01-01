@@ -19,6 +19,7 @@
 //!   controller.
 //! - [`generic`]: other standard gamepads, also presented as an Xbox 360
 //!   controller.
+//! - [`crate::sound`]: headphones and speakers, presented as a sound card.
 //!
 //! The owner can keep any device as it is with [`Choices::passthrough`];
 //! a device is never presented both ways at once.
@@ -54,6 +55,7 @@ use crate::console::presets::Faces;
 use crate::descriptors::DescriptorError;
 use crate::device::VirtualDevice;
 use crate::passthrough;
+use crate::sound;
 use crate::touchpad::Pad;
 use crate::tunnel::message::{DevConnected, IdSource, Message, PadMotion, ReplyStatus};
 use crate::xbox360;
@@ -91,6 +93,9 @@ pub enum Converter {
     Steam(Box<steam::Converter>),
     /// A Wii U Pro Controller's reports become Xbox 360 reports.
     Wii(Box<wii::Converter>),
+    /// Headphones: their buttons go out unchanged, and the computer's sound
+    /// goes to them.
+    Sound(sound::Card),
 }
 
 /// The owner's choices about how devices are presented.
@@ -315,7 +320,7 @@ impl Converter {
     /// Whether the presented device is an Xbox 360 controller.
     pub fn presents_xbox360(&self) -> bool {
         match self {
-            Self::Passthrough => false,
+            Self::Passthrough | Self::Sound(_) => false,
             Self::Xbox(_) | Self::Generic(_) | Self::Steam(_) | Self::Wii(_) => true,
             Self::Ds4(c) => c.is_xbox360(),
             Self::DualSense(c) => c.is_xbox360(),
@@ -329,7 +334,7 @@ impl Converter {
     /// passthrough, whose reports aren't read.
     pub fn controls(&self, report: &[u8]) -> Option<xbox360::State> {
         match self {
-            Self::Passthrough => None,
+            Self::Passthrough | Self::Sound(_) => None,
             _ if self.presents_xbox360() => xbox360::State::parse(report),
             Self::Ds4(_) => {
                 (report.first() == Some(&1)).then(|| playstation::ds4::usb_to_xbox(report))
@@ -377,7 +382,7 @@ impl Converter {
 
     /// Whether [`Self::identify`] can rumble it.
     pub fn can_identify(&self) -> bool {
-        !matches!(self, Self::Passthrough | Self::Generic(_))
+        !matches!(self, Self::Passthrough | Self::Generic(_) | Self::Sound(_))
     }
 
     /// Identify: starts (`on`) or stops a short rumble at a fixed strength,
@@ -394,7 +399,7 @@ impl Converter {
             Self::Switch(c) => c.identify(on),
             Self::Steam(c) => c.identify(on),
             Self::Wii(c) => c.identify(on),
-            Self::Passthrough | Self::Generic(_) => return false,
+            Self::Passthrough | Self::Generic(_) | Self::Sound(_) => return false,
         }
         true
     }
@@ -416,6 +421,7 @@ impl Converter {
     fn convert(&mut self, report: Vec<u8>) -> Option<(u8, Vec<u8>)> {
         match self {
             Self::Passthrough => Some((passthrough::IN_ENDPOINT, report)),
+            Self::Sound(_) => Some((sound::IN_ENDPOINT, report)),
             Self::Xbox(converter) => converter.input(&report),
             Self::Generic(converter) => converter.input(&report),
             Self::Ds4(converter) => converter.input(&report),
@@ -473,7 +479,8 @@ impl Converter {
             | Self::Xbox(_)
             | Self::Generic(_)
             | Self::Steam(_)
-            | Self::Wii(_) => return false,
+            | Self::Wii(_)
+            | Self::Sound(_) => return false,
         }
         true
     }
@@ -494,6 +501,7 @@ impl Converter {
     pub fn neutral(&self) -> Option<(u8, Vec<u8>)> {
         match self {
             Self::Passthrough => None,
+            Self::Sound(_) => Some((sound::IN_ENDPOINT, vec![0])),
             Self::Xbox(_) | Self::Generic(_) | Self::Steam(_) | Self::Wii(_) => Some((
                 crate::xbox360::IN_ENDPOINT,
                 crate::xbox360::State::default().report().to_vec(),
@@ -533,6 +541,7 @@ impl Converter {
             Self::Switch(converter) => Some(Self::Switch(Box::new(converter.rejoin(dev, outputs)))),
             Self::Steam(converter) => Some(Self::Steam(Box::new(converter.rejoin(dev, outputs)))),
             Self::Wii(converter) => Some(Self::Wii(Box::new(converter.rejoin(dev, outputs)))),
+            Self::Sound(card) => Some(Self::Sound(card.rejoin(dev.dev, outputs))),
             Self::Passthrough | Self::Generic(_) => None,
         }
     }
@@ -554,7 +563,8 @@ impl Converter {
             | Self::Generic(_)
             | Self::Switch(_)
             | Self::Steam(_)
-            | Self::Wii(_) => Vec::new(),
+            | Self::Wii(_)
+            | Self::Sound(_) => Vec::new(),
             Self::Ds4(converter) => converter.wanted_reports(),
             Self::DualSense(converter) => converter.wanted_reports(),
         }
@@ -575,7 +585,8 @@ impl Converter {
             | Self::Generic(_)
             | Self::Switch(_)
             | Self::Steam(_)
-            | Self::Wii(_) => {
+            | Self::Wii(_)
+            | Self::Sound(_) => {
                 let _ = (report_type, report_id, status, report);
             }
             Self::Ds4(converter) => {
@@ -602,6 +613,7 @@ impl Converter {
             Self::Switch(converter) => converter.family(),
             Self::Steam(converter) => converter.family(),
             Self::Wii(converter) => converter.family(),
+            Self::Sound(_) => "sound card",
         }
     }
 }
@@ -618,6 +630,13 @@ pub fn build(
     outputs: Sender<Message>,
     choices: &Choices,
 ) -> Result<Presented, DescriptorError> {
+    if sound::matches(dev) {
+        let (device, card) = sound::build(dev, outputs, choices.tuning.clone())?;
+        return Ok(Presented {
+            device,
+            converter: Converter::Sound(card),
+        });
+    }
     if !chosen_passthrough(dev, choices) {
         if let Some(converter) = xbox::Converter::for_device(dev) {
             return Ok(Presented {

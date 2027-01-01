@@ -59,6 +59,8 @@ pub mod code {
 
     /// `enum usb_device_speed` value for full speed (Linux `include/uapi/linux/usb/ch9.h`).
     pub const SPEED_FULL     : u32 = 2;
+    /// The same for high speed.
+    pub const SPEED_HIGH     : u32 = 3;
 
     /// URB status for a stalled endpoint: `-EPIPE` (Linux `errno-base.h`).
     pub const STATUS_STALL   : i32 = -32;
@@ -86,6 +88,9 @@ mod layout {
     pub const URB_HEADER_LEN      : usize = 48;
     /// Setup packet carried in every `CMD_SUBMIT`.
     pub const SETUP_LEN           : usize = 8;
+    /// One isochronous packet: offset, length, actual length, status
+    /// (Linux `drivers/usb/usbip/usbip_common.h`, `usbip_iso_packet_descriptor`).
+    pub const ISO_PACKET_LEN      : usize = 16;
 }
 
 pub use layout::SETUP_LEN;
@@ -95,6 +100,10 @@ use layout::*;
 /// whose transfers are at most a few hundred bytes; this only bounds the
 /// allocation a hostile client can cause.
 pub const MAX_TRANSFER_LEN: u32 = 64 * 1024;
+
+/// The most packets in one isochronous transfer (Linux `usbip_common.h`,
+/// `USBIP_MAX_ISO_PACKETS`).
+pub const MAX_ISO_PACKETS: u32 = 1024;
 
 /// `number_of_packets` value that means "not isochronous" (protocol doc,
 /// "USBIP_CMD_SUBMIT"). Clients also send 0 for the same meaning.
@@ -131,9 +140,9 @@ pub enum UsbipError {
     #[error("transfer length {0} exceeds the {MAX_TRANSFER_LEN}-byte limit")]
     TransferTooLong(u32),
 
-    /// An isochronous transfer, which none of our devices have.
-    #[error("isochronous transfers are not supported ({0} packets)")]
-    Isochronous(u32),
+    /// An isochronous transfer of more than [`MAX_ISO_PACKETS`].
+    #[error("isochronous transfer of {0} packets; the limit is {MAX_ISO_PACKETS}")]
+    TooManyPackets(u32),
 
     /// A string that does not fit its fixed-width field.
     #[error("{field} is {len} bytes; the field holds at most {max}")]
@@ -212,6 +221,15 @@ pub struct ExportedDevice {
     pub interfaces: Vec<InterfaceClass>,
 }
 
+/// One packet of an isochronous transfer: where its data is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IsoPacket {
+    /// Where it starts in the transfer.
+    pub offset: u32,
+    /// How long it is.
+    pub length: u32,
+}
+
 /// A decoded `CMD_SUBMIT`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubmitCommand {
@@ -233,6 +251,8 @@ pub struct SubmitCommand {
     pub setup: [u8; SETUP_LEN],
     /// Data the host sends with an OUT transfer.
     pub out_data: Vec<u8>,
+    /// The packets of an isochronous transfer; empty for any other.
+    pub packets: Vec<IsoPacket>,
 }
 
 /// A decoded `CMD_UNLINK`.
@@ -264,6 +284,8 @@ pub struct SubmitReply {
     pub actual_length: u32,
     /// Data returned to the host by an IN transfer; empty for OUT.
     pub in_data: Vec<u8>,
+    /// The packets of an isochronous OUT transfer, all taken.
+    pub packets: Vec<IsoPacket>,
 }
 
 impl SubmitReply {
@@ -275,6 +297,7 @@ impl SubmitReply {
             status: 0,
             actual_length,
             in_data: data,
+            packets: Vec::new(),
         }
     }
 
@@ -285,6 +308,15 @@ impl SubmitReply {
             status: 0,
             actual_length: length,
             in_data: Vec::new(),
+            packets: Vec::new(),
+        }
+    }
+
+    /// A successful isochronous OUT completion of `packets`.
+    pub fn iso_done(seqnum: u32, length: u32, packets: Vec<IsoPacket>) -> Self {
+        Self {
+            packets,
+            ..Self::out_done(seqnum, length)
         }
     }
 
@@ -295,6 +327,7 @@ impl SubmitReply {
             status: STATUS_STALL,
             actual_length: 0,
             in_data: Vec::new(),
+            packets: Vec::new(),
         }
     }
 }
@@ -409,9 +442,10 @@ fn put_device_block(out: &mut Vec<u8>, device: &ExportedDevice) -> Result<(), Us
     Ok(())
 }
 
-/// Decodes the 48-byte header of a URB command. For an OUT submit, the
-/// caller still has to read `transfer_buffer_length` bytes of data.
-fn decode_command_header(header: &[u8; URB_HEADER_LEN]) -> Result<Command, UsbipError> {
+/// Decodes the 48-byte header of a URB command, and how many isochronous
+/// packets follow it. For an OUT submit, the caller still has to read
+/// `transfer_buffer_length` bytes of data, then the packets.
+fn decode_command_header(header: &[u8; URB_HEADER_LEN]) -> Result<(Command, u32), UsbipError> {
     let mut fields = FieldReader::new(header);
     let command = fields.u32();
     let seqnum = fields.u32();
@@ -436,11 +470,13 @@ fn decode_command_header(header: &[u8; URB_HEADER_LEN]) -> Result<Command, Usbip
             if transfer_buffer_length > MAX_TRANSFER_LEN {
                 return Err(UsbipError::TransferTooLong(transfer_buffer_length));
             }
-            if number_of_packets != 0 && number_of_packets != NOT_ISOCHRONOUS {
-                return Err(UsbipError::Isochronous(number_of_packets));
-            }
+            let packets = match number_of_packets {
+                NOT_ISOCHRONOUS => 0,
+                n if n > MAX_ISO_PACKETS => return Err(UsbipError::TooManyPackets(n)),
+                n => n,
+            };
 
-            Ok(Command::Submit(SubmitCommand {
+            let submit = Command::Submit(SubmitCommand {
                 seqnum,
                 devid,
                 direction,
@@ -450,14 +486,17 @@ fn decode_command_header(header: &[u8; URB_HEADER_LEN]) -> Result<Command, Usbip
                 interval,
                 setup,
                 out_data: Vec::new(),
-            }))
+                packets: Vec::new(),
+            });
+            Ok((submit, packets))
         }
         CMD_UNLINK => {
             let unlink_seqnum = fields.u32();
-            Ok(Command::Unlink(UnlinkCommand {
+            let unlink = Command::Unlink(UnlinkCommand {
                 seqnum,
                 unlink_seqnum,
-            }))
+            });
+            Ok((unlink, 0))
         }
         other => Err(UsbipError::UnknownCommand(other)),
     }
@@ -549,13 +588,13 @@ pub fn encode_import_reply(result: Result<&ExportedDevice, u32>) -> Result<Vec<u
 /// Reads one URB command, including the data of an OUT submit.
 ///
 /// # Errors
-/// Stream errors, unknown commands, isochronous transfers, or a transfer
-/// longer than [`MAX_TRANSFER_LEN`].
+/// Stream errors, unknown commands, or a transfer longer than
+/// [`MAX_TRANSFER_LEN`] or of more than [`MAX_ISO_PACKETS`].
 pub fn read_command(stream: &mut impl Read) -> Result<Command, UsbipError> {
     let mut header = [0u8; URB_HEADER_LEN];
     stream.read_exact(&mut header)?;
 
-    let mut command = decode_command_header(&header)?;
+    let (mut command, packets) = decode_command_header(&header)?;
     if let Command::Submit(submit) = &mut command {
         if submit.direction == Direction::Out && submit.transfer_buffer_length > 0 {
             // Bounded by MAX_TRANSFER_LEN in decode_command_header.
@@ -563,13 +602,26 @@ pub fn read_command(stream: &mut impl Read) -> Result<Command, UsbipError> {
             stream.read_exact(&mut data)?;
             submit.out_data = data;
         }
+        for _ in 0..packets {
+            let mut packet = [0u8; ISO_PACKET_LEN];
+            stream.read_exact(&mut packet)?;
+            let mut fields = FieldReader::new(&packet);
+            submit.packets.push(IsoPacket {
+                offset: fields.u32(),
+                length: fields.u32(),
+            });
+        }
     }
     Ok(command)
 }
 
-/// Encodes `RET_SUBMIT`, followed by the IN data if there is any.
+/// Encodes `RET_SUBMIT`, followed by the IN data if there is any, then the
+/// packets of an isochronous transfer.
 pub fn encode_submit_reply(reply: &SubmitReply) -> Vec<u8> {
-    let mut out = Vec::with_capacity(URB_HEADER_LEN + reply.in_data.len());
+    let packets = u32::try_from(reply.packets.len()).unwrap_or(0);
+    let mut out = Vec::with_capacity(
+        URB_HEADER_LEN + reply.in_data.len() + reply.packets.len() * ISO_PACKET_LEN,
+    );
     put_u32(&mut out, RET_SUBMIT);
     put_u32(&mut out, reply.seqnum);
     put_u32(&mut out, 0); // devid: the protocol doc says replies carry 0
@@ -577,11 +629,17 @@ pub fn encode_submit_reply(reply: &SubmitReply) -> Vec<u8> {
     put_u32(&mut out, 0); // ep: likewise
     put_i32(&mut out, reply.status);
     put_u32(&mut out, reply.actual_length);
-    put_u32(&mut out, 0); // start_frame: isochronous only
-    put_u32(&mut out, 0); // number_of_packets: non-isochronous, as Linux's stub sends
+    put_u32(&mut out, 0); // start_frame: isochronous only, and nobody reads it
+    put_u32(&mut out, packets); // 0 if not isochronous, as Linux's stub sends
     put_u32(&mut out, 0); // error_count: isochronous only
     out.resize(URB_HEADER_LEN, 0);
     out.extend_from_slice(&reply.in_data);
+    for packet in &reply.packets {
+        put_u32(&mut out, packet.offset);
+        put_u32(&mut out, packet.length);
+        put_u32(&mut out, packet.length); // actual length: all of it
+        put_u32(&mut out, 0); // status
+    }
     out
 }
 
@@ -791,11 +849,37 @@ mod tests {
     }
 
     #[test]
-    fn isochronous_submit_is_rejected() {
-        let bytes = submit_header(DIR_IN, 8, 4);
+    fn isochronous_packets_follow_the_data() {
+        let mut bytes = submit_header(DIR_OUT, 6, 2);
+        bytes.extend_from_slice(&[1, 2, 3, 4, 5, 6]);
+        for value in [0, 4, 0, 0, 4, 2, 0, 0] {
+            put_u32(&mut bytes, value);
+        }
+        bytes.push(99);
+        let mut stream = &bytes[..];
+        let Command::Submit(submit) = read_command(&mut stream).unwrap() else {
+            panic!("expected submit");
+        };
+        let packet = |offset, length| IsoPacket { offset, length };
+        assert_eq!(submit.packets, [packet(0, 4), packet(4, 2)]);
+        assert_eq!(submit.out_data, [1, 2, 3, 4, 5, 6]);
+        assert_eq!(stream, &[99], "must not read past the packets");
+
+        let reply = encode_submit_reply(&SubmitReply::iso_done(7, 6, submit.packets));
+        assert_eq!(reply.len(), URB_HEADER_LEN + 2 * ISO_PACKET_LEN);
+        assert_eq!(&reply[32..36], &[0, 0, 0, 2]);
+        assert_eq!(
+            &reply[64..],
+            &[0, 0, 0, 4, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 0]
+        );
+    }
+
+    #[test]
+    fn too_many_isochronous_packets_are_rejected() {
+        let bytes = submit_header(DIR_OUT, 0, MAX_ISO_PACKETS + 1);
         assert!(matches!(
             read_command(&mut &bytes[..]),
-            Err(UsbipError::Isochronous(4))
+            Err(UsbipError::TooManyPackets(_))
         ));
     }
 

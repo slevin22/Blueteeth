@@ -787,7 +787,8 @@ fn pairing_bond_sync_forget_and_node_settings_end_to_end() {
         vec![Message::Pair {
             transport: Transport::Classic,
             address_type: 0,
-            address: PAD
+            address: PAD,
+            audio: false,
         }]
     );
     assert_eq!(

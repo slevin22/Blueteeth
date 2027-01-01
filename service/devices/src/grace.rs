@@ -176,6 +176,25 @@ fn retarget(message: Message, dev: u8) -> Message {
             report_type,
             report_id,
         },
+        Message::AudioPlay {
+            playing, keep_ms, ..
+        } => Message::AudioPlay {
+            dev,
+            playing,
+            keep_ms,
+        },
+        Message::AudioData {
+            number,
+            frames,
+            data,
+            ..
+        } => Message::AudioData {
+            dev,
+            number,
+            frames,
+            data,
+        },
+        Message::AudioVolume { volume, .. } => Message::AudioVolume { dev, volume },
         other => other,
     }
 }

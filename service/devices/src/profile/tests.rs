@@ -313,6 +313,7 @@ fn host_sends(presented: &mut Presented, endpoint: u32, data: &[u8]) {
         interval: 1,
         setup: [0; 8],
         out_data: data.to_vec(),
+        packets: Vec::new(),
     });
 }
 

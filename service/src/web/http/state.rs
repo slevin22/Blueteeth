@@ -21,6 +21,7 @@ pub(crate) fn service_json(started: SystemTime) -> Value {
     json!({
         "version": VERSION,
         "usbip": crate::attach_driver::ready(),
+        "carries_sound": crate::attach_driver::carries_sound(),
         "system": crate::attach_driver::SYSTEM,
         "started": rfc3339(started),
         "role": crate::role::current().word(),

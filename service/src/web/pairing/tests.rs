@@ -72,7 +72,8 @@ fn results_merge_per_address_and_the_best_node_pairs() {
         Message::Pair {
             transport: Transport::Classic,
             address_type: 0,
-            address: PAD
+            address: PAD,
+            audio: false,
         }
     );
     assert!(radio.pairing(now));
@@ -1093,4 +1094,66 @@ fn a_nodes_other_bonds_keep_their_names_when_it_syncs_after_a_pairing() {
     assert_eq!(name(&other.address()), "Keyboard");
     assert_eq!(name(&PAD), "Pro Controller");
     assert_eq!(bench.state()["pairing"]["pair"]["device"], HELD);
+}
+
+#[test]
+fn headphones_pair_only_through_and_are_known_only_to_nodes_that_play_sound() {
+    let mut bench = Bench::paired(Transport::Classic);
+    bench.attach("C", &[]);
+    let _ = bench.shared.forget_device(PAD, false);
+    for node in ["A", "B", "C"] {
+        bench.says(
+            node,
+            Message::BondDeleted {
+                address: PAD,
+                status: 0,
+            },
+        );
+    }
+    let board = |features| Message::NodeBoard {
+        serial: None,
+        features,
+        board: "pico2_w".into(),
+    };
+    bench.says("A", board(1));
+    bench.shared.start_scan(None, None).unwrap();
+    for (node, rssi) in [("A", -40), ("B", -70), ("C", -60)] {
+        let mut heard = heard(rssi, 2, "Headphones");
+        heard.class_of_device = 0x24_0404;
+        bench.says(node, Message::ScanResult(heard));
+    }
+    let refused = bench.shared.start_pair(PAD, None).unwrap_err();
+    assert!(refused.text.contains("Pico 2"), "{}", refused.text);
+    for node in ["B", "C"] {
+        bench.says(node, board(5));
+    }
+    assert!(bench.shared.start_pair(PAD, Some("A")).is_err());
+    let started = bench.shared.start_pair(PAD, None).unwrap();
+    assert_eq!(started["node"], "C", "not A, which hears it best");
+    let asked = bench.take("C");
+    assert!(
+        asked
+            .iter()
+            .any(|m| matches!(m, Message::Pair { audio: true, .. })),
+        "{asked:?}"
+    );
+    bench.says(
+        "C",
+        Message::PairResult {
+            address: PAD,
+            status: 0,
+        },
+    );
+    bench.says("C", Message::BondRecord(bond(Transport::Classic, 3)));
+    assert_eq!(bench.pushed("B"), [bond(Transport::Classic, 3)]);
+    assert!(bench.pushed("A").is_empty());
+    assert_eq!(bench.shared.config().device(HELD).sound, "normal");
+
+    // Known by its settings when the nodes connect again.
+    bench.shared.radio().sound.clear();
+    for node in ["A", "B"] {
+        bench.detach(node);
+        bench.attach(node, &[]);
+    }
+    assert!(bench.pushed("A").is_empty());
 }

@@ -46,7 +46,7 @@ use crate::settings::Config;
 use crate::share::Adopting;
 use crate::sync::lock;
 use crate::tunnel::keys::KeyStore;
-use crate::tunnel::message::{DevConnected, Message};
+use crate::tunnel::message::{AudioFormat, AudioStatus, DevConnected, Message};
 use crate::tunnel::net::{self, NodeKey};
 
 pub mod cluster;
@@ -150,6 +150,8 @@ struct Routed {
     dev: u8,
     /// What it announced, with `dev` set to the link's number.
     announced: DevConnected,
+    /// What it takes, if it plays sound and its node has said.
+    sound: Option<AudioFormat>,
     /// The node thread's channel to its node.
     outputs: Sender<Message>,
     /// The [`Route::token`] it was routed with.
@@ -481,6 +483,27 @@ fn with_dev(message: Message, dev: u8) -> Option<Message> {
             report,
         },
         Message::LinkQuality { rssi, .. } => Message::LinkQuality { dev, rssi },
+        Message::AudioFormat(format) => Message::AudioFormat(AudioFormat { dev, ..format }),
+        Message::AudioStatus(status) => Message::AudioStatus(AudioStatus { dev, ..status }),
+        Message::AudioVolume { volume, .. } => Message::AudioVolume { dev, volume },
+        Message::AudioPlay {
+            playing, keep_ms, ..
+        } => Message::AudioPlay {
+            dev,
+            playing,
+            keep_ms,
+        },
+        Message::AudioData {
+            number,
+            frames,
+            data,
+            ..
+        } => Message::AudioData {
+            dev,
+            number,
+            frames,
+            data,
+        },
         _ => return None,
     })
 }
@@ -1083,6 +1106,7 @@ impl Computers {
             Routed {
                 dev: dev.dev,
                 announced: announced.clone(),
+                sound: None,
                 outputs: outputs.clone(),
                 token,
             },
@@ -1140,12 +1164,27 @@ impl Computers {
     }
 
     /// Sends a message of a routed device's stream from its node (input
-    /// report, `REPORT_REPLY`, `LINK_QUALITY`, `DEV_DROPPED`) to its
+    /// report, `REPORT_REPLY`, `LINK_QUALITY`, `DEV_DROPPED`, sound) to its
     /// computer, renumbered for the link. Anything else is dropped, and so
     /// is anything from a route that was replaced or ended.
     pub fn forward(&self, route: &Route, message: Message) {
-        let inner = self.inner();
+        let mut inner = self.inner();
         if Self::is_current(&inner, route) {
+            let routed = inner.joined.get_mut(&route.peer);
+            if let Some(routed) = routed.and_then(|p| p.devices.get_mut(&route.vdev)) {
+                match &message {
+                    Message::AudioFormat(format) => {
+                        let dev = route.vdev;
+                        routed.sound = Some(AudioFormat { dev, ..*format });
+                    }
+                    Message::AudioVolume { volume, .. } => {
+                        if let Some(format) = &mut routed.sound {
+                            format.volume = Some(*volume);
+                        }
+                    }
+                    _ => {}
+                }
+            }
             self.send_routed(route, message);
         }
     }
@@ -1636,7 +1675,10 @@ impl Computers {
             .map(|p| {
                 p.devices
                     .values()
-                    .map(|r| Message::DevConnected(r.announced.clone()))
+                    .flat_map(|r| {
+                        let announced = Message::DevConnected(r.announced.clone());
+                        std::iter::once(announced).chain(r.sound.map(Message::AudioFormat))
+                    })
                     .collect()
             })
             .unwrap_or_default();
@@ -1649,14 +1691,24 @@ impl Computers {
     pub(crate) fn output_of_joined(&self, id: &str, message: Message) -> Result<(), Option<u8>> {
         const NO_SUCH_DEVICE: u8 = 3;
         let vdev = match &message {
-            Message::OutputReport { dev, .. } | Message::GetReport { dev, .. } => Some(*dev),
+            Message::OutputReport { dev, .. }
+            | Message::GetReport { dev, .. }
+            | Message::AudioPlay { dev, .. }
+            | Message::AudioData { dev, .. }
+            | Message::AudioVolume { dev, .. } => Some(*dev),
             Message::DevDrop { .. } => None,
             _ => return Err(Some(1)), // unknown type, as a node says it
         };
-        let inner = self.inner();
-        let Some(peer) = inner.joined.get(id) else {
+        let mut inner = self.inner();
+        let Some(peer) = inner.joined.get_mut(id) else {
             return Err(None);
         };
+        if let Message::AudioVolume { dev, volume } = &message {
+            let sound = peer.devices.get_mut(dev).and_then(|r| r.sound.as_mut());
+            if let Some(format) = sound {
+                format.volume = Some(*volume); // as the next snapshot says
+            }
+        }
         let routed = match (&message, vdev) {
             (_, Some(vdev)) => peer.devices.get(&vdev),
             (Message::DevDrop { address }, None) => peer

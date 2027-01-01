@@ -227,6 +227,11 @@ impl Session<'_> {
                 );
             }
             Ok(
+                message @ (Message::AudioFormat(_)
+                | Message::AudioVolume { .. }
+                | Message::AudioStatus(_)),
+            ) => self.sound(message),
+            Ok(
                 Message::UpdateReady { .. }
                 | Message::UpdateAck { .. }
                 | Message::UpdateDone { .. },
@@ -364,6 +369,7 @@ impl Session<'_> {
             self.remembering.clear();
             self.waiting.clear();
             self.allowed.clear();
+            self.sounds.clear();
             let mut held: Vec<u8> = self
                 .presenting
                 .devices
@@ -409,6 +415,9 @@ impl Session<'_> {
     fn device_connected(&mut self, dev: DevConnected) {
         let (node, options) = (self.node, self.options);
         let dev = profile::playstation::with_ids(dev);
+        if blueteeth::sound::matches(&dev) && !self.computer {
+            options.shared.plays_sound(&dev.address);
+        }
         // Its lights are shown its player number once it's in.
         self.shown_players.lights.remove(&dev.dev);
         self.idle.forget(dev.dev);
@@ -482,6 +491,7 @@ impl Session<'_> {
             }
             self.routing
                 .place(options, node, &dev, target, &self.outputs);
+            self.sound_again(dev.dev);
             return;
         }
         if self
@@ -495,6 +505,7 @@ impl Session<'_> {
                     let _ = self.outputs.send(self.requests.ask(asked, Instant::now()));
                 }
             }
+            self.sound_again(dev.dev);
             return;
         }
         if !self
@@ -503,6 +514,7 @@ impl Session<'_> {
         {
             return;
         }
+        self.sound_again(dev.dev); // it was held, and said so meanwhile
         let Some((_, converter)) = self.presenting.devices.get(&dev.dev) else {
             return;
         };
@@ -520,6 +532,7 @@ impl Session<'_> {
     fn device_disconnected(&mut self, dev: u8, reason: u8) {
         let (node, options) = (self.node, self.options);
         self.allowed.retain(|d| d.dev != dev);
+        self.sounds.remove(&dev);
         if let Some((held, pairing)) = self.remembering.remove(&dev) {
             warn!(
                 "node {node} dev {dev}: {} went (reason 0x{reason:02x}) before it \
@@ -622,6 +635,53 @@ impl Session<'_> {
         if let Some(dev) = routed {
             self.routing
                 .forward(options, dev, Message::DevDropped { address, status });
+        }
+    }
+
+    /// Headphones are ready for sound, were made louder or quieter, or their
+    /// node says how it goes: for where they play, and the window.
+    fn sound(&mut self, message: Message) {
+        let (node, options) = (self.node, self.options);
+        let (Message::AudioFormat(AudioFormat { dev, .. })
+        | Message::AudioVolume { dev, .. }
+        | Message::AudioStatus(AudioStatus { dev, .. })) = message
+        else {
+            return;
+        };
+        match message {
+            Message::AudioFormat(format) => {
+                self.sounds.insert(dev, format);
+            }
+            Message::AudioVolume { volume, .. } => {
+                if let Some(format) = self.sounds.get_mut(&dev) {
+                    format.volume = Some(volume);
+                }
+            }
+            _ => {}
+        }
+        options.shared.model().device_sound(node, dev, &message);
+        if let Some((_, Converter::Sound(card))) = self.presenting.devices.get(&dev) {
+            match message {
+                Message::AudioFormat(format) => card.format(format),
+                Message::AudioVolume { volume, .. } => card.volume_changed(volume),
+                _ => {}
+            }
+            return;
+        }
+        self.routing.forward(options, dev, message);
+    }
+
+    /// `dev` plays somewhere else now, or as another virtual device: if it
+    /// plays sound, that is told what it takes. Its node starts afresh: the
+    /// packets are numbered anew.
+    pub(super) fn sound_again(&mut self, dev: u8) {
+        if let Some(format) = self.sounds.get(&dev).copied() {
+            let _ = self.outputs.send(Message::AudioPlay {
+                dev,
+                playing: false,
+                keep_ms: 0,
+            });
+            self.sound(Message::AudioFormat(format));
         }
     }
 

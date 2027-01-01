@@ -29,7 +29,9 @@ use crate::profile::xbox360_option;
 use crate::stall::{
     Cause, DelayWindow, LookupRequest, LookupResult, Poll, SpellReport, StallTracker,
 };
-use crate::tunnel::message::{DevConnected, Transport, WifiNetwork, WifiStatus};
+use crate::tunnel::message::{
+    AudioFormat, AudioStatus, DevConnected, Message, Transport, WifiNetwork, WifiStatus,
+};
 use crate::xbox360::{self, button};
 
 // =============================================================================
@@ -242,6 +244,8 @@ pub struct NodeBoard {
     pub sdk: String,
     /// It takes firmware updates over the tunnel.
     pub updates: bool,
+    /// It plays sound on Bluetooth headphones (protocol/tunnel.md §25).
+    pub sound: bool,
 }
 
 /// One device.
@@ -291,6 +295,8 @@ pub struct DeviceState {
     pub plays_on: Option<String>,
     /// It waits for that computer, which is away: played nowhere.
     pub waiting: bool,
+    /// What it takes and how it goes, if it plays sound and has said.
+    pub sound: Option<(AudioFormat, Option<AudioStatus>)>,
 }
 
 /// A device that has just been presented.
@@ -994,6 +1000,7 @@ impl Model {
             last_input: None,
             plays_on: routed.map(|(computer, _)| computer.to_owned()),
             waiting: routed.is_some_and(|(_, waiting)| waiting),
+            sound: None,
         };
         match self.device_mut(&address) {
             Some(old) => *old = state,
@@ -1095,6 +1102,26 @@ impl Model {
             return;
         };
         self.signal.record(&address, serial, dbm, now);
+    }
+
+    /// What a node says of headphones' sound: the format they take, their
+    /// volume, or how it goes.
+    pub fn device_sound(&mut self, serial: &str, dev: u8, message: &Message) {
+        let node = self.nodes.iter().find(|n| n.serial == serial);
+        let Some(address) = node.and_then(|n| n.devs.get(&dev)).cloned() else {
+            return;
+        };
+        let Some(device) = self.device_mut(&address) else {
+            return;
+        };
+        match (message, &mut device.sound) {
+            (Message::AudioFormat(format), sound) => *sound = Some((*format, None)),
+            (Message::AudioVolume { volume, .. }, Some((format, _))) => {
+                format.volume = Some(*volume);
+            }
+            (Message::AudioStatus(status), Some((_, last))) => *last = Some(*status),
+            _ => {}
+        }
     }
 
     /// An input report from a device: counts it, and keeps its latency
@@ -1414,7 +1441,13 @@ impl Model {
     /// One device as `GET /api/v1/state` lists it.
     #[must_use]
     pub fn device_json(&self, device: &DeviceState, config: &Config, now: Instant) -> Value {
-        let settings = serde_json::to_value(config.device(&device.address)).unwrap_or(Value::Null);
+        let set = config.device(&device.address);
+        // Headphones not seen since the start are known by their setting.
+        let kind = match device.kind {
+            "unknown" if !set.sound.is_empty() => "audio",
+            kind => kind,
+        };
+        let settings = serde_json::to_value(set).unwrap_or(Value::Null);
         json!({
             "address": device.address,
             "name": device.name,
@@ -1425,7 +1458,8 @@ impl Model {
             "node": device.node,
             "transport": device.transport,
             "phone": crate::phone::is_phone_text(&device.address),
-            "kind": device.kind,
+            "kind": kind,
+            "sound": device.sound.as_ref().filter(|_| device.connected).map(sound_json),
             "vendor_id": device.vendor_id,
             "product_id": device.product_id,
             "busid": device.busid,
@@ -1482,6 +1516,7 @@ impl Model {
                     last_input: None,
                     plays_on: None,
                     waiting: false,
+                    sound: None,
                 };
                 self.device_json(&unseen, config, now)
             }
@@ -1644,6 +1679,26 @@ pub fn wifi_scan_json(scan: &WifiScan, now: Instant) -> Value {
     }
 }
 
+/// A device's `sound` in the state: what it takes, and how it goes.
+fn sound_json((format, status): &(AudioFormat, Option<AudioStatus>)) -> Value {
+    let encoder = crate::sound::sbc::Encoder::new(format);
+    json!({
+        "rate": format.rate,
+        "stereo": format.channels != 0,
+        "kbit_s": encoder.map(|e| e.bit_rate(format.rate) / 1000), // null: no sound
+        "volume": format.volume.map(|v| (u32::from(v) * 100 + 63) / 127),
+        "state": match status.map_or(0, |s| s.state) {
+            1 => "filling",
+            2 => "playing",
+            _ => "stopped",
+        },
+        "waiting_ms": status.map(|s| s.waiting_ms),
+        "missing": status.map(|s| s.missing),
+        "late": status.map(|s| s.late),
+        "empty": status.map(|s| s.empty),
+    })
+}
+
 /// A node's `board`: `{sdk, name, updates, why}`; `why` says how it's
 /// updated when it takes no updates over the tunnel.
 fn board_json(board: &NodeBoard) -> Value {
@@ -1666,6 +1721,7 @@ fn board_json(board: &NodeBoard) -> Value {
         "name": name,
         "software": software,
         "updates": board.updates && !software,
+        "sound": board.sound,
         "why": (!board.updates || software).then_some(why),
     })
 }

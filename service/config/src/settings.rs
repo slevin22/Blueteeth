@@ -24,7 +24,7 @@ use crate::fields::{self, Fields};
 use crate::looks::{Gradient, NodeLook};
 use crate::profile::actions::{self, Actions, Step};
 use crate::profile::remap::{self, ButtonMap};
-use crate::profile::tuning::Tuning;
+use crate::profile::tuning::{SoundDelay, Tuning};
 use crate::subnets::Subnet;
 use crate::touchpad::{self, Target, TouchTuning, Use};
 use crate::traits::{Rule, Traits};
@@ -627,6 +627,12 @@ pub struct DeviceSettings {
     /// `controllers.battery_warning`. The tray reads it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub battery_warning: Option<u8>,
+    /// That it plays sound, and how much of it waits at its node: `short`,
+    /// `normal` or `long` ([`SoundDelay`]). Empty for any other device. The
+    /// service sets it when such a device is paired, so every server knows
+    /// which nodes its pairing is for.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub sound: String,
     /// Where it plays: `default` (`computers.default`), `this`, or a
     /// joined computer's id. Only written when not `default`.
     #[serde(skip_serializing_if = "is_default_computer")]
@@ -1398,6 +1404,7 @@ impl Default for DeviceSettings {
             touchpad_own: TouchpadOwn::default(),
             nintendo_layout: None,
             battery_warning: None,
+            sound: String::new(),
             computer: crate::computer_id::DEFAULT.into(),
             handoff: "default".into(),
             room: None,
@@ -1489,6 +1496,9 @@ impl Config {
             },
             console: console.kind,
             idle_minutes: u8::try_from(idle).unwrap_or(u8::MAX),
+            sound_delay: own
+                .and_then(|d| SoundDelay::of_word(&d.sound))
+                .unwrap_or_default(),
             buttons: self
                 .button_profile_of(address, own_id)
                 .map(|p| ButtonMap::new(&p.buttons))
@@ -1663,6 +1673,12 @@ impl Config {
         }
         if let Some(partner) = crate::hex::parse_address(&next.joycon_partner) {
             next.joycon_partner = partner; // in capitals, as addresses are kept
+        }
+        if next.sound.is_empty() != current.sound.is_empty() {
+            return Err(SettingsError::Value {
+                field: "sound".into(),
+                problem: "is only for devices that play sound".into(),
+            });
         }
         next.color = next.color.to_ascii_lowercase();
         next.buttons_on.retain(|_, profile| !profile.is_empty());
@@ -2714,6 +2730,12 @@ impl DeviceSettings {
         }
         if let Some(warning) = self.battery_warning {
             within("battery_warning", warning, 0, 50)?;
+        }
+        if !self.sound.is_empty() && SoundDelay::of_word(&self.sound).is_none() {
+            return Err(SettingsError::Value {
+                field: "sound".into(),
+                problem: "must be short, normal or long".into(),
+            });
         }
         if self.computer != crate::computer_id::THIS
             && crate::console::node_of(&self.computer).is_none()

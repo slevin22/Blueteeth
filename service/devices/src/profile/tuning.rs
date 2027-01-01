@@ -67,6 +67,53 @@ pub struct Tuning {
     pub buttons: ButtonMap,
     /// What its touchpad does, if it has one.
     pub touch: TouchTuning,
+    /// How much sound waits at its node, if it plays sound.
+    pub sound_delay: SoundDelay,
+}
+
+/// How much sound waits at the node of a pair of headphones
+/// ([`crate::sound`]): more of it rides out a worse link, less is heard
+/// sooner.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SoundDelay {
+    /// What suits most.
+    #[default]
+    Normal,
+    /// For games and films, on a good link.
+    Short,
+    /// For a link that drops out.
+    Long,
+}
+
+impl SoundDelay {
+    /// All of them.
+    pub const ALL: [Self; 3] = [Self::Short, Self::Normal, Self::Long];
+
+    /// The word settings and the window have for it.
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Short => "short",
+            Self::Long => "long",
+        }
+    }
+
+    /// The one with this word.
+    #[must_use]
+    pub fn of_word(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|delay| delay.word() == word)
+    }
+
+    /// How much sound waits, ms. A packet is 13 to 21 ms of it.
+    #[must_use]
+    pub fn keep_ms(self) -> u16 {
+        match self {
+            Self::Short => 40,
+            Self::Normal => 80,
+            Self::Long => 180,
+        }
+    }
 }
 
 /// A device's [`Tuning`], shared between threads and changed in place.
@@ -109,6 +156,7 @@ impl Default for Tuning {
             idle_minutes: 0,
             buttons: ButtonMap::default(),
             touch: TouchTuning::default(),
+            sound_delay: SoundDelay::default(),
         }
     }
 }
@@ -120,6 +168,7 @@ impl Tuning {
             | u32::from(self.by_label) << 16
             | u32::from(self.console_by_label) << 17
             | u32::from(self.console as u8) << 18
+            | (self.sound_delay as u32) << 21
             | u32::from(self.idle_minutes) << 24
     }
 
@@ -134,6 +183,11 @@ impl Tuning {
             idle_minutes: byte(24),
             buttons,
             touch,
+            sound_delay: match byte(21) & 3 {
+                1 => SoundDelay::Short,
+                2 => SoundDelay::Long,
+                _ => SoundDelay::Normal,
+            },
         }
     }
 
@@ -423,6 +477,7 @@ mod tests {
                 stick: 90,
                 ..TouchTuning::default()
             },
+            sound_delay: SoundDelay::Long,
         };
         other.set(tuning);
         assert_eq!(cell.get(), tuning);

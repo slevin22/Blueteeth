@@ -1427,6 +1427,7 @@ mod tests {
         let board = |sdk: &str| model::NodeBoard {
             sdk: sdk.into(),
             updates: false,
+            sound: false,
         };
         for (serial, sdk) in [("S1", "pc"), ("S2", "pc"), ("S3", "pc"), ("P1", "pico_w")] {
             shared.model().node_board(serial, board(sdk));

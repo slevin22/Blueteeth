@@ -11,7 +11,7 @@ use blueteeth::hex::address_text as address;
 use blueteeth::server::Server;
 use blueteeth::traits::Traits;
 use blueteeth::tunnel::keys::KeyStore;
-use blueteeth::tunnel::message::{DevConnected, IdSource, Message, Transport};
+use blueteeth::tunnel::message::{AudioFormat, DevConnected, IdSource, Message, Transport};
 use blueteeth::tunnel::net::{self, NodeKey};
 use blueteeth::web::model::Link;
 use blueteeth::web::settings::Config;
@@ -1078,6 +1078,66 @@ fn borrowed_for_a_test_and_back(main: &Computer, desk: &Computer, pad: &DevConne
     wait_until("the pad on main again", || plays(main).is_some());
 }
 
+/// Headphones on the same node play on main, then on the desk: the node says
+/// only once what they take.
+fn headphones_there_and_back(
+    main: &Computer,
+    desk: &Computer,
+    node: &FakeNode,
+    pad: &DevConnected,
+) {
+    #[rustfmt::skip]
+    const DESCRIPTOR: [u8; 41] = [
+        0x06, 0xBA, 0xFF, 0x09, 0x01, 0xA1, 0x01, 0xC0,
+        0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x06,
+        0x09, 0xCD, 0x09, 0xB5, 0x09, 0xB6, 0x09, 0xB7, 0x09, 0xE9, 0x09, 0xEA, 0x81, 0x02,
+        0x95, 0x02, 0x81, 0x03, 0xC0,
+    ];
+    let headphones = DevConnected {
+        dev: 2,
+        address: [0x28, 0xCD, 0xC1, 0x00, 0x00, 0xA3],
+        id_source: IdSource::Unknown,
+        vendor_id: 0,
+        product_id: 0,
+        name: "Headphones".into(),
+        descriptor: DESCRIPTOR.to_vec(),
+        ..pad.clone()
+    };
+    let sounds_on = |computer: &Computer| {
+        let there = computer.device(&headphones.address);
+        there.is_some_and(|d| d.busid.is_some() && d.sound.is_some_and(|(f, _)| f.rate == 48_000))
+    };
+    patch_device(&main.options, &headphones, &json!({"computer": "this"}));
+    node.give(Message::DevConnected(headphones.clone()));
+    node.give(Message::AudioFormat(AudioFormat {
+        dev: 2,
+        codec: 0,
+        rate: 48_000,
+        channels: 3,
+        blocks: 16,
+        subbands: 8,
+        allocation: 0,
+        bitpool_min: 2,
+        bitpool_max: 53,
+        max_payload: 679,
+        volume: Some(60),
+    }));
+    wait_until("the headphones on main", || sounds_on(main));
+    let desk_id = desk.shared().computers().own_id();
+    patch_device(&main.options, &headphones, &json!({"computer": desk_id}));
+    wait_until("the headphones on the desk", || sounds_on(desk));
+    wait_until("the desk knows they play sound", || {
+        let text = address(&headphones.address);
+        desk.shared().config().device(&text).sound == "normal"
+    });
+    patch_device(&main.options, &headphones, &json!({"computer": "this"}));
+    wait_until("the headphones back on main", || sounds_on(main));
+    node.give(Message::DevDisconnected {
+        dev: 2,
+        reason: 0x13,
+    });
+}
+
 fn quick_switch_there_and_back(
     main: &Computer,
     desk: &Computer,
@@ -1300,6 +1360,8 @@ fn two_computers_join_route_play_and_move_a_device() {
         desk.device(&dev.address)
             .is_some_and(|d| d.reports.per_s(Instant::now()) > 0.0)
     });
+
+    headphones_there_and_back(&main, &desk, &node, &dev);
 
     // Its controls are read on the desk, and asked for on main (Test).
     let window = |c: &Computer| http::Window::new(c.options.shared.clone(), "t".repeat(32), 47_800);

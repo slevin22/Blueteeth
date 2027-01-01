@@ -306,8 +306,15 @@ pub(crate) fn add_device(
         dev.dev,
         hex(&dev.descriptor)
     );
-    // On a console it stays unplugged here: only its controls are read.
-    if choices.console.is_none() {
+    let sound = matches!(presented.converter, Converter::Sound(_));
+    if sound && attach.usbip.is_some() && !blueteeth::attach_driver::carries_sound() {
+        warn!(
+            "node {node} dev {}: no sound: this PC's usbip-win2 is older than 0.9.8; \
+             Blueteeth's installer updates it",
+            dev.dev
+        );
+    } else if choices.console.is_none() || sound {
+        // On a console it stays unplugged here: only its controls are read.
         attach.start(handle.busid());
     }
     Ok((handle, presented.converter))

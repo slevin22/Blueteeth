@@ -56,6 +56,10 @@ const CONFIG_ATTRIBUTES_RESERVED: u8 = 0x80;
 /// `bMaxPower` is in units of 2 mA (USB 2.0 §9.6.3).
 const MAX_POWER_UNIT_MA: u16 = 2;
 
+/// Endpoint type for sound the device takes at the host's pace: isochronous,
+/// adaptive (USB 2.0 §9.6.6, `bmAttributes`).
+const ENDPOINT_ISO_ADAPTIVE: u8 = 0x09;
+
 /// Endpoint transfer type for interrupt endpoints (USB 2.0 §9.6.6, `bmAttributes`).
 pub const ENDPOINT_INTERRUPT: u8 = 0x03;
 
@@ -204,6 +208,8 @@ pub struct Configuration {
     pub interfaces: Vec<InterfaceClass>,
     /// Every interrupt endpoint.
     pub endpoints: Vec<EndpointInfo>,
+    /// Every isochronous OUT endpoint: a packet each millisecond.
+    pub sound_endpoints: Vec<EndpointInfo>,
     /// HID descriptor of each HID interface, keyed by interface number.
     pub hid_descriptors: Vec<(u8, [u8; HID_LEN])>,
 }
@@ -217,6 +223,7 @@ pub struct ConfigurationBuilder {
     body: Vec<u8>,
     interfaces: Vec<InterfaceClass>,
     endpoints: Vec<EndpointInfo>,
+    sound_endpoints: Vec<EndpointInfo>,
     hid_descriptors: Vec<(u8, [u8; HID_LEN])>,
     current_interface: Option<u8>,
 }
@@ -231,6 +238,7 @@ impl ConfigurationBuilder {
             body: Vec::new(),
             interfaces: Vec::new(),
             endpoints: Vec::new(),
+            sound_endpoints: Vec::new(),
             hid_descriptors: Vec::new(),
             current_interface: None,
         }
@@ -244,19 +252,59 @@ impl ConfigurationBuilder {
         class: InterfaceClass,
         string_index: u8,
     ) -> Self {
+        self.interfaces.push(class);
+        self.current_interface = Some(number);
+        self.setting((number, 0), num_endpoints, class, string_index)
+    }
+
+    /// Adds another setting of the interface just added: `alternate`.
+    pub fn alternate(self, alternate: u8, num_endpoints: u8, class: InterfaceClass) -> Self {
+        let number = self.current_interface.unwrap_or_default();
+        self.setting((number, alternate), num_endpoints, class, 0)
+    }
+
+    fn setting(
+        mut self,
+        (number, alternate): (u8, u8),
+        num_endpoints: u8,
+        class: InterfaceClass,
+        string_index: u8,
+    ) -> Self {
         self.body.extend_from_slice(&[
             INTERFACE_LEN as u8,
             descriptor_type::INTERFACE,
             number,
-            0, // bAlternateSetting
+            alternate,
             num_endpoints,
             class.class,
             class.subclass,
             class.protocol,
             string_index,
         ]);
-        self.interfaces.push(class);
-        self.current_interface = Some(number);
+        self
+    }
+
+    /// Adds an endpoint for sound from the host: a packet of up to
+    /// `max_packet_size` bytes each millisecond at high speed, which is every
+    /// 8 microframes (USB 2.0 §9.6.6), with the two fields an Audio 1.0
+    /// endpoint has more (USB Audio 1.0 §4.6.1.1).
+    pub fn sound_endpoint(mut self, address: u8, max_packet_size: u16) -> Self {
+        let [size_lo, size_hi] = max_packet_size.to_le_bytes();
+        self.body.extend_from_slice(&[
+            9,
+            descriptor_type::ENDPOINT,
+            address,
+            ENDPOINT_ISO_ADAPTIVE,
+            size_lo,
+            size_hi,
+            4, // bInterval: 2^(4-1) microframes
+            0, // bRefresh
+            0, // bSynchAddress
+        ]);
+        self.sound_endpoints.push(EndpointInfo {
+            address,
+            max_packet_size,
+        });
         self
     }
 
@@ -361,6 +409,7 @@ impl ConfigurationBuilder {
             value: self.value,
             interfaces: self.interfaces,
             endpoints: self.endpoints,
+            sound_endpoints: self.sound_endpoints,
             hid_descriptors: self.hid_descriptors,
         })
     }
@@ -490,6 +539,7 @@ pub(crate) mod served {
             interval: 0,
             setup,
             out_data: Vec::new(),
+            packets: Vec::new(),
         };
         device
             .submit(command)

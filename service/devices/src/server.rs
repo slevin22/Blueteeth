@@ -9,6 +9,9 @@
 //! `OP_REQ_DEVLIST` connections close after the reply; an `OP_REQ_IMPORT`
 //! connection then carries that device's URB traffic until it detaches.
 //!
+//! Sound is the exception to replying at once: its transfers end when it
+//! would have been played, which a second thread of its connection waits for.
+//!
 //! Replies are written while the device is locked, so a reply produced by an
 //! incoming URB and one produced by a new input report can never interleave
 //! on the socket, and URB completions keep their order.
@@ -20,9 +23,10 @@
 use std::io;
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use log::{debug, info, warn};
 use thiserror::Error;
@@ -377,7 +381,17 @@ fn import(mut stream: TcpStream, entry: &ExportedSlot, asking: Asking) -> Result
     drop(asking);
     info!("{}: attached", entry.busid);
 
-    let result = run_urb_loop(&mut stream, entry);
+    let takes_sound = entry.lock()?.device.takes_sound();
+    let result = if takes_sound {
+        thread::scope(|scope| {
+            // Its sender goes with this closure, which ends the thread.
+            let (came, more) = mpsc::channel();
+            scope.spawn(move || play_out(entry, &more));
+            run_urb_loop(&mut stream, entry, Some(&came))
+        })
+    } else {
+        run_urb_loop(&mut stream, entry, None)
+    };
 
     let mut slot = entry.lock()?;
     slot.client = None;
@@ -386,9 +400,42 @@ fn import(mut stream: TcpStream, entry: &ExportedSlot, asking: Asking) -> Result
     result
 }
 
-fn run_urb_loop(stream: &mut TcpStream, entry: &ExportedSlot) -> Result<(), ServerError> {
+/// Ends the transfers of sound when each has been played. `more` says that
+/// some came; once its sender has gone, so has the client.
+fn play_out(entry: &ExportedSlot, more: &Receiver<()>) {
+    while more.recv().is_ok() {
+        loop {
+            let Ok(mut slot) = entry.lock() else {
+                return;
+            };
+            let (played, next) = slot.device.take_played(Instant::now());
+            if let Some(client) = slot.client.as_mut() {
+                for reply in &played {
+                    let message = usbip::encode_submit_reply(reply);
+                    if let Err(error) = usbip::write_message(client, &message) {
+                        debug!("{}: sound reply not delivered: {error}", entry.busid);
+                    }
+                }
+            }
+            drop(slot);
+            let Some(next) = next else {
+                break;
+            };
+            // Not a wait on the channel: on Windows those are 16 ms coarse.
+            thread::sleep(next.saturating_duration_since(Instant::now()));
+        }
+    }
+}
+
+/// `sound`: where to say that a transfer came whose end is waited for.
+fn run_urb_loop(
+    stream: &mut TcpStream,
+    entry: &ExportedSlot,
+    sound: Option<&Sender<()>>,
+) -> Result<(), ServerError> {
     loop {
         let command = usbip::read_command(stream)?;
+        let is_sound = matches!(&command, Command::Submit(s) if !s.packets.is_empty());
         let mut slot = entry.lock()?;
         let mut messages = Vec::new();
         match command {
@@ -413,6 +460,10 @@ fn run_urb_loop(stream: &mut TcpStream, entry: &ExportedSlot) -> Result<(), Serv
             for message in &messages {
                 usbip::write_message(client, message)?;
             }
+        }
+        drop(slot);
+        if let Some(sound) = sound.filter(|_| is_sound) {
+            let _ = sound.send(());
         }
     }
 }

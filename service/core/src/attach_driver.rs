@@ -7,7 +7,8 @@
 // =============================================================================
 
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::process::Command;
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 // =============================================================================
@@ -31,6 +32,10 @@ const LINUX_CONTROLLER: &str = "/sys/devices/platform/vhci_hcd.0";
 /// installed changes far less often.
 const CHECK_EVERY: Duration = Duration::from_secs(10);
 
+/// The first usbip-win2 that carries sound safely: those before it can stop
+/// Windows with a blue screen (its issue 181).
+const SOUND_SINCE: [u32; 4] = [0, 9, 8, 0];
+
 /// This system's name, as the window shows it.
 pub const SYSTEM: &str = if cfg!(windows) { "Windows" } else { "Linux" };
 
@@ -50,6 +55,16 @@ fn linux_ready(dirs: &[&Path], controller: &Path, modules: Option<&str>) -> bool
 fn linux_modules() -> Option<String> {
     let release = std::fs::read_to_string("/proc/sys/kernel/osrelease").ok()?;
     std::fs::read_to_string(format!("/lib/modules/{}/modules.dep", release.trim())).ok()
+}
+
+/// `0.9.8.1` as numbers; what is missing counts as 0.
+fn version(text: &str) -> Option<[u32; 4]> {
+    let word = text.split_whitespace().last()?;
+    let mut parts = [0; 4];
+    for (at, part) in word.trim_start_matches('v').split('.').enumerate() {
+        *parts.get_mut(at)? = part.parse().ok()?;
+    }
+    Some(parts)
 }
 
 fn check() -> bool {
@@ -110,6 +125,25 @@ pub fn ready() -> bool {
     }
 }
 
+/// Whether the driver carries sound: Linux's does, usbip-win2's since
+/// [`SOUND_SINCE`]. Asks its tool once: a new version comes with a restart.
+#[must_use]
+pub fn carries_sound() -> bool {
+    static CARRIES: OnceLock<bool> = OnceLock::new();
+    if !cfg!(windows) {
+        return true;
+    }
+    if !ready() {
+        return false; // not for good: it may be installed meanwhile
+    }
+    *CARRIES.get_or_init(|| {
+        let output = Command::new(windows_tool()).arg("--version").output();
+        output.is_ok_and(|o| {
+            version(&String::from_utf8_lossy(&o.stdout)).is_some_and(|v| v >= SOUND_SINCE)
+        })
+    })
+}
+
 // =============================================================================
 // Tests
 // =============================================================================
@@ -119,6 +153,16 @@ pub fn ready() -> bool {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn versions_are_read_and_compared() {
+        assert_eq!(version("0.9.8.1\r\n"), Some([0, 9, 8, 1]));
+        assert_eq!(version("usbip v0.9.7"), Some([0, 9, 7, 0]));
+        assert!(version("0.9.7.9") < Some(SOUND_SINCE));
+        assert!(version("1.0") > Some(SOUND_SINCE));
+        assert_eq!(version(""), None);
+        assert_eq!(version("what"), None);
+    }
 
     #[test]
     fn linux_needs_the_tool_and_the_kernel_module() {
