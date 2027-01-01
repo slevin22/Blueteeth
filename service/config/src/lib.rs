@@ -21,4 +21,5 @@ pub mod oidc;
 pub mod places;
 pub mod refused;
 pub mod settings;
+pub mod tvs;
 pub mod updates;

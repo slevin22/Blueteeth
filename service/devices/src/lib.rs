@@ -16,6 +16,7 @@
 //! - [`server`]: a USB/IP server that serves virtual devices to a client such
 //!   as usbip-win2 (normally on 127.0.0.1).
 //! - [`sound`]: the sound card Bluetooth headphones are.
+//! - [`tv`]: devices as the remote, mouse or game controller of a TV box.
 //! - [`usbip`]: USB/IP wire format (encode/decode), independent of I/O.
 //! - [`xbox360`]: the wired Xbox 360 controller Windows knows (XInput).
 
@@ -42,5 +43,6 @@ pub mod server;
 pub mod sound;
 pub mod touch_mouse;
 pub mod touchpad;
+pub mod tv;
 pub mod usbip;
 pub mod xbox360;

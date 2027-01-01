@@ -7,7 +7,8 @@
 use blueteeth_core::tunnel::frame::{Frame, Reader};
 use blueteeth_core::tunnel::message::{
     light, setting, DevConnected, HandoffOverride, Hello, IdSource, Message, NodeIdentity,
-    NodeSetting, ReplyStatus, ScanResult, Transport, UnknownDevice, MAX_HANDOFF_OVERRIDES,
+    NodeSetting, ReplyStatus, ScanResult, Transport, TvSet, TvState, UnknownDevice,
+    MAX_HANDOFF_OVERRIDES,
 };
 
 const VECTORS: &str = include_str!("../../../protocol/vectors.txt");
@@ -451,6 +452,21 @@ fn sound_vectors_decode_to_the_documented_fields() {
     assert_eq!((status.late, status.empty), (2, 3));
     let uneven = [2, 2, 1, 2, 0x9C, 0xBD, 0x35];
     assert!(Message::decode(0xC2, &uneven).is_err());
+
+    let Message::TvSet(TvSet::Pair { seconds, name }) = decode("tv_set_pair") else {
+        panic!("another message");
+    };
+    assert_eq!((seconds, name.as_str()), (120, "Den"));
+    assert_eq!(decode("tv_set_forget"), Message::TvSet(TvSet::Forget));
+    let Message::TvInput { report: 1, data } = decode("tv_input") else {
+        panic!("another message");
+    };
+    assert_eq!(data[2], 0x52);
+    let state = TvState::Ready;
+    assert_eq!(decode("tv_status"), Message::TvStatus { state, leds: 2 });
+    for wrong in [&[1, 0][..], &[9, 0, 0, 0, 0, 0, 0, 0, 0]] {
+        assert!(Message::decode(0xC9, wrong).is_err());
+    }
 }
 
 /// The room-choosing vectors (§14), from the firmware's codec.

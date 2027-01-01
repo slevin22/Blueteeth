@@ -147,6 +147,7 @@ const ENTRIES: &[&str] = &[
     "console_own",
     "console_wake",
     "node_looks",
+    "tvs",
     "gradients",
     "automations",
     "played_before",

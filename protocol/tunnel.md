@@ -191,6 +191,7 @@ do. Sent after every `HELLO`.
                     bit 1: its USB port can be controllers for a console (§23,
                     firmware 0.17.0)
                     bit 2: plays sound on Bluetooth headphones (§25, firmware 0.24.0)
+                    bit 3: can be a TV box's remote (§26, firmware 0.25.0)
 1  1  name_len      at most 64
 2  …  name          the Pico SDK's board name (PICO_BOARD), ASCII:
                     pimoroni_pico_plus2_w_rp2350, pico2_w or pico_w; on an ESP32

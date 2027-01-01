@@ -128,6 +128,9 @@ pub mod kind {
     pub const AUDIO_DATA: u8 = 0xC2;
     pub const AUDIO_VOLUME: u8 = 0xC3;
     pub const AUDIO_STATUS: u8 = 0xC4;
+    pub const TV_SET: u8 = 0xC8;
+    pub const TV_INPUT: u8 = 0xC9;
+    pub const TV_STATUS: u8 = 0xCA;
 }
 
 /// `NODE_SETTINGS` keys (`protocol/tunnel.md` §13). `0x80` and up are
@@ -212,6 +215,10 @@ pub const MAX_SCAN_NETWORKS: usize = 24;
 pub const NODE_BOARD_UPDATES: u8 = 0x01;
 /// [`Message::NodeBoard`]: it plays sound on Bluetooth headphones (§25).
 pub const NODE_BOARD_AUDIO: u8 = 0x04;
+/// [`Message::NodeBoard`]: it can be a TV box's remote (§26).
+pub const NODE_BOARD_TV: u8 = 0x08;
+/// The longest name [`TvSet::Pair`] takes, bytes.
+pub const MAX_TV_NAME: usize = 20;
 /// [`Message::Pair`]'s flag for a device that plays sound.
 const PAIR_AUDIO: u8 = 0x01;
 /// The most frames in one `AUDIO_DATA`: A2DP counts them in four bits.
@@ -649,6 +656,71 @@ pub struct AudioFormat {
     pub max_payload: u16,
     /// How loud it is, 0 to 127, if it said.
     pub volume: Option<u8>,
+}
+
+/// The reports a TV box's remote sends ([`Message::TvInput`], §26).
+#[allow(missing_docs)] // the names are the documentation
+pub mod tv_report {
+    pub const KEYBOARD: u8 = 1;
+    pub const MEDIA: u8 = 2;
+    pub const MOUSE: u8 = 3;
+    pub const PAD: u8 = 4;
+
+    /// How many bytes report `id` has, if there's one.
+    #[must_use]
+    pub fn length(id: u8) -> Option<usize> {
+        match id {
+            KEYBOARD => Some(8),
+            MEDIA => Some(4),
+            MOUSE => Some(6),
+            PAD => Some(13),
+            _ => None,
+        }
+    }
+}
+
+/// What a node does about its TV box (§26).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TvSet {
+    /// Let one pair, for so long, under this name.
+    Pair {
+        /// 10 to 600.
+        seconds: u16,
+        /// 1 to [`MAX_TV_NAME`] bytes.
+        name: String,
+    },
+    /// No longer.
+    StopPairing,
+    /// Forget the one it has.
+    Forget,
+}
+
+/// How a node is with its TV box (§26).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TvState {
+    /// It has none.
+    None,
+    /// One may pair now.
+    Pairing,
+    /// It has one, which isn't connected.
+    Away,
+    /// Connected, not listening yet.
+    Connected,
+    /// It takes presses.
+    Ready,
+}
+
+impl TvState {
+    fn of(byte: u8) -> Option<Self> {
+        let all = [
+            Self::None,
+            Self::Pairing,
+            Self::Away,
+            Self::Connected,
+            Self::Ready,
+        ];
+        all.get(usize::from(byte)).copied()
+    }
 }
 
 /// How a node's sound goes (§25). The counts are since the device connected.
@@ -1223,6 +1295,22 @@ pub enum Message {
     },
     /// Node → service: how the sound goes.
     AudioStatus(AudioStatus),
+    /// Service → node: pair or forget a TV box (firmware 0.25.0, §26).
+    TvSet(TvSet),
+    /// Service → node: what its TV box's remote holds.
+    TvInput {
+        /// Which, of [`tv_report`].
+        report: u8,
+        /// Its bytes, without the id.
+        data: Vec<u8>,
+    },
+    /// Node → service: how it is with its TV box.
+    TvStatus {
+        /// How it is.
+        state: TvState,
+        /// The keyboard lights the box asks for, as in a keyboard's report.
+        leds: u8,
+    },
     /// Node → service: how a pairing is going.
     PairProgress {
         /// The device's address.
@@ -2057,6 +2145,9 @@ impl Message {
             Self::AudioData { .. } => kind::AUDIO_DATA,
             Self::AudioVolume { .. } => kind::AUDIO_VOLUME,
             Self::AudioStatus(_) => kind::AUDIO_STATUS,
+            Self::TvSet(_) => kind::TV_SET,
+            Self::TvInput { .. } => kind::TV_INPUT,
+            Self::TvStatus { .. } => kind::TV_STATUS,
             Self::PairProgress { .. } => kind::PAIR_PROGRESS,
             Self::PairPrompt { .. } => kind::PAIR_PROMPT,
             Self::PairInput { .. } => kind::PAIR_INPUT,
@@ -2430,6 +2521,26 @@ impl Message {
                 volume: c.u8()?.min(127),
             },
             kind::AUDIO_STATUS => Self::AudioStatus(AudioStatus::decode(&mut c)?),
+            kind::TV_SET => Self::TvSet(match c.u8()? {
+                1 => TvSet::Pair {
+                    seconds: c.u16()?,
+                    name: String::from_utf8_lossy(&c.rest_nonempty()?).into_owned(),
+                },
+                2 => TvSet::StopPairing,
+                3 => TvSet::Forget,
+                _ => return Err(invalid(kind, "unknown action")),
+            }),
+            kind::TV_INPUT => {
+                let (report, data) = (c.u8()?, c.rest_nonempty()?);
+                if tv_report::length(report) != Some(data.len()) {
+                    return Err(invalid(kind, "not a report"));
+                }
+                Self::TvInput { report, data }
+            }
+            kind::TV_STATUS => Self::TvStatus {
+                state: TvState::of(c.u8()?).ok_or(invalid(kind, "unknown state"))?,
+                leds: c.u8()?,
+            },
             kind::PAIR_PROGRESS => Self::PairProgress {
                 address: c.array()?,
                 step: c.u8()?,
@@ -3032,6 +3143,24 @@ impl Message {
             }
             Self::AudioVolume { dev, volume } => out.extend_from_slice(&[*dev, *volume]),
             Self::AudioStatus(status) => status.encode(&mut out),
+            Self::TvSet(TvSet::Pair { seconds, name }) => {
+                if name.is_empty() || name.len() > MAX_TV_NAME {
+                    return Err(invalid(kind, "name not 1 to 20 bytes"));
+                }
+                out.push(1);
+                out.extend_from_slice(&seconds.to_le_bytes());
+                out.extend_from_slice(name.as_bytes());
+            }
+            Self::TvSet(TvSet::StopPairing) => out.push(2),
+            Self::TvSet(TvSet::Forget) => out.push(3),
+            Self::TvInput { report, data } => {
+                if tv_report::length(*report) != Some(data.len()) {
+                    return Err(invalid(kind, "not a report"));
+                }
+                out.push(*report);
+                out.extend_from_slice(data);
+            }
+            Self::TvStatus { state, leds } => out.extend_from_slice(&[*state as u8, *leds]),
             Self::PairProgress {
                 address,
                 step: value,

@@ -28,6 +28,7 @@ use crate::profile::tuning::{SoundDelay, Tuning};
 use crate::subnets::Subnet;
 use crate::touchpad::{self, Target, TouchTuning, Use};
 use crate::traits::{Rule, Traits};
+use crate::tvs::{tv_of, TvBox};
 
 // =============================================================================
 // Types: global settings
@@ -882,6 +883,9 @@ pub struct Config {
     /// reason.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub node_looks: BTreeMap<String, NodeLook>,
+    /// TV boxes, by id: a device plays there as `tv:<id>` (`crate::tvs`).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub tvs: BTreeMap<String, TvBox>,
     /// Devices' gradients, by address: go by [`Config::gradient`]. Apart for
     /// the same reason.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -2739,6 +2743,7 @@ impl DeviceSettings {
         }
         if self.computer != crate::computer_id::THIS
             && crate::console::node_of(&self.computer).is_none()
+            && tv_of(&self.computer).is_none()
         {
             computer_choice("computer", &self.computer, crate::computer_id::DEFAULT)?;
         }
@@ -2869,7 +2874,8 @@ impl QuickSwitch {
             few("computers", &self.computers, 2, MAX_SWITCH_COMPUTERS)?;
         }
         for id in &self.computers {
-            if !crate::computer_id::is_computer_id(id) && crate::console::node_of(id).is_none() {
+            let place = crate::console::node_of(id).is_some() || tv_of(id).is_some();
+            if !crate::computer_id::is_computer_id(id) && !place {
                 return Err(problem("computers", "must be computers' ids"));
             }
         }

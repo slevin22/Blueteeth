@@ -1,0 +1,719 @@
+//! Playing on a TV box (`docs/tv-plan.md`): what the devices set to one hold
+//! becomes a remote's keys, a mouse, or a game controller there.
+//!
+//! - [`Reader`] reads a keyboard, mouse or remote passed through as it is;
+//!   [`from_pad`] takes a controller's buttons as a remote's.
+//! - [`Tvs`] is every box a device here plays on. All its devices together
+//!   are one remote: what any of them holds is held.
+//! - [`Way`] is how a box is reached: its node, over Bluetooth
+//!   (`protocol/tunnel.md` §26), or this server, over the home network.
+
+// =============================================================================
+// Imports
+// =============================================================================
+
+use std::collections::HashMap;
+use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::Duration;
+
+use crate::hid_report::{page, Field, InputMap};
+use crate::quick_switch::{Button, Held, Keys};
+use crate::touchpad::MouseMove;
+use crate::tunnel::message::{tv_report, Message};
+use crate::xbox360::{button, State};
+
+// =============================================================================
+// Constants
+// =============================================================================
+
+/// What is held is said again this often: the node lets go after a second.
+const AGAIN: Duration = Duration::from_millis(300);
+
+/// Consumer usages (HID Usage Tables 1.5 §15).
+#[allow(missing_docs)] // the names are the documentation
+pub mod media {
+    pub const MENU: u16 = 0x40;
+    pub const SELECT: u16 = 0x41;
+    pub const FORWARD: u16 = 0xB3;
+    pub const REWIND: u16 = 0xB4;
+    pub const PLAY_PAUSE: u16 = 0xCD;
+    pub const MUTE: u16 = 0xE2;
+    pub const VOLUME_UP: u16 = 0xE9;
+    pub const VOLUME_DOWN: u16 = 0xEA;
+    pub const SEARCH: u16 = 0x221;
+    pub const HOME: u16 = 0x223;
+    pub const BACK: u16 = 0x224;
+}
+/// The most the node's report takes.
+const LAST_MEDIA: u16 = 0x3FF;
+
+/// Keyboard usages (§10).
+const KEY_ESCAPE: u8 = 0x29;
+const KEY_RIGHT: u8 = 0x4F;
+const KEY_LEFT: u8 = 0x50;
+const KEY_DOWN: u8 = 0x51;
+const KEY_UP: u8 = 0x52;
+const KEY_LEFT_CTRL: u8 = 0xE0;
+const KEY_LEFT_WIN: u8 = 0xE3;
+const KEY_RIGHT_WIN: u8 = 0xE7;
+
+/// A controller's buttons as a remote's.
+const REMOTE: [(u16, u16); 9] = [
+    (button::A, media::SELECT),
+    (button::B, media::BACK),
+    (button::X, media::SEARCH),
+    (button::Y, media::MUTE),
+    (button::GUIDE, media::HOME),
+    (button::START, media::PLAY_PAUSE),
+    (button::BACK, media::MENU),
+    (button::LB, media::REWIND),
+    (button::RB, media::FORWARD),
+];
+const ARROWS: [(u16, u8); 4] = [
+    (button::DPAD_UP, KEY_UP),
+    (button::DPAD_DOWN, KEY_DOWN),
+    (button::DPAD_LEFT, KEY_LEFT),
+    (button::DPAD_RIGHT, KEY_RIGHT),
+];
+/// A trigger is a button from here on (of 255).
+const TRIGGER_DOWN: u8 = 128;
+/// The left stick is an arrow from here on, until it's back within the other.
+const STICK_ON: u16 = 18_000;
+const STICK_OFF: u16 = 11_000;
+
+/// The box's game controller: its buttons, from bit 0 (§26).
+const GAME: [(u16, u16); 11] = [
+    (button::A, 1 << 0),
+    (button::B, 1 << 1),
+    (button::X, 1 << 3),
+    (button::Y, 1 << 4),
+    (button::LB, 1 << 6),
+    (button::RB, 1 << 7),
+    (button::BACK, 1 << 10),
+    (button::START, 1 << 11),
+    (button::GUIDE, 1 << 12),
+    (button::LEFT_STICK, 1 << 13),
+    (button::RIGHT_STICK, 1 << 14),
+];
+const GAME_LEFT_TRIGGER: u16 = 1 << 8;
+const GAME_RIGHT_TRIGGER: u16 = 1 << 9;
+/// The hat with nothing pressed.
+const HAT_NONE: u8 = 8;
+
+/// The mouse's axes (generic desktop).
+const AXIS_X: u16 = 0x30;
+const AXIS_Y: u16 = 0x31;
+const WHEEL: u16 = 0x38;
+/// Top-level collections that are a mouse.
+const MICE: [(u16, u16); 2] = [(page::GENERIC_DESKTOP, 0x01), (page::GENERIC_DESKTOP, 0x02)];
+
+// =============================================================================
+// Types
+// =============================================================================
+
+/// What one device holds.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Holding {
+    /// Keys and media keys; nothing else counts.
+    pub keys: Held,
+    /// The mouse's buttons, the left one in bit 0.
+    pub mouse: u8,
+    /// A controller, where it is one.
+    pub pad: Option<State>,
+}
+
+/// Reads a device passed through as it is.
+#[derive(Debug, Clone, Default)]
+pub struct Reader {
+    map: InputMap,
+    keys: Keys,
+    /// Whether its numbered buttons are a mouse's.
+    mouse: bool,
+}
+
+/// How a box is reached. Each connection has a number of its own.
+#[derive(Debug, Clone)]
+pub enum Way {
+    /// Messages for the node that is its remote.
+    Bluetooth(u64, mpsc::Sender<Message>),
+    /// The keys held, whenever that changes, for the connection to it.
+    Network(u64, mpsc::Sender<Held>),
+}
+
+#[derive(Default)]
+struct Player {
+    key: String,
+    holds: Holding,
+    /// Which way its stick points, as a remote's arrow.
+    arrow: Option<u8>,
+}
+
+#[derive(Default)]
+struct Tv {
+    players: Vec<Player>,
+    /// Its controllers are game controllers.
+    game: bool,
+    way: Option<Way>,
+    /// Each report as it last went over Bluetooth, by its id less one.
+    sent: [Vec<u8>; 4],
+    /// The keys as they last went over the network.
+    told: Held,
+}
+
+#[derive(Default)]
+struct Shared {
+    tvs: Mutex<HashMap<String, Tv>>,
+    held: Condvar,
+}
+
+/// Every box a device here plays on.
+#[derive(Clone)]
+pub struct Tvs(Arc<Shared>);
+
+/// A device that plays on a box, until it's dropped.
+pub struct Playing {
+    tvs: Tvs,
+    id: String,
+    key: String,
+}
+
+// =============================================================================
+// Helpers
+// =============================================================================
+
+/// The keys a controller is as a remote. `arrow`: where its left stick
+/// pointed before.
+fn remote_keys(pad: &State, arrow: &mut Option<u8>) -> Held {
+    let (x, y) = (pad.left_x, pad.left_y);
+    let far = x.unsigned_abs().max(y.unsigned_abs());
+    let least = if arrow.is_some() { STICK_OFF } else { STICK_ON };
+    *arrow = (far >= least).then_some(if x.unsigned_abs() > y.unsigned_abs() {
+        if x < 0 {
+            KEY_LEFT
+        } else {
+            KEY_RIGHT
+        }
+    } else if y < 0 {
+        KEY_DOWN
+    } else {
+        KEY_UP
+    });
+    let down = |bit: u16| pad.buttons & bit != 0;
+    let media = REMOTE.iter().filter(|(bit, _)| down(*bit));
+    let mut held: Held = media.map(|(_, usage)| Button::Media(*usage)).collect();
+    let arrows = ARROWS.iter().filter(|(bit, _)| down(*bit));
+    held.extend(arrows.map(|(_, key)| Button::Key(*key)));
+    held.extend(arrow.map(Button::Key));
+    if pad.left_trigger >= TRIGGER_DOWN {
+        held.insert(Button::Media(media::VOLUME_DOWN));
+    }
+    if pad.right_trigger >= TRIGGER_DOWN {
+        held.insert(Button::Media(media::VOLUME_UP));
+    }
+    held
+}
+
+/// A keyboard's Escape and Windows keys are a remote's Back and Home.
+fn as_remote(button: Button) -> Option<Button> {
+    match button {
+        Button::Key(KEY_ESCAPE) => Some(Button::Media(media::BACK)),
+        Button::Key(KEY_LEFT_WIN | KEY_RIGHT_WIN) => Some(Button::Media(media::HOME)),
+        Button::Key(_) => Some(button),
+        Button::Media(usage) => (usage <= LAST_MEDIA).then_some(button),
+        _ => None,
+    }
+}
+
+fn keyboard_report(keys: &Held) -> Vec<u8> {
+    let mut report = vec![0; 8];
+    let mut at = 2;
+    for key in keys {
+        match key {
+            Button::Key(key) if *key >= KEY_LEFT_CTRL => report[0] |= 1 << (key - KEY_LEFT_CTRL),
+            Button::Key(key) if at < report.len() => {
+                report[at] = *key;
+                at += 1;
+            }
+            _ => {}
+        }
+    }
+    report
+}
+
+fn media_report(keys: &Held) -> Vec<u8> {
+    let usages = keys.iter().filter_map(|key| match key {
+        Button::Media(usage) => Some(*usage),
+        _ => None,
+    });
+    let two = usages.chain([0, 0]).take(2);
+    two.flat_map(u16::to_le_bytes).collect()
+}
+
+fn hat(buttons: u16) -> u8 {
+    let down = |bit: u16| buttons & bit != 0;
+    let x = i8::from(down(button::DPAD_RIGHT)) - i8::from(down(button::DPAD_LEFT));
+    let y = i8::from(down(button::DPAD_DOWN)) - i8::from(down(button::DPAD_UP));
+    match (x, y) {
+        (0, -1) => 0,
+        (1, -1) => 1,
+        (1, 0) => 2,
+        (1, 1) => 3,
+        (0, 1) => 4,
+        (-1, 1) => 5,
+        (-1, 0) => 6,
+        (-1, -1) => 7,
+        _ => HAT_NONE,
+    }
+}
+
+fn pad_report(pad: &State) -> Vec<u8> {
+    let held = GAME.iter().filter(|(bit, _)| pad.buttons & bit != 0);
+    let mut buttons = held.fold(0, |all, (_, to)| all | to);
+    if pad.left_trigger >= TRIGGER_DOWN {
+        buttons |= GAME_LEFT_TRIGGER;
+    }
+    if pad.right_trigger >= TRIGGER_DOWN {
+        buttons |= GAME_RIGHT_TRIGGER;
+    }
+    let mut report = buttons.to_le_bytes().to_vec();
+    report.push(hat(pad.buttons));
+    // Ours go up, a report's go down.
+    let down = |axis: i16| axis.saturating_neg();
+    for axis in [pad.left_x, down(pad.left_y), pad.right_x, down(pad.right_y)] {
+        report.extend((axis.cast_unsigned() ^ 0x8000).to_le_bytes());
+    }
+    report.extend([pad.left_trigger, pad.right_trigger]);
+    report
+}
+
+fn mouse_report(buttons: u8, moved: MouseMove) -> Vec<u8> {
+    let mut report = vec![buttons];
+    report.extend(moved.x.to_le_bytes());
+    report.extend(moved.y.to_le_bytes());
+    report.push(moved.wheel.cast_unsigned());
+    report
+}
+
+/// Each report with nothing held, by its id less one.
+fn at_rest() -> [Vec<u8>; 4] {
+    [
+        keyboard_report(&Held::new()),
+        media_report(&Held::new()),
+        mouse_report(0, MouseMove::default()),
+        pad_report(&State::default()),
+    ]
+}
+
+impl Tv {
+    /// What all its devices hold together. One game controller is all the
+    /// node is: the one used last.
+    fn held(&self) -> Holding {
+        let mut all = Holding::default();
+        for player in &self.players {
+            all.keys.extend(player.holds.keys.iter().copied());
+            all.mouse |= player.holds.mouse;
+            all.pad = player.holds.pad.or(all.pad);
+        }
+        all
+    }
+
+    /// Tells the box what is held now; with `again`, what it knows too.
+    fn tell(&mut self, moved: MouseMove, again: bool) {
+        let all = self.held();
+        match &self.way {
+            None => {}
+            Some(Way::Network(_, to)) => {
+                if all.keys != self.told {
+                    let _ = to.send(all.keys.clone());
+                    self.told = all.keys;
+                }
+            }
+            Some(Way::Bluetooth(_, to)) => {
+                let now = [
+                    keyboard_report(&all.keys),
+                    media_report(&all.keys),
+                    mouse_report(all.mouse, MouseMove::default()),
+                    pad_report(&all.pad.unwrap_or_default()),
+                ];
+                let rest = at_rest();
+                let has_moved = (moved.x, moved.y, moved.wheel) != (0, 0, 0);
+                let ids = tv_report::KEYBOARD..=tv_report::PAD;
+                for (at, (id, report)) in ids.zip(now).enumerate() {
+                    let goes = report != self.sent[at] || (again && report != rest[at]);
+                    self.sent[at].clone_from(&report);
+                    let data = if id == tv_report::MOUSE && has_moved {
+                        mouse_report(all.mouse, moved)
+                    } else if goes {
+                        report
+                    } else {
+                        continue;
+                    };
+                    let _ = to.send(Message::TvInput { report: id, data });
+                }
+            }
+        }
+    }
+
+    /// Lets go of everything the way it's reached now.
+    fn let_go(&mut self) {
+        let players = std::mem::take(&mut self.players);
+        self.tell(MouseMove::default(), false);
+        self.players = players;
+    }
+
+    fn holds_anything(&self) -> bool {
+        matches!(self.way, Some(Way::Bluetooth(..))) && self.sent != at_rest()
+    }
+}
+
+// =============================================================================
+// Public API
+// =============================================================================
+
+/// A controller that holds `pad`.
+#[must_use]
+pub fn from_pad(pad: State, mouse: u8) -> Holding {
+    Holding {
+        keys: Held::new(),
+        mouse,
+        pad: Some(pad),
+    }
+}
+
+impl Reader {
+    /// For a device with this report descriptor.
+    #[must_use]
+    pub fn new(descriptor: &[u8]) -> Self {
+        let map = InputMap::parse(descriptor).unwrap_or_default();
+        Self {
+            mouse: map.applications.iter().any(|a| MICE.contains(a)),
+            keys: Keys::new(descriptor),
+            map,
+        }
+    }
+
+    /// What it holds after `report`, and how far its mouse went.
+    pub fn input(&mut self, report: &[u8]) -> (Holding, MouseMove) {
+        let held = self.keys.input(report);
+        let mut holding = Holding::default();
+        for button in held {
+            match button {
+                Button::Numbered(n @ 1..=5) if self.mouse => holding.mouse |= 1 << (n - 1),
+                _ => holding.keys.extend(as_remote(button)),
+            }
+        }
+        (holding, self.moved(report))
+    }
+
+    fn moved(&self, report: &[u8]) -> MouseMove {
+        let ids = self.map.uses_report_ids;
+        let id = report.first().copied().filter(|_| ids).unwrap_or(0);
+        let of_mouse = |f: &&Field| {
+            let application = self.map.applications.get(usize::from(f.application));
+            f.report_id == id
+                && f.usage_page == page::GENERIC_DESKTOP
+                && application.is_some_and(|a| MICE.contains(a))
+        };
+        let mut moved = MouseMove::default();
+        for field in self.map.fields.iter().filter(of_mouse) {
+            let value = field.read(report, ids).unwrap_or(0);
+            let far = i16::try_from(value.clamp(-32_767, 32_767)).unwrap_or(0);
+            match field.usage {
+                AXIS_X => moved.x = far,
+                AXIS_Y => moved.y = far,
+                WHEEL => moved.wheel = i8::try_from(far.clamp(-127, 127)).unwrap_or(0),
+                _ => {}
+            }
+        }
+        moved
+    }
+}
+
+impl Default for Tvs {
+    fn default() -> Self {
+        let shared = Arc::new(Shared::default());
+        let weak = Arc::downgrade(&shared);
+        // Says what is held again and again; asleep while nothing is.
+        let again = move || {
+            while let Some(shared) = weak.upgrade() {
+                let mut tvs = lock(&shared);
+                if tvs.values().any(Tv::holds_anything) {
+                    for tv in tvs.values_mut() {
+                        tv.tell(MouseMove::default(), true);
+                    }
+                    drop(tvs);
+                    drop(shared);
+                    thread::sleep(AGAIN);
+                } else {
+                    // Not for ever: the program may be ending.
+                    let wait = shared.held.wait_timeout(tvs, Duration::from_secs(5));
+                    drop(wait);
+                }
+            }
+        };
+        if let Err(e) = thread::Builder::new().name("tvs".into()).spawn(again) {
+            log::error!("TV boxes: no thread to hold keys with: {e}");
+        }
+        Self(shared)
+    }
+}
+
+fn lock(shared: &Shared) -> MutexGuard<'_, HashMap<String, Tv>> {
+    shared.tvs.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Tvs {
+    /// The device `key` plays on box `id` from now on.
+    #[must_use]
+    pub fn play(&self, id: &str, key: &str) -> Playing {
+        let mut tvs = lock(&self.0);
+        let tv = tvs.entry(id.to_owned()).or_default();
+        tv.players.retain(|p| p.key != key);
+        tv.players.push(Player {
+            key: key.to_owned(),
+            ..Player::default()
+        });
+        Playing {
+            tvs: self.clone(),
+            id: id.to_owned(),
+            key: key.to_owned(),
+        }
+    }
+
+    /// Box `id` is reached this `way` now (`None`: not at all), and its
+    /// controllers are game controllers or remotes. Another way than before
+    /// takes over what is held.
+    pub fn reach(&self, id: &str, way: Option<Way>, game: bool) {
+        let mut tvs = lock(&self.0);
+        let tv = tvs.entry(id.to_owned()).or_default();
+        let same = match (&tv.way, &way) {
+            (None, None) => true,
+            (Some(Way::Bluetooth(a, _)), Some(Way::Bluetooth(b, _)))
+            | (Some(Way::Network(a, _)), Some(Way::Network(b, _))) => a == b,
+            _ => false,
+        };
+        if same && tv.game == game {
+            return;
+        }
+        tv.let_go();
+        if !same {
+            tv.sent = at_rest();
+            tv.told = Held::new();
+        }
+        tv.way = way;
+        tv.game = game;
+        // Held for what it was before, not for this.
+        for player in &mut tv.players {
+            player.holds = Holding::default();
+        }
+    }
+
+    /// Only the boxes `still` says to are kept.
+    pub fn retain(&self, still: impl Fn(&str) -> bool) {
+        lock(&self.0).retain(|id, tv| {
+            let keep = still(id);
+            if !keep {
+                tv.let_go();
+            }
+            keep
+        });
+    }
+}
+
+impl Playing {
+    /// Whether this is `key` on box `id`.
+    #[must_use]
+    pub fn is(&self, id: &str, key: &str) -> bool {
+        self.id == id && self.key == key
+    }
+
+    /// The device holds this now, and its mouse went on by `moved`.
+    pub fn hold(&self, holding: Holding, moved: MouseMove) {
+        let mut tvs = lock(&self.tvs.0);
+        let Some(tv) = tvs.get_mut(&self.id) else {
+            return;
+        };
+        let Some(at) = tv.players.iter().position(|p| p.key == self.key) else {
+            return;
+        };
+        let player = &mut tv.players[at];
+        let mut holds = holding;
+        if let Some(pad) = holds.pad.filter(|_| !tv.game) {
+            holds.keys.extend(remote_keys(&pad, &mut player.arrow));
+            holds.pad = None;
+        }
+        let used = holds.pad.is_some() && holds.pad != player.holds.pad;
+        player.holds = holds;
+        if used {
+            let last = tv.players.remove(at);
+            tv.players.push(last);
+        }
+        tv.tell(moved, false);
+        if tv.holds_anything() {
+            self.tvs.0.held.notify_one();
+        }
+    }
+}
+
+impl Drop for Playing {
+    fn drop(&mut self) {
+        if let Some(tv) = lock(&self.tvs.0).get_mut(&self.id) {
+            tv.players.retain(|p| p.key != self.key);
+            tv.tell(MouseMove::default(), false);
+        }
+    }
+}
+
+// =============================================================================
+// Tests
+// =============================================================================
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    const ID: &str = "0123abcd";
+    /// A mouse with three buttons, X, Y and a wheel.
+    const MOUSE: [u8; 52] = [
+        0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x09, 0x01, 0xA1, 0x00, 0x05, 0x09, 0x19, 0x01, 0x29,
+        0x03, 0x15, 0x00, 0x25, 0x01, 0x95, 0x03, 0x75, 0x01, 0x81, 0x02, 0x95, 0x01, 0x75, 0x05,
+        0x81, 0x01, 0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x09, 0x38, 0x15, 0x81, 0x25, 0x7F, 0x75,
+        0x08, 0x95, 0x03, 0x81, 0x06, 0xC0, 0xC0,
+    ];
+
+    fn pad(buttons: u16) -> Holding {
+        let state = State {
+            buttons,
+            ..State::default()
+        };
+        from_pad(state, 0)
+    }
+
+    /// The reports that went, each as (id, bytes).
+    fn went(from: &mpsc::Receiver<Message>) -> Vec<(u8, Vec<u8>)> {
+        let all = from.try_iter().map(|message| match message {
+            Message::TvInput { report, data } => (report, data),
+            other => panic!("{other:?}"),
+        });
+        all.collect()
+    }
+
+    fn bluetooth(game: bool) -> (Tvs, mpsc::Receiver<Message>) {
+        let tvs = Tvs::default();
+        let (tx, rx) = mpsc::channel();
+        tvs.reach(ID, Some(Way::Bluetooth(1, tx)), game);
+        (tvs, rx)
+    }
+
+    #[test]
+    fn a_controller_is_a_remote() {
+        let (tvs, node) = bluetooth(false);
+        let player = tvs.play(ID, "a");
+        player.hold(pad(button::A | button::DPAD_UP), MouseMove::default());
+        let up = vec![0, 0, KEY_UP, 0, 0, 0, 0, 0];
+        assert_eq!(went(&node), [(1, up), (2, vec![0x41, 0, 0, 0])]);
+        player.hold(pad(button::A | button::DPAD_UP), MouseMove::default());
+        assert_eq!(went(&node), [], "nothing new");
+        drop(player);
+        assert_eq!(went(&node), [(1, vec![0; 8]), (2, vec![0; 4])]);
+    }
+
+    #[test]
+    fn the_stick_is_an_arrow_until_it_is_well_back() {
+        let mut arrow = None;
+        let mut at = |left_x, left_y| {
+            let state = State {
+                left_x,
+                left_y,
+                ..State::default()
+            };
+            remote_keys(&state, &mut arrow).into_iter().next()
+        };
+        assert_eq!(at(15_000, 0), None);
+        assert_eq!(at(20_000, -19_000), Some(Button::Key(KEY_RIGHT)));
+        assert_eq!(at(15_000, 0), Some(Button::Key(KEY_RIGHT)));
+        assert_eq!(at(0, i16::MIN), Some(Button::Key(KEY_DOWN)));
+        assert_eq!(at(0, 5_000), None);
+    }
+
+    #[test]
+    fn a_controller_is_a_game_controller_if_that_is_chosen() {
+        let (tvs, node) = bluetooth(true);
+        let player = tvs.play(ID, "a");
+        let state = State {
+            buttons: button::X | button::DPAD_DOWN | button::DPAD_LEFT,
+            right_trigger: 200,
+            left_y: i16::MAX,
+            ..State::default()
+        };
+        player.hold(from_pad(state, 0), MouseMove::default());
+        let report = vec![0x08, 0x02, 5, 0, 0x80, 1, 0, 0, 0x80, 0, 0x80, 0, 200];
+        assert_eq!(went(&node), [(4, report)]);
+    }
+
+    #[test]
+    fn a_mouse_moves_and_clicks() {
+        let (tvs, node) = bluetooth(false);
+        let mut reader = Reader::new(&MOUSE);
+        let player = tvs.play(ID, "m");
+        let (holds, moved) = reader.input(&[0b001, 5, 0xFE, 0xFF]);
+        player.hold(holds, moved);
+        assert_eq!(went(&node), [(3, vec![1, 5, 0, 0xFE, 0xFF, 0xFF])]);
+        let (holds, moved) = reader.input(&[0, 0, 0, 0]);
+        player.hold(holds, moved);
+        assert_eq!(went(&node), [(3, vec![0; 6])]);
+    }
+
+    #[test]
+    fn a_keyboards_escape_and_windows_keys_are_back_and_home() {
+        let keys = [
+            Button::Key(KEY_ESCAPE),
+            Button::Key(KEY_LEFT_WIN),
+            Button::Key(0xE1),
+            Button::Key(4),
+            Button::Media(0xFFF),
+            Button::Numbered(1),
+        ];
+        let held: Held = keys.into_iter().filter_map(as_remote).collect();
+        assert_eq!(keyboard_report(&held), [0b10, 0, 4, 0, 0, 0, 0, 0]);
+        assert_eq!(media_report(&held), [0x23, 2, 0x24, 2]);
+    }
+
+    #[test]
+    fn what_is_held_goes_again_until_it_is_let_go() {
+        let (tvs, node) = bluetooth(false);
+        let player = tvs.play(ID, "a");
+        player.hold(pad(button::B), MouseMove::default());
+        assert_eq!(went(&node).len(), 1);
+        let wait = Duration::from_secs(5);
+        for _ in 0..2 {
+            let Ok(Message::TvInput { report: 2, .. }) = node.recv_timeout(wait) else {
+                panic!("not said again");
+            };
+        }
+        drop(player);
+        assert_eq!(went(&node).pop(), Some((2, vec![0; 4])));
+    }
+
+    #[test]
+    fn devices_share_the_box_and_another_way_starts_clean() {
+        let (tvs, node) = bluetooth(false);
+        let (one, two) = (tvs.play(ID, "a"), tvs.play(ID, "b"));
+        one.hold(pad(button::A), MouseMove::default());
+        two.hold(pad(button::A | button::B), MouseMove::default());
+        drop(one);
+        assert_eq!(went(&node).pop(), Some((2, vec![0x41, 0, 0x24, 2])));
+        let (tx, network) = mpsc::channel();
+        tvs.reach(ID, Some(Way::Network(2, tx)), false);
+        assert_eq!(went(&node).pop(), Some((2, vec![0; 4])), "let go there");
+        two.hold(pad(button::B), MouseMove::default());
+        assert_eq!(
+            network.try_recv(),
+            Ok(Held::from([Button::Media(media::BACK)]))
+        );
+        tvs.retain(|_| false);
+        assert_eq!(network.try_recv(), Ok(Held::new()));
+    }
+}
