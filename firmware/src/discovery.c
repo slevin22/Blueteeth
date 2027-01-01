@@ -62,6 +62,10 @@ enum {
     // LE Limited / General Discoverable Mode flags (CSS v11, Part A, 1.3).
     DISCOVERY_LE_DISCOVERABLE = 0x03,
 
+    // How much stronger than the weakest a device nobody looks for must be to
+    // take its place in a full table.
+    DISCOVERY_STRONGER = 6,
+
     // BOOTSEL: what counts as an input device. Classic: the Peripheral major
     // device class (keyboards, mice, gamepads; Assigned Numbers 2.8.2). LE:
     // the HID appearance category (0x03C0–0x03FF) or the HID service.
@@ -93,6 +97,7 @@ typedef struct {
     uint16_t  appearance;
     uint8_t   flags;
     bool      hid; // LE: advertises the HID service or a HID appearance
+    bool      kept; // LE: one worth pairing, never given up for another
     uint8_t   name_length;
     char      name[DISCOVERY_MAX_NAME];
     // Classic: for a remote name request.
@@ -130,6 +135,53 @@ static discovery_device_t *discovery_find(const uint8_t address[6])
         }
     }
     return NULL;
+}
+
+// Whether an LE advertisement is a keyboard's, mouse's or controller's.
+static bool discovery_ad_is_hid(const uint8_t *ad, uint8_t ad_len)
+{
+    ad_context_t context;
+    for (ad_iterator_init(&context, ad_len, ad); ad_iterator_has_more(&context);
+         ad_iterator_next(&context)) {
+        uint8_t        type   = ad_iterator_get_data_type(&context);
+        const uint8_t *data   = ad_iterator_get_data(&context);
+        uint8_t        length = ad_iterator_get_data_len(&context);
+        if (type == BLUETOOTH_DATA_TYPE_APPEARANCE && length >= 2) {
+            if ((little_endian_read_16(data, 0) >> DISCOVERY_APPEARANCE_SHIFT) ==
+                DISCOVERY_APPEARANCE_HID) {
+                return true;
+            }
+        } else if (type == BLUETOOTH_DATA_TYPE_INCOMPLETE_LIST_OF_16_BIT_SERVICE_CLASS_UUIDS ||
+                   type == BLUETOOTH_DATA_TYPE_COMPLETE_LIST_OF_16_BIT_SERVICE_CLASS_UUIDS) {
+            for (uint8_t i = 0; i + 1 < length; i += 2) {
+                if (little_endian_read_16(data, i) == ORG_BLUETOOTH_SERVICE_HUMAN_INTERFACE_DEVICE) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+// In a home with many LE devices the table fills up before the one that is to
+// be paired is heard: the weakest that isn't worth pairing makes room. For
+// another such one only if that's clearly stronger.
+static void discovery_make_room(bool kept, int8_t rssi)
+{
+    discovery_device_t *weakest = NULL;
+    for (int i = 0; i < DISCOVERY_MAX_DEVICES; i++) {
+        discovery_device_t *device = &discovery_devices[i];
+        if (!device->used) {
+            return;
+        }
+        if (device->is_le && !device->kept && (device->flags & TUNNEL_SCAN_FLAG_PAIRED) == 0 &&
+            (weakest == NULL || device->rssi < weakest->rssi)) {
+            weakest = device;
+        }
+    }
+    if (weakest != NULL && (kept || rssi >= weakest->rssi + DISCOVERY_STRONGER)) {
+        weakest->used = false;
+    }
 }
 
 // A new entry, or NULL if the table is full.
@@ -258,6 +310,7 @@ static void discovery_on_inquiry_result(const uint8_t *packet)
     discovery_device_t *device = discovery_find(address);
     bool                first  = device == NULL;
     if (first) {
+        discovery_make_room(true, 0);
         device = discovery_add(false, 0, address);
         if (device == NULL) {
             return;
@@ -543,8 +596,13 @@ bool discovery_active(void)
 void discovery_on_le_report(uint8_t event_type, uint8_t address_type, const uint8_t address[6],
                             int8_t rssi, const uint8_t *ad_data, uint8_t ad_len)
 {
-    discovery_device_t *device = discovery_find(address);
-    bool                first  = device == NULL;
+    // Switch 2 controllers say what they are, but not as a name: without one
+    // the window would list them among the unknown devices it hides.
+    const char         *switch2 = switch2_advert_name(ad_data, ad_len);
+    bool                hid     = discovery_ad_is_hid(ad_data, ad_len);
+    bool                kept    = hid || switch2 != NULL;
+    discovery_device_t *device  = discovery_find(address);
+    bool                first   = device == NULL;
     if (first) {
         // Devices that can't be connected to aren't worth listing, and a
         // scan response alone doesn't make an entry.
@@ -552,6 +610,7 @@ void discovery_on_le_report(uint8_t event_type, uint8_t address_type, const uint
             event_type == DISCOVERY_SCAN_RSP) {
             return;
         }
+        discovery_make_room(kept, rssi);
         device = discovery_add(true, address_type, address);
         if (device == NULL) {
             return;
@@ -560,6 +619,8 @@ void discovery_on_le_report(uint8_t event_type, uint8_t address_type, const uint
         return; // a dual-mode device already listed from the inquiry
     }
     device->rssi  = rssi;
+    device->hid   = device->hid || hid;
+    device->kept  = device->kept || kept;
     bool name_new = false;
     ad_context_t context;
     for (ad_iterator_init(&context, ad_len, ad_data); ad_iterator_has_more(&context);
@@ -575,21 +636,8 @@ void discovery_on_le_report(uint8_t event_type, uint8_t address_type, const uint
             device->flags |= TUNNEL_SCAN_FLAG_PAIRING_MODE;
         } else if (type == BLUETOOTH_DATA_TYPE_APPEARANCE && length >= 2) {
             device->appearance = little_endian_read_16(data, 0);
-            if ((device->appearance >> DISCOVERY_APPEARANCE_SHIFT) == DISCOVERY_APPEARANCE_HID) {
-                device->hid = true;
-            }
-        } else if (type == BLUETOOTH_DATA_TYPE_INCOMPLETE_LIST_OF_16_BIT_SERVICE_CLASS_UUIDS ||
-                   type == BLUETOOTH_DATA_TYPE_COMPLETE_LIST_OF_16_BIT_SERVICE_CLASS_UUIDS) {
-            for (uint8_t i = 0; i + 1 < length; i += 2) {
-                if (little_endian_read_16(data, i) == ORG_BLUETOOTH_SERVICE_HUMAN_INTERFACE_DEVICE) {
-                    device->hid = true;
-                }
-            }
         }
     }
-    // Switch 2 controllers say what they are, but not as a name: without one
-    // the window would list them among the unknown devices it hides.
-    const char *switch2 = switch2_advert_name(ad_data, ad_len);
     if (switch2 != NULL) {
         name_new = discovery_set_name(device, (const uint8_t *)switch2, strlen(switch2)) || name_new;
     }

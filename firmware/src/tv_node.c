@@ -541,7 +541,8 @@ static void tv_on_random(void *context)
 static void tv_on_tick(btstack_timer_source_t *timer)
 {
     uint32_t now = tv_now();
-    if (tv_pairing && (int32_t)(now - tv_pairing_until) >= 0) {
+    // Not while a box is at it: that ends by itself.
+    if (tv_pairing && !tv_link.pairing_now && (int32_t)(now - tv_pairing_until) >= 0) {
         tv_pairing_over();
     }
     if (tv_radio && tv_pairing && !tv_has_address() && !tv_making_address) {
@@ -569,6 +570,7 @@ static void tv_on_tick(btstack_timer_source_t *timer)
 static void tv_link_gone(void)
 {
     tv_name_own_address(false);
+    sm_set_io_capabilities(IO_CAPABILITY_KEYBOARD_DISPLAY); // as controllers have it
     memset(&tv_link, 0, sizeof tv_link);
     tv_link.handle = HCI_CON_HANDLE_INVALID;
     memset(tv_subscriptions, 0, sizeof tv_subscriptions);
@@ -746,6 +748,11 @@ static uint8_t tv_on_set(const tunnel_frame_t *frame)
         }
         if (tv_making_address) {
             return 0; // it was told a moment ago, and is at it
+        }
+        // BTstack would drop the pairing used longest ago to keep the box's.
+        if (le_device_db_count() - tv_node_boxes() >= le_device_db_max_count()) {
+            printf("[tv] no room: every place for an LE pairing is taken\n");
+            return TUNNEL_ERROR_REPORT_REFUSED;
         }
         tv_forget();
         tv_store.name_length = (uint8_t)name;

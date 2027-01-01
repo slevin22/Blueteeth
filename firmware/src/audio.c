@@ -34,6 +34,7 @@ enum {
     AUDIO_STATUS_MS       = 1000,
     AUDIO_LONGEST_WAIT_US = 20000,
     // No sound for this many looks at the status: its radio rests.
+    AUDIO_START_MS    = 5000, // for the headphones to answer a start
     AUDIO_QUIET_LOOKS = 3,
 
     AUDIO_A2DP_RECORD_SIZE  = 150,
@@ -77,6 +78,7 @@ typedef struct {
     bool      configured;
     bool      open; // the stream can start
     bool      starting;
+    uint32_t  starting_ms; // since when
     bool      streaming;
     bool      asked_to_send;
     bool      wanted; // the service plays
@@ -175,9 +177,14 @@ static void audio_on_can_send(void)
 // Starts the stream once there is sound for it.
 static void audio_start_if_wanted(void)
 {
+    uint32_t now = btstack_run_loop_get_time_ms();
+    if (audio.starting && now - audio.starting_ms > AUDIO_START_MS) {
+        audio.starting = false; // never answered
+    }
     if (audio.wanted && audio.open && !audio.streaming && !audio.starting &&
         audio_queue.count > 0) {
-        audio.starting = a2dp_source_start_stream(audio.cid, audio_seid) == ERROR_CODE_SUCCESS;
+        audio.starting    = a2dp_source_start_stream(audio.cid, audio_seid) == ERROR_CODE_SUCCESS;
+        audio.starting_ms = now;
     }
 }
 

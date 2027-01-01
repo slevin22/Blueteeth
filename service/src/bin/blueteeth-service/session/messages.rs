@@ -639,6 +639,9 @@ impl Session<'_> {
         warn!(
             "node {node}: refused our frame type 0x{frame_type:02x} seq {frame_seq} (error {code})"
         );
+        if frame_type == kind::TV_SET {
+            warn!("node {node}: no room for a TV box: every place for a Bluetooth LE pairing is taken; forget a device that isn't used any more");
+        }
         if frame_type == kind::BLUETOOTH_SET {
             options.shared.model().node_bluetooth_refused(node);
         }

@@ -8,9 +8,7 @@
 
 /// Pads `out` to a multiple of four bytes.
 fn pad(out: &mut Vec<u8>) {
-    while out.len() % 4 != 0 {
-        out.push(0);
-    }
+    out.resize(out.len().next_multiple_of(4), 0);
 }
 
 fn utf16(text: &str) -> Vec<u8> {

@@ -42,9 +42,8 @@ void pad_node_on_sync(void);
 // The node's button: a short press pairs, a long one stops that.
 void pad_node_button(bool pair);
 
-// Whether it pairs now, and whether the receiver is connected.
+// Whether it pairs now.
 bool pad_node_pairing(void);
-bool pad_node_linked(void);
 
 #else
 

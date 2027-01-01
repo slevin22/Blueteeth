@@ -65,6 +65,8 @@ enum {
 
     PAD_WIRELESS_REPORT = 49, // a Pro Controller's over Bluetooth, its ID included
     PAD_LOCAL_BIT       = 0x02,
+
+    PAD_HALF_MS = 5000, // with one of the two channels open
 };
 
 static const uint8_t PAD_GRIP[3] = {0x32, 0x32, 0x32};
@@ -123,6 +125,7 @@ static struct {
     bool     incoming;
     bool     heard;   // the receiver said something
     bool     sending; // a place for a report is asked for
+    uint32_t whole_ms; // when neither or both channels were last open
     uint8_t  address[BD_ADDR_LEN];
     uint8_t  key[LINK_KEY_LEN]; // made while pairing, kept once the channels are open
     uint8_t  key_type;
@@ -619,6 +622,7 @@ static void pad_on_channel(uint8_t packet_type, uint16_t channel, uint8_t *packe
         } else if (cid == pad_link.interrupt) {
             pad_link.interrupt      = 0;
             pad_link.interrupt_open = false;
+            pad_link.sending        = false; // its turn to send never comes
         } else {
             break;
         }
@@ -705,6 +709,12 @@ static void pad_on_tick(btstack_timer_source_t *timer)
     }
     if (pad_radio) {
         pad_call_receiver(now);
+    }
+    if (pad_link.control_open == pad_link.interrupt_open) {
+        pad_link.whole_ms = now;
+    } else if (now - pad_link.whole_ms > PAD_HALF_MS) {
+        pad_link.whole_ms = now;
+        pad_hang_up(); // nothing can be played on it, and no other could call
     }
     if (!pad_converts() && pad_held && now - pad_spoke_ms > PAD_SILENCE_MS) {
         pad_held = false;
@@ -935,7 +945,3 @@ bool pad_node_pairing(void)
     return pad_pairs;
 }
 
-bool pad_node_linked(void)
-{
-    return pad_connected();
-}

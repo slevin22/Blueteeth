@@ -49,6 +49,7 @@
 #include "net_link.h"
 #include "wifi.h"
 #endif
+#include "hardware/watchdog.h"
 #include "pico/stdlib.h"
 #include "pico/unique_id.h"
 #if BLUETEETH_USB_LINK
@@ -89,6 +90,7 @@ enum {
     M1_LED_TRIPLE_QUIET_ON_MS  = 60, // Quiet: three short blips...
     M1_LED_TRIPLE_QUIET_GAP_MS = 140,
 #if BLUETEETH_USB_LINK
+    M1_RADIO_RETRY_MS  = 10000, // before a restart when the radio won't start
     M1_CONSOLE_WAIT_MS = 3000, // lets a waiting terminal see the boot messages
 #endif
 };
@@ -347,8 +349,12 @@ int main(void)
 
     // Also sets up BTstack on the CYW43 transport and the flash TLV store.
     if (cyw43_arch_init() != 0) {
-        printf("[m1] CYW43 init failed; halting\n");
-        return 1;
+        printf("[m1] CYW43 init failed; restarting in 10 s\n");
+        sleep_ms(M1_RADIO_RETRY_MS);
+        watchdog_reboot(0, 0, 0);
+        while (true) {
+            tight_loop_contents();
+        }
     }
 #if BLUETEETH_CONSOLE_USB
     if (as_console) {
