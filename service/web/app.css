@@ -497,8 +497,9 @@ button.dev{width:100%}
 .slotcell.empty{color:var(--muted)}
 
 /* Settings */
-.snav{flex:1 1 200px;max-width:240px;display:flex;flex-direction:column;gap:2px;padding:18px 12px}
-.stabs{display:flex;flex-direction:column;gap:2px}
+.snav{flex:1 1 200px;min-width:0;display:flex;flex-direction:column;gap:2px;padding:18px 12px}
+/* One column beside the page; several when a narrow window puts the page below it. */
+.stabs{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,170px),1fr));gap:2px}
 .sbtn{height:34px;padding:0 12px;border-radius:8px;color:var(--muted)}
 .sbtn:hover{background:var(--raised)}
 .sbtn[aria-current="true"]{background:var(--text);color:var(--page);font-weight:600}
@@ -559,7 +560,7 @@ button.dev{width:100%}
   .phead>.act{margin-left:auto}
   .set{grid-template-columns:1fr}
   .hint{grid-column:1}
-  .snav{max-width:none;flex:1 1 100%;gap:8px}
+  .snav{flex:1 1 100%;gap:8px}
   .kv,.hints{grid-template-columns:1fr;gap:2px}
   .res{grid-template-columns:minmax(0,1fr) 104px}
   .sigs{grid-column:1;grid-row:auto}
@@ -590,7 +591,7 @@ button.dev{width:100%}
   .pairrow>.grow2{order:-1}
   .pairbtn{height:auto;min-height:44px}
   /* Settings sections: one row that scrolls sideways, not several wrapped rows */
-  .stabs{flex-direction:row;overflow-x:auto;gap:4px;padding-bottom:2px}
+  .stabs{display:flex;overflow-x:auto;gap:4px;padding-bottom:2px}
   .stabs .sbtn{flex:none}
   /* Network: the node box may shrink and wrap */
   .links{grid-template-columns:64px minmax(0,1fr) minmax(0,140px)}
@@ -736,7 +737,8 @@ button.dev{width:100%}
 .htitle~.chip,.help~.chip{white-space:nowrap}
 .help{flex:none;display:inline-grid;place-items:center;width:28px;height:28px;border-radius:50%;box-shadow:inset 0 0 0 1.5px var(--edge);color:var(--muted);font-weight:600;font-size:15px;line-height:1}
 .help:hover{background:var(--raised);color:var(--text)}
-.gtoc{align-self:flex-start;position:sticky;top:12px;max-width:270px}
+.gtoc{align-self:flex-start;position:sticky;top:12px}
+@media (max-width:860px){.row>.snav{flex-basis:100%}.gtoc{position:static}}
 .snav .sbtn{display:flex;align-items:center;text-decoration:none;line-height:18px}
 .gtoc .sbtn{display:flex;align-items:center;height:auto;min-height:34px;padding:6px 12px;line-height:18px}
 .gpage{display:flex;flex-direction:column;gap:32px}
