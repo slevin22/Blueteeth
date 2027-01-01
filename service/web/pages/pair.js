@@ -1,4 +1,4 @@
-import { store, emit, patchSettings, startScan, stopScan, clearScan, pairDevice, pairInput, dismissPair, isAdmin } from '../api.js';
+import { store, emit, patchSettings, startScan, stopScan, clearScan, pairDevice, pairInput, dismissPair, isAdmin, looksOnly, isLimited } from '../api.js';
 import { h, group, choose, notice, note, savedBadge, nodeName, nodeLabel, andList, refusal, weakPct, realNodes } from '../dom.js';
 
 const HINTS = [
@@ -122,7 +122,8 @@ function findPanel(st, scan, able, which, old) {
     ui.pairError ? notice(refusal(ui.pairError)) : null,
     nodes, skipped, list,
     hidden ? h('p', { class: 'sm muted' }, hidden + ' other ' + (hidden === 1 ? 'device' : 'devices') + ' hidden. Tick “Show keyboards, mice and other devices” to see ' + (hidden === 1 ? 'it' : 'them') + '.') : null,
-    h('p', { class: 'note topgap' }, 'Most devices remember only one host, so once paired with Blueteeth a device forgets its pairing with this PC’s own Bluetooth.'));
+    h('p', { class: 'note topgap' }, 'Most devices remember only one host, so once paired with Blueteeth a device forgets its pairing with this PC’s own Bluetooth.'),
+    phoneLink(st));
 }
 
 function promptBox(job) {
@@ -209,6 +210,14 @@ function pairPanel(st, job) {
     job.again ? h('p', { role: 'status' }, job.name + ' switched off or stopped answering. Hold its sync button again: pairing goes on by itself.') : null,
     job.elapsed_s > 25 && !job.prompt && !job.again ? h('p', { class: 'sm muted', role: 'status' }, 'Taking a while… The node gives up after 30 seconds.') : null,
     job.prompt ? null : h('div', { class: 'wrap gap8 topgap' }, h('button', { type: 'button', class: 'act', onclick: () => { pairInput('reject'); } }, 'Cancel')));
+}
+
+// A phone isn't paired over Bluetooth: it scans a code on its own page, which also says why it can't now.
+function phoneLink(st) {
+  if (!st.guests || looksOnly() || isLimited()) return null;
+  return h('div', { class: 'stack6 topgap' },
+    h('a', { class: 'act self', href: '#/playphone' }, 'Use a phone as a controller →'),
+    h('p', { class: 'note nomar' }, 'A phone needs no pairing mode: it scans a code and plays in its browser.'));
 }
 
 export default function pair({ chip }) {
