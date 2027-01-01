@@ -127,8 +127,6 @@ const steps=[
 [9,'Clustering: servers as true peers (docs/clustering.md)','done','Released in 0.3.0 and in use since: key slots, shared settings and pairings, joining through any server, the window, moving over, security review. Still to try: failover with a real Wi-Fi node.']];
 // Newest first in each complexity: [complexity, day added, what]
 const todo=[
-["high", "2026-12-31", "Split the service into smaller crates, so that a change compiles only its own part again: faster builds and tests"],
-["high", "2026-12-25", "Help a busy Bluetooth adapter hear devices sooner"],
 ["high", "2026-12-17", "ESP32 (ATOM U) nodes drop off Wi-Fi now and then: find out why"],
 ["medium", "2026-12-29", "Bug: a Joy-Con 2 pair’s sticks fought each other on the console, menus too, then stopped by themselves (29 Dec): cause not known"],
 ["medium", "2026-12-29", "Bug: an Xbox controller wouldn’t move to a node that had both Joy-Con 2 on it (seen 29 Dec): cause not known yet"],
@@ -139,6 +137,9 @@ const todo=[
 ["low", "2026-12-17", "RGB and dimmable lights on ESP32 boards"]];
 // [day, 1 if it waits to be tried, what]
 const done=[
+["2026-12-31", 1, "A PC’s own Bluetooth adapter hears devices that call sooner while it serves others: two connected devices left it a tenth of its hearing. An idle mouse or keyboard now gets a slower connection after 30 seconds, until it’s used again"],
+["2026-12-31", 0, "The service is split into five crates: testing one part after a change builds in about 2 seconds instead of 10, building all tests in 7"],
+["2026-12-31", 0, "In a narrow window, the side list of Settings and the Guide fills the width instead of leaving a gap beside it"],
 ["2026-12-31", 1, "An ESP32 node keeps time for Wi-Fi while a PlayStation or Switch controller plays through it. In 0.9.8-dev.52 it lost its server every few seconds with a DualSense (firmware 0.23.1)"],
 ["2026-12-31", 1, "Every controller default can be set for one controller on its device page: also the Nintendo button layout, the battery warning, and the touchpad’s sensitivity, glide, corners and swipes"],
 ["2026-12-31", 1, "Glide at edge: a finger held at the edge of the touchpad keeps the pointer or the right stick going. Off until set"],
@@ -642,6 +643,7 @@ addEventListener('hashchange',tab);tab();
 // Newest first. An id never changes: the log and deletions are kept under it. why: what Claude is needed for; claude: Claude
 // can do it without the owner, and how.
 const tests=[
+{"id": "busy-adapter-0-9-8-dev-63", "title": "A busy adapter hears sooner (0.9.8-dev.63)", "how": "On the PC whose own adapter is the node, leave the mouse and keyboard alone for a minute, then press a button on a controller beside it: it should connect quickly. Then move the mouse: the first moment may be slightly less smooth, after that it should be as always. Tell Claude if the mouse lags or drops out"},
 {"id": "own-controller-settings-0-9-8-dev-58", "title": "A controller’s own settings (0.9.8-dev.58)", "how": "On the DualSense’s device page, under Tuning, give it another right stick sensitivity than in Settings and play on the Switch: only that controller should change. Set it back to Default: it follows Settings again"},
 {"id": "touchpad-glide-0-9-8-dev-56", "title": "Glide at edge (0.9.8-dev.56)", "how": "Settings → Controller defaults: set Glide at edge to 10 %. On the Switch, slide to the edge of the DualSense’s touchpad and hold: the camera should keep turning until you lift or slide back. Tell Claude if it goes on too fast or too slow"},
 {"id": "dualsense-on-esp32-0-9-8-dev-55", "title": "DualSense on the ESP32 node (0.9.8-dev.55)", "how": "Update the ESP32 node to firmware 0.23.1, choose it as the node for the DualSense on its device page, and play for a minute. The node should stay online and the controller should respond. If not, keep controllers off that node"},
