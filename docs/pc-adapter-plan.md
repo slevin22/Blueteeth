@@ -234,7 +234,7 @@ The Xbox controller's firmware was updated during the tests (it now reports vers
 **Node side** (`firmware/pc`, the tunnel variant): see `firmware/pc/README.md` for the options,
 the exit codes and the test harness (`firmware/pc/test`).
 
-**Service side** (`service/src/tunnel/child.rs`, started from `blueteeth-service.rs`):
+**Service side** (`service/core/src/tunnel/child.rs`, started from `blueteeth-service.rs`):
 
 - The adapters are listed in `adapters.toml`, beside `config.toml`; read once when the service
   starts. No file, no adapters. An unknown key is an error and nothing is started.
@@ -334,15 +334,42 @@ bound to it first. **Not tested:** a real adapter, and any controller.
 
 ## 15. Hearing better while it serves devices (plan, 2026-12-25)
 
-**Status:** the measuring and step A are built (2026-12-25), not yet tried on an adapter. The rest
-waits for what the numbers say.
+**Status:** the measuring and step A are built (2026-12-25) and measured; B and D are built
+(2026-12-31), not yet tried on an adapter.
+
+**Measured** (one PC's adapter on Windows, the "hearing" lines of a week, active scanning):
+
+| Devices connected | Time | Adverts heard a second | Longest silence, median |
+|---|---|---|---|
+| 0 | 116 h | 51.4 | 172 ms |
+| 1 | 27 h | 15.5 | 672 ms |
+| 2 | 2.5 h | 5.4 | 2390 ms |
+| 3 | 0.9 h | 8.3 | 1000 ms |
+
+So it's cause 1: a mouse nobody touched all night halved what was heard by itself. Cause 2 is ruled
+out (none of 23 million adverts came behind another event), and nothing points at 3.
+
+**Built for it**, for a PC's own adapter only (`HID_LE_SPARES_RADIO` in `firmware/src/hid_le.c`; the
+boards work as before):
+
+- **D.** A mouse or keyboard without input for 30 s is asked for a 30 ms interval instead of its
+  own, usually 7.5 ms, and for its own again at the first input. Sleeping as long between replies as
+  before, so its battery lasts as long. One that refuses, or asks for its own back, is left alone
+  until it connects again. Never a controller. **The price:** after a pause the first movement comes up to
+  30 ms later, and the mouse moves less smoothly for a few hundred ms until the change is made.
+- **B.** Scan responses, which have names, are asked for only during a search.
+
+Scan responses counted as adverts in the table, and don't any more: compare new numbers with new
+ones for 0 connected, not with this table.
+
+Still busy, and not helped by this: controllers in use, and Classic devices.
 
 **What was seen.** A node on Windows with two or three devices connected gave no reading within
 150 ms in 7 of 7 automatic choices for a controller beside it (about -50 dBm when it was heard). The
 service now waits longer for a silent node (`docs/room-choosing.md`); this is about hearing it sooner.
 Against a deaf radio: a keyboard was heard within the window while three others were connected.
 
-**Possible causes, none measured:**
+**Possible causes, as thought of before measuring:**
 
 1. **The radio is kept busy by idle devices.** `hid_le.c` asks for a 7.5 ms interval, latency 0, for
    every device on this node, also a mouse or keyboard nobody touches. Three devices are 400 radio
@@ -365,7 +392,7 @@ connect mean 1; many right behind another event mean 2; a high steady count that
 
 **Then, in this order, one at a time:**
 
-| Step | Change | Helps | Risk |
+| Step | Change | Could help | Risk |
 |---|---|---|---|
 | A | Windows: pass on every event in a read, as Linux does | 2 | Low: the code exists for Linux |
 | B | Listen passively unless someone is searching or pairing | 3, some of 1 | Low: names come from pairing |

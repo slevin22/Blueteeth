@@ -14,6 +14,7 @@
 
 #include "bonds.h"
 #include "btstack.h"
+#include "hid_le.h"
 #include "name_cut.h"
 #include "pairing.h"
 #include "switch2.h"
@@ -339,6 +340,7 @@ static uint8_t discovery_halt(void)
     btstack_run_loop_remove_timer(&discovery_inquiry_timer);
     discovery_inquiry_due = 0;
     discovery_running     = false; // before the inquiry's end, which may come from inside the call
+    hid_le_search_changed();
     if (discovery_inquiring) {
         gap_inquiry_stop();
         discovery_inquiring = false;
@@ -417,6 +419,7 @@ static void discovery_begin(uint8_t inquiry_units, uint32_t duration_ms, uint8_t
     discovery_name_pending = NULL;
     discovery_running      = true;
     discovery_for          = for_whom;
+    hid_le_search_changed();
 
     discovery_inquire(inquiry_units);
     btstack_run_loop_set_timer(&discovery_timer, duration_ms);

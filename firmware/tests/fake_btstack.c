@@ -57,6 +57,9 @@ static const btstack_link_key_db_t *fake_keys;
 static const fake_device_id_t      *fake_device_id; // what the device's Device ID record says
 static bool                         fake_page_cancelled;
 static int                          fake_yes, fake_no;
+static bool                         fake_scan_active;
+static int                          fake_timing_asks; // for another connection interval, and the last
+static uint16_t                     fake_timing_interval, fake_timing_latency;
 static enum { FAKE_IDLE, FAKE_ACTIVE, FAKE_STOPPING } fake_inquiry;
 
 // BTstack's own SDP client, for its parser: only its queries are stand-ins.
@@ -370,6 +373,25 @@ void fake_hids_connected(hci_con_handle_t handle, uint8_t status)
     event[5] = status;
     event[7] = 1;
     fake_hids_handler(HCI_EVENT_PACKET, 0, event, sizeof event);
+}
+
+void fake_hids_input(hci_con_handle_t handle)
+{
+    uint8_t event[FAKE_EVENT_MAX] = {HCI_EVENT_GATTSERVICE_META, 8, GATTSERVICE_SUBEVENT_HID_REPORT};
+    little_endian_store_16(event, 3, (uint16_t)(FAKE_HIDS_CID + handle));
+    event[7] = 1; // one byte
+    fake_hids_handler(HCI_EVENT_GATTSERVICE_META, 0, event, sizeof event);
+}
+
+void fake_le_timing(hci_con_handle_t handle, uint8_t status, uint16_t interval, uint16_t latency)
+{
+    uint8_t event[FAKE_EVENT_MAX] = {HCI_EVENT_LE_META, 10,
+                                     HCI_SUBEVENT_LE_CONNECTION_UPDATE_COMPLETE, status};
+    little_endian_store_16(event, 4, handle);
+    little_endian_store_16(event, 6, interval);
+    little_endian_store_16(event, 8, latency);
+    little_endian_store_16(event, 10, 200);
+    fake_emit(fake_hci, event);
 }
 
 int fake_hids_written(hci_con_handle_t handle)
@@ -850,7 +872,9 @@ uint8_t hids_host_connect(hci_con_handle_t handle, btstack_packet_handler_t hand
     return ERROR_CODE_SUCCESS;
 }
 
-static const uint8_t fake_descriptor[] = {0x05, 0x01, 0x09, 0x05, 0xA1, 0x01, 0xC0};
+static const uint8_t  fake_gamepad[]         = {0x05, 0x01, 0x09, 0x05, 0xA1, 0x01, 0xC0};
+static const uint8_t *fake_descriptor        = fake_gamepad;
+static uint16_t       fake_descriptor_length = sizeof fake_gamepad;
 
 const uint8_t *hids_host_descriptor_storage_get_descriptor_data(uint16_t cid, uint8_t service)
 {
@@ -861,7 +885,7 @@ const uint8_t *hids_host_descriptor_storage_get_descriptor_data(uint16_t cid, ui
 uint16_t hids_host_descriptor_storage_get_descriptor_len(uint16_t cid, uint8_t service)
 {
     (void)cid, (void)service;
-    return sizeof fake_descriptor;
+    return fake_descriptor_length;
 }
 
 const uint8_t *hid_descriptor_storage_get_descriptor_data(uint16_t cid)
@@ -873,7 +897,7 @@ const uint8_t *hid_descriptor_storage_get_descriptor_data(uint16_t cid)
 uint16_t hid_descriptor_storage_get_descriptor_len(uint16_t cid)
 {
     (void)cid;
-    return sizeof fake_descriptor;
+    return fake_descriptor_length;
 }
 
 void hid_host_register_packet_handler(btstack_packet_handler_t handler)
@@ -977,7 +1001,7 @@ int     gap_pin_code_response_binary(const bd_addr_t a, const uint8_t *pin, uint
 int     gap_read_rssi(hci_con_handle_t handle) { (void)handle; return 1; }
 int     gap_remote_name_request(const bd_addr_t a, uint8_t mode, uint16_t offset) { (void)a, (void)mode, (void)offset; return 0; }
 void    gap_set_default_link_policy_settings(uint16_t settings) { (void)settings; }
-uint8_t gap_set_scan_params(uint8_t t, uint16_t i, uint16_t w, uint8_t f) { (void)t, (void)i, (void)w, (void)f; return 0; }
+uint8_t gap_set_scan_params(uint8_t t, uint16_t i, uint16_t w, uint8_t f) { (void)i, (void)w, (void)f; fake_scan_active = t == 1; return 0; }
 int     gap_ssp_passkey_negative(const bd_addr_t a) { (void)a; return 0; }
 int     gap_ssp_passkey_response(const bd_addr_t a, uint32_t p) { (void)a, (void)p; return 0; }
 void    gap_ssp_set_authentication_requirement(int r) { (void)r; }
@@ -985,7 +1009,10 @@ void    gap_ssp_set_auto_accept(int on) { (void)on; }
 void    gap_ssp_set_io_capability(int c) { (void)c; }
 void    gap_start_scan(void) { fake_scanning = true; }
 void    gap_stop_scan(void) { fake_scanning = false; }
-int     gap_update_connection_parameters(hci_con_handle_t h, uint16_t a, uint16_t b, uint16_t c, uint16_t d) { (void)h, (void)a, (void)b, (void)c, (void)d; return 0; }
+int     gap_update_connection_parameters(hci_con_handle_t h, uint16_t a, uint16_t b, uint16_t c, uint16_t d) { (void)h, (void)b, (void)d; fake_timing_asks++; fake_timing_interval = a; fake_timing_latency = c; return 0; }
+bool    fake_le_scans_actively(void) { return fake_scan_active; }
+int     fake_le_timing_asked(uint16_t *interval, uint16_t *latency) { *interval = fake_timing_interval; *latency = fake_timing_latency; return fake_timing_asks; }
+void    fake_hids_descriptor(const uint8_t *descriptor, uint16_t length) { fake_descriptor = descriptor; fake_descriptor_length = length; }
 void    device_information_service_client_init(void) {}
 void    hids_host_init(uint8_t *storage, uint16_t size) { (void)storage, (void)size; }
 void    gap_set_security_level(gap_security_level_t l) { (void)l; }

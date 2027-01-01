@@ -42,6 +42,10 @@ typedef enum {
 } hid_le_scan_t;
 void hid_le_scan_at(hid_le_scan_t level);
 
+// A search (discovery.h) began or ended: names are asked for during one only,
+// where the radio is spared (HID_LE_SPARES_RADIO in hid_le.c).
+void hid_le_search_changed(void);
+
 // Stops scanning for a moment, and starts it again. Whether it could: not while it connects or doesn't scan.
 bool hid_le_pause_scan(bool pause);
 

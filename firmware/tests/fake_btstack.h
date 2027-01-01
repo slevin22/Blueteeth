@@ -75,6 +75,16 @@ void fake_sm_stores_bond(uint8_t address_type, const uint8_t address[6]);
 // The HID service of an LE link has been read (or not).
 void fake_hids_connected(hci_con_handle_t handle, uint8_t status);
 
+// The report descriptor devices have from now on. An input report from one.
+void fake_hids_descriptor(const uint8_t *descriptor, uint16_t length);
+void fake_hids_input(hci_con_handle_t handle);
+
+// A link's timing changed, or not (`status`); how often another was asked for,
+// and the last. Whether the scan asks for names.
+void fake_le_timing(hci_con_handle_t handle, uint8_t status, uint16_t interval, uint16_t latency);
+int  fake_le_timing_asked(uint16_t *interval, uint16_t *latency);
+bool fake_le_scans_actively(void);
+
 // The report on its way to an LE device has arrived: its first byte, or -1 if
 // there is none.
 int fake_hids_written(hci_con_handle_t handle);

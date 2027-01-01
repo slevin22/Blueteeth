@@ -17,6 +17,7 @@
 #include "bonds.h"
 #include "btstack.h"
 #include "discovery.h"
+#include "hid_kind.h"
 #include "hid_trace.h"
 #include "node_settings.h"
 #include "out_queue.h"
@@ -63,7 +64,8 @@ enum {
     // what held Wi-Fi up then (docs/wifi-latency.md).
     HID_LE_SCAN_INTERVAL_RARE = 1600,
     HID_LE_SCAN_WINDOW_RARE   = 32,
-    HID_LE_SCAN_ACTIVE = 1, // active, so scans also get names from scan responses
+    HID_LE_SCAN_PASSIVE = 0,
+    HID_LE_SCAN_ACTIVE  = 1, // also asks each device for its scan response, which has names
     HID_LE_SCAN_FILTER = 0, // accept all advertisements
 
     // Give up a connection attempt the device doesn't answer.
@@ -111,6 +113,27 @@ enum {
 // nothing can connect to.
 enum { HID_LE_ADV_DIRECT_IND = 1, HID_LE_ADV_NONCONN_IND = 3 };
 
+// Leave the radio more time to hear devices that call (docs/pc-adapter-plan.md
+// §15): idle mice and keyboards get a slower connection, and names are asked
+// for during a search only. For a PC's own adapter, which otherwise hears a
+// tenth of it with two devices connected.
+#ifndef HID_LE_SPARES_RADIO
+#if BLUETEETH_PC
+#define HID_LE_SPARES_RADIO 1
+#else
+#define HID_LE_SPARES_RADIO 0
+#endif
+#endif
+
+#if HID_LE_SPARES_RADIO
+enum {
+    HID_LE_REST_AFTER_MS = 30000, // without input
+    HID_LE_REST_LOOK_MS  = 1000,
+    HID_LE_REST_INTERVAL = 24, // 30 ms, in 1.25 ms units; most have 7.5 ms in use
+    HID_LE_WAKE_TRIES    = 5,
+};
+#endif
+
 // =============================================================================
 // Types and state
 // =============================================================================
@@ -137,6 +160,14 @@ typedef struct {
     uint16_t          get_length;
     uint8_t           get_buffer[HID_LE_MAX_GET];
     out_queue_t      *out; // reports for the device: its own of hid_le_queues
+#if HID_LE_SPARES_RADIO
+    bool     may_rest; // a mouse or keyboard that took the slower connection, or hasn't been asked
+    bool     resting;  // asked to
+    uint8_t  wakes;    // times left to ask for the faster one again
+    uint32_t input_ms; // the last input
+    uint16_t interval, latency, timeout;                // now
+    uint16_t use_interval, use_latency, use_timeout;    // in use
+#endif
 } hid_le_link_t;
 
 static uint8_t                                hid_le_descriptors[HID_LE_DESCRIPTOR_STORAGE];
@@ -249,7 +280,12 @@ static bool hid_le_scan_on; // asked of BTstack, which pauses it by itself while
 
 static void hid_le_set_scan(void)
 {
-    gap_set_scan_params(HID_LE_SCAN_ACTIVE, HID_LE_SCAN_LEVELS[hid_le_scan_level][0],
+#if HID_LE_SPARES_RADIO
+    uint8_t type = discovery_active() ? HID_LE_SCAN_ACTIVE : HID_LE_SCAN_PASSIVE;
+#else
+    uint8_t type = HID_LE_SCAN_ACTIVE;
+#endif
+    gap_set_scan_params(type, HID_LE_SCAN_LEVELS[hid_le_scan_level][0],
                         HID_LE_SCAN_LEVELS[hid_le_scan_level][1], HID_LE_SCAN_FILTER);
 }
 
@@ -285,6 +321,109 @@ bool hid_le_scanning(uint16_t *interval, uint16_t *window)
     *window   = HID_LE_SCAN_LEVELS[hid_le_scan_level][1];
     return hid_le_scan_on;
 }
+
+// =============================================================================
+// Helpers: sparing the radio
+// =============================================================================
+
+#if HID_LE_SPARES_RADIO
+static btstack_timer_source_t hid_le_rest_timer;
+static bool                   hid_le_rest_looking;
+
+// Asks for the connection as it was in use.
+static void hid_le_wake(hid_le_link_t *link)
+{
+    link->wakes--;
+    gap_update_connection_parameters(link->handle, link->use_interval, link->use_interval,
+                                     link->use_latency, link->use_timeout);
+}
+
+static void hid_le_rest(hid_le_link_t *link)
+{
+    link->use_interval = link->interval;
+    link->use_latency  = link->latency;
+    link->use_timeout  = link->timeout;
+    link->resting      = true;
+    // The device may sleep as long as before, and no longer.
+    unsigned sleeps  = link->interval * (link->latency + 1u) / HID_LE_REST_INTERVAL;
+    uint16_t latency = (uint16_t)(sleeps > 0 ? sleeps - 1 : 0);
+    gap_update_connection_parameters(link->handle, HID_LE_REST_INTERVAL, HID_LE_REST_INTERVAL,
+                                     latency, link->timeout);
+}
+
+static void hid_le_rest_look(btstack_timer_source_t *timer)
+{
+    bool any = false;
+    for (int i = 0; i < HID_LE_MAX_LINKS; i++) {
+        hid_le_link_t *link = &hid_le_links[i];
+        if (!link->used || !link->may_rest) {
+            continue;
+        }
+        any = true;
+        if (link->resting) {
+            continue;
+        }
+        if (link->wakes > 0 && link->interval == HID_LE_REST_INTERVAL) {
+            hid_le_wake(link); // refused, as while the radio still made it slower
+        } else if (link->interval > 0 && link->interval < HID_LE_REST_INTERVAL &&
+                   btstack_run_loop_get_time_ms() - link->input_ms >= HID_LE_REST_AFTER_MS) {
+            hid_le_rest(link);
+        }
+    }
+    hid_le_rest_looking = any;
+    if (any) {
+        btstack_run_loop_set_timer(timer, HID_LE_REST_LOOK_MS);
+        btstack_run_loop_add_timer(timer);
+    }
+}
+
+// Only mice and keyboards: a controller held still sends nothing either, and
+// must not lag.
+static void hid_le_rest_begin(hid_le_link_t *link, const uint8_t *descriptor, uint16_t length)
+{
+    hid_kind_t kind = hid_kind_classify(descriptor, length, link->ids.source, link->ids.vendor_id);
+    link->may_rest  = kind == HID_KIND_MOUSE || kind == HID_KIND_KEYBOARD;
+    link->resting   = false;
+    link->wakes     = 0;
+    link->input_ms  = btstack_run_loop_get_time_ms();
+    if (link->may_rest && !hid_le_rest_looking) {
+        hid_le_rest_looking = true;
+        btstack_run_loop_set_timer_handler(&hid_le_rest_timer, &hid_le_rest_look);
+        btstack_run_loop_set_timer(&hid_le_rest_timer, HID_LE_REST_LOOK_MS);
+        btstack_run_loop_add_timer(&hid_le_rest_timer);
+    }
+}
+
+static void hid_le_rest_input(uint16_t cid)
+{
+    hid_le_link_t *link = hid_le_link_by_hids_cid(cid);
+    if (link == NULL) {
+        return;
+    }
+    link->input_ms = btstack_run_loop_get_time_ms();
+    if (link->resting) {
+        link->resting = false;
+        link->wakes   = HID_LE_WAKE_TRIES;
+        hid_le_wake(link);
+    }
+}
+
+// The connection's timing is now this (`status` 0), or stayed as it was.
+static void hid_le_rest_updated(hid_le_link_t *link, uint8_t status, uint16_t interval,
+                                uint16_t latency, uint16_t timeout)
+{
+    if (status == ERROR_CODE_SUCCESS) {
+        link->interval = interval;
+        link->latency  = latency;
+        link->timeout  = timeout;
+    }
+    if (link->resting && link->interval != HID_LE_REST_INTERVAL) {
+        // The device refused, or asked for its own back: left alone from now on.
+        link->resting  = false;
+        link->may_rest = false;
+    }
+}
+#endif
 
 // Returns the Bluetooth status of starting the connection (0: connecting).
 static uint8_t hid_le_connect(uint8_t address_type, const uint8_t address[6], bool switch2,
@@ -535,6 +674,11 @@ static void hid_le_on_connection_complete(const uint8_t *packet)
            (unsigned)gap_subevent_le_connection_complete_get_supervision_timeout(packet) * 10);
 
     if (link != NULL) {
+#if HID_LE_SPARES_RADIO
+        link->interval = interval;
+        link->latency  = gap_subevent_le_connection_complete_get_conn_latency(packet);
+        link->timeout  = gap_subevent_le_connection_complete_get_supervision_timeout(packet);
+#endif
         pairing_connected(address, handle);
     }
     if (link != NULL && hid_le_connecting_switch2) {
@@ -593,6 +737,11 @@ static void hid_le_on_connection_update(const uint8_t *packet)
            (unsigned)hci_subevent_le_connection_update_complete_get_conn_latency(packet),
            (unsigned)hci_subevent_le_connection_update_complete_get_supervision_timeout(packet) * 10,
            hci_subevent_le_connection_update_complete_get_status(packet));
+#if HID_LE_SPARES_RADIO
+    hid_le_rest_updated(link, hci_subevent_le_connection_update_complete_get_status(packet), interval,
+                        hci_subevent_le_connection_update_complete_get_conn_latency(packet),
+                        hci_subevent_le_connection_update_complete_get_supervision_timeout(packet));
+#endif
 }
 
 static void hid_le_on_disconnection(const uint8_t *packet)
@@ -680,6 +829,10 @@ static void hid_le_on_gatt_event(uint8_t packet_type, uint16_t channel, uint8_t 
         }
 #endif
         if (status == ERROR_CODE_SUCCESS && link != NULL) {
+#if HID_LE_SPARES_RADIO
+            hid_le_rest_begin(link, hids_host_descriptor_storage_get_descriptor_data(cid, 0),
+                              hids_host_descriptor_storage_get_descriptor_len(cid, 0));
+#endif
             // Only the first HID service is passed on; devices with more
             // than one are rare and handled later if needed.
             tunnel_node_device_up(TUNNEL_TRANSPORT_LE, cid, link->address_type, link->address,
@@ -691,6 +844,9 @@ static void hid_le_on_gatt_event(uint8_t packet_type, uint16_t channel, uint8_t 
 
     case GATTSERVICE_SUBEVENT_HID_REPORT:
         cid = gattservice_subevent_hid_report_get_hids_cid(packet);
+#if HID_LE_SPARES_RADIO
+        hid_le_rest_input(cid);
+#endif
         report_log_report("le", cid, gattservice_subevent_hid_report_get_report(packet),
                           gattservice_subevent_hid_report_get_report_len(packet));
         if (gattservice_subevent_hid_report_get_service_index(packet) == 0) {
@@ -1186,6 +1342,13 @@ void hid_le_scan_at(hid_le_scan_t level)
         hid_le_scan_level = level;
         hid_le_set_scan(); // BTstack applies it to a scan that is running
     }
+}
+
+void hid_le_search_changed(void)
+{
+#if HID_LE_SPARES_RADIO
+    hid_le_set_scan();
+#endif
 }
 
 bool hid_le_busy(void)

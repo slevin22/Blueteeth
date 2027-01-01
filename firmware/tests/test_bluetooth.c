@@ -905,8 +905,108 @@ static void the_node_offers_a_service_list(void)
     teardown();
 }
 
+#if HID_LE_SPARES_RADIO
+// How often another timing was asked for; CHECKs the last, if it's given.
+static int timing_asked(uint16_t interval, uint16_t latency)
+{
+    uint16_t last_interval, last_latency;
+    int      asks = fake_le_timing_asked(&last_interval, &last_latency);
+    CHECK(interval == 0 || (last_interval == interval && last_latency == latency));
+    return asks;
+}
+
+static const uint8_t GAMEPAD[] = {0x05, 0x01, 0x09, 0x05, 0xA1, 0x01, 0xC0}; // as at first
+static const uint8_t MOUSE[]   = {0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0xC0};
+
+static void an_idle_mouse_rests_until_it_moves(void)
+{
+    setup();
+    fake_hids_descriptor(MOUSE, sizeof MOUSE);
+    bond_record_t    bond   = le_bond(PAD, 0x11);
+    hci_con_handle_t handle = le_device_in_use(&bond);
+    fake_le_timing(handle, ERROR_CODE_SUCCESS, 6, 15);
+    int asks = timing_asked(0, 0);
+    fake_pass(20000);
+    fake_hids_input(handle);
+    fake_pass(29000);
+    CHECK(timing_asked(0, 0) == asks); // in use
+    fake_pass(2000);
+    CHECK(timing_asked(24, 3) == asks + 1); // 30 ms, and sleeping 120 ms as before
+    fake_hids_input(handle);                // before the radio did it
+    CHECK(timing_asked(6, 15) == asks + 2);
+    fake_hids_input(handle);
+    CHECK(timing_asked(0, 0) == asks + 2); // once
+    fake_le_timing(handle, ERROR_CODE_SUCCESS, 24, 3);
+    fake_pass(1000);
+    CHECK(timing_asked(6, 15) == asks + 3); // it was refused then: again
+    fake_le_timing(handle, ERROR_CODE_SUCCESS, 6, 15);
+    fake_pass(20000);
+    CHECK(timing_asked(0, 0) == asks + 3);
+    fake_pass(12000);
+    CHECK(timing_asked(24, 3) == asks + 4); // idle again
+    fake_disconnects(handle, ERROR_CODE_REMOTE_USER_TERMINATED_CONNECTION);
+    fake_pass(60000);
+    CHECK(timing_asked(0, 0) == asks + 4);
+    fake_hids_descriptor(GAMEPAD, sizeof GAMEPAD);
+    teardown();
+}
+
+static void a_mouse_that_wont_rest_is_left_alone(void)
+{
+    for (int refuses = 0; refuses < 2; refuses++) {
+        setup();
+        fake_hids_descriptor(MOUSE, sizeof MOUSE);
+        bond_record_t    bond   = le_bond(PAD, 0x11);
+        hci_con_handle_t handle = le_device_in_use(&bond);
+        fake_le_timing(handle, ERROR_CODE_SUCCESS, 6, 0);
+        fake_pass(32000);
+        int asks = timing_asked(24, 0);
+        if (refuses) {
+            fake_le_timing(handle, ERROR_CODE_UNSUPPORTED_LMP_PARAMETER_VALUE_UNSUPPORTED_LL_PARAMETER_VALUE, 0, 0);
+        } else { // asks for its own back
+            fake_le_timing(handle, ERROR_CODE_SUCCESS, 24, 0);
+            fake_le_timing(handle, ERROR_CODE_SUCCESS, 9, 0);
+        }
+        fake_hids_input(handle);
+        fake_pass(120000);
+        CHECK(timing_asked(0, 0) == asks);
+        fake_hids_descriptor(GAMEPAD, sizeof GAMEPAD);
+        teardown();
+    }
+}
+
+static void an_idle_controller_never_rests(void)
+{
+    setup();
+    bond_record_t    bond   = le_bond(PAD, 0x11);
+    hci_con_handle_t handle = le_device_in_use(&bond);
+    fake_le_timing(handle, ERROR_CODE_SUCCESS, 6, 0);
+    int asks = timing_asked(0, 0);
+    fake_pass(120000);
+    CHECK(timing_asked(0, 0) == asks);
+    teardown();
+}
+
+static void names_are_asked_for_during_a_search_only(void)
+{
+    setup();
+    CHECK(fake_le_scans() && !fake_le_scans_actively());
+    discovery_start_for_service(10);
+    CHECK(fake_le_scans_actively());
+    fake_pass(11000);
+    CHECK(!discovery_active() && !fake_le_scans_actively());
+    teardown();
+}
+#endif
+
 int main(void)
 {
+#if HID_LE_SPARES_RADIO
+    RUN_TEST(an_idle_mouse_rests_until_it_moves);
+    RUN_TEST(a_mouse_that_wont_rest_is_left_alone);
+    RUN_TEST(an_idle_controller_never_rests);
+    RUN_TEST(names_are_asked_for_during_a_search_only);
+#endif
     RUN_TEST(the_node_offers_a_service_list);
     RUN_TEST(private_addresses_resolve_with_their_key_only);
     RUN_TEST(le_pairing_forgets_the_old_bond_before_securing_the_link);

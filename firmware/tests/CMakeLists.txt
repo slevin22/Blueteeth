@@ -324,6 +324,29 @@ if(NOT MSVC)
     target_compile_definitions(test_bluetooth PRIVATE ENABLE_BLE ENABLE_CLASSIC BLUETEETH_USB_LINK=1)
     add_test(NAME bluetooth COMMAND test_bluetooth)
 
+    # The same with what only a PC's own adapter does: sparing the radio.
+    add_executable(test_bluetooth_pc test_bluetooth.c fake_btstack.c ${BTSTACK_PARTS}
+        ${FIRMWARE_SRC}/bonds.c
+        ${FIRMWARE_SRC}/classic_pending.c
+        ${FIRMWARE_SRC}/discovery.c
+        ${FIRMWARE_SRC}/hid_classic.c
+        ${FIRMWARE_SRC}/hid_kind.c
+        ${FIRMWARE_SRC}/hid_le.c
+        ${FIRMWARE_SRC}/node_settings.c
+        ${FIRMWARE_SRC}/out_queue.c
+        ${FIRMWARE_SRC}/pairing.c
+        ${FIRMWARE_SRC}/room.c
+        ${FIRMWARE_SRC}/storage.c
+        ${FIRMWARE_SRC}/switch2.c
+        ${FIRMWARE_SRC}/switch2_wake.c
+        ${FIRMWARE_SRC}/tunnel_msg.c)
+    target_include_directories(test_bluetooth_pc PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
+    target_include_directories(test_bluetooth_pc SYSTEM PRIVATE ${BTSTACK_TEST_INCLUDES})
+    target_compile_options(test_bluetooth_pc PRIVATE ${TEST_WARNINGS})
+    target_compile_definitions(test_bluetooth_pc PRIVATE ENABLE_BLE ENABLE_CLASSIC BLUETEETH_USB_LINK=1
+        HID_LE_SPARES_RADIO=1)
+    add_test(NAME bluetooth_pc COMMAND test_bluetooth_pc)
+
     # The PC node's change of the adapter's address, with the radio switched
     # off in the middle of it.
     add_executable(test_pc_address test_pc_address.c fake_btstack.c ${BTSTACK_PARTS}
