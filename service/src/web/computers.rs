@@ -48,6 +48,7 @@ use serde_json::{json, Value};
 
 use super::http::{refusable, Answer};
 use super::model::Link;
+use super::node_wifi::CHANGE_WAIT;
 use super::pairing::{refused, Refused};
 use super::settings::Config;
 use super::time::rfc3339;
@@ -56,7 +57,7 @@ use crate::computers::{self, Computers, JoinCode, Removed};
 use crate::hex;
 use crate::tunnel::bonds::Imported;
 use crate::tunnel::keys::KeyStore;
-use crate::tunnel::message::{BondRecord, SharedIdentity};
+use crate::tunnel::message::{BondRecord, PadLink, SharedIdentity, TvState};
 
 // =============================================================================
 // Helpers
@@ -523,11 +524,23 @@ impl Shared {
     }
 
     /// Whether node `serial` should go to its home server now (clusters):
-    /// see [`Computers::leaves_for_home`]. Not during a firmware update, which
-    /// that would cut off.
+    /// see [`Computers::leaves_for_home`]. Not during a firmware update, a
+    /// search, a pairing or a change of its Wi-Fi, which that would cut off.
     #[must_use]
     pub fn node_goes_home(&self, serial: &str) -> bool {
-        if self.model().update_running(serial, Instant::now()) {
+        {
+            let model = self.model();
+            let node = model.nodes.iter().find(|n| n.serial == serial);
+            let pairs = node
+                .is_some_and(|n| n.tv == Some(TvState::Pairing) || n.pad == Some(PadLink::Pairing));
+            if pairs
+                || model.update_running(serial, Instant::now())
+                || model.wifi_change_running(serial, CHANGE_WAIT)
+            {
+                return false;
+            }
+        }
+        if self.radio().is_busy(serial, Instant::now()) {
             return false;
         }
         let home = self.home_of_node(serial);

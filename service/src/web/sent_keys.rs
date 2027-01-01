@@ -238,12 +238,19 @@ impl Shared {
             let Some(one) = config.sent_keys.get(id) else {
                 return false;
             };
-            match tv_of(&one.place).map(|tv| config.tvs.get(tv).cloned()) {
+            let tv = tv_of(&one.place);
+            match tv.map(|tv| {
+                config
+                    .tvs
+                    .get(tv)
+                    .cloned()
+                    .map(|found| (tv.to_owned(), found))
+            }) {
                 None => Some(one.place.clone()),
                 Some(None) => None,
-                Some(Some(tv)) => {
+                Some(Some((tv_id, tv))) => {
                     drop(config);
-                    Some(self.tv_server(&tv).unwrap_or_else(|| own.clone()))
+                    Some(self.tv_server(&tv_id, &tv).unwrap_or_else(|| own.clone()))
                 }
             }
         };

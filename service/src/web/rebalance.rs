@@ -419,6 +419,14 @@ fn held(state: &Value, own: &str, homes: &BTreeSet<String>) -> Vec<Held> {
         in_use.extend(place_node(state, &at));
         in_use.extend(node_of(device).map(str::to_owned));
     }
+    // Looking for a device or pairing one: it would end with the link.
+    let (scan, pair) = (&state["pairing"]["scan"], &state["pairing"]["pair"]);
+    let looks = plays::list(&scan["nodes"]).iter();
+    let mut engaged: BTreeSet<&str> = looks
+        .filter(|n| scan["running"] == true && n["state"] == "scanning")
+        .filter_map(|n| n["node"].as_str())
+        .collect();
+    engaged.extend(pair["node"].as_str().filter(|_| pair["result"].is_null()));
     plays::list(&state["nodes"])
         .iter()
         .filter(|n| n["plugged_in"] == true)
@@ -428,11 +436,14 @@ fn held(state: &Value, own: &str, homes: &BTreeSet<String>) -> Vec<Held> {
             let updating = n["update"]["state"].as_str();
             let updating =
                 updating.is_some_and(|s| ["sending", "verifying", "restarting"].contains(&s));
+            let pairs = engaged.contains(serial)
+                || n["tv"]["state"] == "pairing"
+                || n["pad"]["link"] == "pairing";
             Some(Held {
                 serial: serial.to_owned(),
                 by: n["held_by"]["id"].as_str().unwrap_or(own).to_owned(),
                 wifi,
-                may_move: wifi && !updating && !homes.contains(serial),
+                may_move: wifi && !updating && !pairs && !homes.contains(serial),
                 has_home: homes.contains(serial),
                 in_use: in_use.contains(serial),
             })
@@ -1084,6 +1095,14 @@ mod tests {
         let mut updating = state();
         updating["nodes"][1]["update"] = json!({"state": "sending"});
         assert!(!held(&updating, TV, &BTreeSet::new())[1].may_move);
+        let mut looking = state();
+        let scan = json!({"running": true, "nodes": [{"node": OTHER, "state": "scanning"}]});
+        looking["pairing"] = json!({"scan": scan, "pair": null});
+        assert!(!held(&looking, TV, &BTreeSet::new())[1].may_move);
+        looking["pairing"] = json!({"pair": {"node": OTHER, "result": null}});
+        assert!(!held(&looking, TV, &BTreeSet::new())[1].may_move);
+        looking["pairing"]["pair"]["result"] = json!("ok");
+        assert!(held(&looking, TV, &BTreeSet::new())[1].may_move);
     }
 
     #[test]

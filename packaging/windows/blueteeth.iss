@@ -73,7 +73,9 @@ DefaultDirName={autopf}\Blueteeth
 ; The tray's start-up value is the signed-in user's own (HKCU), as its menu's.
 UsedUserAreasWarning=no
 DisableProgramGroupPage=yes
-DisableDirPage=auto
+; Not asked: outside Program Files any user of the PC could change programs that
+; run as SYSTEM. An upgrade keeps the folder there is (see InProgramFiles).
+DisableDirPage=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
@@ -161,6 +163,9 @@ Filename: "{#UsbipReleases}"; Description: "Open the usbip-win2 download page (n
 [UninstallRun]
 ; Stops and removes the Windows service before its program goes.
 Filename: "{app}\blueteeth-service.exe"; Parameters: "--uninstall-service"; RunOnceId: "RemoveService"; Flags: runhidden waituntilterminated
+; Bluetooth adapters used as nodes get Windows' own driver again, and the
+; certificate that came with the other one goes.
+Filename: "{app}\blueteeth-service.exe"; Parameters: "--give-back-adapters"; RunOnceId: "GiveBackAdapters"; Flags: runhidden waituntilterminated
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""{#FirewallRule}"""; RunOnceId: "RemoveFirewallRule"; Flags: runhidden waituntilterminated
 
 [UninstallDelete]
@@ -433,11 +438,23 @@ begin
     '');
 end;
 
+{ Whether it's installed where only administrators may change programs. }
+function InProgramFiles: Boolean;
+begin
+  Result := Pos(Lowercase(AddBackslash(ExpandConstant('{commonpf}'))), Lowercase(ExpandConstant('{app}'))) = 1;
+  if not Result then
+    Result := Pos(Lowercase(AddBackslash(ExpandConstant('{commonpf32}'))), Lowercase(ExpandConstant('{app}'))) = 1;
+end;
+
 { What was left alone or went wrong with data from before, at the end. }
 procedure TellAboutData;
 var
   Data: String;
 begin
+  if not InProgramFiles then
+    MsgBox('Blueteeth is installed in ' + ExpandConstant('{app}') + ', outside Program Files. If other people use ' +
+      'this PC, they may be able to change its programs there, which run with full rights. To move it, uninstall ' +
+      'Blueteeth and run this setup again; settings and pairings are kept.', mbInformation, MB_OK);
   Data := ExpandConstant('{commonappdata}\Blueteeth');
   if DataAside then
     MsgBox('There was a folder ' + Data + ' that wasn''t made by an administrator, so its settings and ' +

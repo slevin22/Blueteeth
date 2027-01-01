@@ -339,6 +339,21 @@ impl BondBook {
         outcome
     }
 
+    /// Node `node` was removed for good: it's counted no more, and no forget
+    /// waits for it. Whether anything changed.
+    pub fn remove_node(&mut self, node: &str) -> bool {
+        self.node_gone(node);
+        let mut changed = self.nodes.remove(node);
+        for entry in self.entries.values_mut() {
+            changed |= entry.on.remove(node);
+        }
+        for nodes in self.deleting.values_mut() {
+            changed |= nodes.remove(node);
+        }
+        self.deleting.retain(|_, nodes| !nodes.is_empty());
+        changed
+    }
+
     /// A node's session ended.
     pub fn node_gone(&mut self, node: &str) {
         self.online.remove(node);
@@ -812,6 +827,21 @@ mod tests {
         let b = sync(&mut book, "B", &[record(PAD, 1)]);
         assert_eq!(pushes(&b[1]), vec![("B".into(), PAD)]);
         assert_eq!(book.entry(&PAD).unwrap().record, record(PAD, 9));
+    }
+
+    #[test]
+    fn a_removed_node_is_counted_no_more_and_waited_for_by_no_forget() {
+        let mut book = BondBook::default();
+        sync(&mut book, "A", &[record(PAD, 1), record(KEYBOARD, 1)]);
+        sync(&mut book, "B", &[]);
+        book.node_gone("A");
+        assert_eq!(book.forget(PAD).1, 1);
+        assert!(book.pushed("B", KEYBOARD, PUSHED_OK));
+        assert!(book.remove_node("A"));
+        assert!(!book.remove_node("A"));
+        assert_eq!(book.nodes().len(), 1);
+        assert!(!book.entry(&KEYBOARD).unwrap().on.contains("A"));
+        assert!(!book.deleting.values().any(|nodes| nodes.contains("A")));
     }
 
     #[test]

@@ -417,13 +417,14 @@ impl Shared {
     /// As [`Self::play_here`].
     pub fn borrow_device(&self, address: &str) -> Result<Value, Refused> {
         let taken = self.take_device(address, true)?;
+        // First: what is kept as borrowed without this is given back.
+        self.loans()
+            .insert(address.to_owned(), Instant::now() + LOAN_FOR);
         // Kept, so it goes back even if the service is killed meanwhile.
         let before = self.stolen().get(address).cloned().unwrap_or_default();
         self.edit_settings_anyway(|c| {
             c.borrowed_devices.insert(address.to_owned(), before);
         });
-        self.loans()
-            .insert(address.to_owned(), Instant::now() + LOAN_FOR);
         log::info!("test: {address} is borrowed while the Test page is open");
         Ok(taken)
     }

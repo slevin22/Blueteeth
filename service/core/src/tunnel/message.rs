@@ -570,6 +570,23 @@ pub struct HandoffOverride {
     pub choice: u8,
 }
 
+impl PadState {
+    /// Nothing held, the sticks in the middle.
+    #[must_use]
+    pub const fn still() -> Self {
+        Self {
+            buttons: 0,
+            left_x: 0x800,
+            left_y: 0x800,
+            right_x: 0x800,
+            right_y: 0x800,
+            motion: None,
+            triggers: None,
+            mouse: None,
+        }
+    }
+}
+
 /// What a player of a console holds, as a Pro Controller has it (§23.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PadState {

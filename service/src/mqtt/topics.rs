@@ -175,6 +175,20 @@ impl Topics {
         format!("{}/device/+/state", self.base)
     }
 
+    /// Every node's state, for the same with removed nodes.
+    #[must_use]
+    pub fn node_states_filter(&self) -> String {
+        format!("{}/node/+/state", self.base)
+    }
+
+    /// The serial in `<base>/node/<serial>/state`, if `topic` is one.
+    #[must_use]
+    pub fn node_state_serial<'a>(&self, topic: &'a str) -> Option<&'a str> {
+        let rest = topic.strip_prefix(&self.base)?.strip_prefix("/node/")?;
+        let serial = rest.strip_suffix("/state")?;
+        valid_id(serial).then_some(serial)
+    }
+
     /// The id in `<base>/device/<id>/state`, if `topic` is one.
     #[must_use]
     pub fn device_state_id<'a>(&self, topic: &'a str) -> Option<&'a str> {

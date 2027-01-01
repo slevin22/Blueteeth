@@ -358,6 +358,14 @@ fn the_hosts_output_goes_on_after_identify_and_its_rumble_ends_with_it() {
     converter.identify(true);
     converter.identify(false);
     assert_eq!(sent(&rx).last(), Some(&hosts));
+    // Rumble alone leaves the light bar as the host had it.
+    let mut alone = vec![0u8; 32];
+    alone[..6].copy_from_slice(&[0x05, 0x01, 0, 0, 0x10, 0x80]);
+    handler.interrupt_out(OUT_ENDPOINT, &alone);
+    let _ = sent(&rx);
+    converter.identify(true);
+    converter.identify(false);
+    assert_eq!(sent(&rx).last(), Some(&hosts));
     // Again after the player number, so the host's light bar stays.
     converter.show_player([0, 0, 0x40]);
     assert_eq!(sent(&rx).last(), Some(&hosts));

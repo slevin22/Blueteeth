@@ -437,13 +437,13 @@ fn unknown_items_survive_and_files_round_trip_with_secrets_apart() {
         "secrets stay out of shared.json"
     );
     assert!(secret.contains("c2VjcmV0") && !secret.contains("theme"));
-    let loaded = Table::load(&data, &secrets).unwrap();
+    let loaded = Table::load(&data, &secrets);
     assert_eq!(loaded.table, table);
     assert_eq!(loaded.adopting, Some(Adopting::Join));
     assert!(loaded.complete);
-    assert!(!Table::load(&data, &dir.join("none")).unwrap().complete);
+    assert!(!Table::load(&data, &dir.join("none")).complete);
     assert_eq!(
-        Table::load(&dir.join("none"), &dir.join("none")).unwrap(),
+        Table::load(&dir.join("none"), &dir.join("none")),
         Loaded::default()
     );
     std::fs::write(
@@ -451,8 +451,27 @@ fn unknown_items_survive_and_files_round_trip_with_secrets_apart() {
         b"{\"version\":1,\"items\":{\"secret/k\":\"c2VjcmV0",
     )
     .unwrap();
-    let error = Table::load(&data, &secrets).unwrap_err().to_string();
-    assert!(!error.contains("c2VjcmV0"), "{error}");
+    let error = read_file(&secrets.join(SECRETS_FILE)).unwrap_err();
+    assert!(!error.to_string().contains("c2VjcmV0"), "{error}");
+    // Only the one that isn't valid starts afresh.
+    let loaded = Table::load(&data, &secrets);
+    assert!(!loaded.complete);
+    assert_eq!(loaded.adopting, Some(Adopting::Join));
+    assert!(loaded
+        .table
+        .items
+        .keys()
+        .all(|k| !k.starts_with(SECRET_PREFIX)));
+    assert!(!loaded.table.items.is_empty());
+    assert!(!secrets.join(SECRETS_FILE).exists(), "set aside");
+    // One that can't be read is never written over.
+    std::fs::create_dir(secrets.join(SECRETS_FILE)).unwrap();
+    let mut loaded = Table::load(&data, &secrets);
+    assert!(!loaded.complete);
+    table
+        .save(&data, &secrets, None, &mut loaded.written)
+        .unwrap();
+    assert!(secrets.join(SECRETS_FILE).is_dir());
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -785,8 +804,21 @@ fn a_client_writes_only_what_running_its_nodes_needs() {
     assert!(!may(&c("nodes/N1", None), &table));
     table.set("nodes/N1", last("RC02", 7), &mut clock, 5);
     assert!(may(&c("nodes/N1", Some(last("RC01", 9))), &table), "moved");
-    assert!(may(&c("secret/bonds/AA", Some(json!("k"))), &table));
-    assert!(!may(&c("secret/bonds/AA", None), &table));
+    assert!(may(
+        &c("secret/bonds/AA:01/record", Some(json!("k"))),
+        &table
+    ));
+    assert!(!may(&c("secret/bonds/AA:01/record", None), &table));
+    // Nothing odd, and nothing without end.
+    for (key, value) in [
+        ("secret/bonds/AA", json!("k")),
+        ("secret/bonds/../x/record", json!("k")),
+        ("secret/bonds/AA:01/record", json!("k".repeat(5000))),
+        ("nodes/a b", json!({"since": 1})),
+        ("nodes/N3", json!({"since": 1, "x": "k".repeat(5000)})),
+    ] {
+        assert!(!may(&c(key, Some(value)), &table), "{key}");
+    }
     // Nothing else.
     for key in [
         "settings/general/theme",

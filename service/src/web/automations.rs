@@ -845,6 +845,23 @@ impl Shared {
     /// Starts the thread that runs them, for the life of the service. A
     /// client's only reads its network cards.
     pub fn start_automations(shared: &Arc<Self>) {
+        // On a thread of its own: an automation can wait for another server.
+        let ticking = shared.clone();
+        let spawned = thread::Builder::new()
+            .name("every second".into())
+            .spawn(move || loop {
+                Shared::tvs_tick(&ticking);
+                if !crate::role::is_client() {
+                    ticking.end_loans(Some(Instant::now()));
+                    ticking.node_loans_tick(Instant::now());
+                    Shared::new_nodes_wifi_tick(&ticking, Instant::now());
+                    ticking.rebalance_tick(Instant::now(), crate::computers::sharing::now_ms());
+                }
+                thread::sleep(Duration::from_secs(1));
+            });
+        if let Err(e) = spawned {
+            warn!("TV boxes, loans and rebalancing can't start: {e}");
+        }
         let shared = shared.clone();
         let spawned = thread::Builder::new()
             .name("automations".into())
@@ -856,12 +873,7 @@ impl Shared {
                         cards_at = Some(Instant::now());
                         *lock(&shared.automation.cards) = crate::wake::own_cards();
                     }
-                    Shared::tvs_tick(&shared);
                     if !crate::role::is_client() {
-                        shared.end_loans(Some(Instant::now()));
-                        shared.node_loans_tick(Instant::now());
-                        Shared::new_nodes_wifi_tick(&shared, Instant::now());
-                        shared.rebalance_tick(Instant::now(), crate::computers::sharing::now_ms());
                         shared.automations_tick(&mut clock);
                     }
                     thread::sleep(Duration::from_secs(1));

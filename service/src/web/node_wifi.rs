@@ -55,7 +55,7 @@ const GIVEN: &str = "wifi_given/";
 
 /// A node that hasn't said how its change went by then isn't waited for any
 /// more: it tries for 90 s, then needs up to a minute to be back.
-const CHANGE_WAIT: Duration = Duration::from_secs(4 * 60);
+pub(super) const CHANGE_WAIT: Duration = Duration::from_secs(4 * 60);
 
 /// A new node that couldn't be given the saved Wi-Fi is tried again after
 /// this.
@@ -405,10 +405,8 @@ impl Shared {
                         .map_err(|e| e.text),
                 };
                 match result {
-                    Ok(()) => {
-                        info!("node {serial}: new; given the saved Wi-Fi network");
-                        shared.wifi_was_given(&serial);
-                    }
+                    // It has it once it says so itself.
+                    Ok(()) => info!("node {serial}: new; sent the saved Wi-Fi network"),
                     Err(why) => warn!("node {serial}: can't give it the saved Wi-Fi: {why}"),
                 }
             };
@@ -814,17 +812,14 @@ mod tests {
             (&ssid[..], password.text()),
             (&b"Home"[..], Some("abcdefgh"))
         );
-        // Noted on the thread that sent it, just after.
-        let noted = || {
-            let sharing = shared.computers().sharing();
-            sharing.get(&format!("{GIVEN}B2")).is_some()
-        };
-        while !noted() {
-            assert!(start.elapsed() < Duration::from_secs(30), "never noted");
-            thread::sleep(Duration::from_millis(5));
-        }
+        // It may not have arrived: again a while later, until it has it.
+        assert!(given(&new, start).is_none());
+        assert!(given(&new, start + GIVE_AGAIN).is_some());
+        wifi(&shared, "B2", "Home");
+        let later = start + GIVE_AGAIN * 3;
+        assert!(given(&new, later).is_none());
         // Told to forget it: it isn't given it again, until it's removed.
-        let later = start + GIVE_AGAIN * 2;
+        wifi(&shared, "B2", "");
         assert!(given(&new, later).is_none());
         shared.wifi_node_forgotten("B2");
         assert!(given(&new, later).is_some());

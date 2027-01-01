@@ -26,6 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, ErrorKind};
 use std::path::Path;
 
+use log::warn;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -127,6 +128,9 @@ pub enum Applied {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Table {
     items: BTreeMap<String, Item>,
+    /// This computer's settings may lack something the table has: they are
+    /// still to be written from it, and what differs is no edit made here.
+    pub(crate) unapplied: bool,
 }
 
 /// Why a server holds back its own data and takes the cluster's.
@@ -148,6 +152,9 @@ struct File {
     version: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     adopting: Option<Adopting>,
+    /// [`Table::unapplied`].
+    #[serde(default)]
+    unapplied: bool,
     items: BTreeMap<String, Item>,
 }
 
@@ -157,13 +164,16 @@ struct FileOut<'a> {
     version: u8,
     #[serde(skip_serializing_if = "Option::is_none")]
     adopting: Option<Adopting>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    unapplied: bool,
     items: BTreeMap<&'a str, &'a Item>,
 }
 
 /// What [`Table::save`] last wrote, so a file that would be the same isn't
 /// written again: the SHA-256 of `shared.json` and of `shared-secrets.json`.
-#[derive(Debug, Default)]
-pub struct Written([Option<[u8; 32]>; 2]);
+/// Then which of them is there but couldn't be read: that one is left alone.
+#[derive(Debug, Default, PartialEq)]
+pub struct Written([Option<[u8; 32]>; 2], [bool; 2]);
 
 /// What [`Table::load`] found.
 #[derive(Debug, Default, PartialEq)]
@@ -174,6 +184,8 @@ pub struct Loaded {
     pub adopting: Option<Adopting>,
     /// Both files were there: the table is whole.
     pub complete: bool,
+    /// What is in the files, for [`Table::save`].
+    pub written: Written,
 }
 
 // =============================================================================
@@ -227,7 +239,7 @@ impl Clock {
 
 /// How far ahead of this server's clock a received stamp may be (a day:
 /// clocks that are wrong by more need fixing anyway).
-const MAX_AHEAD_MS: u64 = 24 * 60 * 60 * 1000;
+pub(crate) const MAX_AHEAD_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// Wall time now in ms since 1970 (0 if the clock is before 1970).
 #[must_use]
@@ -354,7 +366,8 @@ impl Table {
     }
 
     /// A fingerprint of the whole table (every key and stamp, not values):
-    /// equal digests, nothing to catch up.
+    /// equal digests, nothing to catch up. Without the markers that have
+    /// expired: one server drops them before another.
     #[must_use]
     pub fn digest(&self) -> [u8; 32] {
         self.digest_of(|_| true)
@@ -369,7 +382,9 @@ impl Table {
 
     fn digest_of(&self, part: impl Fn(&str) -> bool) -> [u8; 32] {
         let mut hash = Sha256::new();
-        for (key, item) in self.items.iter().filter(|(key, _)| part(key)) {
+        let now = now_ms();
+        let counted = |(key, item): &(&String, &Item)| part(key) && !item.expired(now);
+        for (key, item) in self.items.iter().filter(counted) {
             for part in [key.as_bytes(), item.stamp.server.as_bytes()] {
                 hash.update((part.len() as u64).to_le_bytes());
                 hash.update(part);
@@ -463,35 +478,41 @@ impl Table {
     /// Reads the table from `shared.json` in `data_dir` and
     /// `shared-secrets.json` in `secrets_dir`. Missing files are an empty
     /// table; a file with a newer sharing version is still read (unknown
-    /// items are kept as they are).
-    ///
-    /// # Errors
-    /// An I/O error other than not found, or a file that isn't valid.
-    pub fn load(data_dir: &Path, secrets_dir: &Path) -> io::Result<Loaded> {
+    /// items are kept as they are). One that isn't valid is set aside; one
+    /// that can't be read, after a few tries, is never written over.
+    #[must_use]
+    pub fn load(data_dir: &Path, secrets_dir: &Path) -> Loaded {
         let mut loaded = Loaded {
             complete: true,
             ..Loaded::default()
         };
-        for (dir, name) in [(data_dir, SHARED_FILE), (secrets_dir, SECRETS_FILE)] {
-            let bytes = match private_files::read(&dir.join(name)) {
-                Ok(bytes) => bytes,
-                Err(e) if e.kind() == ErrorKind::NotFound => {
-                    loaded.complete = false;
+        let files = [(data_dir, SHARED_FILE), (secrets_dir, SECRETS_FILE)];
+        for (n, (dir, name)) in files.into_iter().enumerate() {
+            let path = dir.join(name);
+            match read_file(&path) {
+                Ok(Some(file)) => {
+                    loaded.adopting = loaded.adopting.or(file.adopting);
+                    loaded.table.unapplied |= file.unapplied;
+                    loaded.table.items.extend(file.items);
                     continue;
                 }
-                Err(e) => return Err(e),
-            };
-            let file: File = serde_json::from_slice(&bytes).map_err(|e| {
-                // Never the contents: the secrets file holds keys.
-                io::Error::new(
-                    ErrorKind::InvalidData,
-                    format!("{name}: {}", e.classify_name()),
-                )
-            })?;
-            loaded.adopting = loaded.adopting.or(file.adopting);
-            loaded.table.items.extend(file.items);
+                Ok(None) => {}
+                Err(e) if e.kind() == ErrorKind::InvalidData => {
+                    warn!("sharing: {name} isn't valid ({e}); starting it afresh");
+                    match private_files::keep_aside(&path) {
+                        Ok(Some(aside)) => warn!("sharing: {name} kept as {}", aside.display()),
+                        Ok(None) => {}
+                        Err(e) => warn!("sharing: can't keep {name} aside: {e}"),
+                    }
+                }
+                Err(e) => {
+                    warn!("sharing: can't read {name} ({e}); it is left as it is");
+                    loaded.written.1[n] = true;
+                }
+            }
+            loaded.complete = false;
         }
-        Ok(loaded)
+        loaded
     }
 
     /// Writes the table: secret items ([`SECRET_PREFIX`]) to
@@ -517,10 +538,16 @@ impl Table {
             (data_dir, SHARED_FILE, shared, adopting),
             (secrets_dir, SECRETS_FILE, secret, None),
         ];
-        for ((dir, name, items, adopting), written) in files.into_iter().zip(&mut written.0) {
+        let Written(prints, unread) = written;
+        for (n, (dir, name, items, adopting)) in files.into_iter().enumerate() {
+            if unread[n] {
+                continue;
+            }
+            let written = &mut prints[n];
             let file = FileOut {
                 version: SHARE_VERSION,
                 adopting,
+                unapplied: self.unapplied && name == SHARED_FILE,
                 items,
             };
             let mut bytes = serde_json::to_vec_pretty(&file).map_err(io::Error::other)?;
@@ -542,6 +569,25 @@ impl Item {
     fn expired(&self, now: u64) -> bool {
         self.value.is_none() && now.saturating_sub(self.stamp.ms) >= MARKER_LIFETIME_MS
     }
+}
+
+/// One of the table's files; `None` if it isn't there. Tried a few times:
+/// another program may have it open for a moment.
+fn read_file(path: &Path) -> io::Result<Option<File>> {
+    let mut tries = 0;
+    let bytes = loop {
+        match private_files::read(path) {
+            Ok(bytes) => break bytes,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) if e.kind() == ErrorKind::InvalidData || tries == 5 => return Err(e),
+            Err(_) => tries += 1,
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    };
+    serde_json::from_slice(&bytes).map(Some).map_err(|e| {
+        // Never the contents: the secrets file holds keys.
+        io::Error::new(ErrorKind::InvalidData, e.classify_name())
+    })
 }
 
 /// Short name of a serde_json error's kind, for messages that mustn't quote
@@ -928,6 +974,13 @@ pub fn for_client(parts: &[Message]) -> Vec<Message> {
     out
 }
 
+/// The longest value a client may write, as JSON.
+const CLIENT_ITEM_MAX: usize = 4096;
+/// How many nodes the cluster may know before a client adds no more.
+const CLIENT_NODES_MAX: usize = 1000;
+/// The same for the pairings, each a few items.
+const CLIENT_BOND_FIELDS_MAX: usize = 10_000;
+
 /// Whether a client may write `key` at all (see [`client_may_write`]).
 fn client_may_write_key(client: &str, key: &str) -> bool {
     key.strip_prefix(MEMBER_PREFIX) == Some(client)
@@ -972,11 +1025,25 @@ pub fn client_may_write(client: &str, change: &Change, table: &Table) -> bool {
             .any(|(id, m)| id != client && has(m) && !removed(m));
         return free || (its_own && !anothers);
     }
-    if key.starts_with(NODE_PREFIX) {
-        return client_may_write_node(client, held, value);
+    // A client can't fill the servers' disks or memory either.
+    if value.is_some_and(|v| v.to_string().len() > CLIENT_ITEM_MAX) {
+        return false;
+    }
+    let simple = |text: &str, most: usize| {
+        let fits = |c: char| c.is_ascii_alphanumeric() || "-_:".contains(c);
+        !text.is_empty() && text.len() <= most && text.chars().all(fits)
+    };
+    if let Some(serial) = key.strip_prefix(NODE_PREFIX) {
+        let room = held.is_some() || table.live_under(NODE_PREFIX).count() < CLIENT_NODES_MAX;
+        return room && simple(serial, 32) && client_may_write_node(client, held, value);
     }
     // A pairing: added or updated.
-    value.is_some()
+    let fields = key.strip_prefix(BOND_PREFIX).unwrap_or_default();
+    let named = fields
+        .split_once('/')
+        .is_some_and(|(address, field)| simple(address, 17) && field.len() <= 64);
+    let room = held.is_some() || table.live_under(BOND_PREFIX).count() < CLIENT_BOND_FIELDS_MAX;
+    value.is_some() && named && room
 }
 
 /// Whether a client may write `value` for a known node held as `held`: a

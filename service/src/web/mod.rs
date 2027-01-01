@@ -600,6 +600,7 @@ impl Shared {
     /// other server follows (docs/clustering.md, "Removing a node").
     pub fn forget_node(&self, serial: &str) {
         self.drop_node_here(serial);
+        self.bonds_without(serial);
         self.computers.forget_node(serial);
         self.wifi_node_forgotten(serial);
         log::info!("node {serial}: removed");

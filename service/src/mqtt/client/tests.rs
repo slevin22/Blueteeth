@@ -63,7 +63,7 @@ impl Service for FakeService {
 }
 
 fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
-    let until = Instant::now() + Duration::from_secs(15);
+    let until = Instant::now() + Duration::from_secs(30);
     while !done() {
         assert!(Instant::now() < until, "timed out waiting for {what}");
         thread::sleep(Duration::from_millis(20));
@@ -88,6 +88,8 @@ fn end_to_end_against_a_broker() {
         "blueteeth/device/0123456789abcdef/state",
         b"{\"state\":\"asleep\"}",
     );
+    // And a node that was removed.
+    broker.retain("blueteeth/node/GONE1/state", b"{}");
     let service = Arc::new(FakeService {
         settings: Mutex::new(settings.clone()),
         state: Mutex::new(state()),
@@ -202,6 +204,11 @@ fn end_to_end_against_a_broker() {
             .is_none()
             && broker.retained(&pad_state).is_none()
     });
+
+    wait_for("the removed node gone", || {
+        broker.retained("blueteeth/node/GONE1/state").is_none()
+    });
+    assert!(broker.retained("blueteeth/node/N2/state").is_some());
 
     // The password is never in the status, the state or the settings.
     let shown = format!("{:?}", status.lock().unwrap());

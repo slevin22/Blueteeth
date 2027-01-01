@@ -27,7 +27,7 @@ use serde_json::{json, Value};
 
 use super::pairing::{refused, Refused};
 use super::plays;
-use super::settings::{Config, Room};
+use super::settings::{Config, Room, SettingsError};
 use super::Shared;
 
 // =============================================================================
@@ -198,11 +198,11 @@ impl Shared {
     /// [`Refused`]: 404, 409 for a PC that isn't in it, or as
     /// [`Self::add_room`].
     pub fn patch_room(&self, id: &str, body: &Value) -> Result<Value, Refused> {
-        let next = {
-            let config = self.config();
+        // Looked up where it's changed: another edit may come in between.
+        let next = |config: &Config| {
             let mut room = config.rooms.get(id).cloned().ok_or_else(unknown)?;
             if let Some(name) = body["name"].as_str() {
-                room.name = checked_name(&config, Some(id), name)?;
+                room.name = checked_name(config, Some(id), name)?;
             }
             if let Some(pc) = body["pc"].as_str() {
                 if !pc.is_empty() && config.server_room(pc) != Some(id) {
@@ -213,12 +213,23 @@ impl Shared {
             if let Some(inside) = body.get("inside") {
                 room.inside = config.checked_inside(Some(id), inside)?;
             }
-            room
+            Ok::<_, Refused>(room)
         };
-        self.edit_settings(|c| {
-            c.rooms.insert(id.to_owned(), next);
-            Ok(())
-        })?;
+        let mut why = None;
+        let edited = self.edit_settings(|c| match next(c) {
+            Ok(room) => {
+                c.rooms.insert(id.to_owned(), room);
+                Ok(())
+            }
+            Err(refused) => {
+                why = Some(refused);
+                Err(SettingsError::Shape(String::new()))
+            }
+        });
+        if let Some(refused) = why {
+            return Err(refused);
+        }
+        edited?;
         self.presentation_changed();
         Ok(json!({ "id": id }))
     }

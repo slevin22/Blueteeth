@@ -169,6 +169,8 @@ struct Writer {
     last_write: Option<Instant>,
     /// Motor speeds from the host: strong (left), weak (right).
     rumble: (u8, u8),
+    /// The host's own, for when Identify ends.
+    host_rumble: (u8, u8),
     next_rumble: Option<Instant>,
     next_lizard: Option<Instant>,
 }
@@ -238,6 +240,7 @@ pub fn build(
         queue: VecDeque::new(),
         last_write: None,
         rumble: (0, 0),
+        host_rumble: (0, 0),
         next_rumble: None,
         next_lizard: None,
     };
@@ -304,8 +307,13 @@ impl Converter {
     /// through the same writes as the host's rumble.
     pub fn identify(&mut self, on: bool) {
         self.identifying = on;
-        let speed = if on { super::IDENTIFY_SPEED } else { 0 };
-        lock(&self.writer).set_rumble(speed, speed, Instant::now());
+        let mut writer = lock(&self.writer);
+        let (strong, weak) = if on {
+            (super::IDENTIFY_SPEED, super::IDENTIFY_SPEED)
+        } else {
+            writer.host_rumble
+        };
+        writer.set_rumble(strong, weak, Instant::now());
     }
 
     /// Short name of the presentation, for logs.
@@ -485,7 +493,7 @@ impl Writer {
         self.queue.clear();
         self.last_write = None;
         if identifying {
-            self.rumble = (0, 0);
+            self.rumble = self.host_rumble;
         }
         self.next_rumble = (self.rumble != (0, 0)).then_some(now);
         self.lizard_off(now);
@@ -646,12 +654,17 @@ impl DeviceHandler for Handler {
     fn interrupt_out(&mut self, _endpoint: u8, data: &[u8]) {
         if let Some(Output::Rumble { strong, weak }) = xbox360::parse_output(data) {
             let tuning = self.tuning.get();
-            lock(&self.writer).set_rumble(tuning.motor(strong), tuning.motor(weak), Instant::now());
+            let speeds = (tuning.motor(strong), tuning.motor(weak));
+            let mut writer = lock(&self.writer);
+            writer.host_rumble = speeds;
+            writer.set_rumble(speeds.0, speeds.1, Instant::now());
         }
     }
 
     fn detached(&mut self) {
-        lock(&self.writer).set_rumble(0, 0, Instant::now());
+        let mut writer = lock(&self.writer);
+        writer.host_rumble = (0, 0);
+        writer.set_rumble(0, 0, Instant::now());
     }
 }
 
@@ -878,6 +891,19 @@ mod tests {
         let stop = drain(&mut converter, &rx);
         assert_eq!(stop.len(), 1);
         assert_eq!(&stop[0].1[4..], &[0, 0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn the_hosts_rumble_goes_on_after_identify() {
+        let (mut converter, mut handler, rx) = built(0x1303);
+        handler.interrupt_out(2, &[0x00, 0x08, 0x00, 255, 128, 0, 0, 0]);
+        drain(&mut converter, &rx);
+        let hosts = lock(&converter.writer).rumble;
+        assert_ne!(hosts, (0, 0));
+        converter.identify(true);
+        assert_ne!(lock(&converter.writer).rumble, hosts);
+        converter.identify(false);
+        assert_eq!(lock(&converter.writer).rumble, hosts);
     }
 
     #[test]

@@ -80,6 +80,15 @@ const TYPE_PRO: u8 = 0x03;
 const CENTRED: [u8; 3] = [0x00, 0x08, 0x80];
 /// Report byte 2: battery full, wired Pro Controller, powered.
 const DEFAULT_POWER: u8 = 0x81;
+
+/// The state part of a full report with nothing held.
+fn still() -> [u8; 11] {
+    let mut state = [0u8; 11];
+    state[0] = DEFAULT_POWER;
+    state[4..7].copy_from_slice(&CENTRED);
+    state[7..10].copy_from_slice(&CENTRED);
+    state
+}
 /// Reply data for a subcommand the controller doesn't support.
 const UNSUPPORTED: [u8; 1] = [0x03];
 
@@ -362,7 +371,9 @@ impl Pad {
         self.streaming.then(|| {
             let mut usb = self.full_report();
             // Without what a macro that still plays would press.
-            usb[2..13].copy_from_slice(&self.raw_state());
+            // Of a pair, the half that stays may go on playing.
+            let state = if self.pair { self.raw_state() } else { still() };
+            usb[2..13].copy_from_slice(&state);
             usb
         })
     }
@@ -1108,10 +1119,7 @@ impl Pad {
     /// Report bytes 2-12 as the controllers give them.
     fn raw_state(&self) -> [u8; 11] {
         let full = |role| self.half(role).and_then(|h| h.link.full());
-        let mut state = [0u8; 11];
-        state[0] = DEFAULT_POWER;
-        state[4..7].copy_from_slice(&CENTRED);
-        state[7..10].copy_from_slice(&CENTRED);
+        let mut state = still();
         if self.single {
             if let Some(half) = self.halves.first() {
                 if let Some(f) = half.link.full() {

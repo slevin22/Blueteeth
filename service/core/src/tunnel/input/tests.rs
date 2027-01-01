@@ -430,6 +430,14 @@ fn datagrams_from_strangers_change_nothing() {
         node.udp.send_to(junk, service).unwrap();
     }
     assert!(nothing(&mut reader));
+    // Larger than any of a node's: on Windows an error, which mustn't slow
+    // down what comes after.
+    let before = std::time::Instant::now();
+    for _ in 0..16 {
+        node.udp.send_to(&[0; 3000], service).unwrap();
+    }
+    assert!(nothing(&mut reader));
+    assert!(before.elapsed() < Duration::from_secs(2));
     // A genuine one from another address.
     let genuine = node.datagram(&batch(2, &[entry(2, 0, 0, &[1])]));
     deliver(&socket.sessions, &genuine, "192.0.2.1:9".parse().unwrap());

@@ -79,6 +79,8 @@ pub struct TvTools {
     links: Mutex<HashMap<String, NetLink>>,
     /// The box a node that pairs now is to belong to, if there's one already.
     pairs_for: Mutex<HashMap<String, String>>,
+    /// The other server that reaches each box, as last looked at.
+    reached: Mutex<BTreeMap<String, Option<String>>>,
     typing: Mutex<Option<Typing>>,
     /// The folder of this server's certificate for boxes.
     secrets: Mutex<Option<PathBuf>>,
@@ -193,9 +195,38 @@ impl Shared {
         &self.tv_tools.tvs
     }
 
-    /// The other server that reaches `tv`, if this one doesn't.
+    /// The other server that reaches box `id`, `tv`, if this one doesn't: the
+    /// one whose way is ready, the preferred one of two; without any, the one
+    /// its node is on.
     #[must_use]
-    pub fn tv_server(&self, tv: &TvBox) -> Option<String> {
+    pub fn tv_server(&self, id: &str, tv: &TvBox) -> Option<String> {
+        let own = self.computers().own_id();
+        if !tv.host.is_empty() && !tv.node.is_empty() {
+            let here = self.outputs().contains_key(&tv.node);
+            let holder = (!here)
+                .then(|| self.computers().holder_of_node(&tv.node))
+                .flatten();
+            let of = |server: &str| self.computers().status_of(server);
+            let by_network = if tv.server == own {
+                let links = lock(&self.tv_tools.links);
+                let link = links.get(id).and_then(|kept| kept.link.as_ref());
+                link.is_some_and(Link::is_ready)
+            } else {
+                of(&tv.server).is_some_and(|status| status["tvs"][id]["ready"] == true)
+            };
+            let by_node = if here {
+                self.tv_node_state(&tv.node) == Some(TvState::Ready)
+            } else {
+                holder.as_deref().and_then(of).is_some_and(|status| {
+                    let nodes = plays::list(&status["nodes"]).iter();
+                    let mut ours = nodes.filter(|n| n["serial"] == tv.node.as_str());
+                    ours.any(|n| n["tv"]["state"] == "ready")
+                })
+            };
+            if by_network && (!by_node || tv.network_first) {
+                return (tv.server != own).then(|| tv.server.clone());
+            }
+        }
         if !tv.node.is_empty() {
             if self.outputs().contains_key(&tv.node) {
                 return None;
@@ -204,7 +235,7 @@ impl Shared {
                 return Some(holder);
             }
         }
-        let by_network = !tv.host.is_empty() && tv.server != self.computers().own_id();
+        let by_network = !tv.host.is_empty() && tv.server != own;
         by_network.then(|| tv.server.clone())
     }
 
@@ -285,6 +316,18 @@ impl Shared {
             tools.tvs.reach(id, way, game);
         }
         tools.tvs.retain(|id| all.contains_key(id));
+        // Devices go to the server that reaches the box now.
+        let reached: BTreeMap<String, Option<String>> = all
+            .iter()
+            .map(|(id, tv)| (id.clone(), shared.tv_server(id, tv)))
+            .collect();
+        let before = std::mem::replace(&mut *lock(&tools.reached), reached.clone());
+        if reached
+            .iter()
+            .any(|(id, by)| before.get(id).is_some_and(|was| was != by))
+        {
+            shared.presentation_changed();
+        }
     }
 
     /// What devices' buttons do on a box is as `config` has it.
@@ -764,6 +807,30 @@ mod tests {
         shared.model().node_board(NODE, board);
         shared.node_attached(NODE, tx);
         (shared, rx)
+    }
+
+    #[test]
+    fn a_box_is_read_by_the_server_whose_way_is_ready() {
+        const HERE: &str = "RC0123456789ABCDEF";
+        const THERE: &str = "RCFEDCBA9876543210";
+        let (shared, _node) = server();
+        Shared::tv_status(&shared, NODE, TvState::Away);
+        let mut tv = TvBox {
+            node: NODE.into(),
+            host: "192.0.2.7".into(),
+            server: THERE.into(),
+            ..TvBox::default()
+        };
+        let status = |ready: bool| json!({ "tvs": { "t1": { "ready": ready } } });
+        let computers = shared.computers();
+        computers.linked_in_a_test(HERE, THERE, status(true));
+        assert_eq!(shared.tv_server("t1", &tv).as_deref(), Some(THERE));
+        Shared::tv_status(&shared, NODE, TvState::Ready);
+        assert_eq!(shared.tv_server("t1", &tv), None, "Bluetooth first");
+        tv.network_first = true;
+        assert_eq!(shared.tv_server("t1", &tv).as_deref(), Some(THERE));
+        computers.linked_in_a_test(HERE, THERE, status(false));
+        assert_eq!(shared.tv_server("t1", &tv), None);
     }
 
     #[test]

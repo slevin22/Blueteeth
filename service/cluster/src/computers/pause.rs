@@ -90,7 +90,7 @@ impl Pauses {
         let known = self.0.get(id).map_or(0, |p| p.at);
         Pause {
             on,
-            at: now_ms.max(known + 1),
+            at: now_ms.max(known.saturating_add(1)),
         }
     }
 

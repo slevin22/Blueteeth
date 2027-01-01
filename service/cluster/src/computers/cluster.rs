@@ -1666,13 +1666,21 @@ impl Computers {
     /// Takes in what the others' statuses say of pauses, and once something
     /// changed, places devices again and shares what was missed.
     fn follow_pauses(&self) {
+        // A client pauses nothing. Nor is a pause from the days to come taken:
+        // it could never be ended.
+        let members = self.members();
         let said: Vec<Value> = self
             .fresh_status()
             .into_iter()
+            .filter(|(id, _)| !members.get(id).is_some_and(|m| m.client))
             .map(|(_, status)| status["paused"].clone())
             .collect();
+        let latest = crate::share::now_ms().saturating_add(crate::share::MAX_AHEAD_MS);
         for said in said {
             for (id, pause) in self.pauses().news(&said) {
+                if pause.at > latest {
+                    continue;
+                }
                 self.publish(&format!("{}{id}", pause::PREFIX), Some(pause.to_value()));
             }
         }
@@ -1839,7 +1847,9 @@ impl Computers {
     /// disabled if no other member uses it, and its links and keys dropped
     /// here.
     pub fn remove_member(&self, id: &str, compromised: bool) -> Option<super::Removed> {
-        if let Some(mut member) = self.members().remove(id) {
+        let member = self.members().remove(id);
+        let was_member = member.as_ref().is_some_and(|m| !m.removed);
+        if let Some(mut member) = member {
             member.removed = true;
             self.publish(&format!("{MEMBERS}{id}"), Some(member.to_value()));
             let shared = self
@@ -1866,7 +1876,10 @@ impl Computers {
                 }
             }
         }
-        let removed = self.remove(id);
+        // A member this one had no link to is removed all the same.
+        let removed = self
+            .remove(id)
+            .or_else(|| was_member.then(|| super::Removed::Joined(id.to_owned())));
         if compromised {
             // It may have collected other slots' link keys (holders see
             // them in passing): every remaining member makes new keys.
@@ -2199,6 +2212,12 @@ impl Computers {
                 client: false,
             };
             self.publish(&format!("{MEMBERS}{id}"), Some(member.to_value()));
+            // Paused when it was removed, say: nobody would think of that.
+            let pauses = self.pauses();
+            if pauses.on(id) {
+                let resumed = pauses.change(id, false, crate::share::now_ms());
+                self.publish(&format!("{}{id}", pause::PREFIX), Some(resumed.to_value()));
+            }
         }
     }
 

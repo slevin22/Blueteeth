@@ -288,6 +288,10 @@ impl Sender {
                     slot: u8::try_from(slot).unwrap_or(0),
                     buttons: pad.buttons,
                 };
+                // The node may be away for long.
+                if self.changes.len() == MOST_CHANGES {
+                    self.changes.pop_front();
+                }
                 self.changes.push_back((self.number, change, now));
                 self.repeat = REPEAT_FIRST;
             }

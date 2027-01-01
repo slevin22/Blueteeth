@@ -148,6 +148,9 @@ pub enum Way {
 #[derive(Default)]
 struct Player {
     key: String,
+    /// Which [`Playing`] it is: a device that roams is there twice for a
+    /// moment, and the one before mustn't take the new one away.
+    number: u64,
     holds: Holding,
     /// Which way its stick points, as a remote's arrow.
     arrow: Option<u8>,
@@ -156,6 +159,8 @@ struct Player {
 #[derive(Default)]
 struct Tv {
     players: Vec<Player>,
+    /// How many there have been.
+    numbers: u64,
     /// Its controllers are game controllers.
     game: bool,
     way: Option<Way>,
@@ -182,6 +187,7 @@ pub struct Playing {
     tvs: Tvs,
     id: String,
     key: String,
+    number: u64,
     keys: Arc<KeyMap>,
 }
 
@@ -492,14 +498,18 @@ impl Tvs {
         let mut tvs = lock(&self.0);
         let tv = tvs.entry(id.to_owned()).or_default();
         tv.players.retain(|p| p.key != key);
+        tv.numbers += 1;
+        let number = tv.numbers;
         tv.players.push(Player {
             key: key.to_owned(),
+            number,
             ..Player::default()
         });
         Playing {
             tvs: self.clone(),
             id: id.to_owned(),
             key: key.to_owned(),
+            number,
             keys: Arc::default(),
         }
     }
@@ -575,7 +585,7 @@ impl Playing {
         let Some(tv) = tvs.get_mut(&self.id) else {
             return;
         };
-        let Some(at) = tv.players.iter().position(|p| p.key == self.key) else {
+        let Some(at) = tv.players.iter().position(|p| p.number == self.number) else {
             return;
         };
         let player = &mut tv.players[at];
@@ -602,7 +612,7 @@ impl Playing {
 impl Drop for Playing {
     fn drop(&mut self) {
         if let Some(tv) = lock(&self.tvs.0).get_mut(&self.id) {
-            tv.players.retain(|p| p.key != self.key);
+            tv.players.retain(|p| p.number != self.number);
             tv.tell(MouseMove::default(), false);
         }
     }
@@ -790,5 +800,15 @@ mod tests {
         );
         tvs.retain(|_| false);
         assert_eq!(network.try_recv(), Ok(Held::new()));
+    }
+
+    #[test]
+    fn a_device_that_roamed_keeps_playing_when_its_old_link_ends() {
+        let (tvs, node) = bluetooth(false);
+        let old = tvs.play(ID, "a");
+        let new = tvs.play(ID, "a");
+        drop(old);
+        new.hold(pad(button::A), MouseMove::default());
+        assert!(!went(&node).is_empty());
     }
 }

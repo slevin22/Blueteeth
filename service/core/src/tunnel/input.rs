@@ -55,8 +55,6 @@ const LABEL_ID: &[u8] = b"blueteeth v3 input id";
 pub const ID_LEN: usize = 8;
 /// Then the sender's datagram count, u64 LE: the nonce.
 const HEADER_LEN: usize = ID_LEN + 8;
-/// Larger than any datagram a node sends (1500-byte packets).
-const MAX_DATAGRAM: usize = 1600;
 
 /// Before the reports in a batch: the last number given out, u32 LE.
 const BATCH_FIXED: usize = 4;
@@ -371,7 +369,9 @@ impl InputSocket {
         let thread = thread::Builder::new()
             .name("node input".into())
             .spawn(move || {
-                let mut buffer = [0; MAX_DATAGRAM];
+                // Room for the longest there is: Windows calls one that doesn't
+                // fit an error, and anybody can send those.
+                let mut buffer = vec![0; usize::from(u16::MAX)];
                 while !stopping.load(Ordering::Relaxed) {
                     match receiving.recv_from(&mut buffer) {
                         Ok((length, from)) => deliver(&listed, &buffer[..length], from),

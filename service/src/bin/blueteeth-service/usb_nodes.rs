@@ -1,6 +1,6 @@
 //! Nodes plugged into this computer: on USB, or behind a serial port.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::thread;
@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use blueteeth::computers;
 use blueteeth::server::Server;
+use blueteeth::tunnel::child::Backoff;
 use blueteeth::tunnel::link::{self, LinkReader};
 use blueteeth::tunnel::message::{kind, Message};
 use blueteeth::web::model::Link;
@@ -15,7 +16,7 @@ use blueteeth::web::serial_flash::Probe;
 use blueteeth::web::Shared;
 use log::{debug, info, warn};
 
-use crate::active::{claim, usb_contact, ActiveNodes};
+use crate::active::{claim, on_wifi, usb_contact, ActiveNodes};
 use crate::options::Options;
 use crate::session::{run_fenced, run_node};
 
@@ -28,6 +29,62 @@ pub(crate) fn warn_once(text: &str) {
         .unwrap_or_else(PoisonError::into_inner);
     if seen.len() < 64 && seen.insert(text.to_owned()) {
         warn!("{text}");
+    }
+}
+
+/// Nodes that are listed on USB but couldn't be opened (another program has
+/// one, or its driver is missing): tried again ever later, and left alone on
+/// Wi-Fi meanwhile.
+#[derive(Default)]
+struct Unopened(HashMap<String, (Backoff, Instant, String)>);
+
+impl Unopened {
+    /// Whether `serial` may be tried now.
+    fn may_try(&self, serial: &str, now: Instant) -> bool {
+        self.0.get(serial).is_none_or(|(_, next, _)| now >= *next)
+    }
+
+    /// Opening it failed: whether that's news.
+    fn failed(&mut self, serial: &str, why: &str, now: Instant) -> bool {
+        let entry = self.0.entry(serial.to_owned());
+        let (backoff, next, before) =
+            entry.or_insert_with(|| (Backoff::default(), now, String::new()));
+        *next = now + backoff.next(Duration::ZERO);
+        let news = before != why;
+        why.clone_into(before);
+        news
+    }
+
+    /// Only those still `listed` are remembered: one plugged in again is
+    /// tried at once.
+    fn keep(&mut self, listed: &HashSet<&str>) {
+        self.0.retain(|serial, _| listed.contains(serial.as_str()));
+    }
+}
+
+fn unopened() -> std::sync::MutexGuard<'static, Unopened> {
+    static ALL: OnceLock<Mutex<Unopened>> = OnceLock::new();
+    ALL.get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Opens the node on USB, noting whether that worked.
+fn open_node(serial: &str, info: &nusb::DeviceInfo) -> Option<(LinkReader, link::LinkWriter)> {
+    match link::open(info) {
+        Ok(tunnel) => {
+            unopened().0.remove(serial);
+            Some(tunnel)
+        }
+        Err(e) => {
+            let why = e.to_string();
+            if unopened().failed(serial, &why, Instant::now()) {
+                warn!("node {serial}: can't open it on USB: {why}; trying again now and then");
+            } else {
+                debug!("node {serial}: still can't open it on USB: {why}");
+            }
+            None
+        }
     }
 }
 
@@ -186,6 +243,8 @@ pub(crate) fn start_new_nodes(server: &Server, options: &Options, active: &Activ
             return;
         }
     };
+    let listed = nodes.iter().filter_map(|n| n.serial_number()).collect();
+    unopened().keep(&listed);
     for info in nodes {
         let Some(serial) = info.serial_number().map(str::to_owned) else {
             continue;
@@ -200,19 +259,26 @@ pub(crate) fn start_new_nodes(server: &Server, options: &Options, active: &Activ
             ));
             continue;
         }
+        if !unopened().may_try(&serial, Instant::now()) {
+            continue;
+        }
+        // One on Wi-Fi keeps that link unless it can be had on USB.
+        if on_wifi(active, &serial) && open_node(&serial, &info).is_none() {
+            continue;
+        }
         let Some(claimed) = claim(active, &serial, Link::Usb) else {
             continue;
         };
 
         let (server, options) = (server.clone(), options.clone());
         thread::spawn(move || {
+            let Some(tunnel) = open_node(&serial, &info) else {
+                return;
+            };
             info!("node {serial}: found");
             options.shared.model().node_found(&serial, Link::Usb);
             usb_contact(&options, &serial);
-            let result = link::open(&info)
-                .map_err(Box::<dyn Error>::from)
-                .and_then(|tunnel| run_node(&serial, tunnel, &server, &options, &claimed.stop));
-            match result {
+            match run_node(&serial, tunnel, &server, &options, &claimed.stop) {
                 Ok(()) => info!("node {serial}: stopped"),
                 Err(e) => warn!("node {serial}: stopped: {e}"),
             }
@@ -220,5 +286,24 @@ pub(crate) fn start_new_nodes(server: &Server, options: &Options, active: &Activ
             usb_contact(&options, &serial);
             drop(claimed);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_node_that_cant_be_opened_is_tried_ever_later_and_said_once() {
+        let (mut all, now) = (Unopened::default(), Instant::now());
+        assert!(all.may_try("N1", now));
+        assert!(all.failed("N1", "in use", now));
+        assert!(!all.may_try("N1", now));
+        assert!(!all.failed("N1", "in use", now), "said already");
+        assert!(all.failed("N1", "no driver", now));
+        assert!(all.may_try("N1", now + Duration::from_secs(3600)));
+        assert!(all.may_try("N2", now));
+        all.keep(&HashSet::from(["N2"]));
+        assert!(all.may_try("N1", now), "plugged in again");
     }
 }

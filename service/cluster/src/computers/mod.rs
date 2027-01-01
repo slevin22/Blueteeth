@@ -777,28 +777,32 @@ impl Computers {
         if parts.is_empty() {
             return;
         }
+        // Not every item is for a client.
+        self.share_each(|id| {
+            (Some(id) != except).then(|| self.sharing.parts_for(id, parts).into_owned())
+        });
+    }
+
+    /// Sends every linked computer that isn't paused what `parts` has for it.
+    /// Worked out before the list is held: devices' reports wait for that.
+    fn share_each(&self, parts: impl Fn(&str) -> Option<Vec<Message>>) {
         let paused = self.paused_links();
+        let ids: Vec<String> = self.inner().joined.keys().cloned().collect();
+        let of = |id: String| Some((parts(&id).filter(|_| !paused.has(&id))?, id));
+        let all: Vec<_> = ids.into_iter().filter_map(of).collect();
         let inner = self.inner();
-        for (id, peer) in &inner.joined {
-            if Some(id.as_str()) == except || paused.has(id) {
-                continue;
-            }
-            // Not every item is for a client.
-            for part in self.sharing.parts_for(id, parts).iter() {
-                let _ = peer.tx.send(Out::Share(part.clone()));
+        for (parts, id) in all {
+            if let Some(peer) = inner.joined.get(&id) {
+                for part in parts {
+                    let _ = peer.tx.send(Out::Share(part));
+                }
             }
         }
     }
 
     /// Sends every linked computer the share digest, each its own.
     pub(crate) fn greet_all(&self) {
-        let paused = self.paused_links();
-        let inner = self.inner();
-        for (id, peer) in inner.joined.iter().filter(|(id, _)| !paused.has(id)) {
-            for part in self.sharing.greeting(id) {
-                let _ = peer.tx.send(Out::Share(part));
-            }
-        }
+        self.share_each(|id| Some(self.sharing.greeting(id)));
     }
 
     /// A share message part from computer `id`, on the connection this

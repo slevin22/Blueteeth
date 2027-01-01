@@ -1,6 +1,7 @@
 use super::*;
 use crate::settings::DeviceSettings;
 use serde_json::json;
+use std::path::Path;
 use std::sync::Arc;
 
 #[derive(Clone, Default)]
@@ -1352,6 +1353,36 @@ fn a_change_that_cant_be_saved_here_isnt_undone_elsewhere() {
     a_kept.edit(|k| k.config.settings.controllers.deadzone = 5);
     settle((A, &a), (B, &b));
     assert_eq!(b_kept.rumble(), 30);
+}
+
+#[test]
+fn a_change_that_couldnt_be_saved_is_still_taken_after_a_restart() {
+    let dir = temporary_dir("unapplied");
+    let (a_kept, b_kept) = (Kept::default(), Kept::default());
+    let a = server(A, &a_kept, None, None);
+    a.tick(1_000);
+    let b = server(B, &b_kept, Some(&dir), Some(Adopting::Join));
+    settle((A, &a), (B, &b));
+    b_kept.edit(|k| k.full_disk = true);
+    a_kept.edit(|k| k.config.settings.controllers.rumble = 30);
+    settle((A, &a), (B, &b));
+    assert_eq!(b_kept.rumble(), 100);
+    drop(b);
+    // The old value in its file is no edit.
+    let b = server(B, &b_kept, Some(&dir), None);
+    settle((A, &a), (B, &b));
+    assert_eq!((a_kept.rumble(), b_kept.rumble()), (30, 100));
+    b_kept.edit(|k| k.full_disk = false);
+    b.tick(share::now_ms() + LOOK_EVERY_MS);
+    assert_eq!((a_kept.rumble(), b_kept.rumble()), (30, 30));
+    // From then on what differs is an edit again, also after a restart.
+    b.tick(share::now_ms() + LOOK_EVERY_MS * 2);
+    drop(b);
+    b_kept.edit(|k| k.config.settings.controllers.rumble = 50);
+    let b = server(B, &b_kept, Some(&dir), None);
+    settle((A, &a), (B, &b));
+    assert_eq!((a_kept.rumble(), b_kept.rumble()), (50, 50));
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// A server on a released version: it stamps its own identity over

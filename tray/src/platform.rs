@@ -254,6 +254,9 @@ pub enum Said {
 pub struct TrayClaim {
     #[cfg(target_os = "linux")]
     _name: Option<UnixListener>,
+    /// Open to nobody else while this tray runs.
+    #[cfg(target_os = "windows")]
+    _file: Option<std::fs::File>,
 }
 
 // =============================================================================
@@ -262,13 +265,46 @@ pub struct TrayClaim {
 
 /// Whether this run shows the tray icon; `opening` when it was started to
 /// open the window (`--open`). On Windows that run only opens the window.
+/// Not if this session has an icon already.
 /// On Linux the app menu has no other way to bring the icon back after
 /// "Quit" or a first install, so it shows the icon too, unless this session
 /// has one already.
 #[cfg(target_os = "windows")]
 #[must_use]
 pub fn claim_tray(opening: bool) -> Option<TrayClaim> {
-    (!opening).then_some(TrayClaim {})
+    if opening {
+        return None;
+    }
+    // One per sign-in: somebody may be signed in twice, by Remote Desktop.
+    let session: String = std::env::var("SESSIONNAME")
+        .unwrap_or_default()
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect();
+    let name = format!("blueteeth-tray-{session}.lock");
+    claim_file(&std::env::temp_dir().join(name))
+}
+
+/// Holds the file at `path` open to nobody else: free again the moment the
+/// program ends, however it ends. `None` if another program holds it.
+#[cfg(target_os = "windows")]
+fn claim_file(path: &Path) -> Option<TrayClaim> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const SHARING_VIOLATION: i32 = 32;
+    let opened = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .share_mode(0)
+        .open(path);
+    match opened {
+        Ok(file) => Some(TrayClaim { _file: Some(file) }),
+        Err(e) if e.raw_os_error() == Some(SHARING_VIOLATION) => None,
+        Err(e) => {
+            log::warn!("can't tell whether a tray icon is already shown: {e}");
+            Some(TrayClaim { _file: None })
+        }
+    }
 }
 
 /// See the Windows version.
@@ -444,10 +480,7 @@ pub fn start_renewed_tray(exe: &Path, args: &[String]) -> io::Result<()> {
 
 /// Gives up the right to show the tray icon, for the tray that takes over.
 pub fn give_up(claim: Option<TrayClaim>) {
-    #[cfg(target_os = "linux")]
     drop(claim);
-    #[cfg(not(target_os = "linux"))]
-    let _ = claim;
 }
 
 /// The Windows service's name (the installer registers it; see the
@@ -1206,6 +1239,19 @@ pub fn set_autostart(enabled: bool) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn one_tray_at_a_time_holds_the_claim() {
+        let name = format!("blueteeth-tray-test-{}.lock", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        let first = claim_file(&path);
+        assert!(first.is_some());
+        assert!(claim_file(&path).is_none(), "already shown");
+        give_up(first);
+        assert!(claim_file(&path).is_some(), "free again");
+        let _ = std::fs::remove_file(path);
+    }
 
     #[test]
     fn a_notifications_id_and_answer_are_read() {

@@ -72,6 +72,10 @@ pub(crate) const LINK_LOST: u8 = 0x08;
 /// itself; TCP may not notice a node that lost power for minutes.
 const WIFI_SILENCE: Duration = Duration::from_secs(5);
 
+/// After this long without anything from it, what its devices hold is let go:
+/// a stick must not stay pushed until the node is given up on.
+const WIFI_QUIET: Duration = Duration::from_millis(1500);
+
 /// The reports to read from a newly connected device: those its profile
 /// wants, plus every input and feature report with `--read-reports`.
 fn reports_to_read(dev: &DevConnected, converter: &Converter, options: &Options) -> Vec<Asked> {
@@ -284,6 +288,7 @@ fn run_session(
         firmware: [0; 3],
         can_get_reports: false,
         last_frame: now,
+        let_go: false,
         next_ping: now,
         cookie: 0,
         next_stats: now + STATS_INTERVAL,
@@ -361,6 +366,8 @@ struct Session<'a> {
     firmware: [u8; 3],
     can_get_reports: bool,
     last_frame: Instant,
+    /// Let go of what was held since then ([`WIFI_QUIET`]).
+    let_go: bool,
     next_ping: Instant,
     cookie: u32,
     next_stats: Instant,
@@ -425,6 +432,10 @@ impl Session<'_> {
             if let Some(result) = self.ended(now) {
                 break result;
             }
+            if self.wifi && !self.let_go && now.duration_since(self.last_frame) > WIFI_QUIET {
+                self.let_go = true;
+                self.presenting.let_go_all(self.node);
+            }
             self.set_up_wifi(now);
             self.update_firmware(now);
             self.follow_choices(now);
@@ -442,14 +453,26 @@ impl Session<'_> {
         };
         let (node, options) = (self.node, self.options);
 
+        // Nor are a Wi-Fi node's devices leaving when it goes home or is on USB
+        // now: it's back in a moment, here or on another server.
+        let lost = self.wifi && (result.is_err() || self.moves_on());
         self.presenting
-            .release_all(self.server, options, node, self.wifi && result.is_err());
+            .release_all(self.server, options, node, lost);
         self.presenting
             .leave_consoles(options.shared.grace_period());
         self.presenting.leave_tvs();
         self.presenting.leave_pads();
         self.routing.release_all(options);
         result
+    }
+
+    /// Whether a Wi-Fi link closed on purpose was closed for another of the
+    /// node's: not if it was removed, or nodes may not use Wi-Fi any more.
+    fn moves_on(&self) -> bool {
+        let known = self.options.keys.as_ref();
+        !self.computer
+            && self.options.shared.config().settings.network.wifi_nodes
+            && known.is_some_and(|keys| matches!(keys.key(self.node), Ok(Some(_))))
     }
 
     /// Whether the session ends now, and how.
@@ -900,6 +923,7 @@ impl Session<'_> {
                 Err(e) => return Err(e.into()),
             };
             self.last_frame = Instant::now();
+            self.let_go = false;
             self.later.frame(self.last_frame);
             let message = Message::decode(frame.kind, &frame.payload);
             Arrived {

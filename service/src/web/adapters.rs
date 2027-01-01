@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex, Once};
+use std::sync::{mpsc, Arc, Mutex, Once};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -61,6 +61,8 @@ const WINUSB: &str = "WinUSB";
 /// How long the service takes to end an adapter's program once it has left
 /// the adapters file: noticed within [`WATCH_EVERY`], then up to 10 s.
 const PROGRAM_END_WAIT: Duration = Duration::from_secs(15);
+/// How long the driver helper may take: Windows can be slow with a driver.
+const HELPER_LIMIT: Duration = Duration::from_secs(5 * 60);
 /// How often the service reads the adapters file.
 pub const WATCH_EVERY: Duration = Duration::from_secs(2);
 
@@ -200,8 +202,15 @@ fn run_helper(arguments: &[&OsStr]) -> Result<Vec<Value>, String> {
         use std::os::windows::process::CommandExt;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    let output = command
-        .output()
+    // Not ended if it takes too long: it may be changing a driver.
+    let (tx, rx) = mpsc::channel();
+    thread::Builder::new()
+        .name("driver helper".into())
+        .spawn(move || tx.send(command.output()))
+        .map_err(|e| format!("can't run {DRIVER_HELPER}: {e}"))?;
+    let output = rx
+        .recv_timeout(HELPER_LIMIT)
+        .map_err(|_| format!("{DRIVER_HELPER} hasn't finished in five minutes"))?
         .map_err(|e| format!("can't run {DRIVER_HELPER}: {e}"))?;
     for line in String::from_utf8_lossy(&output.stderr).lines() {
         if !line.trim().is_empty() {
@@ -283,6 +292,24 @@ fn configured() -> Vec<Adapter> {
         warn!("adapters: {e}");
         Vec::new()
     })
+}
+
+/// Changes the adapters file by `change`, and writes it if that says so. One
+/// at a time, and never over a file that can't be read.
+fn change_file<T>(
+    change: impl FnOnce(&mut Vec<Adapter>) -> Result<(T, bool), String>,
+) -> Result<T, String> {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let file = adapters_path().ok_or("can't find the program's folders")?;
+    let mut adapters = load(&file).map_err(|e| e.to_string())?;
+    let (answer, changed) = change(&mut adapters)?;
+    if changed {
+        child::save(&file, &adapters).map_err(|e| e.to_string())?;
+    }
+    Ok(answer)
 }
 
 /// The page: this PC's supported adapters, plugged in or listed in the
@@ -424,21 +451,21 @@ pub fn start_remove(shared: &Arc<Shared>, key: &str, body: &Value) -> Result<(),
 /// # Errors
 /// Why not: no such adapter, or the file can't be written.
 pub fn set_running(key_wanted: &str, run: bool) -> Result<(), String> {
-    let file = adapters_path().ok_or("can't find the program's folders")?;
-    let mut adapters = configured();
-    let adapter = adapters
-        .iter_mut()
-        .find(|a| key(&a.device) == key_wanted)
-        .ok_or("that adapter isn't used as a node")?;
-    if adapter.stopped != run {
-        return Ok(());
+    let changed = change_file(|adapters| {
+        let adapter = adapters
+            .iter_mut()
+            .find(|a| key(&a.device) == key_wanted)
+            .ok_or("that adapter isn't used as a node")?;
+        let changed = adapter.stopped == run;
+        adapter.stopped = !run;
+        Ok((changed, changed))
+    })?;
+    if changed {
+        info!(
+            "adapters: adapter {key_wanted} {}",
+            if run { "started" } else { "stopped" }
+        );
     }
-    adapter.stopped = !run;
-    child::save(&file, &adapters).map_err(|e| e.to_string())?;
-    info!(
-        "adapters: adapter {key_wanted} {}",
-        if run { "started" } else { "stopped" }
-    );
     Ok(())
 }
 
@@ -474,9 +501,7 @@ fn find(key_wanted: &str) -> Result<Found, String> {
 }
 
 fn use_adapter(key_wanted: &str) -> Result<String, String> {
-    let (Some(software), Some(service), Some(file)) =
-        (software_dir(), service_dir(), adapters_path())
-    else {
+    let (Some(software), Some(service)) = (software_dir(), service_dir()) else {
         return Err("can't find the program's folders".into());
     };
     let mut adapter = find(key_wanted)?;
@@ -511,28 +536,31 @@ fn use_adapter(key_wanted: &str) -> Result<String, String> {
             }
         }
     }
-    let mut adapters = configured();
-    if adapters
-        .iter()
-        .any(|a| a.device.eq_ignore_ascii_case(&adapter.path))
-    {
-        return Ok(format!("adapter {key_wanted} is already used"));
-    }
     let name = format!("adapter-{}", key(&adapter.path));
     let data = service.join(&name);
     let logs = service.join("logs");
     for dir in [&data, &logs] {
         std::fs::create_dir_all(dir).map_err(|e| format!("can't make {}: {e}", dir.display()))?;
     }
-    adapters.push(Adapter {
-        program: software.join(NODE_PROGRAM),
-        device: adapter.path.clone(),
-        data,
-        firmware: software,
-        log: Some(logs.join(format!("{name}-node.log"))),
-        stopped: false,
-    });
-    child::save(&file, &adapters).map_err(|e| e.to_string())?;
+    let added = change_file(|adapters| {
+        let used = adapters
+            .iter()
+            .any(|a| a.device.eq_ignore_ascii_case(&adapter.path));
+        if !used {
+            adapters.push(Adapter {
+                program: software.join(NODE_PROGRAM),
+                device: adapter.path.clone(),
+                data,
+                firmware: software,
+                log: Some(logs.join(format!("{name}-node.log"))),
+                stopped: false,
+            });
+        }
+        Ok((!used, !used))
+    })?;
+    if !added {
+        return Ok(format!("adapter {key_wanted} is already used"));
+    }
     Ok(format!(
         "adapter {key_wanted} is used as a software node{}",
         if installed {
@@ -543,19 +571,38 @@ fn use_adapter(key_wanted: &str) -> Result<String, String> {
     ))
 }
 
-fn remove_adapter(shared: &Shared, key_wanted: &str, give_back: bool) -> Result<String, String> {
-    let file = adapters_path().ok_or("can't find the program's folders")?;
-    let mut adapters = configured();
-    let node = adapters
-        .iter()
-        .find(|a| key(&a.device) == key_wanted)
-        .and_then(|a| node_of(&a.device));
-    let before = adapters.len();
-    adapters.retain(|a| key(&a.device) != key_wanted);
-    let stopped = adapters.len() != before;
-    if stopped {
-        child::save(&file, &adapters).map_err(|e| e.to_string())?;
+/// Gives every adapter used as a node back to Windows and takes it off the
+/// list: run by the uninstaller (`--give-back-adapters`), once the service is
+/// gone. What couldn't be given back stays on the list.
+pub fn give_all_back() {
+    for adapter in configured() {
+        let name = key(&adapter.device);
+        let given = find(&name)
+            .and_then(|a| run_helper(&[OsStr::new(HELPER_GIVE_BACK), OsStr::new(&a.device_id)]))
+            .and_then(|_| {
+                change_file(|all| {
+                    all.retain(|a| key(&a.device) != name);
+                    Ok(((), true))
+                })
+            });
+        match given {
+            Ok(()) => info!("adapters: adapter {name} has Windows' own driver again"),
+            Err(e) => warn!("adapters: adapter {name} wasn't given back: {e}"),
+        }
     }
+}
+
+fn remove_adapter(shared: &Shared, key_wanted: &str, give_back: bool) -> Result<String, String> {
+    let (node, stopped) = change_file(|adapters| {
+        let node = adapters
+            .iter()
+            .find(|a| key(&a.device) == key_wanted)
+            .and_then(|a| node_of(&a.device));
+        let before = adapters.len();
+        adapters.retain(|a| key(&a.device) != key_wanted);
+        let stopped = adapters.len() != before;
+        Ok(((node, stopped), stopped))
+    })?;
     // Linux's driver gets it back either way: there is no driver to remove,
     // and without this it would stay idle until it is plugged in again.
     if !give_back && cfg!(windows) {

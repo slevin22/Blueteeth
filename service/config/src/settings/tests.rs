@@ -649,6 +649,19 @@ fn forgotten_devices_come_back_as_they_were() {
     assert!(config.forgotten.is_empty());
     assert!(!config.restore_device("A"), "nothing kept now");
 
+    // Set again before it came back: that stays, the rest comes back.
+    assert!(config.forget_device("A", false, None));
+    let since = json!({"name": "New name", "player": "3"});
+    config.patch_device("A", &since).unwrap();
+    assert!(config.restore_device("A"));
+    let back = config.device("A");
+    assert_eq!(
+        (back.name.as_deref(), back.icon.as_str(), &back.player[..]),
+        (Some("New name"), "cat", "3")
+    );
+    config.devices.remove("A");
+    config.patch_device("A", &json!({"icon": "cat"})).unwrap();
+
     // Completely: nothing kept, and what was kept before goes too.
     assert!(config.forget_device("A", false, None));
     assert!(config.forget_device("A", true, None));

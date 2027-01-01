@@ -198,6 +198,26 @@ impl Presenting {
         self.on_tv = on_tv;
     }
 
+    /// Lets go of what every device holds, wherever it plays: the node has
+    /// gone quiet, and may not be back. They stay; their next report says what
+    /// is held again.
+    pub(crate) fn let_go_all(&mut self, node: &str) {
+        for (dev, device) in &self.devices {
+            if let Some((announced, _)) = self.announced.get(dev) {
+                let_go(node, *dev, device, &announced.descriptor);
+            }
+        }
+        for (playing, ..) in self.on_console.values_mut() {
+            playing.hold(PadState::still(), None);
+        }
+        for (playing, _) in self.on_tv.values() {
+            playing.hold(tv::Holding::default(), MouseMove::default());
+        }
+        for passed in self.passed_on.values() {
+            passed.let_go();
+        }
+    }
+
     /// What `dev` holds goes to TV box `id`: a controller's `pad`, or what its
     /// own `report` says.
     pub(crate) fn hold_on_tv(

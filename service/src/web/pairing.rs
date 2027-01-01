@@ -43,7 +43,7 @@ use super::Shared;
 use crate::hex;
 use crate::profile::tuning::SoundDelay;
 use crate::tunnel::bonds::{
-    Address, BondBook, BondFileError, PUSHED_FULL, PUSHED_OK, PUSHED_PAIRING,
+    Address, BondBook, BondFileError, Outcome, PUSHED_FULL, PUSHED_OK, PUSHED_PAIRING,
 };
 use crate::tunnel::message::{
     kind, light, setting, usb_port, DevConnected, Message, NodeSetting, ScanResult, Transport,
@@ -702,6 +702,17 @@ impl Radio {
     #[must_use]
     pub fn scanning(&self, now: Instant) -> bool {
         self.scan.as_ref().is_some_and(|s| scan_running(s, now))
+    }
+
+    /// Whether node `serial` is looking for devices or pairing one.
+    #[must_use]
+    pub fn is_busy(&self, serial: &str, now: Instant) -> bool {
+        let looks = self.scan.as_ref().filter(|s| scan_running(s, now));
+        looks.is_some_and(|s| matches!(s.nodes.get(serial), Some(None)))
+            || self
+                .pair
+                .as_ref()
+                .is_some_and(|job| job.node == serial && job.running(now))
     }
 
     /// The nodes still looking.
@@ -1619,6 +1630,19 @@ impl Shared {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// Node `serial` was removed: the pairings count it no more.
+    pub(super) fn bonds_without(&self, serial: &str) {
+        let mut book = self.bonds();
+        let changed = book.remove_node(serial);
+        self.apply_bonds(
+            &book,
+            Outcome {
+                changed,
+                ..Outcome::default()
+            },
+        );
+    }
+
     /// Reads the master copy of the bonds from `path` and keeps it there. A
     /// file that can't be read is set aside (`bonds.bin.bad`) and the copy
     /// starts empty: it is filled again from the shared table
@@ -1666,7 +1690,7 @@ impl Shared {
     }
 
     /// Sends what a bond change asks and writes the file if it changed.
-    pub(super) fn apply_bonds(&self, book: &BondBook, outcome: crate::tunnel::bonds::Outcome) {
+    pub(super) fn apply_bonds(&self, book: &BondBook, outcome: Outcome) {
         if outcome.changed {
             let path = self
                 .bond_file
@@ -1783,7 +1807,7 @@ impl Shared {
     pub fn bond_name(&self, address: Address, name: &str) {
         let mut book = self.bonds();
         if book.set_name(address, name) {
-            let outcome = crate::tunnel::bonds::Outcome {
+            let outcome = Outcome {
                 sends: Vec::new(),
                 changed: true,
             };
@@ -1957,7 +1981,7 @@ impl Shared {
                     book.put_off(serial, address, now);
                 }
                 if book.pushed(serial, address, status) {
-                    let outcome = crate::tunnel::bonds::Outcome {
+                    let outcome = Outcome {
                         sends: Vec::new(),
                         changed: true,
                     };
@@ -1976,7 +2000,7 @@ impl Shared {
                 );
                 let mut book = self.bonds();
                 if book.deleted(serial, address) {
-                    let outcome = crate::tunnel::bonds::Outcome {
+                    let outcome = Outcome {
                         sends: Vec::new(),
                         changed: true,
                     };

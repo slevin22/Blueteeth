@@ -95,6 +95,12 @@ pub(crate) fn wire_node_stopper(shared: &Shared, active: &ActiveNodes) {
     }));
 }
 
+/// Whether `serial` has a running session over Wi-Fi.
+pub(crate) fn on_wifi(active: &ActiveNodes, serial: &str) -> bool {
+    let running = active.lock().unwrap_or_else(PoisonError::into_inner);
+    running.get(serial).is_some_and(|n| n.link == Link::Wifi)
+}
+
 /// Whether `serial` has a running session.
 pub(crate) fn is_active(active: &ActiveNodes, serial: &str) -> bool {
     active

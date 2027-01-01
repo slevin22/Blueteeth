@@ -1236,6 +1236,19 @@ impl TouchpadOwn {
 }
 
 impl DeviceSettings {
+    /// These, with what `other` sets itself instead: all that isn't as usual.
+    fn with_changes_of(self, other: &Self) -> Self {
+        let object = |settings: &Self| match serde_json::to_value(settings) {
+            Ok(Value::Object(fields)) => fields,
+            _ => serde_json::Map::new(),
+        };
+        let usual = object(&Self::default());
+        let mut all = object(&self);
+        let set = object(other).into_iter();
+        all.extend(set.filter(|(field, value)| usual.get(field) != Some(value)));
+        serde_json::from_value(Value::Object(all)).unwrap_or(self)
+    }
+
     /// Its touchpad's settings: its own, and `usual` for the rest.
     fn touchpad_over(&self, usual: &Touchpad) -> Touchpad {
         let own = &self.touchpad_own;
@@ -2067,15 +2080,21 @@ impl Config {
         let Some(mut settings) = self.forgotten.remove(address) else {
             return false;
         };
-        if self.devices.contains_key(address) {
-            return true; // set again since: kept
+        // Set again since: that stays, on top of what was kept. An entry can
+        // also be what an older version left of it.
+        if let Some(since) = self.devices.get(address) {
+            settings = settings.with_changes_of(since);
         }
-        if settings.player != "auto" && self.devices.values().any(|d| d.player == settings.player) {
+        let others = || {
+            let others = self.devices.iter().filter(|(other, _)| *other != address);
+            others.map(|(_, device)| device)
+        };
+        if settings.player != "auto" && others().any(|d| d.player == settings.player) {
             settings.player = "auto".into();
         }
         settings.player_on.retain(|computer, player| {
             let taken = |d: &DeviceSettings| d.player_at(computer) == player;
-            player == "auto" || !self.devices.values().any(taken)
+            player == "auto" || !others().any(taken)
         });
         self.devices.insert(address.to_owned(), settings);
         true

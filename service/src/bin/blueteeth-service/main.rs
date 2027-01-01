@@ -160,6 +160,12 @@ fn main() -> Result<(), Box<dyn Error>> {
             info!("the Blueteeth service is removed");
             return Ok(());
         }
+        // Run by the uninstaller, after that.
+        #[cfg(windows)]
+        Some("--give-back-adapters") => {
+            blueteeth::web::adapters::give_all_back();
+            return Ok(());
+        }
         // Run by the setup, as administrator or SYSTEM, before the service
         // first starts. Moves nothing from folders of before the rename, as
         // below: they are, or could be, made by somebody without the rights

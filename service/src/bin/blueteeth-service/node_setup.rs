@@ -17,6 +17,7 @@ use blueteeth::web::Shared;
 use log::{info, trace, warn};
 
 use crate::options::Options;
+use crate::usb_nodes::warn_once;
 
 /// How often a USB node is checked for needing its Wi-Fi link set up.
 pub(crate) const NET_SETUP_CHECK: Duration = Duration::from_secs(2);
@@ -37,7 +38,9 @@ pub(crate) fn net_setup_for(
     }
     let keys = options.keys.as_ref()?;
     let Some(address) = net::lan_ipv4() else {
-        warn!("node {node}: no LAN address found for this PC; not setting up its Wi-Fi link");
+        warn_once(&format!(
+            "node {node}: no LAN address found for this PC; not setting up its Wi-Fi link"
+        ));
         return None;
     };
     let target = SocketAddrV4::new(address, network.port);
@@ -52,12 +55,16 @@ pub(crate) fn net_setup_for(
     let key = match NodeKey::generate() {
         Ok(key) => key,
         Err(e) => {
-            warn!("node {node}: can't make a key for its Wi-Fi link: {e}");
+            warn_once(&format!(
+                "node {node}: can't make a key for its Wi-Fi link: {e}"
+            ));
             return None;
         }
     };
     if let Err(e) = keys.set_key(node, &key) {
-        warn!("node {node}: can't keep a key for its Wi-Fi link: {e}");
+        warn_once(&format!(
+            "node {node}: can't keep a key for its Wi-Fi link: {e}"
+        ));
         return None;
     }
     // Firmware with key slots also takes this PC's slot and signing key.

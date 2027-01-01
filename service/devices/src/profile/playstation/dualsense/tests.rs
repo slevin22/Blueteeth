@@ -279,6 +279,26 @@ fn rumble_strength_scales_the_hosts_motors_and_changes_at_once() {
 }
 
 #[test]
+fn triggers_are_free_again_when_the_host_has_gone() {
+    let (_device, _converter, mut handler, rx) = built();
+    let mut usb = vec![0u8; 48];
+    usb[0] = 0x02;
+    usb[1] = output::RIGHT_TRIGGER;
+    usb[11] = 0x01;
+    usb[13] = 0xFF;
+    handler.interrupt_out(OUT_ENDPOINT, &usb);
+    sent(&rx);
+    handler.detached();
+    handler.detached();
+    let reports = sent(&rx);
+    assert_eq!(reports.len(), 1, "once");
+    let bt = &reports[0];
+    let both = output::RIGHT_TRIGGER | output::LEFT_TRIGGER;
+    assert_eq!(bt[3] & both, both);
+    assert_eq!((bt[13], bt[15], bt[24]), (0x05, 0, 0x05));
+}
+
+#[test]
 fn identify_rumbles_lights_everything_then_gives_the_lights_back() {
     let (_device, mut converter, mut handler, rx) = built();
     converter.show_player(1, crate::profile::playstation::lightbar(1));

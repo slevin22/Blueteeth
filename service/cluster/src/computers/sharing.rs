@@ -29,14 +29,13 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use log::{debug, info, warn};
 use serde_json::Value;
 
 use crate::fields::fitting;
-use crate::private_files;
 use crate::settings::{Config, FileNote};
 use crate::share::{self, Adopting, Change, Clock, Fields, Loaded, Session, Share, Table};
 use crate::sync::lock;
@@ -638,14 +637,6 @@ fn as_parts(share: &Share) -> Vec<Message> {
 }
 
 /// Moves a file that can't be read out of the way of the next one saved.
-fn keep_aside(file: &Path) {
-    match private_files::keep_aside(file) {
-        Ok(Some(aside)) => warn!("sharing: {} kept as {}", file.display(), aside.display()),
-        Ok(None) => {}
-        Err(e) => warn!("sharing: can't keep {} aside: {e}", file.display()),
-    }
-}
-
 impl State {
     /// The exchange on computer `id`'s connection (`dialled`, or taken).
     fn session(&mut self, id: &str, dialled: bool) -> &mut Session {
@@ -747,16 +738,7 @@ impl Sharing {
         if_lost: Option<Adopting>,
     ) {
         let loaded = match &files {
-            Some((data, secrets)) => Table::load(data, secrets).unwrap_or_else(|e| {
-                warn!("sharing: can't read the shared table ({e}); starting afresh");
-                for file in [
-                    data.join(share::SHARED_FILE),
-                    secrets.join(share::SECRETS_FILE),
-                ] {
-                    keep_aside(&file);
-                }
-                Loaded::default()
-            }),
+            Some((data, secrets)) => Table::load(data, secrets),
             None => Loaded::default(),
         };
         let adopting = loaded.adopting.or(if_lost.filter(|_| !loaded.complete));
@@ -774,7 +756,7 @@ impl Sharing {
             adopting,
             seen: None,
             looked: None,
-            written: share::Written::default(),
+            written: loaded.written,
             in_step: HashMap::new(),
             dirty: true,
             pruned_ms: 0,
@@ -920,6 +902,9 @@ impl Sharing {
         if let Some(local) = &local {
             changes = Self::stamp_local(state, local, io.unread(), &mut effects, now_ms);
             effects.identity = Self::identity_to_take(state, local);
+            if state.table.unapplied && state.adopting.is_none() && effects.settings.is_none() {
+                Self::write_settings(state, &local.config, &mut effects);
+            }
             state.looked = marks.map(|marks| (marks, now_ms));
         }
         if let Some(local) = local.filter(|_| state.prune_due(now_ms)) {
@@ -995,7 +980,15 @@ impl Sharing {
         let mut effects = Effects::default();
         let received = match lock(&self.state).as_mut() {
             Some(state) => {
-                Self::receive_in(state, (&here, unread), &mut effects, id, dialled, message)
+                let received =
+                    Self::receive_in(state, (&here, unread), &mut effects, id, dialled, message);
+                // Until it's done: the service may end first, or the file
+                // not be writable.
+                if effects.settings.is_some() && !state.table.unapplied {
+                    state.table.unapplied = true;
+                    state.save();
+                }
+                received
             }
             None => Received::default(),
         };
@@ -1036,6 +1029,9 @@ impl Sharing {
             return;
         };
         if let Some(config) = settings {
+            if std::mem::take(&mut state.table.unapplied) {
+                state.dirty = true;
+            }
             seen.settings = share::flatten(SETTINGS, &to_shared(&config, &state.own_id));
             seen.per_server = per_server_fields(&config).into_iter().collect();
         }
@@ -1088,7 +1084,7 @@ impl Sharing {
         }
         if reply.refused > 0 {
             info!(
-                "sharing: {} change(s) from {id} refused (a disabled slot or a removed computer)",
+                "sharing: {} change(s) from {id} refused (a disabled slot, a removed computer, or a clock more than a day ahead)",
                 reply.refused
             );
         }
@@ -1246,7 +1242,11 @@ impl Sharing {
         let mut seen = Seen::of(here, &state.own_id);
         let table = &state.table;
         let has = |prefix: &str| table.live_under(prefix).next().is_some();
-        if unread.settings && has(SETTINGS) {
+        if table.unapplied && has(SETTINGS) {
+            // What the file says is from before the table's: no edit.
+            info!("sharing: the settings are still to be taken from the shared table");
+            updated = true;
+        } else if unread.settings && has(SETTINGS) {
             info!("sharing: no settings file that can be read; restored from the shared table");
             Self::write_settings(state, &here.config, effects);
         } else if let Ok(config) =

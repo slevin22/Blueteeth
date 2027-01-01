@@ -331,6 +331,12 @@ fn write(
                 }
                 synced = Some(covered);
             }
+            // Nor between another message's parts.
+            Out::Control(g, message @ (Message::Share { .. } | Message::Cluster { .. }))
+                if g == generation && !shares.is_empty() =>
+            {
+                shares.push_back(message);
+            }
             Out::Control(g, message) if g == generation => send(writer, &message)?,
             Out::Share(message) => {
                 if synced.is_some() {

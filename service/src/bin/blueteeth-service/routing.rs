@@ -80,9 +80,14 @@ pub(crate) fn target_for(
     }
     let computers = options.shared.computers();
     let set = config.device(&address(&owner)).computer;
-    if let Some(tv) = tv_of(&set).and_then(|id| config.tvs.get(id)) {
-        // Read by the server that reaches the box.
-        return match options.shared.tv_server(tv) {
+    let tv = tv_of(&set).and_then(|id| Some((id, config.tvs.get(id)?.clone())));
+    if let Some((id, tv)) = tv {
+        // Read by the server that reaches the box. Asked without the settings
+        // held: it looks at much else.
+        drop(config);
+        let by = options.shared.tv_server(id, &tv);
+        let config = options.shared.config();
+        return match by {
             Some(server) => computers.target_on(&config, server, Instant::now()),
             None => Target::Here,
         };

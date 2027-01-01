@@ -120,6 +120,8 @@ struct Registry {
 const MAX_ASKING: usize = 32;
 /// How long a connection has to say what it wants.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a client may leave what is sent to it unread; it's closed then.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// How long to wait after a connection couldn't be taken: that may last.
 const ACCEPT_RETRY: Duration = Duration::from_millis(200);
@@ -206,6 +208,8 @@ impl DeviceHandle {
                     "{}: input reply not delivered: {error}",
                     self.exported.busid
                 );
+                // Part of it may have gone: the stream is no use any more.
+                let _ = client.shutdown(Shutdown::Both);
             }
         }
         Ok(())
@@ -322,6 +326,8 @@ fn handle_connection(
     // Input reports are small and latency matters more than throughput.
     stream.set_nodelay(true)?;
     stream.set_read_timeout(Some(REQUEST_TIMEOUT))?;
+    // One that stops reading mustn't hold up the node whose reports it gets.
+    stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
 
     match usbip::read_op_request(&mut stream)? {
         OpRequest::DevList => {
@@ -414,6 +420,8 @@ fn play_out(entry: &ExportedSlot, more: &Receiver<()>) {
                     let message = usbip::encode_submit_reply(reply);
                     if let Err(error) = usbip::write_message(client, &message) {
                         debug!("{}: sound reply not delivered: {error}", entry.busid);
+                        let _ = client.shutdown(Shutdown::Both);
+                        break;
                     }
                 }
             }

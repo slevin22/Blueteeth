@@ -321,6 +321,13 @@ impl PassedOn {
         self.send(1, report);
     }
 
+    /// Nothing is held on it any more.
+    pub fn let_go(&self) {
+        for report in &self.still {
+            self.send(1, report);
+        }
+    }
+
     /// The device's answer to [`Said::Ask`]; empty: it has no such report.
     pub fn answer(&self, report_type: u8, report: &[u8]) {
         self.send(report_type | PAD_ANSWER, report);
@@ -329,9 +336,7 @@ impl PassedOn {
 
 impl Drop for PassedOn {
     fn drop(&mut self) {
-        for report in &self.still {
-            self.send(1, report);
-        }
+        self.let_go();
         if let Some(pad) = lock(&self.pads).get_mut(&self.serial) {
             pad.player = pad.player.take().filter(|(n, _)| *n != self.number);
         }

@@ -76,6 +76,10 @@ const CONNECT_WAIT: Duration = Duration::from_secs(10);
 /// to clear devices forgotten while the service was away.
 const CLEANUP: Duration = Duration::from_secs(5);
 
+/// A node that hasn't been one of the cluster's for this long was removed:
+/// Home Assistant forgets what its owner called it, so not at once.
+const NODE_GONE: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 5 * 60 });
+
 /// A "Pair a device" that found nothing gives up this long after the scan
 /// stops.
 const PAIR_GRACE: Duration = Duration::from_secs(5);
@@ -173,6 +177,8 @@ struct Session {
     devices: HashMap<String, String>,
     /// Device ids found retained on the broker after connecting.
     on_broker: HashSet<String>,
+    /// The nodes on the broker, by when each was last one of this cluster's.
+    nodes: HashMap<String, Instant>,
     cleanup_until: Option<Instant>,
     /// Discovery configs cleared this connection (discovery off).
     cleared: bool,
@@ -489,6 +495,13 @@ impl<S: Service> Runner<S> {
             }
             return;
         }
+        if let Some(serial) = session.topics.node_state_serial(topic) {
+            if retained && !payload.is_empty() {
+                let now = Instant::now();
+                session.nodes.entry(serial.to_owned()).or_insert(now);
+            }
+            return;
+        }
         let origin = format!("MQTT topic {topic} on {}", session.broker);
         let command = match commands::parse(&session.topics, topic, payload, retained) {
             Ok(command) => command,
@@ -605,6 +618,7 @@ impl Session {
             tracker: Tracker::default(),
             devices: HashMap::new(),
             on_broker: HashSet::new(),
+            nodes: HashMap::new(),
             cleanup_until: None,
             cleared: false,
         })
@@ -657,6 +671,9 @@ impl Session {
                     let _ = self
                         .client
                         .try_unsubscribe(self.topics.device_states_filter());
+                    let _ = self
+                        .client
+                        .try_unsubscribe(self.topics.node_states_filter());
                 }
             }
             if Instant::now() >= deadline && self.connected {
@@ -679,6 +696,9 @@ impl Session {
         let _ = self
             .client
             .try_subscribe(self.topics.device_states_filter(), QoS::AtLeastOnce);
+        let _ = self
+            .client
+            .try_subscribe(self.topics.node_states_filter(), QoS::AtLeastOnce);
         // A late `offline` from another server's old connection is answered.
         let _ = self
             .client
@@ -719,12 +739,31 @@ impl Session {
             }
         }
         for node in &snap.nodes {
+            self.nodes.insert(node.serial.clone(), now);
             self.state(&topics.node_state(&node.serial), &topics::node_json(node));
             if discovery {
                 for (topic, config) in discovery::node(&topics, hub_id, node) {
                     self.state(&topic, &config);
                 }
             }
+        }
+        let gone = |at: &Instant| now.saturating_duration_since(*at) >= NODE_GONE;
+        let removed: Vec<String> = self
+            .nodes
+            .iter()
+            .filter(|(_, at)| gone(at))
+            .map(|(serial, _)| serial.clone())
+            .collect();
+        for serial in removed {
+            info!("mqtt: a node was removed; removing it from the broker");
+            self.nodes.remove(&serial);
+            let object = discovery::node_object(&serial);
+            if discovery {
+                for topic in discovery::config_topics(&topics, &object, NODE_ENTITIES) {
+                    self.clear(&topic);
+                }
+            }
+            self.clear(&topics.node_state(&serial));
         }
         let mut listed = HashSet::new();
         let plays_on_choices = snap.plays_on_choices();

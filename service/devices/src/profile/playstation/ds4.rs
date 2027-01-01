@@ -99,6 +99,7 @@ const HW_CONTROL: u8 = 0xC0 | 4;
 const VALID_ALL: u8 = 0x07;
 const VALID_RUMBLE: u8 = 0x01;
 const VALID_LIGHTBAR: u8 = 0x02;
+const VALID_BLINK: u8 = 0x04;
 /// USB output offset of the light bar colour (red, green, blue).
 const LIGHTBAR_AT: usize = 6;
 /// USB output offsets of the right (weak) and left (strong) motors.
@@ -182,8 +183,9 @@ struct Shared {
     calibration: Option<[u8; report::CALIBRATION_LEN]>,
     /// Feature 0xA3, as the pad sent it.
     firmware: Option<Vec<u8>>,
-    /// The host's last output as it was sent on (USB form, at the rumble
-    /// strength), to send again when the pad is back.
+    /// The host's outputs so far as one ([`with_earlier`]), as they were sent
+    /// on (USB form, at the rumble strength), to send again when the pad is
+    /// back.
     host_output: Option<Vec<u8>>,
     /// The host has the motors on.
     rumbling: bool,
@@ -656,6 +658,26 @@ fn calibration_from_bt(bt: &[u8]) -> Option<[u8; report::CALIBRATION_LEN]> {
 // Helpers: the virtual device
 // =============================================================================
 
+/// The host's output `new` with what `earlier` ones set and it leaves alone:
+/// each says by its flags which of its parts count.
+fn with_earlier(new: &[u8], earlier: Option<&[u8]>) -> Vec<u8> {
+    let mut all = new.to_vec();
+    let Some(old) = earlier.filter(|old| old.len() == new.len() && new.len() > 10) else {
+        return all;
+    };
+    for (flag, bytes) in [
+        (VALID_RUMBLE, WEAK_MOTOR..STRONG_MOTOR + 1),
+        (VALID_LIGHTBAR, 6..9),
+        (VALID_BLINK, 9..11),
+    ] {
+        if old[1] & flag != 0 && new[1] & flag == 0 {
+            all[1] |= flag;
+            all[bytes.clone()].copy_from_slice(&old[bytes]);
+        }
+    }
+    all
+}
+
 /// The host has gone: stops its rumble if it's on.
 fn host_gone(dev: u8, outputs: &Sender<Message>, shared: &Mutex<Shared>) {
     let mut shared = lock(shared);
@@ -702,7 +724,7 @@ impl Handler {
                     .iter()
                     .any(|at| usb.get(*at).is_some_and(|speed| *speed != 0));
             }
-            shared.host_output = Some(usb.clone());
+            shared.host_output = Some(with_earlier(&usb, shared.host_output.as_deref()));
         }
         let _ = self.outputs.send(Message::OutputReport {
             dev: self.dev,
@@ -731,7 +753,7 @@ impl DeviceHandler for XboxHandler {
         {
             let mut shared = lock(&self.shared);
             shared.rumbling = (strong, weak) != (0, 0);
-            shared.host_output = Some(usb.to_vec());
+            shared.host_output = Some(with_earlier(&usb, shared.host_output.as_deref()));
         }
         let _ = self.outputs.send(Message::OutputReport {
             dev: self.dev,

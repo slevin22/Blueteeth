@@ -116,6 +116,8 @@ mod output {
     /// valid_flag0: each trigger's resistance (11 bytes, from 11 and 22).
     pub const RIGHT_TRIGGER     : u8 = 0x04;
     pub const LEFT_TRIGGER      : u8 = 0x08;
+    /// A trigger's effect: none.
+    pub const TRIGGER_OFF       : u8 = 0x05;
     /// valid_flag1: lightbar colour; player LEDs.
     pub const LIGHTBAR_COLOUR   : u8 = 0x04;
     pub const PLAYER_INDICATOR  : u8 = 0x10;
@@ -532,9 +534,10 @@ impl Converter {
         }
     }
 
-    /// Stops the rumble, whatever the host last said.
+    /// Stops the rumble, whatever the host last said, and frees the triggers.
     pub fn stop_rumble(&mut self) {
         let mut shared = lock(&self.shared);
+        shared.free_triggers();
         let usb = shared.rumble_output(0);
         shared.send(&usb);
     }
@@ -818,9 +821,11 @@ impl Shared {
         self.send_host(usb);
     }
 
-    /// The host has gone: stops its rumble if it's on.
+    /// The host has gone: stops its rumble if it's on, and frees the triggers
+    /// if it had them resist.
     fn host_gone(&mut self) {
         self.last_output = None;
+        self.free_triggers();
         let motors = self
             .host_state
             .as_mut()
@@ -830,6 +835,23 @@ impl Shared {
             let usb = self.rumble_output(0);
             self.send(&usb);
         }
+    }
+
+    /// Ends the resistance the host gave the triggers, if it did.
+    fn free_triggers(&mut self) {
+        let both = output::RIGHT_TRIGGER | output::LEFT_TRIGGER;
+        let host = self.host_state.as_mut().filter(|usb| usb.len() > 33);
+        let Some(usb) = host.filter(|usb| usb[output::VALID_FLAG0] & both != 0) else {
+            return;
+        };
+        usb[output::VALID_FLAG0] &= !both;
+        usb[11..33].fill(0);
+        let mut usb = vec![0u8; report::USB_OUTPUT_LEN];
+        usb[0] = report::USB_OUTPUT;
+        usb[output::VALID_FLAG0] = both;
+        usb[11] = output::TRIGGER_OFF;
+        usb[22] = output::TRIGGER_OFF;
+        self.send(&usb);
     }
 
     /// Sends the host's output with its motors at the rumble strength.
