@@ -49,6 +49,8 @@ struct Tested {
     /// The right half's, of a Joy-Con pair: `motion` is the left's.
     motion_right: Option<Motion>,
     touches: Option<Vec<Touch>>,
+    /// The sticks before the dead zone: left X, Y, right X, Y, -1 to 1.
+    sticks: Option<[f32; 4]>,
     held: Vec<String>,
     /// How far a mouse went since the page last asked.
     moved: [i64; 3],
@@ -81,6 +83,14 @@ impl Shared {
             .any
             .store(!devices.is_empty(), Ordering::Relaxed);
         devices.contains_key(address)
+    }
+
+    /// Where a controller's sticks are, before the dead zone: for the stick
+    /// check-up (web/pages/checkup.js).
+    pub fn test_sticks(&self, address: &str, sticks: [i16; 4]) {
+        if let Some(tested) = self.testing.devices().get_mut(address) {
+            tested.sticks = Some(sticks.map(|v| (f32::from(v) / 32767.0).max(-1.0)));
+        }
     }
 
     /// How a controller moves (and the right half of a Joy-Con pair) and is
@@ -124,6 +134,7 @@ impl Shared {
                 motion: None,
                 motion_right: None,
                 touches: None,
+                sticks: None,
                 held: Vec::new(),
                 moved: [0; 3],
             }
@@ -133,6 +144,7 @@ impl Shared {
         facts["motion"] = json!(tested.motion);
         facts["motion_right"] = json!(tested.motion_right);
         facts["touches"] = json!(tested.touches);
+        facts["sticks"] = json!(tested.sticks);
         if is_keys {
             facts["held"] = json!(tested.held);
             let [x, y, wheel] = std::mem::take(&mut tested.moved);
@@ -158,6 +170,7 @@ pub(super) fn with_controls(mut facts: Value, theirs: &Value) -> Value {
         "motion",
         "motion_right",
         "touches",
+        "sticks",
         "held",
         "moved",
         "keys_hidden",

@@ -2,6 +2,8 @@ import { store, emit, LAN, readControls, deviceAction, role, lend } from '../api
 import { h, s, mark, choose, dbm, num, batteryText, devLabel, visibleDevices, nodeBySerial, nodeName, nodeOf, isPlayer, weakPct, weakLevel, errorLine, isConsole } from '../dom.js';
 import { controller, familyOf, familyInfo, paintKnobs, paintTouch, motionView, paintMotion, keyboard, mouse, paintHeld } from '../testviews.js';
 import { buttonName } from './quick.js';
+import { checkup, measuring, sample } from './checkup.js';
+import { halves } from './devices.js';
 
 // Test. A controller this browser sees is shown as the browser's Gamepad API has it, which is exactly what games
 // see. Any other of Blueteeth's devices, on whichever server it plays, is shown as that server reads it; movement
@@ -87,6 +89,7 @@ function tell(address, pad) {
 const EVERY = { here: 16, away: 30, extra: 30, none: 1000 };
 function pause(address) {
   if (!live.pad) return 1000;
+  if (measuring(address)) return EVERY.here;
   const root = document.getElementById('pad-live');
   if (root && !root.hasAttribute('data-server')) return live.motion || live.touches?.length ? EVERY.extra : EVERY.none;
   const d = store.state?.devices.find((x) => x.address === address);
@@ -124,6 +127,7 @@ async function readLive(address) {
     }
     if (reading !== me) return;
     live = next;
+    if (live.facts) sample(address, live.facts.sticks);
     if (viewOf(live) !== before) emit(); // another view
     else if (live.pad) { const root = document.getElementById('pad-live'); if (root && root.getAttribute('data-sig') === sigOf(live.pad)) paint(root, live.pad); if (root) paintExtra(root); }
     if (live.pad && !live.pad.held && document.getElementById('pad-live')?.hasAttribute('data-server')) tell(address, live.pad);
@@ -432,7 +436,8 @@ export default function test({ route, chip }) {
         h('button', { type: 'button', class: 'act', disabled: !rumbleOk, onclick: () => rumble('strong') }, 'Strong, short'),
         h('button', { type: 'button', class: 'act', disabled: !rumbleOk, onclick: () => rumble('both') }, 'Both, 1 s'),
         !rumbleOk ? h('span', { class: 'sm muted', role: 'status' }, 'This controller doesn’t report rumble to the browser')
-          : msg ? h('span', { class: 'sm bad', role: 'status' }, msg) : null));
+          : msg ? h('span', { class: 'sm bad', role: 'status' }, msg) : null),
+      d && gp && !keys && d.settings?.presentation !== 'passthrough' ? checkup(d, { one: !!info.side, all: halves(st, d, d.settings || {}).all }) : null);
   }
 
   const main = h('main', { class: 'main', 'data-view': '' }, head, body); // the browser's own controllers: works offline

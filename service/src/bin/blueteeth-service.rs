@@ -2904,7 +2904,19 @@ fn run_session(
                     if let Some((address, announced)) = &testing {
                         testers.keys(options, address, announced, &report);
                     }
+                    // A Test page is told where the sticks are without it.
+                    let dead_zone = tuning.deadzone;
+                    if testing.is_some() {
+                        tuning.deadzone = 0;
+                    }
                     if let Some((endpoint, mut report)) = converter.input(report, tuning) {
+                        if let Some((address, _)) = &testing {
+                            if let Some(sticks) = converter.sticks(&report) {
+                                options.shared.test_sticks(address, sticks);
+                            }
+                            tuning.deadzone = dead_zone;
+                            converter.dead_zone(&mut report, dead_zone);
+                        }
                         // As pressed: quick switches and idle go by those.
                         controls = converter.controls(&report);
                         tuning.buttons = converter.buttons_now(&report, &tuning, &cell);

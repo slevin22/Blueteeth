@@ -393,6 +393,11 @@ impl Converter {
         lock(&self.pad).controls()
     }
 
+    /// The same without the dead zone.
+    pub fn controls_raw(&self) -> xbox360::State {
+        lock(&self.pad).xbox_state()
+    }
+
     /// Whether it's presented as an Xbox 360 controller.
     pub fn is_xbox360(&self) -> bool {
         lock(&self.pad).is_xbox360()

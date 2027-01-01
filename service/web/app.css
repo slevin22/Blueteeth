@@ -491,6 +491,7 @@ button.dev{width:100%}
 .srvitem:disabled{opacity:.5;cursor:default}
 .raisedbox{margin-top:22px;padding:18px 20px;border-radius:12px;background:var(--raised)}
 .raisedbox p{margin:4px 0 14px}
+.checkup{display:grid;gap:10px}.checkup p{margin:0}
 .joincode{font-size:22px;letter-spacing:.06em;user-select:all;overflow-wrap:anywhere}
 .joincode.big{font-size:28px}
 .joinsteps{margin:6px 0 4px;padding-left:22px;display:flex;flex-direction:column;gap:10px}

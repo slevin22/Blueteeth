@@ -76,7 +76,7 @@ pub fn xbox_device(
 
 impl Pad {
     /// The presented controls as an Xbox 360 controller's.
-    pub(super) fn xbox_state(&self) -> State {
+    pub(in crate::profile::switch) fn xbox_state(&self) -> State {
         let full = |role| self.half(role).and_then(|h| h.link.full().map(|f| (h, f)));
         // Report bytes 3, 4 and 5, and the sticks from -1 to 1.
         let mut bytes = [0u8; 3];

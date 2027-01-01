@@ -172,25 +172,47 @@ impl Converter {
                 }
             }
             let nintendo = matches!(self, Self::Switch(_) | Self::Wii(_));
-            if tuning.deadzone > 0 || (nintendo && tuning.by_label) {
+            if nintendo && tuning.by_label {
                 if let Some(mut state) = xbox360::State::parse(&out) {
-                    tuning::deadzone_state(&mut state, tuning.deadzone);
-                    if nintendo && tuning.by_label {
-                        state.buttons = tuning::swap_face_buttons(state.buttons);
-                    }
+                    state.buttons = tuning::swap_face_buttons(state.buttons);
                     out = state.report().to_vec();
                 }
             }
+        }
+        self.dead_zone(&mut out, tuning.deadzone);
+        Some((endpoint, out))
+    }
+
+    /// Applies a dead zone of `percent` to a report [`Self::input`] made
+    /// without one.
+    pub fn dead_zone(&self, out: &mut Vec<u8>, percent: u8) {
+        if percent == 0 {
+            return;
+        }
+        if self.presents_xbox360() {
+            if let Some(mut state) = xbox360::State::parse(out) {
+                tuning::deadzone_state(&mut state, percent);
+                *out = state.report().to_vec();
+            }
         } else if matches!(self, Self::Ds4(_) | Self::DualSense(_))
-            && tuning.deadzone > 0
             && out.len() > 4
             && out[0] == 0x01
         {
             // The wired pads' sticks: bytes 1-4, left X, Y, right X, Y.
-            (out[1], out[2]) = tuning::radial_u8(out[1], out[2], tuning.deadzone);
-            (out[3], out[4]) = tuning::radial_u8(out[3], out[4], tuning.deadzone);
+            (out[1], out[2]) = tuning::radial_u8(out[1], out[2], percent);
+            (out[3], out[4]) = tuning::radial_u8(out[3], out[4], percent);
         }
-        Some((endpoint, out))
+    }
+
+    /// Where the sticks are in a report [`Self::input`] made without a dead
+    /// zone: left X, Y, right X, Y, each -32768 to 32767.
+    #[must_use]
+    pub fn sticks(&self, report: &[u8]) -> Option<[i16; 4]> {
+        let state = match self {
+            Self::Switch(c) if !self.presents_xbox360() => c.controls_raw(),
+            _ => self.controls(report)?,
+        };
+        Some([state.left_x, state.left_y, state.right_x, state.right_y])
     }
 
     /// Has each button do what `tuning` says ([`remap`]), in a report

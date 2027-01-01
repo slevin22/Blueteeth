@@ -52,7 +52,7 @@ function computerBox(st, d, set) {
 
 // The addresses a choice is saved for: both halves of Joy-Cons used together, which go by the right one's. The other
 // half is the one it's with, else the one chosen for it; not known while an automatic pair is asleep.
-function halves(st, d, set) {
+export function halves(st, d, set) {
   if (!isJoyCon(d) || set.joycon === 'single') return { all: [d.address], unknown: false };
   const mate = [d.pair_with, set.joycon_partner].find((a) => a && st.devices.some((x) => x.address === a));
   return { all: mate ? [d.address, mate] : [d.address], unknown: !mate };

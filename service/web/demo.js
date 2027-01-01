@@ -792,6 +792,7 @@ export function createBackend() {
             left_trigger: 0, right_trigger: Math.round((Math.sin(t * 2) + 1) * 127) } : null,
           motion: pad && (sony || nintendo) ? { gyro: [wave(1.1, 140), wave(0.7, 90), wave(1.6, 200)], accel: [Math.sin(wave(0.8, 0.5)), Math.cos(wave(0.8, 0.5)), wave(0.6, 0.4)] } : null,
           motion_right: pad && d.pair_with ? { gyro: [wave(0.9, 110), wave(1.3, 160), wave(0.6, 70)], accel: [Math.sin(wave(0.6, 0.4)), Math.cos(wave(0.6, 0.4)), wave(0.9, 0.3)] } : null,
+          sticks: pad ? checkupSticks(t) : null,
           touches: sony && Math.sin(t) > 0 ? [{ x: 0.5 + wave(1.4, 0.4), y: 0.5 + wave(2.1, 0.35) }] : [],
           held: d.kind === 'keyboard' ? (step % 2 ? ['key:' + typed[(step >> 1) % typed.length]] : []) : d.kind === 'mouse' ? (step % 4 === 1 ? ['button:' + (1 + (step >> 2) % 5)] : []) : null,
           moved: d.kind === 'mouse' ? { x: wave(1.7, 30), y: wave(2.3, 22), wheel: step % 7 === 3 ? 1 : step % 7 === 5 ? -1 : 0 } : null,
@@ -1559,4 +1560,10 @@ export function createBackend() {
       return () => clearInterval(timer);
     },
   };
+}
+
+// Sticks for the stick check-up: 5 s let go, then 4 s round the edge; the left one drifts.
+function checkupSticks(t) {
+  const at = t % 9, turn = at > 5 ? [Math.cos(at * 2.2) * 0.98, Math.sin(at * 2.2) * 0.98] : null;
+  return turn ? [...turn, ...turn] : [0.07 + Math.sin(t * 5) * 0.01, -0.05, 0.01, 0.005];
 }
