@@ -20,6 +20,7 @@ use serde_json::{json, Value};
 use super::pairing::{refused, Refused};
 use super::quick::new_id;
 use super::Shared;
+use crate::floor_plan::is_on_plan;
 use crate::private_files;
 
 // =============================================================================
@@ -56,6 +57,28 @@ struct Spot {
     asked: BTreeSet<String>,
     /// By node serial, dBm.
     readings: BTreeMap<String, i8>,
+    /// Where it is on the floor plan, if the owner said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    place: Option<Place>,
+}
+
+/// A place on the floor plan ([`crate::floor_plan`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Place {
+    /// The floor's id.
+    floor: String,
+    x: i32,
+    y: i32,
+}
+
+impl Place {
+    fn checked(self) -> Result<Self, Refused> {
+        let named = (1..=MAX_NAME).contains(&self.floor.chars().count());
+        if named && is_on_plan(self.x, self.y) {
+            return Ok(self);
+        }
+        Err(refused(400, "That place isn't on the floor plan"))
+    }
 }
 
 /// What the window sends.
@@ -67,6 +90,9 @@ struct Measured {
     #[serde(default)]
     asked: BTreeSet<String>,
     readings: BTreeMap<String, i8>,
+    /// Without one, a spot measured again stays where it is.
+    #[serde(default)]
+    place: Option<Place>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -120,6 +146,7 @@ impl Shared {
         if readings.is_empty() && !measured.all_nodes {
             return Err(refused(400, "There are no readings to keep"));
         }
+        let place = measured.place.map(Place::checked).transpose()?;
         let new = new_id()?;
         let id = self.with_spots(|spots| {
             let same = spots
@@ -136,6 +163,7 @@ impl Shared {
                 all_nodes: measured.all_nodes,
                 asked: measured.asked,
                 readings,
+                place: place.or_else(|| same.and_then(|at| spots[at].place.clone())),
             };
             let id = spot.id.clone();
             match same {
@@ -147,6 +175,31 @@ impl Shared {
         self.save_spots()?;
         info!("window: coverage: spot {id} measured");
         Ok(json!({ "id": id }))
+    }
+
+    /// `PATCH /api/v1/coverage/<id>` `{"place": {"floor", "x", "y"}}`, or null
+    /// to take it off the floor plan.
+    ///
+    /// # Errors
+    /// [`Refused`]: 400, 404, or 500 if it can't be saved.
+    pub(super) fn place_spot(&self, id: &str, body: &Value) -> Result<Value, Refused> {
+        let place = match &body["place"] {
+            Value::Null => None,
+            place => Some(
+                Place::deserialize(place)
+                    .map_err(|_| refused(400, "send the spot's place"))?
+                    .checked()?,
+            ),
+        };
+        let found = self.with_spots(|spots| {
+            let spot = spots.iter_mut().find(|s| s.id == id);
+            spot.map(|spot| spot.place = place).is_some()
+        });
+        if !found {
+            return Err(refused(404, "There's no such spot"));
+        }
+        self.save_spots()?;
+        Ok(json!({}))
     }
 
     /// `DELETE /api/v1/coverage/<id>`, or all of them without an id.
@@ -255,10 +308,19 @@ mod tests {
         silent["all_nodes"] = json!(false);
         assert_eq!(shared.add_spot(&silent).unwrap_err().status, 400);
 
+        let id = sofa["id"].as_str().unwrap();
+        let place = json!({"place": {"floor": "g", "x": 40, "y": -80}});
+        shared.place_spot(id, &place).unwrap();
+        shared.add_spot(&spot("Sofa", -55)).unwrap(); // it stays there
+        assert_eq!(shared.place_spot("x", &place).unwrap_err().status, 404);
+        let far = json!({"place": {"floor": "g", "x": 40, "y": 90_000}});
+        assert_eq!(shared.place_spot(id, &far).unwrap_err().status, 400);
+
         let again = open();
         let spots = again.coverage_json();
         assert_eq!(spots.as_array().unwrap().len(), 3);
         assert_eq!(spots[0]["readings"]["N1"], -55);
+        assert_eq!(spots[0]["place"], place["place"]);
         again.remove_spot(sofa["id"].as_str()).unwrap();
         assert_eq!(
             again.remove_spot(sofa["id"].as_str()).unwrap_err().status,

@@ -920,7 +920,11 @@ impl Shared {
             }
         }
         let nodes = state["nodes"].take();
+        let named = self.config().console_names.clone();
         let console_name = |serial: &str| {
+            if let Some(name) = crate::console_names::name_in(&named, serial) {
+                return Some(name);
+            }
             let node = super::plays::list(&nodes)
                 .iter()
                 .find(|n| n["serial"] == serial)?;

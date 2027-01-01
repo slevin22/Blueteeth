@@ -161,6 +161,8 @@ pub fn role_allows(role: Role, method: &str, path: &str) -> bool {
         return match path {
             "/api/v1/status" | "/api/v1/state" | "/api/v1/events" | "/api/v1/settings"
             | "/api/v1/signal" => true,
+            // That something was pressed somewhere, not what.
+            "/api/v1/inputs" => role != Role::Limited,
             // Has a node watch its radio.
             "/api/v1/radio" => role == Role::Operator,
             // For the tray's pop-up of a quick switch.

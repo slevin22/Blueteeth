@@ -139,6 +139,9 @@ pub struct Rules {
     pub margin_db: i16,
     /// Prefer the last node.
     pub prefer_last: bool,
+    /// Rather a node less busy than this, percent, if it hears the device at
+    /// `weak_level` or better (`None`: it doesn't matter).
+    pub crowded: Option<u8>,
     /// Per kind of device, prefer USB nodes hearing it at this level or
     /// better, dBm (`None`: no preference).
     pub wired: Wired,
@@ -185,6 +188,10 @@ pub struct NodeView {
     pub bluetooth_off: bool,
     /// It holds as many devices as it may.
     pub full: bool,
+    /// About how busy its radio is, percent ([`super::busy`]). A server of
+    /// before this doesn't say.
+    #[serde(default)]
+    pub busy: u8,
 }
 
 /// One node's readings in a decision.
@@ -198,6 +205,8 @@ pub struct Heard {
     pub corrected: i16,
     /// Connected by USB.
     pub usb: bool,
+    /// About how busy its radio is, percent.
+    pub busy: u8,
     /// Why it can't be chosen, if so.
     pub skip: Option<&'static str>,
 }
@@ -219,6 +228,11 @@ pub enum Why {
     /// Wi-Fi node that heard it better.
     Wired {
         /// The Wi-Fi node that heard it best.
+        best: String,
+    },
+    /// Less busy, and it heard the device well enough.
+    LessBusy {
+        /// The crowded node that would have been chosen.
         best: String,
     },
     /// The first choice failed; this was next.
@@ -403,6 +417,7 @@ impl Rules {
             weak_level: i16::from(roaming.weak_wait_dbm),
             margin_db: i16::from(roaming.margin_db),
             prefer_last: roaming.prefer_last,
+            crowded: roaming.less_busy.then_some(roaming.crowded_percent),
             wired: Wired {
                 controllers: roaming
                     .wired_controllers
@@ -452,6 +467,42 @@ pub fn choose_preferring(
         if heard.iter().any(|h| h.node == best && !h.usb) {
             decision.why = Why::Wired { best };
         }
+    }
+    decision
+}
+
+/// [`choose_preferring`], but rather a node that isn't crowded, if one hears
+/// the device well enough: the usual rules choose among those, and the others
+/// follow in the ranking.
+#[must_use]
+pub fn choose_uncrowded(
+    heard: &[Heard],
+    last: Option<&str>,
+    rules: &Rules,
+    wired: Option<i16>,
+) -> Decision {
+    let usual = choose_preferring(heard, last, rules, wired);
+    let Some(crowded) = rules.crowded else {
+        return usual;
+    };
+    let free = |h: &Heard| h.skip.is_none() && h.busy < crowded;
+    let chosen = heard.iter().find(|h| Some(&h.node) == usual.node.as_ref());
+    if chosen.is_none_or(free) {
+        return usual;
+    }
+    let good = |h: &&Heard| free(h) && h.corrected >= rules.weak_level;
+    let others: Vec<Heard> = heard.iter().filter(good).cloned().collect();
+    if others.is_empty() {
+        return usual;
+    }
+    let mut decision = choose_preferring(&others, last, rules, wired);
+    for node in usual.ranked {
+        if !decision.ranked.contains(&node) {
+            decision.ranked.push(node);
+        }
+    }
+    if let Some(best) = usual.node {
+        decision.why = Why::LessBusy { best };
     }
     decision
 }
@@ -794,6 +845,7 @@ impl Rooms {
                         average,
                         corrected: average + i16::from(view.map_or(0, |v| v.offset_db)),
                         usb: view.is_some_and(|v| v.usb),
+                        busy: view.map_or(0, |v| v.busy),
                         skip,
                     }
                 })
@@ -805,7 +857,7 @@ impl Rooms {
                     node: Some(node),
                     why: Why::Asked,
                 },
-                None => choose_preferring(
+                None => choose_uncrowded(
                     &heard,
                     device.last_node.as_deref(),
                     rules,
@@ -1353,6 +1405,9 @@ fn listed_view(node: &Value) -> Option<(String, NodeView)> {
         usb: node["link"] == "usb",
         bluetooth_off: false,
         full: node["devices"].as_u64().is_some_and(|n| n >= most),
+        busy: node["busy"]
+            .as_u64()
+            .map_or(0, |b| u8::try_from(b).unwrap_or(100)),
     };
     Some((node["serial"].as_str()?.to_owned(), view))
 }
@@ -1383,6 +1438,9 @@ fn why_text(why: &Why, name: &dyn Fn(&str) -> String) -> String {
             "plugged into a PC and heard well enough; preferred over {} on Wi-Fi",
             name(best)
         ),
+        Why::LessBusy { best } => {
+            format!("heard well enough and less busy; {} is crowded", name(best))
+        }
         Why::Next => "the first choice failed; next best".into(),
         Why::Asked => "you chose it".into(),
     }
@@ -1727,6 +1785,7 @@ impl Shared {
                 .collect()
         };
         let model = self.model();
+        let now = Instant::now();
         connected
             .iter()
             .map(|serial| {
@@ -1744,6 +1803,7 @@ impl Shared {
                     usb: state.is_some_and(|n| n.link == Link::Usb),
                     bluetooth_off: state.is_some_and(|n| n.bluetooth == Some(false)),
                     full: state.is_some_and(|n| n.devs.len() >= usize::from(max)),
+                    busy: state.map_or(0, |n| model.busy(n, now)),
                 };
                 (serial.clone(), view)
             })

@@ -146,6 +146,8 @@ const ENTRIES: &[&str] = &[
     "console_presets",
     "console_nodes",
     "console_own",
+    "console_names",
+    "floor_plan",
     "console_wake",
     "pads",
     "node_looks",

@@ -44,6 +44,7 @@ const STATE: &[&str] = &[
     "sent_keys",
     "button_profiles",
     "console_presets",
+    "console_names",
     "looks",
     "firmware_available",
 ];
@@ -57,6 +58,7 @@ const NODE: &[&str] = &[
     "protocol",
     "devices",
     "max_devices",
+    "busy",
     "frames_per_s",
     "dropped",
     "round_trip_ms",

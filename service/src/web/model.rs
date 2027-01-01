@@ -287,6 +287,9 @@ pub struct DeviceState {
     pub busid: Option<String>,
     /// Input reports.
     pub reports: Rate,
+    /// How often something on it was pressed, let go of or moved, going
+    /// round: what the map shows, never what it was.
+    pub inputs: u32,
     /// Running average of Bluetooth → service latency, µs.
     pub latency_us: Option<f64>,
     /// Battery, percent, where its profile knows it.
@@ -1005,6 +1008,7 @@ impl Model {
             product_id: dev.product_id,
             busid: routed.is_none().then(|| presented.busid.to_owned()),
             reports: Rate::default(),
+            inputs: 0,
             latency_us: None,
             battery: None,
             identify: false,
@@ -1158,6 +1162,11 @@ impl Model {
         }
         if let Some(device) = self.device_at(serial, dev) {
             device.reports.add(now);
+            // These only report what happens; a controller's controls are
+            // compared (`Self::device_controls`).
+            if matches!(device.kind, "keyboard" | "mouse") {
+                device.inputs = device.inputs.wrapping_add(1);
+            }
             #[allow(clippy::cast_precision_loss)] // µs latencies are small
             if let Some(sample) = latency_us.filter(|&l| l >= 0).map(|l| l as f64) {
                 device.latency_us = Some(
@@ -1170,6 +1179,13 @@ impl Model {
                 device.battery = battery;
             }
         }
+    }
+
+    /// How often each connected device had input, by address.
+    #[must_use]
+    pub fn inputs(&self) -> BTreeMap<String, u32> {
+        let connected = self.devices.iter().filter(|d| d.connected);
+        connected.map(|d| (d.address.clone(), d.inputs)).collect()
     }
 
     /// Whether a device sent input over a network link in the `within` before
@@ -1221,6 +1237,9 @@ impl Model {
     ) {
         if let Some(device) = self.device_at(serial, dev) {
             device.controls = Some(controls);
+            if changed {
+                device.inputs = device.inputs.wrapping_add(1);
+            }
             if changed || device.last_input.is_none() {
                 device.last_input = Some(now);
             }
@@ -1521,6 +1540,7 @@ impl Model {
                     product_id: 0,
                     busid: None,
                     reports: Rate::default(),
+                    inputs: 0,
                     latency_us: None,
                     battery: None,
                     identify: false,
@@ -1568,7 +1588,11 @@ impl Model {
         let nodes: Vec<Value> = self
             .nodes
             .iter()
-            .map(|n| node_json(n, config, now))
+            .map(|n| {
+                let mut json = node_json(n, config, now);
+                json["busy"] = json!(self.busy(n, now));
+                json
+            })
             .collect();
         let devices: Vec<Value> = self
             .devices

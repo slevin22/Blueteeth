@@ -1,9 +1,18 @@
 //! Rebalancing (docs/clustering.md, "Rebalance"): Wi-Fi nodes without a home
 //! server move, while nothing is connected to them, to the server that suits
-//! them best: one that isn't on Wi-Fi itself, if there is any, as everything
-//! would go through the air twice; of those the one their devices play on most, then one that is online
-//! most, then the one with the fewest nodes. A console's node goes where the
-//! nodes are that the controllers played on it connect through.
+//! them best. What counts, and in which order, is a setting
+//! (`network.rebalance_by`); to begin with:
+//!
+//! 1. `path`: the most direct and stable way to where their devices play
+//!    ([`path_cost`]). Worked out from who is on Wi-Fi, who passes input on
+//!    and how long each server is online; no delay is measured.
+//! 2. `cable`: a server that isn't on Wi-Fi itself.
+//! 3. `play`: the one their devices play on most.
+//! 4. `online`: one that is online most.
+//! 5. `even`: the one with the fewest nodes.
+//!
+//! A console's node goes where the nodes are that the controllers played on
+//! it connect through.
 //!
 //! The server that chooses rooms does it for the cluster
 //! ([`crate::computers::Computers::room_chooser`]). It notes every minute
@@ -23,6 +32,10 @@
 //! nothing moves until every server knows it.
 //!
 //! - `POST /api/v1/rebalance` looks at every node now.
+//! - `GET /api/v1/rebalance` says what that would do, and moves nothing:
+//!   `{"moves": [{"serial", "from", "to", "why"}], "later": [the same, for
+//!   nodes in use], "stays": [{"serial", "why"}]}`, where the last `why` is
+//!   `usb`, `home`, `updating` or `best`.
 //! - The state's `rebalance`, for an administrator: `{"moving": {"serial",
 //!   "to"}, "checking", "last": {"at", "by_hand", "moved": [{"serial", "to",
 //!   "ok"}]}, "too_old": [name, …], "on_wifi": [name, …]}`.
@@ -84,6 +97,11 @@ const FAILED_MS: u64 = 7 * DAY_MS;
 const PLAY_MARGIN: u32 = 60;
 /// Nor is a share of the time online this close.
 const ONLINE_MARGIN: f64 = 0.2;
+/// A way through the air counts as this many passings-on over a cable: it
+/// takes longer, and not always as long.
+const AIR: f64 = 3.0;
+/// Two ways this close are as good as each other.
+const PATH_MARGIN: f64 = 0.5;
 /// Time online counts once it was watched for a day.
 const WATCHED_ENOUGH: u32 = 24 * 60;
 
@@ -151,6 +169,18 @@ struct Move {
     since: Instant,
 }
 
+/// What decides where a node goes.
+struct Choice {
+    /// The servers it can go to, each with how many Wi-Fi nodes it has.
+    servers: BTreeMap<String, usize>,
+    /// The servers that are on Wi-Fi themselves.
+    on_wifi: BTreeSet<String>,
+    /// The days that count, added up.
+    seen: Day,
+    /// What decides, the most important first (`network.rebalance_by`).
+    goals: Vec<String>,
+}
+
 /// What only the thread that moves nodes uses.
 #[derive(Default)]
 struct Runner {
@@ -213,53 +243,143 @@ fn history<'a>(items: impl Iterator<Item = &'a Value>, today: u64) -> Day {
     sum
 }
 
-/// The server a node at `now_at` should move to, of the `servers` it can be
-/// on, each with how many nodes it has; `None` if it's well where it is.
-///
-/// Each question leaves only the servers that are as good as the best, or
-/// nearly, so a node isn't moved for next to nothing, nor back again.
-fn better(
-    now_at: &str,
-    servers: &BTreeMap<String, usize>,
+/// How long and unsteady the way is from a node on `server` to where its
+/// devices play: [`AIR`] for each time it goes through the air, 1 for being
+/// passed on to another server, and up to 1 for the time `server` is offline.
+/// The node's own Wi-Fi is the same for every server.
+fn path_cost(
+    server: &str,
+    on_wifi: &BTreeSet<String>,
     played: Option<&BTreeMap<String, u32>>,
     seen: &Day,
-) -> Option<(String, &'static str)> {
-    let mut left: Vec<&String> = servers.keys().collect();
-    let mut why = "it has fewer nodes";
-    let here = |left: &[&String]| left.iter().any(|s| *s == now_at);
-
-    let minutes = |s: &str| played.and_then(|p| p.get(s)).copied().unwrap_or(0);
-    let most = left.iter().map(|s| minutes(s)).max()?;
-    let total: u32 = left.iter().map(|s| minutes(s)).sum();
-    let enough = most.saturating_sub(PLAY_MARGIN.max(total / 5));
-    left.retain(|s| minutes(s) >= enough);
-    if !here(&left) {
-        why = "its devices play there most";
-    }
-
-    let online = |s: &str| seen.online(s).unwrap_or(1.0);
-    let best = left.iter().map(|s| online(s)).fold(0.0, f64::max);
-    let was_here = here(&left);
-    left.retain(|s| online(s) >= best - ONLINE_MARGIN);
-    if was_here && !here(&left) {
-        why = "that server is online more";
-    }
-
-    let count = |s: &str| servers.get(s).copied().unwrap_or(0);
-    let to = left.iter().min_by_key(|s| (count(s), s.as_str()))?;
-    // One more there and one less here must still be better.
-    (!here(&left) || count(to) + 2 <= count(now_at)).then(|| ((*to).clone(), why))
+) -> f64 {
+    let air = |s: &str| if on_wifi.contains(s) { AIR } else { 0.0 };
+    let total: u32 = played.iter().flat_map(|p| p.values()).sum();
+    let offline = 1.0 - seen.online(server).unwrap_or(1.0);
+    let way = if total < PLAY_MARGIN {
+        air(server) // not played enough to go by
+    } else {
+        let played = played.iter().flat_map(|p| p.iter());
+        played
+            .map(|(at, minutes)| {
+                let way = if at == server {
+                    air(server)
+                } else {
+                    // It comes in and goes out again through its own Wi-Fi.
+                    2.0 * air(server) + air(at) + 1.0
+                };
+                way * f64::from(*minutes) / f64::from(total)
+            })
+            .sum()
+    };
+    way + offline
 }
 
-/// The `servers` without those `on_wifi`, unless there is no other.
-fn wired_first(
-    mut servers: BTreeMap<String, usize>,
-    on_wifi: &BTreeSet<String>,
-) -> BTreeMap<String, usize> {
-    if servers.keys().any(|id| !on_wifi.contains(id)) {
-        servers.retain(|id, _| !on_wifi.contains(id));
+/// The server a node at `now_at` should move to, of those to choose from;
+/// `None` if it's well where it is. `played`: how long its devices played on
+/// each.
+///
+/// Each goal, in the owner's order, leaves only the servers that are as good
+/// as the best, or nearly, so a node isn't moved for next to nothing, nor
+/// back again.
+fn better(
+    now_at: &str,
+    choice: &Choice,
+    played: Option<&BTreeMap<String, u32>>,
+) -> Option<(String, &'static str)> {
+    let Choice {
+        servers,
+        on_wifi,
+        seen,
+        goals,
+    } = choice;
+    let mut left: Vec<&String> = servers.keys().collect();
+    let here = |left: &[&String]| left.iter().any(|s| *s == now_at);
+    let count = |s: &str| servers.get(s).copied().unwrap_or(0);
+    let mut why = None;
+    for goal in goals {
+        let reason = match goal.as_str() {
+            "path" => {
+                let cost = |s: &str| path_cost(s, on_wifi, played, seen);
+                let best = left.iter().map(|s| cost(s)).fold(f64::MAX, f64::min);
+                left.retain(|s| cost(s) <= best + PATH_MARGIN);
+                "the way through there is more direct and stable"
+            }
+            "cable" => {
+                if left.iter().any(|s| !on_wifi.contains(*s)) {
+                    left.retain(|s| !on_wifi.contains(*s));
+                }
+                "its server is on Wi-Fi itself"
+            }
+            "play" => {
+                let minutes = |s: &str| played.and_then(|p| p.get(s)).copied().unwrap_or(0);
+                let most = left.iter().map(|s| minutes(s)).max()?;
+                let total: u32 = left.iter().map(|s| minutes(s)).sum();
+                let enough = most.saturating_sub(PLAY_MARGIN.max(total / 5));
+                left.retain(|s| minutes(s) >= enough);
+                "its devices play there most"
+            }
+            "online" => {
+                let online = |s: &str| seen.online(s).unwrap_or(1.0);
+                let best = left.iter().map(|s| online(s)).fold(0.0, f64::max);
+                left.retain(|s| online(s) >= best - ONLINE_MARGIN);
+                "that server is online more"
+            }
+            "even" => {
+                // One more there and one less here must still be better.
+                let fewest = left.iter().map(|s| count(s)).min()?;
+                if here(&left) && fewest + 2 <= count(now_at) {
+                    left.retain(|s| s.as_str() != now_at);
+                }
+                left.retain(|s| s.as_str() == now_at || count(s) == fewest);
+                "it has fewer nodes"
+            }
+            _ => continue, // of a newer version
+        };
+        if why.is_none() && !here(&left) {
+            why = Some(reason);
+        }
     }
-    servers
+    if here(&left) {
+        return None;
+    }
+    let to = left.iter().min_by_key(|s| (count(s), s.as_str()))?;
+    Some(((*to).clone(), why.unwrap_or("its server takes no nodes")))
+}
+
+/// What a look by hand would do, as `GET /api/v1/rebalance` says it: the
+/// moves, one after the other, those that wait until the node is free, and
+/// why each other node stays.
+fn planned(nodes: &[Held], mut choice: Choice) -> Value {
+    let (mut moves, mut later, mut stays) = (Vec::new(), Vec::new(), Vec::new());
+    // Those in use last: they move after the others.
+    let (used, free): (Vec<&Held>, Vec<&Held>) = nodes.iter().partition(|n| n.in_use);
+    for node in free.into_iter().chain(used) {
+        let stay = if !node.wifi {
+            "usb"
+        } else if node.has_home {
+            "home"
+        } else if !node.may_move {
+            "updating"
+        } else {
+            "best"
+        };
+        let to = (stay == "best")
+            .then(|| better(&node.by, &choice, choice.seen.play.get(&node.serial)))
+            .flatten();
+        let Some((to, why)) = to else {
+            stays.push(json!({ "serial": node.serial, "why": stay }));
+            continue;
+        };
+        let to_do = if node.in_use { &mut later } else { &mut moves };
+        to_do.push(json!({ "serial": node.serial, "from": node.by, "to": to, "why": why }));
+        // The next one is looked at with this one there.
+        if let Some(has) = choice.servers.get_mut(&node.by) {
+            *has = has.saturating_sub(1);
+        }
+        *choice.servers.entry(to).or_default() += 1;
+    }
+    json!({ "moves": moves, "later": later, "stays": stays })
 }
 
 /// Whether this computer's only way to the network is Wi-Fi. One that has a
@@ -477,6 +597,55 @@ impl Shared {
         Ok(json!({ "asked": true }))
     }
 
+    /// `GET /api/v1/rebalance`: what [`Self::rebalance_now`] would do, as
+    /// things are now.
+    ///
+    /// # Errors
+    /// [`Refused`]: 409 as there.
+    pub fn rebalance_preview(&self) -> Result<Value, Refused> {
+        if self.rebalance_json().is_null() {
+            return Err(refused(409, "There is no other server to move nodes to"));
+        }
+        let state = self.recent_state();
+        let homes = self.nodes_with_home();
+        let nodes = held(&state, &self.computers().own_id(), &homes);
+        let choice = self.to_choose_from(&nodes, &self.servers_online(), now_ms());
+        Ok(planned(&nodes, choice))
+    }
+
+    fn nodes_with_home(&self) -> BTreeSet<String> {
+        let config = self.config();
+        let homes = config.nodes.iter().filter(|(_, n)| n.home.is_some());
+        homes.map(|(serial, _)| serial.clone()).collect()
+    }
+
+    /// The servers online, this one too.
+    fn servers_online(&self) -> BTreeSet<String> {
+        let hub = self.computers();
+        let others = hub.remote_status().into_iter().map(|(id, _, _)| id);
+        others
+            .filter(|id| !hub.is_client(id))
+            .chain([hub.own_id()])
+            .collect()
+    }
+
+    /// What decides where a node goes.
+    fn to_choose_from(&self, nodes: &[Held], online: &BTreeSet<String>, now_ms: u64) -> Choice {
+        let hub = self.computers();
+        let mut servers: BTreeMap<String, usize> = BTreeMap::new();
+        for id in online.iter().filter(|id| hub.takes_wifi_nodes(id)) {
+            let has = nodes.iter().filter(|n| n.wifi && n.by == **id).count();
+            servers.insert(id.clone(), has);
+        }
+        let items = hub.sharing().under(DAY);
+        Choice {
+            servers,
+            on_wifi: self.servers_on_wifi(),
+            seen: history(items.iter().map(|(_, item)| item), now_ms / DAY_MS),
+            goals: self.config().settings.network.rebalance_by.clone(),
+        }
+    }
+
     /// Counts, and moves nodes; called once a second.
     pub fn rebalance_tick(&self, now: Instant, now_ms: u64) {
         let looked = *lock(&self.rebalance.on_wifi);
@@ -514,21 +683,10 @@ impl Shared {
 
         let state = self.recent_state();
         let own = self.computers().own_id();
-        let (homes, on) = {
-            let config = self.config();
-            let homes = config.nodes.iter().filter(|(_, n)| n.home.is_some());
-            let homes: BTreeSet<String> = homes.map(|(s, _)| s.clone()).collect();
-            (homes, config.settings.network.rebalance)
-        };
+        let homes = self.nodes_with_home();
+        let on = self.config().settings.network.rebalance;
         let nodes = held(&state, &own, &homes);
-        let online: BTreeSet<String> = self
-            .computers()
-            .remote_status()
-            .into_iter()
-            .map(|(id, _, _)| id)
-            .filter(|id| !self.computers().is_client(id))
-            .chain([own.clone()])
-            .collect();
+        let online = self.servers_online();
         for node in &nodes {
             if node.in_use {
                 runner.idle.remove(&node.serial);
@@ -611,16 +769,8 @@ impl Shared {
         now_ms: u64,
     ) {
         let hub = self.computers();
-        let mut servers: BTreeMap<String, usize> = BTreeMap::new();
-        for id in online.iter().filter(|id| hub.takes_wifi_nodes(id)) {
-            let has = nodes.iter().filter(|n| n.wifi && n.by == **id).count();
-            servers.insert(id.clone(), has);
-        }
-        let on_wifi = self.servers_on_wifi();
-        let servers = wired_first(servers, &on_wifi);
-        let items = hub.sharing().under(DAY);
-        let mut seen = history(items.iter().map(|(_, item)| item), now_ms / DAY_MS);
-        seen.add(&runner.count);
+        let mut choice = self.to_choose_from(nodes, online, now_ms);
+        choice.seen.add(&runner.count);
 
         while let Some(serial) = runner.queue.pop_front() {
             let node = nodes.iter().find(|n| n.serial == serial);
@@ -633,18 +783,12 @@ impl Shared {
             if !runner.by_hand && (idle < IDLE_FOR || rests(noted.as_ref(), None, now_ms)) {
                 continue;
             }
-            let Some((to, why)) = better(&node.by, &servers, seen.play.get(&serial), &seen) else {
+            let Some((to, why)) = better(&node.by, &choice, choice.seen.play.get(&serial)) else {
                 continue;
             };
             if !runner.by_hand && rests(noted.as_ref(), Some(&to), now_ms) {
                 continue;
             }
-            let off_wifi = on_wifi.contains(&node.by) && !on_wifi.contains(&to);
-            let why = if off_wifi {
-                "its server is on Wi-Fi itself"
-            } else {
-                why
-            };
             let name = hub.name_of(&to).unwrap_or_else(|| to.clone());
             info!("rebalance: node {serial} moves to {name}: {why}");
             lock(&self.rebalance.said).moving = Some((serial.clone(), to.clone()));
@@ -739,7 +883,20 @@ mod tests {
         played: &[(&str, u32)],
         seen: &Day,
     ) -> Option<String> {
-        better(at, &map(servers), Some(&map(played)), seen).map(|(to, _)| to)
+        better(at, &choice(servers, &[], seen), Some(&map(played))).map(|(to, _)| to)
+    }
+
+    fn choice(servers: &[(&str, usize)], on_wifi: &[&str], seen: &Day) -> Choice {
+        Choice {
+            servers: map(servers),
+            on_wifi: on_wifi.iter().map(|id| (*id).to_owned()).collect(),
+            seen: Day {
+                all: seen.all,
+                on: seen.on.clone(),
+                ..Day::default()
+            },
+            goals: Config::default().settings.network.rebalance_by,
+        }
     }
 
     #[test]
@@ -760,19 +917,70 @@ mod tests {
     }
 
     #[test]
-    fn a_server_on_wifi_is_used_only_if_there_is_no_other() {
+    fn the_way_comes_first_then_a_cable_and_the_owner_can_change_that() {
         let seen = watched(&[(TV, 10_000), (DESK, 10_000), (LAPTOP, 10_000)]);
-        let all = map(&[(TV, 4), (DESK, 1), (LAPTOP, 0)]);
-        let played = map(&[(LAPTOP, 5_000), (TV, 900)]);
-        let wifi = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect();
-        let to = |at: &str, on_wifi: &[&str]| {
-            let servers = wired_first(all.clone(), &wifi(on_wifi));
-            better(at, &servers, Some(&played), &seen).map(|(to, _)| to)
+        let all = [(TV, 4), (DESK, 1), (LAPTOP, 0)];
+        let to = |at: &str, on_wifi: &[&str], played: &[(&str, u32)], goals: Option<&[&str]>| {
+            let mut choice = choice(&all, on_wifi, &seen);
+            if let Some(goals) = goals {
+                choice.goals = goals.iter().map(|g| (*g).to_owned()).collect();
+            }
+            better(at, &choice, Some(&map(played))).map(|(to, _)| to)
         };
-        assert_eq!(to(TV, &[]).as_deref(), Some(LAPTOP), "played on most");
-        assert_eq!(to(LAPTOP, &[LAPTOP]).as_deref(), Some(TV));
-        assert_eq!(to(TV, &[LAPTOP]), None, "it's well there");
-        assert_eq!(to(LAPTOP, &[TV, DESK, LAPTOP]), None, "all are");
+        let mostly = [(LAPTOP, 5_000), (TV, 900)];
+        let only = [(LAPTOP, 5_000)];
+        assert_eq!(to(TV, &[], &mostly, None).as_deref(), Some(LAPTOP));
+        // Through a laptop on Wi-Fi to another server: in and out by air.
+        assert_eq!(to(LAPTOP, &[LAPTOP], &mostly, None).as_deref(), Some(TV));
+        assert_eq!(to(TV, &[LAPTOP], &mostly, None), None, "it's well there");
+        // All they ever play on: straight there, whatever it's on…
+        assert_eq!(to(TV, &[LAPTOP], &only, None).as_deref(), Some(LAPTOP));
+        // …unless a cable matters more.
+        let cable = ["cable", "path"];
+        let there = to(LAPTOP, &[LAPTOP], &only, Some(&cable));
+        assert_eq!(there.as_deref(), Some(DESK));
+        // Never played on: not to one on Wi-Fi.
+        assert_eq!(to(LAPTOP, &[LAPTOP], &[], None).as_deref(), Some(DESK));
+        assert_eq!(to(TV, &[], &[], Some(&[])), None, "nothing counts");
+    }
+
+    #[test]
+    fn a_preview_counts_each_move_it_makes() {
+        let node = |serial: &str, by: &str| Held {
+            serial: serial.into(),
+            by: by.into(),
+            wifi: true,
+            may_move: true,
+            has_home: false,
+            in_use: false,
+        };
+        let busy = Held {
+            in_use: true,
+            ..node("N4", TV)
+        };
+        let nodes = [node("N1", TV), node("N2", TV), node("N3", TV), busy];
+        let choice = Choice {
+            servers: map(&[(TV, 4), (DESK, 2)]),
+            ..choice(&[], &[], &Day::default())
+        };
+        let plan = planned(&nodes, choice);
+        let moves = plan["moves"].as_array().unwrap();
+        // After the first, one more would be no better.
+        assert_eq!(moves.len(), 1);
+        assert_eq!(
+            (&moves[0]["serial"], &moves[0]["to"]),
+            (&json!("N1"), &json!(DESK))
+        );
+        assert_eq!(plan["stays"][0], json!({"serial": "N2", "why": "best"}));
+        assert_eq!(plan["later"], json!([]), "nor for the one in use");
+        // One more there: the one in use waits for its turn.
+        let choice = Choice {
+            servers: map(&[(TV, 4), (DESK, 0)]),
+            ..super::tests::choice(&[], &[], &Day::default())
+        };
+        let plan = planned(&[nodes[3].clone(), nodes[0].clone()], choice);
+        assert_eq!(plan["moves"][0]["serial"], "N1");
+        assert_eq!(plan["later"][0]["serial"], "N4");
     }
 
     #[test]
@@ -945,7 +1153,10 @@ mod tests {
     #[test]
     fn a_node_leaves_a_server_that_is_on_wifi() {
         let shared = cluster();
-        // Its devices play on the desk PC most, but that is on Wi-Fi.
+        // Its devices play on the desk PC most, but that is on Wi-Fi, and the
+        // owner has a cable count first.
+        let goals = ["cable", "path", "play", "online", "even"];
+        shared.config().settings.network.rebalance_by = goals.map(str::to_owned).to_vec();
         let on_wifi = |desk: bool, here: bool| {
             let status = json!({"nodes": [], "devices": [],
                                 "rebalance": {"moving": null, "on_wifi": desk}});

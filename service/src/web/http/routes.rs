@@ -66,6 +66,8 @@ pub enum Route {
     NodeLook(String),
     /// `POST /api/v1/wifi/change`: several nodes at once.
     ChangeWifi,
+    /// `GET /api/v1/rebalance`: what that would do.
+    PreviewRebalance,
     /// `POST /api/v1/rebalance`: look now for nodes to move.
     Rebalance,
     /// `POST /api/v1/wifi/saved`.
@@ -144,6 +146,20 @@ pub enum Route {
     PatchButtons(String),
     /// `DELETE /api/v1/button-profiles/<id>`.
     RemoveButtons(String),
+    /// `GET /api/v1/inputs[?computer=<id>]`: how often each device that plays
+    /// on that computer, else this one, had input ([`crate::web::model::Model::inputs`]).
+    /// The map asks a few times a second while it moves with real input.
+    Inputs(Option<String>),
+    /// `POST /api/v1/floor-plan` ([`crate::web::floor_plan`]).
+    SetFloorPlan,
+    /// `PATCH /api/v1/coverage/<id>`.
+    PlaceSpot(String),
+    /// `POST /api/v1/console-names` ([`crate::web::console_names`]).
+    AddConsoleName,
+    /// `PATCH /api/v1/console-names/<id>`.
+    PatchConsoleName(String),
+    /// `DELETE /api/v1/console-names/<id>`.
+    RemoveConsoleName(String),
     /// `POST /api/v1/console-presets` ([`crate::web::console_presets`]).
     AddConsolePreset,
     /// `PATCH /api/v1/console-presets/<id>`.
@@ -352,6 +368,16 @@ pub fn route(method: &str, url: &str) -> Route {
                     None => Route::NotFound,
                 }
             }
+            ["inputs"] => {
+                let pc = query_param(query, "computer").map(str::to_owned);
+                if pc
+                    .as_deref()
+                    .is_some_and(|id| !crate::computers::is_computer_id(id))
+                {
+                    return Route::NotFound;
+                }
+                only("GET", Route::Inputs(pc))
+            }
             ["signal"] => {
                 let device = query_param(query, "device")
                     .map(|d| d.replace("%3A", ":").replace("%3a", ":"))
@@ -433,11 +459,22 @@ pub fn route(method: &str, url: &str) -> Route {
                 "DELETE" => Route::RemoveSpot(None),
                 _ => Route::WrongMethod,
             },
-            ["coverage", id] => only("DELETE", Route::RemoveSpot(Some((*id).to_owned()))),
+            ["coverage", id] => match method {
+                "PATCH" => Route::PlaceSpot((*id).to_owned()),
+                "DELETE" => Route::RemoveSpot(Some((*id).to_owned())),
+                _ => Route::WrongMethod,
+            },
+            ["floor-plan"] => only("POST", Route::SetFloorPlan),
             ["button-profiles"] => only("POST", Route::AddButtons),
             ["button-profiles", id] if quick::valid_id(id) => match method {
                 "PATCH" => Route::PatchButtons((*id).to_owned()),
                 "DELETE" => Route::RemoveButtons((*id).to_owned()),
+                _ => Route::WrongMethod,
+            },
+            ["console-names"] => only("POST", Route::AddConsoleName),
+            ["console-names", id] if quick::valid_id(id) => match method {
+                "PATCH" => Route::PatchConsoleName((*id).to_owned()),
+                "DELETE" => Route::RemoveConsoleName((*id).to_owned()),
                 _ => Route::WrongMethod,
             },
             ["console-presets"] => only("POST", Route::AddConsolePreset),
@@ -589,7 +626,11 @@ pub fn route(method: &str, url: &str) -> Route {
                 _ => Route::WrongMethod,
             },
             ["wifi", "change"] => only("POST", Route::ChangeWifi),
-            ["rebalance"] => only("POST", Route::Rebalance),
+            ["rebalance"] => match method {
+                "GET" => Route::PreviewRebalance,
+                "POST" => Route::Rebalance,
+                _ => Route::WrongMethod,
+            },
             ["wifi", "saved"] => match method {
                 "POST" => Route::SaveWifi,
                 "DELETE" => Route::ForgetSavedWifi,

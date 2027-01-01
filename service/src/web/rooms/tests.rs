@@ -10,6 +10,7 @@ fn rules() -> Rules {
         weak_level: -75,
         margin_db: 6,
         prefer_last: true,
+        crowded: Some(50),
         wired: Wired::default(),
         kinds: BTreeMap::new(),
     }
@@ -21,6 +22,7 @@ fn heard(node: &str, corrected: i16, usb: bool) -> Heard {
         average: corrected,
         corrected,
         usb,
+        busy: 0,
         skip: None,
     }
 }
@@ -37,6 +39,34 @@ fn view(offset_db: i8) -> NodeView {
         offset_db,
         usb: true,
         ..NodeView::default()
+    }
+}
+
+#[test]
+fn a_crowded_node_loses_to_one_that_hears_well_enough() {
+    let busy = |node, dbm, busy| Heard {
+        busy,
+        ..heard(node, dbm, true)
+    };
+    let pick = |all: &[Heard], rules: &Rules| choose_uncrowded(all, Some("A"), rules, None);
+    let all = [busy("A", -50, 62), busy("B", -70, 49), busy("C", -60, 80)];
+    let d = pick(&all, &rules());
+    assert_eq!(d.node.as_deref(), Some("B"));
+    assert_eq!(d.why, Why::LessBusy { best: "A".into() });
+    assert_eq!(d.ranked, ["B", "A", "C"], "the crowded ones are next");
+    // Only weakly heard, all crowded, or the owner goes by signal only.
+    for (all, rules) in [
+        ([busy("A", -50, 62), busy("B", -76, 0)], rules()),
+        ([busy("A", -50, 62), busy("B", -60, 50)], rules()),
+        (
+            [busy("A", -50, 62), busy("B", -60, 0)],
+            Rules {
+                crowded: None,
+                ..rules()
+            },
+        ),
+    ] {
+        assert_eq!(pick(&all, &rules).node.as_deref(), Some("A"));
     }
 }
 

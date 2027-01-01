@@ -89,6 +89,20 @@ impl Window {
         refusable(answer.map(|f| testing::shown(f, may_see)), 200)
     }
 
+    /// How often each device had input that plays on the computer `pc`, or on
+    /// this one.
+    pub(super) fn inputs(&self, pc: Option<&str>) -> Answer {
+        let own_id = self.shared.computers().own_id();
+        match pc.filter(|id| *id != own_id) {
+            Some(pc) => refusable(
+                self.shared
+                    .ask_server(pc, "GET", "/api/v1/inputs", &Value::Null),
+                200,
+            ),
+            None => ok(&json!({ "inputs": self.shared.model().inputs() })),
+        }
+    }
+
     /// A device's signal over the last ten minutes. The server holding its
     /// node hears it, so that one's readings are added to this one's.
     pub(super) fn signal(&self, address: &str, passed_on: bool) -> Answer {

@@ -56,6 +56,7 @@ impl Window {
             Route::IdentifyDevice(_)
             | Route::AnswerAutomation(_)
             | Route::Signal(Some(_))
+            | Route::Inputs(_)
             | Route::DiagnoseDevice(_) => self.forwarded(method, path, body),
             // What 0.9.4 asks: the same without the keys held.
             Route::DiagnoseKeys(address) => {
@@ -110,8 +111,12 @@ impl Window {
                 | Route::RemoveAdapter(_)
                 | Route::AdapterAction(..)
         );
-        // How well this server's nodes hear a device.
-        let signal = matches!(route(method, path), Route::Signal(Some(_)));
+        // How well this server's nodes hear a device, and whether the ones
+        // that play here have input.
+        let signal = matches!(
+            route(method, path),
+            Route::Signal(Some(_)) | Route::Inputs(_)
+        );
         // Its log and diagnostics, for the cluster's servers only (the same).
         let logs = about_logs(method, path);
         // Upgrading this server, for the cluster's servers only (the same).

@@ -416,6 +416,7 @@ impl Window {
                 ok(&json!({ "lines": lines, "last": last }))
             }
             Route::Events => return Reply::Events,
+            Route::Inputs(pc) => self.inputs(pc.filter(|_| !passed_on).as_deref()),
             Route::Signal(Some(address)) => self.signal(&address, passed_on),
             Route::Radio(node, after) => self.radio(&node, after),
             Route::Capture(after, log) => {
@@ -469,6 +470,7 @@ impl Window {
                 refusable(self.shared.change_node_wifi(&serial, &request.body), 202)
             }
             Route::ChangeWifi => refusable(Shared::change_wifi(&self.shared, &request.body), 202),
+            Route::PreviewRebalance => refusable(self.shared.rebalance_preview(), 200),
             Route::Rebalance => refusable(self.shared.rebalance_now(), 202),
             Route::SaveWifi => refusable(self.shared.save_wifi(&request.body), 200),
             Route::ForgetSavedWifi => refusable(self.shared.forget_saved_wifi(), 200),
@@ -571,12 +573,19 @@ impl Window {
             }
             Route::ListPrograms(id) => self.list_programs(&id, passed_on),
             Route::AddSpot => self.quick_edit(&request.body, |s, b| s.add_spot(b)),
+            Route::PlaceSpot(id) => self.quick_edit(&request.body, |s, b| s.place_spot(&id, b)),
+            Route::SetFloorPlan => self.quick_edit(&request.body, |s, b| s.set_floor_plan(b)),
             Route::RemoveSpot(id) => refusable(self.shared.remove_spot(id.as_deref()), 200),
             Route::AddButtons => self.quick_edit(&request.body, |s, b| s.add_button_profile(b)),
             Route::PatchButtons(id) => {
                 self.quick_edit(&request.body, |s, b| s.patch_button_profile(&id, b))
             }
             Route::RemoveButtons(id) => refusable(self.shared.remove_button_profile(&id), 200),
+            Route::AddConsoleName => self.quick_edit(&request.body, |s, b| s.add_console_name(b)),
+            Route::PatchConsoleName(id) => {
+                self.quick_edit(&request.body, |s, b| s.patch_console_name(&id, b))
+            }
+            Route::RemoveConsoleName(id) => refusable(self.shared.remove_console_name(&id), 200),
             Route::AddConsolePreset => {
                 self.quick_edit(&request.body, |s, b| s.add_console_preset(b))
             }

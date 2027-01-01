@@ -19,8 +19,10 @@ use serde_json::Value;
 
 use crate::automation::{Active, Automation, PlayedBefore};
 use crate::console::presets::{self, ConsolePreset};
+use crate::console_names::ConsoleName;
 use crate::console_wake::ConsoleWake;
 use crate::fields::{self, Fields};
+use crate::floor_plan::Floor;
 use crate::looks::{Gradient, NodeLook};
 use crate::pads_kept::PassedOn;
 use crate::profile::actions::{self, Actions, Step};
@@ -292,6 +294,11 @@ pub struct Roaming {
     pub margin_db: u8,
     /// Prefer the node a device used last.
     pub prefer_last: bool,
+    /// Rather a node that isn't crowded, if it hears the device at
+    /// `weak_wait_dbm` or better.
+    pub less_busy: bool,
+    /// Crowded: about this busy or more, percent (20-95).
+    pub crowded_percent: u8,
     /// A Classic device's new link below this is dropped, dBm (-127 to 0;
     /// 0: never). Node setting 0x04.
     pub weak_dbm: i8,
@@ -385,6 +392,9 @@ pub struct Network {
     /// Now and then, move idle Wi-Fi nodes without a home server to the
     /// server that suits them (`super::rebalance`). One for the cluster.
     pub rebalance: bool,
+    /// What decides where they go, the most important first: each of
+    /// [`REBALANCE_GOALS`] once, or left out if it doesn't count.
+    pub rebalance_by: Vec<String>,
 }
 
 /// Several Blueteeth computers (`crate::computers`): where devices play by
@@ -792,6 +802,9 @@ pub struct Room {
 
 /// The most quick switches.
 pub const MAX_QUICK_SWITCHES: usize = 16;
+/// What `network.rebalance_by` can name (`super::rebalance`), in the order
+/// they count unless the owner changes it.
+pub const REBALANCE_GOALS: [&str; 5] = ["path", "cable", "play", "online", "even"];
 /// The most devices one moves.
 const MAX_SWITCHED: usize = 8;
 /// The most devices left out of one's kind.
@@ -891,6 +904,14 @@ pub struct Config {
     /// for the same reason.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub console_own: BTreeMap<String, ConsolePreset>,
+    /// What the nodes that are controllers play on, by name
+    /// (`crate::console_names`), by id. Only written when there are any.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub console_names: BTreeMap<String, ConsoleName>,
+    /// The home as drawn (`crate::floor_plan`): its floors, by id. Only
+    /// written when there are any.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub floor_plan: BTreeMap<String, Floor>,
     /// How to wake the console each node is plugged into
     /// (`super::console_wake`), by serial. Apart for the same reason.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -1327,6 +1348,8 @@ impl Default for Roaming {
             weak_wait_dbm: -75,
             margin_db: 6,
             prefer_last: true,
+            less_busy: true,
+            crowded_percent: 50,
             weak_dbm: -85,
             check_ms: 1500,
             deny_s: 10,
@@ -1367,6 +1390,7 @@ impl Default for Network {
             block_subnets: Vec::new(),
             quiet_wifi: false,
             rebalance: false,
+            rebalance_by: REBALANCE_GOALS.map(str::to_owned).to_vec(),
         }
     }
 }
@@ -2004,6 +2028,7 @@ impl Config {
         let before = self.played_before.remove(address);
         if completely {
             self.gradients.remove(address);
+            self.take_off_plan(&format!("d:{address}"));
             return settings.is_some() | self.forgotten.remove(address).is_some();
         }
         let own_name = own_name.map(str::trim).filter(|n| !n.is_empty());
@@ -2399,6 +2424,8 @@ impl Config {
         let mut changed = self.nodes.remove(serial).is_some();
         changed |= self.node_looks.remove(serial).is_some();
         changed |= self.pads.remove(serial).is_some();
+        changed |= self.leave_console(serial);
+        changed |= self.take_off_plan(&format!("n:{serial}"));
         if !serial.is_empty() && self.solo == serial {
             self.solo.clear();
             changed = true;
@@ -2498,6 +2525,13 @@ const PLAYERS: &[&str] = &["auto", "1", "2", "3", "4", "5", "6", "7", "8"];
 
 impl Settings {
     fn check(&self) -> Result<(), SettingsError> {
+        let goals = &self.network.rebalance_by;
+        for (at, goal) in goals.iter().enumerate() {
+            one_of("network.rebalance_by", goal, &REBALANCE_GOALS)?;
+            if goals[..at].contains(goal) {
+                return Err(problem("network.rebalance_by", "has one of them twice"));
+            }
+        }
         let g = &self.general;
         one_of(
             "general.open_on_start",
@@ -2584,6 +2618,7 @@ impl Settings {
         within("roaming.weak_wait_ms", r.weak_wait_ms, 0, 3000)?;
         within("roaming.weak_wait_dbm", r.weak_wait_dbm, -100, -40)?;
         within("roaming.margin_db", r.margin_db, 0, 20)?;
+        within("roaming.crowded_percent", r.crowded_percent, 20, 95)?;
         within("roaming.weak_dbm", r.weak_dbm, -127, 0)?;
         within("roaming.check_ms", r.check_ms, 250, 10_000)?;
         within("roaming.deny_s", r.deny_s, 1, 255)?;
@@ -3030,6 +3065,7 @@ fn settings_applies(patch: &Value) -> Applies {
                         | "allow_subnets"
                         | "block_subnets"
                         | "rebalance"
+                        | "rebalance_by"
                         | "phone_controllers"
                         | "operators_add_phones",
                     )
@@ -3041,6 +3077,8 @@ fn settings_applies(patch: &Value) -> Applies {
                         | "weak_wait_dbm"
                         | "margin_db"
                         | "prefer_last"
+                        | "less_busy"
+                        | "crowded_percent"
                         | "weak_dbm"
                         | "deny_s"
                         | "handoff"
