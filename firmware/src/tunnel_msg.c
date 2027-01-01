@@ -345,7 +345,65 @@ bool tunnel_pair_decode(const uint8_t *payload, size_t length, tunnel_pair_t *pa
     pair->transport    = payload[0];
     pair->address_type = payload[1];
     memcpy(pair->address, payload + 2, TUNNEL_ADDRESS_LEN);
+    pair->audio = length > TUNNEL_PAIR_LEN && (payload[TUNNEL_PAIR_LEN] & TUNNEL_PAIR_AUDIO) != 0;
     return pair->transport == TUNNEL_TRANSPORT_CLASSIC || pair->transport == TUNNEL_TRANSPORT_LE;
+}
+
+size_t tunnel_audio_format_encode(const tunnel_audio_format_t *format, uint8_t *out,
+                                  size_t out_size)
+{
+    writer_t writer = writer_start(out, out_size);
+    put_u8(&writer, format->dev);
+    put_u8(&writer, format->codec);
+    put_u16(&writer, format->rate);
+    put_u8(&writer, format->channels);
+    put_u8(&writer, format->blocks);
+    put_u8(&writer, format->subbands);
+    put_u8(&writer, format->allocation);
+    put_u8(&writer, format->bitpool_min);
+    put_u8(&writer, format->bitpool_max);
+    put_u16(&writer, format->max_payload);
+    put_u8(&writer, format->volume);
+    return writer_finish(&writer);
+}
+
+size_t tunnel_audio_status_encode(const tunnel_audio_status_t *status, uint8_t *out,
+                                  size_t out_size)
+{
+    writer_t writer = writer_start(out, out_size);
+    put_u8(&writer, status->dev);
+    put_u8(&writer, status->state);
+    put_u16(&writer, status->waiting_ms);
+    put_u16(&writer, status->missing);
+    put_u16(&writer, status->late);
+    put_u16(&writer, status->empty);
+    return writer_finish(&writer);
+}
+
+bool tunnel_audio_play_decode(const uint8_t *payload, size_t length, uint8_t *dev, bool *playing,
+                              uint16_t *keep_ms)
+{
+    if (length < TUNNEL_AUDIO_PLAY_LEN) {
+        return false;
+    }
+    *dev     = payload[0];
+    *playing = payload[1] != 0;
+    *keep_ms = le_rd16(payload + 2);
+    return true;
+}
+
+bool tunnel_audio_data_decode(const uint8_t *payload, size_t length, tunnel_audio_data_t *data)
+{
+    if (length <= TUNNEL_AUDIO_DATA_FIXED || length > TUNNEL_MAX_PAYLOAD) {
+        return false;
+    }
+    data->dev    = payload[0];
+    data->number = le_rd16(payload + 1);
+    data->frames = payload[3];
+    data->data   = payload + TUNNEL_AUDIO_DATA_FIXED;
+    data->length = (uint16_t)(length - TUNNEL_AUDIO_DATA_FIXED);
+    return data->frames >= 1 && data->frames <= TUNNEL_AUDIO_MAX_FRAMES &&
+           data->length % data->frames == 0;
 }
 
 bool tunnel_unknown_answer_decode(const uint8_t *payload, size_t length,

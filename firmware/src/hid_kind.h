@@ -7,6 +7,8 @@
  * protocol/hid-kind-vectors.txt.
  *
  * Rules, first match wins:
+ * 0. A top-level collection of page 0xFFBA, usage 0x01, which audio.c makes
+ *    up for headphones: audio.
  * 1. IDs from a known source (Device ID or PnP ID) with Nintendo's
  *    (0x057E) or Valve's (0x28DE) USB vendor ID: a controller. Switch 2
  *    controllers are announced with a made-up vendor descriptor, and Steam
@@ -39,6 +41,7 @@ typedef enum {
     HID_KIND_KEYBOARD   = 2,
     HID_KIND_CONTROLLER = 3,
     HID_KIND_OTHER      = 4,
+    HID_KIND_AUDIO      = 5, // plays sound; never moved
 } hid_kind_t;
 
 // clang-format off
@@ -68,7 +71,7 @@ enum {
 hid_kind_t hid_kind_classify(const uint8_t *descriptor, size_t length, uint8_t id_source,
                              uint16_t vendor_id);
 
-// Key 0x0E's bit for `kind`; 0 for HID_KIND_UNKNOWN.
+// Key 0x0E's bit for `kind`; 0 for HID_KIND_UNKNOWN and HID_KIND_AUDIO.
 uint8_t hid_kind_bit(hid_kind_t kind);
 
 // Whether a device of `kind` may be handed off, with key 0x0E = `kinds` and
@@ -77,7 +80,7 @@ uint8_t hid_kind_bit(hid_kind_t kind);
 // Whether handoff is on at all (key 0x06) is the caller's check.
 bool hid_kind_may_move(hid_kind_t kind, uint8_t kinds, uint8_t choice);
 
-// "mouse", "keyboard", "controller", "other" or "unknown", for logs.
+// "mouse", "keyboard", "controller", "other", "audio" or "unknown", for logs.
 const char *hid_kind_name(hid_kind_t kind);
 
 #endif // HID_KIND_H

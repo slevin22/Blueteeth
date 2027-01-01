@@ -167,7 +167,7 @@ impl Wired {
             Kind::Controller => self.controllers,
             Kind::Mouse => self.mice,
             Kind::Keyboard => self.keyboards,
-            Kind::Other | Kind::Unknown => self.other,
+            Kind::Other | Kind::Unknown | Kind::Audio => self.other,
         }
     }
 }

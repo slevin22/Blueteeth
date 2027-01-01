@@ -3,10 +3,11 @@
 # (service/core/src/hid_kind.rs): both must agree, since the node decides handoffs and the window shows
 # the kind. Descriptors written by hand from HID 1.11 §6.2.2 and the HID Usage Tables.
 #
-# kind <name> <mouse|keyboard|controller|other> <id_source 0-2> <vendor hex> <descriptor hex or ->
-# move <name> <unknown|mouse|keyboard|controller|other> <key 0x0E hex> <follow|always|never> <yes|no>
+# kind <name> <mouse|keyboard|controller|other|audio> <id_source 0-2> <vendor hex> <descriptor hex or ->
+# move <name> <unknown|mouse|keyboard|controller|other|audio> <key 0x0E hex> <follow|always|never> <yes|no>
 #
 # Rules, first match wins:
+# 0. a top-level collection of page FFBA, usage 01 (the node makes it up, tunnel.md §25): audio
 # 1. id_source not 0 and vendor 057E (Nintendo) or 28DE (Valve): controller
 # 2. a top-level Game Pad (Generic Desktop 0x05) or Joystick (0x04) collection: controller
 # 3. a top-level Keyboard (0x06) or Keypad (0x07): keyboard
@@ -59,6 +60,9 @@ kind steam_lizard controller 2 28de 05010906a1018501050719e029e71500250175019508
 kind steam_lizard_no_ids keyboard 0 28de 05010906a1018501050719e029e715002501750195088102c005010902a10185020901a100050919012902950275018102c0c00600ff0901a1018503150026ff00750895408102c0
 kind nintendo_sig controller 1 057e 0600ff0901a101c0
 kind other_vendor_pad controller 2 045e 05010905a101c0
+# Headphones, as the node announces them: the audio collection, then the buttons (Consumer Control)
+kind headphones audio 0 0000 06baff0901a101c0050c0901a101150025017501950609b009b109b509b609b709cd810295028103c0
+kind headphones_by_a_controller_maker audio 2 057e 06baff0901a101c0050c0901a101150025017501950609b009b109b509b609b709cd810295028103c0
 
 # Whether a connected device may be handed off (key 0x06 on): key 0x0E bits 0 mouse, 1 keyboard,
 # 2 controller, 3 other; its own choice overrides its kind's bit; a kind not known yet never moves.
@@ -73,3 +77,6 @@ move always_overrides_off keyboard 00 always yes
 move never_overrides_on controller 0f never no
 move unknown_never unknown 0f follow no
 move unknown_always unknown 0f always no
+# Headphones never move by themselves: each move is a gap of seconds
+move audio_never audio ff follow no
+move audio_never_by_choice audio 0f always no

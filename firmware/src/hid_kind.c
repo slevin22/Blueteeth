@@ -46,6 +46,10 @@ enum {
     HID_KIND_GD_KEYBOARD          = 0x06,
     HID_KIND_GD_KEYPAD            = 0x07,
 
+    // audio.c's own collection.
+    HID_KIND_PAGE_AUDIO  = 0xFFBA,
+    HID_KIND_USAGE_AUDIO = 0x01,
+
     // USB-IF vendor IDs of makers whose devices are all controllers.
     HID_KIND_VENDOR_NINTENDO = 0x057E,
     HID_KIND_VENDOR_VALVE    = 0x28DE,
@@ -54,6 +58,7 @@ enum {
     HID_KIND_SAW_CONTROLLER = 0x01,
     HID_KIND_SAW_KEYBOARD   = 0x02,
     HID_KIND_SAW_MOUSE      = 0x04,
+    HID_KIND_SAW_AUDIO      = 0x08,
 };
 // clang-format on
 
@@ -74,6 +79,9 @@ static uint32_t hid_kind_data(const uint8_t *data, size_t size)
 // What a top-level collection with this page and usage says.
 static uint8_t hid_kind_saw(uint32_t page, uint32_t usage)
 {
+    if (page == HID_KIND_PAGE_AUDIO && usage == HID_KIND_USAGE_AUDIO) {
+        return HID_KIND_SAW_AUDIO;
+    }
     if (page != HID_KIND_PAGE_GENERIC_DESKTOP) {
         return 0;
     }
@@ -174,11 +182,14 @@ static uint8_t hid_kind_scan(const uint8_t *descriptor, size_t length)
 hid_kind_t hid_kind_classify(const uint8_t *descriptor, size_t length, uint8_t id_source,
                              uint16_t vendor_id)
 {
+    uint8_t saw = descriptor == NULL ? 0 : hid_kind_scan(descriptor, length);
+    if (saw & HID_KIND_SAW_AUDIO) {
+        return HID_KIND_AUDIO;
+    }
     if (id_source != 0 &&
         (vendor_id == HID_KIND_VENDOR_NINTENDO || vendor_id == HID_KIND_VENDOR_VALVE)) {
         return HID_KIND_CONTROLLER;
     }
-    uint8_t saw = descriptor == NULL ? 0 : hid_kind_scan(descriptor, length);
     if (saw & HID_KIND_SAW_CONTROLLER) {
         return HID_KIND_CONTROLLER;
     }
@@ -209,7 +220,7 @@ uint8_t hid_kind_bit(hid_kind_t kind)
 
 bool hid_kind_may_move(hid_kind_t kind, uint8_t kinds, uint8_t choice)
 {
-    if (kind == HID_KIND_UNKNOWN || choice == HID_KIND_NEVER) {
+    if (kind == HID_KIND_UNKNOWN || kind == HID_KIND_AUDIO || choice == HID_KIND_NEVER) {
         return false;
     }
     return choice == HID_KIND_ALWAYS || (kinds & hid_kind_bit(kind)) != 0;
@@ -226,6 +237,8 @@ const char *hid_kind_name(hid_kind_t kind)
         return "controller";
     case HID_KIND_OTHER:
         return "other";
+    case HID_KIND_AUDIO:
+        return "audio";
     default:
         return "unknown";
     }

@@ -123,6 +123,11 @@ pub mod kind {
     pub const SWITCH2_WAKE: u8 = 0xB4;
     pub const SWITCH2_WAKE_DONE: u8 = 0xB5;
     pub const SWITCH2_HEARD: u8 = 0xB6;
+    pub const AUDIO_FORMAT: u8 = 0xC0;
+    pub const AUDIO_PLAY: u8 = 0xC1;
+    pub const AUDIO_DATA: u8 = 0xC2;
+    pub const AUDIO_VOLUME: u8 = 0xC3;
+    pub const AUDIO_STATUS: u8 = 0xC4;
 }
 
 /// `NODE_SETTINGS` keys (`protocol/tunnel.md` §13). `0x80` and up are
@@ -205,6 +210,12 @@ pub const MAX_WIFI_PASSWORD: usize = 63;
 pub const MAX_SCAN_NETWORKS: usize = 24;
 /// `NODE_BOARD` feature: the node takes firmware updates over the tunnel.
 pub const NODE_BOARD_UPDATES: u8 = 0x01;
+/// [`Message::NodeBoard`]: it plays sound on Bluetooth headphones (§25).
+pub const NODE_BOARD_AUDIO: u8 = 0x04;
+/// [`Message::Pair`]'s flag for a device that plays sound.
+const PAIR_AUDIO: u8 = 0x01;
+/// The most frames in one `AUDIO_DATA`: A2DP counts them in four bits.
+pub const MAX_AUDIO_FRAMES: u8 = 15;
 
 /// How many controllers a console's node is (§23).
 pub const CONSOLE_SLOTS: usize = 4;
@@ -609,6 +620,104 @@ impl Switch2Call {
         out.extend_from_slice(&self.controller);
         out.extend_from_slice(&self.product.to_le_bytes());
         out.extend_from_slice(&self.console);
+    }
+}
+
+/// The sound a device takes (§25), as the node said it: nothing is checked
+/// yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AudioFormat {
+    /// The node's number for it.
+    pub dev: u8,
+    /// 0: SBC.
+    pub codec: u8,
+    /// Samples a second.
+    pub rate: u16,
+    /// 0 mono, 1 dual, 2 stereo, 3 joint stereo.
+    pub channels: u8,
+    /// Blocks in a frame.
+    pub blocks: u8,
+    /// Subbands.
+    pub subbands: u8,
+    /// 0 loudness, 1 SNR.
+    pub allocation: u8,
+    /// The least bitpool.
+    pub bitpool_min: u8,
+    /// The most.
+    pub bitpool_max: u8,
+    /// Bytes of SBC frames that fit in one Bluetooth packet.
+    pub max_payload: u16,
+    /// How loud it is, 0 to 127, if it said.
+    pub volume: Option<u8>,
+}
+
+/// How a node's sound goes (§25). The counts are since the device connected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AudioStatus {
+    /// The node's number for the device.
+    pub dev: u8,
+    /// 0 stopped, 1 filling, 2 playing.
+    pub state: u8,
+    /// Sound it holds, ms.
+    pub waiting_ms: u16,
+    /// Packets that never came.
+    pub missing: u16,
+    /// Packets that came too late, or found no room.
+    pub late: u16,
+    /// Times it ran out.
+    pub empty: u16,
+}
+
+impl AudioFormat {
+    fn decode(c: &mut Cursor<'_>) -> Result<Self, MessageError> {
+        Ok(Self {
+            dev: c.u8()?,
+            codec: c.u8()?,
+            rate: c.u16()?,
+            channels: c.u8()?,
+            blocks: c.u8()?,
+            subbands: c.u8()?,
+            allocation: c.u8()?,
+            bitpool_min: c.u8()?,
+            bitpool_max: c.u8()?,
+            max_payload: c.u16()?,
+            volume: Some(c.u8()?).filter(|v| *v <= 127),
+        })
+    }
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&[self.dev, self.codec]);
+        out.extend_from_slice(&self.rate.to_le_bytes());
+        out.extend_from_slice(&[
+            self.channels,
+            self.blocks,
+            self.subbands,
+            self.allocation,
+            self.bitpool_min,
+            self.bitpool_max,
+        ]);
+        out.extend_from_slice(&self.max_payload.to_le_bytes());
+        out.push(self.volume.unwrap_or(0xFF));
+    }
+}
+
+impl AudioStatus {
+    fn decode(c: &mut Cursor<'_>) -> Result<Self, MessageError> {
+        Ok(Self {
+            dev: c.u8()?,
+            state: c.u8()?,
+            waiting_ms: c.u16()?,
+            missing: c.u16()?,
+            late: c.u16()?,
+            empty: c.u16()?,
+        })
+    }
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&[self.dev, self.state]);
+        for count in [self.waiting_ms, self.missing, self.late, self.empty] {
+            out.extend_from_slice(&count.to_le_bytes());
+        }
     }
 }
 
@@ -1080,7 +1189,40 @@ pub enum Message {
         address_type: u8,
         /// The device's address.
         address: [u8; 6],
+        /// It plays sound (§25).
+        audio: bool,
     },
+    /// Node → service: the sound a device takes (firmware 0.24.0, §25).
+    AudioFormat(AudioFormat),
+    /// Service → node: start or stop a device's sound.
+    AudioPlay {
+        /// The node's number for it.
+        dev: u8,
+        /// Start, or stop.
+        playing: bool,
+        /// Sound the node keeps waiting, ms.
+        keep_ms: u16,
+    },
+    /// Service → node: one Bluetooth packet of sound.
+    AudioData {
+        /// The node's number for the device.
+        dev: u8,
+        /// One more each time.
+        number: u16,
+        /// How many frames, 1 to [`MAX_AUDIO_FRAMES`].
+        frames: u8,
+        /// The frames, all of one length.
+        data: Vec<u8>,
+    },
+    /// Either way: how loud a device is, 0 to 127.
+    AudioVolume {
+        /// The node's number for it.
+        dev: u8,
+        /// How loud.
+        volume: u8,
+    },
+    /// Node → service: how the sound goes.
+    AudioStatus(AudioStatus),
     /// Node → service: how a pairing is going.
     PairProgress {
         /// The device's address.
@@ -1535,6 +1677,16 @@ fn invalid(kind: u8, reason: &'static str) -> MessageError {
     MessageError::Invalid { kind, reason }
 }
 
+/// Frames of one length, 1 to [`MAX_AUDIO_FRAMES`] of them.
+fn check_audio_frames(frames: u8, data: &[u8]) -> Result<(), MessageError> {
+    let whole = (1..=MAX_AUDIO_FRAMES).contains(&frames)
+        && !data.is_empty()
+        && data.len() % usize::from(frames) == 0;
+    whole
+        .then_some(())
+        .ok_or(invalid(kind::AUDIO_DATA, "frames of more than one length"))
+}
+
 impl WifiPassword {
     /// A password from its bytes (taken, not copied).
     #[must_use]
@@ -1900,6 +2052,11 @@ impl Message {
             Self::ScanResult(_) => kind::SCAN_RESULT,
             Self::ScanDone { .. } => kind::SCAN_DONE,
             Self::Pair { .. } => kind::PAIR,
+            Self::AudioFormat(_) => kind::AUDIO_FORMAT,
+            Self::AudioPlay { .. } => kind::AUDIO_PLAY,
+            Self::AudioData { .. } => kind::AUDIO_DATA,
+            Self::AudioVolume { .. } => kind::AUDIO_VOLUME,
+            Self::AudioStatus(_) => kind::AUDIO_STATUS,
             Self::PairProgress { .. } => kind::PAIR_PROGRESS,
             Self::PairPrompt { .. } => kind::PAIR_PROMPT,
             Self::PairInput { .. } => kind::PAIR_INPUT,
@@ -2249,7 +2406,30 @@ impl Message {
                 transport: Transport::from_byte(c.u8()?),
                 address_type: c.u8()?,
                 address: c.array()?,
+                audio: c.bytes.first().is_some_and(|flags| flags & PAIR_AUDIO != 0),
             },
+            kind::AUDIO_FORMAT => Self::AudioFormat(AudioFormat::decode(&mut c)?),
+            kind::AUDIO_PLAY => Self::AudioPlay {
+                dev: c.u8()?,
+                playing: c.u8()? != 0,
+                keep_ms: c.u16()?,
+            },
+            kind::AUDIO_DATA => {
+                let (dev, number, frames) = (c.u8()?, c.u16()?, c.u8()?);
+                let data = c.rest_nonempty()?;
+                check_audio_frames(frames, &data)?;
+                Self::AudioData {
+                    dev,
+                    number,
+                    frames,
+                    data,
+                }
+            }
+            kind::AUDIO_VOLUME => Self::AudioVolume {
+                dev: c.u8()?,
+                volume: c.u8()?.min(127),
+            },
+            kind::AUDIO_STATUS => Self::AudioStatus(AudioStatus::decode(&mut c)?),
             kind::PAIR_PROGRESS => Self::PairProgress {
                 address: c.array()?,
                 step: c.u8()?,
@@ -2821,10 +3001,37 @@ impl Message {
                 transport,
                 address_type,
                 address,
+                audio,
             } => {
                 out.extend_from_slice(&[transport.to_byte(), *address_type]);
                 out.extend_from_slice(address);
+                if *audio {
+                    out.push(PAIR_AUDIO);
+                }
             }
+            Self::AudioFormat(format) => format.encode(&mut out),
+            Self::AudioPlay {
+                dev,
+                playing,
+                keep_ms,
+            } => {
+                out.extend_from_slice(&[*dev, u8::from(*playing)]);
+                out.extend_from_slice(&keep_ms.to_le_bytes());
+            }
+            Self::AudioData {
+                dev,
+                number,
+                frames,
+                data,
+            } => {
+                check_audio_frames(*frames, data)?;
+                out.push(*dev);
+                out.extend_from_slice(&number.to_le_bytes());
+                out.push(*frames);
+                out.extend_from_slice(data);
+            }
+            Self::AudioVolume { dev, volume } => out.extend_from_slice(&[*dev, *volume]),
+            Self::AudioStatus(status) => status.encode(&mut out),
             Self::PairProgress {
                 address,
                 step: value,

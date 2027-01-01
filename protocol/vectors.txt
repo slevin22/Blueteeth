@@ -117,6 +117,20 @@ frame update_begin_signed 119 30 100 000c1200e72ae08834ee2d4bfb5af6ea6f2ea7349eb
 # UPDATE_BEGIN, unsigned (the form nodes before 0.11.13 take; later ones refuse it): 39 bytes
 frame update_begin_unsigned 119 31 101 000c1200e72ae08834ee2d4bfb5af6ea6f2ea7349ebb6f7385b1183002ae838de128682a000b0d 524d77001f00270065000000000c1200e72ae08834ee2d4bfb5af6ea6f2ea7349ebb6f7385b1183002ae838de128682a000b0d2e4f
 
+# §25 (firmware 0.24.0): sound
+# PAIR of headphones: Classic 28:CD:C1:00:00:B1, flag 0x01 (it plays sound)
+frame pair_audio 52 60 200 010028cdc10000b101 524d34003c000900c8000000010028cdc10000b1010b2b
+# AUDIO_FORMAT: device 2, SBC, 48000 Hz, joint stereo, 16 blocks, 8 subbands, loudness, bitpool 2 to 53, 1005 bytes a packet, volume 90
+frame audio_format 192 61 201 020080bb031008000235ed035a 524dc0003d000d00c9000000020080bb031008000235ed035a5b34
+# AUDIO_PLAY: device 2, start, 60 ms kept
+frame audio_play 193 62 202 02013c00 524dc1003e000400ca00000002013c003d5e
+# AUDIO_DATA: device 2, packet 0x0102, 2 frames (made up, 4 bytes each)
+frame audio_data 194 63 203 020201029cbd35009cbd3501 524dc2003f000c00cb000000020201029cbd35009cbd35016cdd
+# AUDIO_VOLUME: device 2, 64 of 127
+frame audio_volume 195 64 204 0240 524dc30040000200cc000000024013b7
+# AUDIO_STATUS: device 2, playing, 58 ms waiting, 1 missing, 2 late, 3 times empty
+frame audio_status 196 65 205 02023a00010002000300 524dc40041000a00cd00000002023a00010002000300f532
+
 # Frames back to back
 stream back_to_back 524d01000100080040420f0001000004000500086ef4524d120001020900efcdab89000180807f7f000000a630524d02000000000000000000dcd9 hello,input,sync
 # Junk first, including a lone 0x52 and a magic with no valid header after it

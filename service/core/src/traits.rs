@@ -136,7 +136,7 @@ impl Traits {
             // console's own, and Wii ones, which share Nintendo's.
             Kind::Controller => by_name.or_else(|| console_by_vendor(vendor_id)),
             Kind::Unknown => by_name,
-            Kind::Mouse | Kind::Keyboard | Kind::Other => None,
+            Kind::Mouse | Kind::Keyboard | Kind::Other | Kind::Audio => None,
         };
         Self {
             kind: if kind == Kind::Unknown && console.is_some() {
@@ -220,7 +220,7 @@ impl FromStr for Rule {
         match what {
             "type" => match Kind::from_word(value) {
                 kind @ (Kind::Controller | Kind::Keyboard | Kind::Mouse) => Ok(Self::Type(kind)),
-                Kind::Other | Kind::Unknown => Err(()),
+                Kind::Other | Kind::Unknown | Kind::Audio => Err(()),
             },
             "model" => {
                 let fits = (1..=MAX_MODEL).contains(&value.chars().count())

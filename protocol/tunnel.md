@@ -155,6 +155,11 @@ than its layout is an error.
 | `0xB4` | `SWITCH2_WAKE` | service → node | 1 (firmware 0.22.0, §24) |
 | `0xB5` | `SWITCH2_WAKE_DONE` | node → service | 1 (firmware 0.22.0, §24) |
 | `0xB6` | `SWITCH2_HEARD` | node → service | 1 (firmware 0.22.0, §24) |
+| `0xC0` | `AUDIO_FORMAT` | node → service | 1 (firmware 0.24.0, §25) |
+| `0xC1` | `AUDIO_PLAY` | service → node | 1 (firmware 0.24.0, §25) |
+| `0xC2` | `AUDIO_DATA` | service → node | 1 (firmware 0.24.0, §25) |
+| `0xC3` | `AUDIO_VOLUME` | either | 1 (firmware 0.24.0, §25) |
+| `0xC4` | `AUDIO_STATUS` | node → service | 1 (firmware 0.24.0, §25) |
 
 In the layouts, `dev` is the node's index for a connected Bluetooth device,
 0 to 254. It's valid from that device's `DEV_CONNECTED` until its
@@ -182,6 +187,7 @@ do. Sent after every `HELLO`.
 0  1  features      bit 0: takes firmware updates over the tunnel (§9)
                     bit 1: its USB port can be controllers for a console (§23,
                     firmware 0.17.0)
+                    bit 2: plays sound on Bluetooth headphones (§25, firmware 0.24.0)
 1  1  name_len      at most 64
 2  …  name          the Pico SDK's board name (PICO_BOARD), ASCII:
                     pimoroni_pico_plus2_w_rp2350, pico2_w or pico_w; on an ESP32
@@ -663,7 +669,7 @@ says the node needs firmware 0.10.
 | `0x31` | `SCAN_STOP` | service → node | — |
 | `0x32` | `SCAN_RESULT` | node → service | transport u8, addr_type u8, addr[6], rssi i8, cod u24 (Classic class of device; 0 for LE), appearance u16 (LE; 0 if none), flags u8, name_len u8, name |
 | `0x33` | `SCAN_DONE` | node → service | status u8: 0 time up, 1 stopped, 2 Bluetooth off, 3 busy pairing |
-| `0x34` | `PAIR` | service → node | transport u8, addr_type u8, addr[6] |
+| `0x34` | `PAIR` | service → node | transport u8, addr_type u8, addr[6], flags u8 (§25; may be missing: 0) |
 | `0x35` | `PAIR_PROGRESS` | node → service | addr[6], step u8: 1 connecting, 2 pairing, 3 reading the device, 4 connected |
 | `0x36` | `PAIR_PROMPT` | node → service | addr[6], kind u8: 1 type this passkey on the device, 2 confirm this number, 3 enter the device's passkey; passkey u32 (0 for kind 3) |
 | `0x37` | `PAIR_INPUT` | service → node | addr[6], kind u8: 1 accept, 2 reject, 3 passkey; passkey u32 |
@@ -1731,3 +1737,60 @@ project yet. The first Switch isn't known to wake for anything like it.
   3 the radio refused.
 - `SWITCH2_HEARD`, node → service: the layout above and rssi i8, at most once a second, when a Switch 2 controller
   advertises for a console that isn't this node. The service offers it for a minute and keeps it only when told to.
+
+## 25. Sound (firmware 0.24.0)
+
+A node that sets bit 2 of `NODE_BOARD`'s features plays sound on Bluetooth headphones and speakers (A2DP, SBC). The
+service encodes; the node only passes packets on. There are no microphones.
+
+**Which devices.** `PAIR` with flag `0x01` pairs a Classic device as one that plays sound. The service sets it for what
+says so in its class of device, and only to a node that can. Once paired, the device's own class tells the node, so it
+connects again through any node that has its bond and can play sound.
+
+**As a device.** It is announced with `DEV_CONNECTED` like any other, so names, signal, rooms and where it plays work
+as for the rest. Its report descriptor is made up by the node: a collection of page `0xFFBA`, usage `0x01`, which says
+it is a sound device (the kind `audio`, §14), then a Consumer Control collection for its buttons. Their
+`INPUT_REPORT` is one byte: bit 0 play, 1 pause, 2 next, 3 previous, 4 stop, 5 play/pause. A device of this kind is
+never handed off (§14) and never dropped for a weak link: each move is a gap of seconds, and many don't come back alone.
+
+**`AUDIO_FORMAT`** (`0xC0`, node → service): it is ready for sound, in this format. After its `DEV_CONNECTED`, again
+after every `SYNC`, and when the format changes.
+
+```text
+0   1  dev
+1   1  codec         0 SBC; the service ignores others
+2   2  rate          samples a second: 44100 or 48000
+4   1  channels      0 mono, 1 dual, 2 stereo, 3 joint stereo
+5   1  blocks        4, 8, 12 or 16
+6   1  subbands      4 or 8
+7   1  allocation    0 loudness, 1 SNR
+8   1  bitpool_min
+9   1  bitpool_max   the most the device takes
+10  2  max_payload   bytes of SBC frames that fit in one Bluetooth packet
+12  1  volume        0 to 127; 0xFF: it hasn't said
+```
+
+**`AUDIO_PLAY`** (`0xC1`, service → node): dev u8, playing u8, keep u16. Playing 1: start, and hold sound back until
+`keep` ms of it wait, and again whenever it ran out; the same again only changes `keep`. Playing 0: stop, and drop what
+waits.
+
+**`AUDIO_DATA`** (`0xC2`, service → node): dev u8, number u16, frames u8 (1 to 15), then that many SBC frames of equal
+length. One Bluetooth packet. `number` goes up by one each time. The node sends them at the pace of the format's rate,
+in order; one that comes after its turn is dropped. It never answers, and there is no sending again.
+
+**`AUDIO_VOLUME`** (`0xC3`, either way): dev u8, volume u8 (0 to 127). To the node: set it on the device. To the
+service: it was changed on the device.
+
+**`AUDIO_STATUS`** (`0xC4`, node → service): once a second while playing, and when the state changes.
+
+```text
+0  1  dev
+1  1  state    0 stopped, 1 filling, 2 playing
+2  2  waiting  ms of sound it holds
+4  2  missing  packets that never came
+6  2  late     packets that came too late, or found no room
+8  2  empty    times it ran out
+```
+
+The counts go up from the connection's start and wrap round. Input goes first at both ends: a server that has more
+than a few `AUDIO_DATA` waiting for a node drops the oldest.

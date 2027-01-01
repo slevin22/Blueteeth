@@ -698,6 +698,50 @@ static void room_messages_match_the_vectors(void)
 
 // Moving by device type (firmware 0.11.18): each device's own choice, the
 // kinds key and a quiet status light.
+static void sound_matches_the_vectors(void)
+{
+    uint8_t               out[32];
+    tunnel_audio_format_t format = {.dev         = 2,
+                                    .codec       = 0,
+                                    .rate        = 48000,
+                                    .channels    = 3,
+                                    .blocks      = 16,
+                                    .subbands    = 8,
+                                    .allocation  = 0,
+                                    .bitpool_min = 2,
+                                    .bitpool_max = 53,
+                                    .max_payload = 1005,
+                                    .volume      = 90};
+    size_t                n      = tunnel_audio_format_encode(&format, out, sizeof out);
+    CHECK(n == TUNNEL_AUDIO_FORMAT_LEN && payload_is(out, n, "audio_format"));
+    CHECK(tunnel_audio_format_encode(&format, out, TUNNEL_AUDIO_FORMAT_LEN - 1) == 0);
+    tunnel_audio_status_t status = {
+        .dev = 2, .state = 2, .waiting_ms = 58, .missing = 1, .late = 2, .empty = 3};
+    n = tunnel_audio_status_encode(&status, out, sizeof out);
+    CHECK(n == TUNNEL_AUDIO_STATUS_LEN && payload_is(out, n, "audio_status"));
+
+    const vector_frame_t *f       = vector("audio_play");
+    uint8_t               dev     = 0;
+    bool                  playing = false;
+    uint16_t              keep    = 0;
+    CHECK(tunnel_audio_play_decode(f->payload, f->payload_length, &dev, &playing, &keep));
+    CHECK(dev == 2 && playing && keep == 60);
+    CHECK(!tunnel_audio_play_decode(f->payload, f->payload_length - 1, &dev, &playing, &keep));
+
+    f = vector("audio_data");
+    tunnel_audio_data_t data;
+    CHECK(tunnel_audio_data_decode(f->payload, f->payload_length, &data));
+    CHECK(data.dev == 2 && data.number == 0x0102 && data.frames == 2 && data.length == 8);
+    CHECK(data.data[7] == 0x01);
+    CHECK(!tunnel_audio_data_decode(f->payload, f->payload_length - 1, &data)); // uneven
+    CHECK(!tunnel_audio_data_decode(f->payload, TUNNEL_AUDIO_DATA_FIXED, &data));
+
+    f = vector("pair_audio");
+    tunnel_pair_t pair;
+    CHECK(tunnel_pair_decode(f->payload, f->payload_length, &pair) && pair.audio);
+    CHECK(tunnel_pair_decode(f->payload, f->payload_length - 1, &pair) && !pair.audio);
+}
+
 static void handoff_overrides_match_the_vectors(void)
 {
     uint8_t                   out[TUNNEL_MAX_PAYLOAD];
@@ -956,6 +1000,7 @@ int main(void)
     RUN_TEST(settings_lists_read_and_write);
     RUN_TEST(identity_messages_match_the_vectors);
     RUN_TEST(room_messages_match_the_vectors);
+    RUN_TEST(sound_matches_the_vectors);
     RUN_TEST(handoff_overrides_match_the_vectors);
     RUN_TEST(unknown_device_messages_match_the_vectors);
     return test_harness_summary();

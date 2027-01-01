@@ -593,6 +593,7 @@ fn pairing_messages_match_the_layout() {
         transport: Transport::Le,
         address_type: 1,
         address: ADDRESS,
+        audio: false,
     };
     assert_eq!(pair.kind(), 0x34);
     let payload = pair.encode().unwrap();

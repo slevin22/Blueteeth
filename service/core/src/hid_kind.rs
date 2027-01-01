@@ -18,6 +18,9 @@
 //! 3. Any top-level Keyboard (0x06) or Keypad (0x07): a keyboard (so a
 //!    keyboard with a touchpad is a keyboard).
 //! 4. Any top-level Mouse (0x02) or Pointer (0x01): a mouse.
+//! 0. Any top-level collection of page `0xFFBA`, usage `0x01`, which nodes
+//!    make up for headphones (`protocol/tunnel.md` §25): audio, before all
+//!    of these.
 //! 5. Anything else, including a descriptor that can't be read: other.
 //!
 //! This walks the descriptor's items itself rather than using
@@ -73,6 +76,9 @@ pub const POINTS: u8 = 0x02;
 /// Push levels kept, as the node keeps them; deeper Pushes are ignored.
 const STACK_DEPTH: usize = 4;
 
+/// The collection a node gives what plays sound: page and usage.
+const AUDIO: (u32, u32) = (0xFFBA, 0x01);
+
 /// USB-IF vendor IDs of makers whose devices are all controllers.
 const CONTROLLER_VENDORS: [u16; 2] = [0x057E, 0x28DE];
 
@@ -93,6 +99,8 @@ pub enum Kind {
     Controller,
     /// Anything else (remotes, vendor devices).
     Other,
+    /// Headphones, speakers: it plays sound (never moved by itself).
+    Audio,
 }
 
 /// A device's own choice for moving mid-session (the device page's "Move
@@ -121,12 +129,13 @@ impl Kind {
             "keyboard" => Self::Keyboard,
             "controller" => Self::Controller,
             "other" => Self::Other,
+            "audio" => Self::Audio,
             _ => Self::Unknown,
         }
     }
 
     /// The word the state and log use: `mouse`, `keyboard`, `controller`,
-    /// `other` or `unknown`.
+    /// `other`, `audio` or `unknown`.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -135,14 +144,16 @@ impl Kind {
             Self::Keyboard => "keyboard",
             Self::Controller => "controller",
             Self::Other => "other",
+            Self::Audio => "audio",
         }
     }
 
-    /// Its bit in node setting `0x0E`; 0 for [`Kind::Unknown`].
+    /// Its bit in node setting `0x0E`; 0 for [`Kind::Unknown`] and
+    /// [`Kind::Audio`].
     #[must_use]
     pub fn bit(self) -> u8 {
         match self {
-            Self::Unknown => 0,
+            Self::Unknown | Self::Audio => 0,
             Self::Mouse => 0x01,
             Self::Keyboard => 0x02,
             Self::Controller => 0x04,
@@ -181,10 +192,13 @@ pub const ALL_KINDS: u8 = 0x0F;
 /// Never [`Kind::Unknown`].
 #[must_use]
 pub fn classify(descriptor: &[u8], id_source: IdSource, vendor_id: u16) -> Kind {
+    let seen = top_level_usages(descriptor);
+    if seen.contains(&AUDIO) {
+        return Kind::Audio;
+    }
     if id_source != IdSource::Unknown && CONTROLLER_VENDORS.contains(&vendor_id) {
         return Kind::Controller;
     }
-    let seen = top_level_usages(descriptor);
     let any = |wanted: &[u32]| {
         seen.iter()
             .any(|&(page, u)| page == usage::GENERIC_DESKTOP && wanted.contains(&u))
@@ -206,7 +220,7 @@ pub fn classify(descriptor: &[u8], id_source: IdSource, vendor_id: u16) -> Kind 
 #[must_use]
 pub fn may_move(kind: Kind, kinds: u8, choice: Choice) -> bool {
     match (kind, choice) {
-        (Kind::Unknown, _) | (_, Choice::Never) => false,
+        (Kind::Unknown | Kind::Audio, _) | (_, Choice::Never) => false,
         (_, Choice::Always) => true,
         (_, Choice::Default) => kinds & kind.bit() != 0,
     }
@@ -445,6 +459,7 @@ mod tests {
             Kind::Keyboard,
             Kind::Controller,
             Kind::Other,
+            Kind::Audio,
         ]
         .into_iter()
         .find(|k| k.as_str() == name)

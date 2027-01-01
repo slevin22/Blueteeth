@@ -141,6 +141,13 @@ enum {
     TUNNEL_TYPE_SWITCH2_WAKE_DONE = 0xB5, // node → service: status u8 (TUNNEL_WAKE_*)
     TUNNEL_TYPE_SWITCH2_HEARD     = 0xB6, // node → service: as SWITCH2_WAKE, then rssi i8
 
+    // Sound (§25).
+    TUNNEL_TYPE_AUDIO_FORMAT = 0xC0, // node → service
+    TUNNEL_TYPE_AUDIO_PLAY   = 0xC1, // service → node
+    TUNNEL_TYPE_AUDIO_DATA   = 0xC2, // service → node
+    TUNNEL_TYPE_AUDIO_VOLUME = 0xC3, // either: dev u8, volume u8
+    TUNNEL_TYPE_AUDIO_STATUS = 0xC4, // node → service
+
     TUNNEL_TRANSPORT_CLASSIC = 1,
     TUNNEL_TRANSPORT_LE      = 2,
 
@@ -314,6 +321,55 @@ typedef struct {
     uint8_t  host[TUNNEL_ADDRESS_LEN];
 } tunnel_switch2_wake_t;
 
+// §25, sound.
+enum {
+    TUNNEL_PAIR_AUDIO = 0x01, // PAIR's flag: it plays sound
+
+    TUNNEL_AUDIO_FORMAT_LEN = 13,
+    TUNNEL_AUDIO_PLAY_LEN   = 4,
+    TUNNEL_AUDIO_DATA_FIXED = 4, // everything but the frames
+    TUNNEL_AUDIO_VOLUME_LEN = 2,
+    TUNNEL_AUDIO_STATUS_LEN = 10,
+
+    TUNNEL_AUDIO_MAX_FRAMES = 15, // A2DP counts them in four bits
+    TUNNEL_AUDIO_MAX_VOLUME = 127,
+    TUNNEL_AUDIO_NO_VOLUME  = 0xFF,
+};
+
+// AUDIO_FORMAT.
+typedef struct {
+    uint8_t  dev;
+    uint8_t  codec; // 0 SBC
+    uint16_t rate;
+    uint8_t  channels; // 0 mono, 1 dual, 2 stereo, 3 joint stereo
+    uint8_t  blocks;
+    uint8_t  subbands;
+    uint8_t  allocation; // 0 loudness, 1 SNR
+    uint8_t  bitpool_min;
+    uint8_t  bitpool_max;
+    uint16_t max_payload;
+    uint8_t  volume; // TUNNEL_AUDIO_NO_VOLUME: not known
+} tunnel_audio_format_t;
+
+// AUDIO_DATA.
+typedef struct {
+    uint8_t        dev;
+    uint16_t       number;
+    uint8_t        frames;
+    uint16_t       length;
+    const uint8_t *data;
+} tunnel_audio_data_t;
+
+// AUDIO_STATUS.
+typedef struct {
+    uint8_t  dev;
+    uint8_t  state; // audio_queue_state_t
+    uint16_t waiting_ms;
+    uint16_t missing;
+    uint16_t late;
+    uint16_t empty;
+} tunnel_audio_status_t;
+
 // §13 setting keys.
 enum {
     TUNNEL_SETTING_MAX_DEVICES = 0x01, // u8, 1–8
@@ -355,6 +411,7 @@ enum {
 enum {
     TUNNEL_BOARD_UPDATES = 0x01, // takes firmware updates over the tunnel (§9)
     TUNNEL_BOARD_CONSOLE = 0x02, // its USB port can be controllers for a console (§23)
+    TUNNEL_BOARD_AUDIO   = 0x04, // plays sound on Bluetooth headphones (§25)
 };
 
 // Setting 0x12.
@@ -489,6 +546,7 @@ typedef struct {
     uint8_t transport;
     uint8_t address_type;
     uint8_t address[TUNNEL_ADDRESS_LEN];
+    bool    audio; // it plays sound (§25)
 } tunnel_pair_t;
 
 // PAIR_PROMPT and PAIR_INPUT share a layout (§12).
@@ -580,6 +638,12 @@ size_t tunnel_address_status_encode(const uint8_t address[TUNNEL_ADDRESS_LEN], u
 size_t tunnel_unknown_device_encode(const tunnel_unknown_device_t *device, uint8_t *out,
                                     size_t out_size);
 
+// Sound (§25).
+size_t tunnel_audio_format_encode(const tunnel_audio_format_t *format, uint8_t *out,
+                                  size_t out_size);
+size_t tunnel_audio_status_encode(const tunnel_audio_status_t *status, uint8_t *out,
+                                  size_t out_size);
+
 // Choosing a room (§14).
 size_t tunnel_adv_seen_encode(const tunnel_adv_seen_t *seen, uint8_t *out, size_t out_size);
 size_t tunnel_connect_failed_encode(const tunnel_connect_t *device, uint8_t status, uint8_t *out,
@@ -610,6 +674,11 @@ bool tunnel_get_report_decode(const uint8_t *payload, size_t length, tunnel_get_
 // PAIR: false if short or the transport isn't Classic or LE.
 bool tunnel_pair_decode(const uint8_t *payload, size_t length, tunnel_pair_t *pair);
 bool tunnel_pair_input_decode(const uint8_t *payload, size_t length, tunnel_pair_prompt_t *input);
+// AUDIO_PLAY and AUDIO_DATA; the latter false unless its frames are 1 to
+// TUNNEL_AUDIO_MAX_FRAMES, of one length.
+bool tunnel_audio_play_decode(const uint8_t *payload, size_t length, uint8_t *dev, bool *playing,
+                              uint16_t *keep_ms);
+bool tunnel_audio_data_decode(const uint8_t *payload, size_t length, tunnel_audio_data_t *data);
 // UNKNOWN_ANSWER: false if short or the answer isn't TUNNEL_UNKNOWN_*.
 bool tunnel_unknown_answer_decode(const uint8_t *payload, size_t length,
                                   uint8_t address[TUNNEL_ADDRESS_LEN], uint8_t *answer);

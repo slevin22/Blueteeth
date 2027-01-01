@@ -415,6 +415,44 @@ fn identity_vectors_decode_to_the_documented_fields() {
     );
 }
 
+/// The sound vectors (§25): the firmware's tests have the same values.
+#[test]
+fn sound_vectors_decode_to_the_documented_fields() {
+    let (frames, _) = load();
+    let decode = |name: &str| {
+        let f = named(&frames, name);
+        Message::decode(f.frame.kind, &f.frame.payload).unwrap()
+    };
+    assert!(matches!(
+        decode("pair_audio"),
+        Message::Pair { audio: true, .. }
+    ));
+    let Message::AudioFormat(format) = decode("audio_format") else {
+        panic!("another message");
+    };
+    assert_eq!((format.rate, format.max_payload), (48000, 1005));
+    assert_eq!((format.bitpool_max, format.volume), (53, Some(90)));
+    assert_eq!(
+        decode("audio_play"),
+        Message::AudioPlay {
+            dev: 2,
+            playing: true,
+            keep_ms: 60
+        }
+    );
+    let Message::AudioData { number, frames, .. } = decode("audio_data") else {
+        panic!("another message");
+    };
+    assert_eq!((number, frames), (0x0102, 2));
+    let Message::AudioStatus(status) = decode("audio_status") else {
+        panic!("another message");
+    };
+    assert_eq!((status.waiting_ms, status.missing), (58, 1));
+    assert_eq!((status.late, status.empty), (2, 3));
+    let uneven = [2, 2, 1, 2, 0x9C, 0xBD, 0x35];
+    assert!(Message::decode(0xC2, &uneven).is_err());
+}
+
 /// The room-choosing vectors (§14), from the firmware's codec.
 #[test]
 fn room_vectors_decode_to_the_documented_fields() {

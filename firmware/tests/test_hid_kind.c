@@ -45,7 +45,8 @@ static size_t from_hex(const char *hex, uint8_t *out, size_t out_size)
 static hid_kind_t kind_named(const char *name)
 {
     static const hid_kind_t kinds[] = {HID_KIND_UNKNOWN, HID_KIND_MOUSE, HID_KIND_KEYBOARD,
-                                       HID_KIND_CONTROLLER, HID_KIND_OTHER};
+                                       HID_KIND_CONTROLLER, HID_KIND_OTHER,
+                                       HID_KIND_AUDIO};
     for (size_t i = 0; i < sizeof kinds / sizeof kinds[0]; i++) {
         if (strcmp(hid_kind_name(kinds[i]), name) == 0) {
             return kinds[i];
