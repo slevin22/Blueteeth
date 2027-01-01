@@ -111,7 +111,7 @@ fn word(state: TvState) -> &'static str {
 }
 
 /// Whether a node whose box is `state` has one.
-fn in_use(state: TvState) -> bool {
+pub(super) fn in_use(state: TvState) -> bool {
     matches!(state, TvState::Away | TvState::Connected | TvState::Ready)
 }
 
@@ -759,6 +759,7 @@ mod tests {
             updates: true,
             sound: false,
             tv: true,
+            pad: false,
         };
         shared.model().node_board(NODE, board);
         shared.node_attached(NODE, tx);

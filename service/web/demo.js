@@ -128,9 +128,9 @@ export function createBackend() {
     nodes: [
       { serial: A, tv: fresh ? { state: 'none' } : { state: 'ready' }, board: { sdk: 'pimoroni_pico_plus2_w_rp2350', name: 'Pimoroni Pico Plus 2 W', updates: true, sound: true, why: null }, any_console: true, name: 'TV shelf', radio: true, room_wanted: '0a0a0a01', plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: '0.11.18', identity: ident(SHARED, SHARED, 6), bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2, 14, 15, 16, 17], rest_after_s: 30, max_devices: 5, status_light: 'quiet', quiet_light: true, tx_power_dbm: null, light_fitted: { kind: 'ws2812', pins: [16], inverted: false, rgb_order: false }, light_level: 60 }, signal_offset_db: 0, protocol: 1, devices: 4, max_devices: 5, frames_per_s: 212, dropped: 0, round_trip_ms: 1.2, delay: { typical_ms: 1.4, worst_ms: 4.2, from: 'input' }, stutter: null },
       { serial: B, tv: null, any_console: true, name: 'Bedroom', room_wanted: '0a0a0a02', newer_here: { version: '0.11.18', why_not: null }, firmware_available: '0.9.2', held_by: { id: DESK, name: 'DESK-PC' }, plugged_in: true, link: 'wifi', wifi: { configured: true, state: 'connected', ssid: 'HomeNet', ip: '192.168.1.40', rssi: -52, channel: 11, net: 'connected' }, firmware: '0.9.2', bluetooth: { enabled: true, wanted: true, supported: true }, pairing: false, settings: { supported: false, keys: [] }, signal_offset_db: 0, protocol: 1, devices: 2, max_devices: 5, frames_per_s: 139, dropped: 2, round_trip_ms: 6.2, delay: { typical_ms: 8.7, worst_ms: 41.3, from: 'input' }, stutter: { ago_s: 180, length_s: 9.8, stalls: 41, worst_ms: 155.2, cause: 'wifi_scan', ongoing: false } },
-      { serial: CONSOLE, tv: { state: 'none' }, any_console: true, name: 'Switch', radio: true, room_wanted: '0a0a0a01', plugged_in: true, link: 'wifi', wifi: { configured: true, state: 'connected', ssid: 'HomeNet', ip: '192.168.1.41', rssi: -49, channel: 11, net: 'connected' }, wifi_scan: null, firmware: '0.21.1', identity: ident(SHARED, SHARED, 6), bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2, 3, 17, 18, 19], max_devices: 5, status_light: 'on', quiet_light: true, tx_power_dbm: 3, rest_after_s: 30, usb_port: 'console' }, console_preset: 'switch2', console: { connected: true, on: true, playing: 0, waiting: 0, most: 4 }, signal_offset_db: 0, protocol: 1, devices: 0, max_devices: 5, frames_per_s: 0, dropped: 0, round_trip_ms: 5.1 },
+      { serial: CONSOLE, tv: { state: 'none' }, pad: { link: null, device: null, known: null }, any_console: true, name: 'Switch', radio: true, room_wanted: '0a0a0a01', plugged_in: true, link: 'wifi', wifi: { configured: true, state: 'connected', ssid: 'HomeNet', ip: '192.168.1.41', rssi: -49, channel: 11, net: 'connected' }, wifi_scan: null, firmware: '0.21.1', identity: ident(SHARED, SHARED, 6), bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2, 3, 17, 18, 19], max_devices: 5, status_light: 'on', quiet_light: true, tx_power_dbm: 3, rest_after_s: 30, usb_port: 'console' }, console_preset: 'switch2', console: { connected: true, on: true, playing: 0, waiting: 0, most: 4 }, signal_offset_db: 0, protocol: 1, devices: 0, max_devices: 5, frames_per_s: 0, dropped: 0, round_trip_ms: 5.1 },
       { serial: C, tv: null, any_console: true, name: 'Office', room_wanted: '0a0a0a03', plugged_in: false, link: 'wifi', last_seen: { at: new Date(Date.now() - 26 * 3600 * 1000).toISOString(), server: 'DESK-PC', this: false, link: 'wifi', where: '192.168.1.60:51234' }, wifi: null, firmware: '0.7.1', bluetooth: { enabled: null, wanted: true, supported: false }, pairing: false, settings: { supported: false, keys: [] }, signal_offset_db: 3, protocol: 1, devices: 0, max_devices: 5, frames_per_s: 0, dropped: 0, round_trip_ms: null, delay: null, stutter: null },
-      { serial: E, tv: { state: 'none' }, any_console: true, name: 'Garage', switch2_heard: { controller: '98:E2:55:00:00:21', product: 0x2066, model: 'Joy-Con 2 (R)', console: '98:E2:55:00:00:97', rssi: -52 }, radio: true, plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: '0.22.0', identity: ident('2C:CF:67:04:B1:3D', '2C:CF:67:04:B1:3D', 2), bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2], max_devices: 8, status_light: 'on', quiet_light: false, tx_power_dbm: null }, signal_offset_db: 0, protocol: 1, devices: 0, max_devices: 8, frames_per_s: 40, dropped: 0, round_trip_ms: 1.1, delay: { typical_ms: 1.3, worst_ms: 3.6, from: 'checks' }, stutter: null },
+      { serial: E, tv: { state: 'none' }, pad: { link: null, device: null, known: null }, any_console: true, name: 'Garage', switch2_heard: { controller: '98:E2:55:00:00:21', product: 0x2066, model: 'Joy-Con 2 (R)', console: '98:E2:55:00:00:97', rssi: -52 }, radio: true, plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: '0.22.0', identity: ident('2C:CF:67:04:B1:3D', '2C:CF:67:04:B1:3D', 2), bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2, 18], max_devices: 8, status_light: 'on', quiet_light: false, tx_power_dbm: null }, signal_offset_db: 0, protocol: 1, devices: 0, max_devices: 8, frames_per_s: 40, dropped: 0, round_trip_ms: 1.1, delay: { typical_ms: 1.3, worst_ms: 3.6, from: 'checks' }, stutter: null },
     ],
     devices: [
       dev('4C:B9:9B:11:2A:01', 'DualSense', { family: 'DualSense Wireless Controller', vendor_id: 0x054c, product_id: 0x0ce6, busid: '1-2', rssi: -52, battery: 80, last_battery: { percent: 80, ago_s: 4, left_s: 29000 }, reports_per_s: 250, latency_ms: 0.8, settings: { name: null, presentation: 'native', player: '1', joycon: 'pair', color: '#3b82f6' } }),
@@ -1415,12 +1415,33 @@ export function createBackend() {
         setTimeout(() => { Object.assign(nd.identity, { address: SHARED, shared: true, own_address: false, imported: true, pushing: false, push: { status: 'applied', text: 'now uses the shared Bluetooth address' } }); }, 2500);
         return { sent: true };
       }
+      // A node as a Bluetooth controller (service: web/pads.rs).
+      const pad = path.match(/^\/nodes\/([^/]+)\/pad$/);
+      if (pad && method === 'POST') {
+        const nd = nodeOf(decodeURIComponent(pad[1]));
+        if (!nd) throw err(404, 'No such node');
+        const link = (v) => { nd.pad.link = v; nd.console = { connected: v === 'connected', on: v === 'connected', playing: 0, waiting: 0, most: 1 }; recompute(); };
+        if (body.action === 'be') {
+          const d = body.device && state.devices.find((x) => x.address === body.device);
+          if (body.device && !d) throw err(404, 'There is no such device');
+          if (d) d.settings.computer = 'node:' + nd.serial;
+          Object.assign(nd.pad, { device: body.device, known: d ? !!d.connected : null });
+          link(d && !d.connected ? 'starting' : 'none');
+        } else if (body.action === 'pair') {
+          link('pairing');
+          setTimeout(() => { if (nd.pad?.link === 'pairing') link('connected'); }, 5000);
+        } else link('none');
+        return {};
+      }
       const nsm = path.match(/^\/nodes\/([^/]+)\/(settings|identify|restart)$/);
       if (nsm && method === 'POST') {
         const nd = nodeOf(decodeURIComponent(nsm[1]));
         if (!nd) throw err(404, 'No such node');
         // On a console from the next time it's plugged in; back to a PC at once.
         if (nsm[2] === 'settings' && body?.usb_port === 'computer') nd.console = null;
+        if (nsm[2] === 'settings' && body?.usb_port === 'bluetooth') {
+          Object.assign(nd, { pad: { link: 'none', device: null, known: null }, console: { connected: false, on: false, playing: 0, waiting: 0, most: 1 } });
+        }
         if (nsm[2] === 'settings') { const said = nodeSettings(nd, body || {}); recompute(); return said; }
         if (!nd.plugged_in) throw err(409, "The node isn't connected");
         if (!nd.settings || !nd.settings.supported) throw err(409, 'Needs node firmware 0.10 — update it from the Firmware page');

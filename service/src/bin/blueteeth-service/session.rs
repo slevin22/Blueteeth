@@ -16,6 +16,7 @@ use blueteeth::hex::{address_text as address, encode as hex};
 use blueteeth::hid_report::InputMap;
 use blueteeth::latency::ClockSync;
 use blueteeth::ota::Updater;
+use blueteeth::pads::{self, is_still};
 use blueteeth::profile::switch::gen2_host::HostPairing;
 use blueteeth::profile::switch::Role;
 use blueteeth::profile::tuning::Activity;
@@ -29,7 +30,7 @@ use blueteeth::touchpad;
 use blueteeth::tunnel::input::INPUT_FIRMWARE;
 use blueteeth::tunnel::link::{self, LinkReader, LinkWriter};
 use blueteeth::tunnel::message::{
-    kind, AudioFormat, AudioStatus, DevConnected, Hello, Message, MessageError, PadState,
+    kind, AudioFormat, AudioStatus, DevConnected, Hello, Message, MessageError, PadLink, PadState,
     ReplyStatus, SlotInfo, WifiNetwork, SLOT_USB,
 };
 use blueteeth::web::devtools::IDENTIFY_FOR;
@@ -419,6 +420,7 @@ impl Session<'_> {
                     .leave_consoles(self.options.shared.grace_period());
             }
             self.presenting.leave_tvs();
+            self.presenting.leave_pads();
             let now = Instant::now();
             if let Some(result) = self.ended(now) {
                 break result;
@@ -445,6 +447,7 @@ impl Session<'_> {
         self.presenting
             .leave_consoles(options.shared.grace_period());
         self.presenting.leave_tvs();
+        self.presenting.leave_pads();
         self.routing.release_all(options);
         result
     }

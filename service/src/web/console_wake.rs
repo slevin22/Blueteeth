@@ -137,12 +137,14 @@ impl Shared {
         woken.clear();
     }
 
-    /// HOME or + was pressed on a device whose setting is `plays_on`: wakes the
-    /// Switch 2 it plays on, if that sleeps. Never waits.
+    /// HOME or + was pressed on a device whose setting is `plays_on`: calls the
+    /// receiver of a Bluetooth controller, or wakes the Switch 2 it plays on,
+    /// if that sleeps. Never waits.
     pub fn wake_pressed(&self, plays_on: &str) {
         let Some(serial) = crate::console::node_of(plays_on) else {
             return;
         };
+        self.pads().call(serial, Instant::now());
         let wake = self.config().console_wake.get(serial).cloned();
         let Some(call) = wake.and_then(|wake| wake.call()) else {
             return;
@@ -206,6 +208,7 @@ impl Shared {
             let model = self.model();
             let can = model.nodes.iter().filter(|n| {
                 n.plugged_in
+                    && n.pad.is_none() // it is a controller itself
                     && n.firmware.is_some_and(|f| f >= WAKE_FIRMWARE)
                     && config.node_bluetooth(&n.serial)
             });

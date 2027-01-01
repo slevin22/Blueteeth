@@ -219,7 +219,7 @@ function otherWays(st) {
   const ways = [
     st.guests ? ['A phone as a controller', 'It scans a code and plays in its browser.', '#/playphone', 'Add a phone'] : null,
     admin && Array.isArray(st.tvs) ? ['A TV box', 'Google TV or Android TV, to control with your devices.', '#/tvs', 'Add a TV box', addTvBox] : null,
-    admin ? ['A game console', 'A node plugged into it passes your controllers on.', '#/guide/console', 'How to connect one'] : null,
+    admin ? ['A game console', 'A node plugged into it, or connected to it by Bluetooth, passes your controllers on.', '#/guide/console', 'How to connect one'] : null,
     admin ? ['A node', 'Set up a Pico or ESP32 board.', '#/firmware', 'Set up a node'] : null,
     admin && !LAN && st.features?.computers ? ['Another PC', 'It shares your nodes and controllers.', '#/network', 'Add a server'] : null,
   ].filter(Boolean);

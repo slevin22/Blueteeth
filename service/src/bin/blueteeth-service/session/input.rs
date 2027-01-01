@@ -45,6 +45,8 @@ impl Session<'_> {
         // A TV box takes what one without a profile says itself.
         let tv = announced.and_then(|(_, choices)| choices.tv.clone());
         let own = (tv.is_some() && !converter.presents_xbox360()).then(|| report.clone());
+        let as_is = announced.is_some_and(|(_, choices)| choices.as_is);
+        let passed_on = (as_is && !again).then(|| report.clone());
         // Only reports that say what is held are kept for turbo and macros.
         let raw = (!again && cell.has_actions()).then(|| report.clone());
         let made = match self.made.take() {
@@ -107,6 +109,7 @@ impl Session<'_> {
                 }
             }
         }
+        let still = controls.as_ref().is_some_and(is_still);
         let pressed = pressed.or_else(|| {
             let mut held = controls.as_ref().map(pad_held)?;
             held.extend(touch.swipe.map(|way| Button::Swipe(way.name())));
@@ -157,7 +160,7 @@ impl Session<'_> {
                 options.attach.mouse.moved(&owner, moved, now, plug);
             }
         }
-        if let (Some(serial), Some((held, _))) = (serial, &controls) {
+        if let (Some(serial), Some((held, _)), false) = (&serial, &controls, as_is) {
             let moved = touch.mouse.unwrap_or_default();
             let mut pad = PadState {
                 motion: converter.motion(),
@@ -165,7 +168,17 @@ impl Session<'_> {
             };
             pad.buttons |= mouse_buttons(moved.buttons);
             self.presenting
-                .hold_on_console(&options.shared, dev, &serial, pad, moved, arrived);
+                .hold_on_console(&options.shared, dev, serial, pad, moved, arrived);
+        }
+        if let Some(serial) = &serial {
+            if let Some(report) = &passed_on {
+                let (report, outputs) = ((report.as_slice(), still), &self.outputs);
+                self.presenting
+                    .pass_on(&options.shared, dev, serial, report, outputs);
+            }
+            if controls.as_ref().is_none_or(|(_, changed)| *changed) {
+                options.shared.pads().call(serial, now);
+            }
         }
         if let Some(id) = &tv {
             let pad = controls.as_ref();

@@ -5,7 +5,7 @@ import { store, emit, patchDevice, connectThrough, addRoom, patchRoom, removeRoo
 import { offlineText, linkName, recentStutter, stutterShort } from './wifi.js';
 import { nodeIcon, deviceIcon } from './icons.js';
 import { openPopup, closePopup } from './popup.js';
-import { roomById, roomsAround, roomWithin, roomChoices, h, icon, triIcon, mark, signalText, signalBar, devLabel, slotOf, nodeName, nodeLabel, realNodes, visibleDevices, batteries, battSaid, weakest, savedBadge, saveFailed, spent, refusal, confirmBox, notice, nodeOf, playsAt, consoles, places as otherPlaces, cantPlayOn, placeName, seatWait, isSound } from './dom.js';
+import { roomById, roomsAround, roomWithin, roomChoices, h, icon, triIcon, mark, signalText, signalBar, devLabel, slotOf, nodeName, nodeLabel, realNodes, visibleDevices, batteries, battSaid, weakest, savedBadge, saveFailed, spent, refusal, confirmBox, notice, nodeOf, playsAt, consoles, places as otherPlaces, cantPlayOn, placeName, seatWait, isSound, isPadNode } from './dom.js';
 
 const PC = 'M3 5h18v11H3zM9 20h6M12 16v4';
 const STATE = { this: 'This PC', connected: 'Connected', connecting: 'Connecting', away: 'Offline', refused: 'Refused', not_linked: 'Not linked' };
@@ -198,7 +198,7 @@ function nodeRow(st, n, bluetoothInfo) {
       h('div', { class: 'sm muted' }, n.plugged_in ? 'Node · ' + linkName(n) + ' · ' + n.devices + ' of ' + n.max_devices + ' devices' : offlineText(n),
         n.plugged_in && n.latency_warning ? h('span', { class: 'warnv' }, ' · slow, ' + n.round_trip_ms + ' ms') : null,
         n.held_by ? ' · held by ' + n.held_by.name : null),
-      place ? h('div', { class: 'sm muted' }, consoleText(n.console)) : null,
+      isPadNode(n) ? h('div', { class: 'sm muted' }, 'Bluetooth controller, ' + (n.pad?.link === 'connected' ? 'connected' : 'not connected')) : place ? h('div', { class: 'sm muted' }, consoleText(n.console)) : null,
       recentStutter(n, 600) ? h('div', { class: 'sm warnv inl' }, triIcon(12), stutterShort(n.stutter)) : null),
     st.features?.node_bluetooth && bluetoothInfo(n).off ? h('span', { class: 'pill btbadge' }, 'Bluetooth off') : mark(n.plugged_in ? 'nodeok' : 'nodeoff'));
 }

@@ -90,6 +90,7 @@ pub mod node_loans;
 pub mod node_removal;
 pub mod node_wifi;
 pub mod oidc;
+pub mod pads;
 pub mod pairing;
 pub mod pbkdf2;
 pub mod places;
@@ -280,6 +281,8 @@ pub struct Shared {
     popups: popup::Popups,
     /// The nodes plugged into game consoles.
     consoles: crate::console::Consoles,
+    /// The nodes that are Bluetooth controllers.
+    pads: crate::pads::Pads,
     /// When HOME last woke each.
     woken: console_wake::Woken,
     /// The TV boxes this server reaches.
@@ -428,6 +431,7 @@ impl Shared {
             device_tools: Mutex::new(devtools::DeviceTools::default()),
             popups: popup::Popups::default(),
             consoles: crate::console::Consoles::default(),
+            pads: crate::pads::Pads::default(),
             woken: console_wake::Woken::default(),
             tv_tools: tvs::TvTools::default(),
             quick: quick::QuickTools::default(),
@@ -635,11 +639,15 @@ impl Shared {
     /// (`computers.when_away`), as for a server that is. Another server's
     /// console is that server's to judge.
     fn console_for(&self, address: &str) -> Option<String> {
-        let (serial, falls_back) = {
+        let (serial, falls_back, passed_on) = {
             let config = self.config();
             let serial = crate::console::node_of(&config.device(address).computer)?.to_owned();
-            (serial, config.settings.computers.when_away != "wait")
+            let waits = config.settings.computers.when_away == "wait";
+            (serial.clone(), !waits, config.passes_on(&serial, address))
         };
+        // One passed on as it is calls its receiver: it stays while its node
+        // is there.
+        let falls_back = falls_back && !(passed_on && self.outputs().contains_key(&serial));
         let elsewhere = self.computers().holder_of_console(&serial).is_some();
         let gone = !elsewhere
             && falls_back
@@ -660,6 +668,7 @@ impl Shared {
 
     /// A node's thread is running: frames for it go to `outputs`.
     pub fn node_attached(&self, serial: &str, outputs: Sender<Message>) {
+        self.pads.attached(serial, outputs.clone());
         self.outputs().insert(serial.to_owned(), outputs);
         self.tv_tools.node_attached(serial);
     }
@@ -667,6 +676,7 @@ impl Shared {
     /// A node's thread stopped.
     pub fn node_detached(&self, serial: &str) {
         self.outputs().remove(serial);
+        self.pads.detached(serial);
         self.requests().remove(serial);
         let _ = self.take_reconnects(serial); // its devices are unplugged anyway
         self.radio_gone(serial);
@@ -1212,7 +1222,11 @@ fn choices_with(
     if settings.presentation == "passthrough" && !choices.passthrough.contains(&ids) {
         choices.passthrough.push(ids);
     }
-    if crate::profile::xbox360_option(dev) != crate::profile::Xbox360Option::NotApplicable {
+    let passes = |node: &String| config.passes_on(node, &address_text(&dev.address));
+    choices.as_is = !crate::sound::matches(dev) && console.as_ref().is_some_and(passes);
+    if choices.as_is
+        || crate::profile::xbox360_option(dev) != crate::profile::Xbox360Option::NotApplicable
+    {
         choices.console = console;
     }
     // Headphones play the sound of a computer.
@@ -1449,6 +1463,7 @@ mod tests {
             updates: false,
             sound: false,
             tv: false,
+            pad: false,
         };
         for (serial, sdk) in [("S1", "pc"), ("S2", "pc"), ("S3", "pc"), ("P1", "pico_w")] {
             shared.model().node_board(serial, board(sdk));

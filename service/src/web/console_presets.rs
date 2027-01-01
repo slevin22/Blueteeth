@@ -136,7 +136,18 @@ impl Shared {
         let connected: Vec<String> = self.outputs().keys().cloned().collect();
         for serial in connected {
             let options = config.console_options(&serial);
-            let most = usize::from(options.controllers);
+            let pad = self.radio().is_pad(&serial);
+            if pad {
+                self.pad_listed(&serial, config);
+            }
+            // One that passes a device on has no place for others.
+            let most = if config.pads.contains_key(&serial) {
+                0
+            } else if pad {
+                1
+            } else {
+                usize::from(options.controllers)
+            };
             let send = self.radio().one_setting_for(&serial, &options.setting());
             if let Some(message) = send {
                 debug!("node {serial}: sending what its console is shown");

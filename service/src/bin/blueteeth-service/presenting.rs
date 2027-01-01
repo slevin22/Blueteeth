@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use blueteeth::console::{Feel, Playing};
 use blueteeth::grace::Relay;
 use blueteeth::hex::address_text as address;
+use blueteeth::pads::{Hear, PassedOn, Said};
 use blueteeth::profile::switch::partners::{Member, Partners};
 use blueteeth::profile::{self, Choices, Converter};
 use blueteeth::server::{DeviceHandle, Server};
@@ -33,6 +34,10 @@ pub(crate) fn lock_joycons(joycons: &Joycons) -> MutexGuard<'_, Partners<DeviceH
     joycons.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Report requests from here on are a receiver's ([`Presenting::pass_on`]),
+/// with the report's ID; the service's own count up from 0.
+const RECEIVER_ASKS: u16 = 0xFF00;
+
 /// How long after a controller connects its + wakes the console it's set to,
 /// also if it plays on a PC meanwhile.
 const PLUS_WAKES_FOR: Duration = Duration::from_secs(60);
@@ -51,6 +56,9 @@ pub(crate) struct Presenting {
     /// have sent something, and whether they keep their slot through a gap.
     /// By the virtual device it was then: one presented again is another.
     pub(crate) on_console: HashMap<u8, (Playing, bool, String)>,
+    /// Those that a node passes on as they are (`blueteeth::pads`), once they
+    /// have sent something.
+    pub(crate) passed_on: HashMap<u8, PassedOn>,
     /// Those that play on a TV box (`blueteeth::tv`), once they have sent
     /// something, and what reads one passed through.
     pub(crate) on_tv: HashMap<u8, (tv::Playing, tv::Reader)>,
@@ -108,6 +116,73 @@ impl Presenting {
             console.is_some_and(|serial| playing.is(serial, &key))
         });
         self.on_console = on_console;
+    }
+
+    /// Has the devices that went, or play elsewhere now, let go where a node
+    /// passed them on as they are.
+    pub(crate) fn leave_pads(&mut self) {
+        let announced = &self.announced;
+        self.passed_on.retain(|dev, passed| {
+            let choices = announced.get(dev).map(|(_, choices)| choices);
+            let choices = choices.filter(|choices| choices.as_is);
+            let node = choices.and_then(|choices| choices.console.as_deref());
+            node.is_some_and(|serial| passed.is(serial))
+        });
+    }
+
+    /// Node `serial` passes `dev`'s `report` on as it is. `still`: nothing is
+    /// held in it. What the receiver says goes to the device by `outputs`.
+    pub(crate) fn pass_on(
+        &mut self,
+        shared: &Shared,
+        dev: u8,
+        serial: &str,
+        (report, still): (&[u8], bool),
+        outputs: &Sender<Message>,
+    ) {
+        let Some((announced, _)) = self.announced.get(&dev) else {
+            return;
+        };
+        let passed = self.passed_on.entry(dev).or_insert_with(|| {
+            shared.pad_learns(serial, announced);
+            let outputs = outputs.clone();
+            let hear: Hear = Arc::new(move |said| {
+                let _ = outputs.send(match said {
+                    Said::Report(report_type, report) => Message::OutputReport {
+                        dev,
+                        report_type,
+                        report,
+                    },
+                    Said::Ask(report_type, report_id) => Message::GetReport {
+                        dev,
+                        report_type,
+                        report_id,
+                        request: RECEIVER_ASKS | u16::from(report_id),
+                    },
+                });
+            });
+            shared.pads().play(serial, announced, hear)
+        });
+        passed.input(report, still);
+    }
+
+    /// The answer of `dev` to what its receiver asked. Whether `request` was
+    /// that.
+    pub(crate) fn receiver_answered(
+        &self,
+        dev: u8,
+        request: u16,
+        report_type: u8,
+        report: &[u8],
+    ) -> bool {
+        let passed = self
+            .passed_on
+            .get(&dev)
+            .filter(|_| request >= RECEIVER_ASKS);
+        if let Some(passed) = passed {
+            passed.answer(report_type, report);
+        }
+        passed.is_some()
     }
 
     /// Has the devices that went, or play elsewhere now, let go on the TV box

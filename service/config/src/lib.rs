@@ -18,6 +18,7 @@ pub mod ldap;
 pub mod looks;
 pub mod mqtt;
 pub mod oidc;
+pub mod pads_kept;
 pub mod places;
 pub mod refused;
 pub mod settings;

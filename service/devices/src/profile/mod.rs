@@ -120,6 +120,8 @@ pub struct Choices {
     /// The node whose console this device plays on ([`crate::console`]), by
     /// serial, instead of a computer.
     pub console: Option<String>,
+    /// That node passes it on as it is ([`crate::pads`]).
+    pub as_is: bool,
     /// The TV box it plays on ([`crate::tv`]), by id, instead of either.
     pub tv: Option<String>,
 }
@@ -763,7 +765,10 @@ pub fn joycon_role(dev: &DevConnected, choices: &Choices) -> Option<switch::Role
 /// pair and the chosen partner for Joy-Con), so a change elsewhere doesn't
 /// rebuild it.
 pub fn same_presentation(dev: &DevConnected, before: &Choices, after: &Choices) -> bool {
-    if before.tv != after.tv {
+    if before.tv != after.tv
+        || before.as_is != after.as_is
+        || (after.as_is && before.console != after.console)
+    {
         return false;
     }
     let option = xbox360_option(dev);

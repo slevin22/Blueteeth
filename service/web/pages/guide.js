@@ -230,6 +230,15 @@ function body(id) {
         [b('Back to a PC'), ': set the node’s USB port to ', b('PC'), ' again, then plug it into one. Without Wi-Fi, hold its BOOTSEL button for 10 seconds: three quick flashes mean PC, five mean Console.'],
         ['When the Switch sleeps it can cut the node’s power. The node comes back by itself when the Switch wakes, and the controllers with it.'],
         [b('Several servers'), ': a controller plays on the console whichever server its node is on, as long as that server has this version too.']),
+      h('h3', { class: 'h3' }, 'By Bluetooth, without a cable'),
+      p('A node can also be a Bluetooth controller. It isn’t plugged into the console, so it only needs power and can be anywhere in Bluetooth range. This is new, and hasn’t been tried on a console yet.'),
+      ul(
+        [b('What it takes'), ': a Pico 2 W or Pimoroni Pico Plus 2 W with firmware 0.26 or newer, and another node for your controllers. The node is ', b('one player'), ', and takes no controllers itself meanwhile.'],
+        [b('Set it up'), ': open the node’s page, and under ', b('Bluetooth controller'), ' press ', b('Use as a Bluetooth controller'), '. Then press ', b('Pair'), '. On a Switch, open ', b('Controllers → Change Grip/Order'), '. A short press of the node’s BOOTSEL button pairs it too.'],
+        [b('Any controller'), ': the node is a Switch Pro Controller. Choose it under ', b('Plays on'), ' as you would a console with a cable. For the Switch and Switch 2.'],
+        [b('One device, as it is'), ': the console, TV or PC gets that device itself, and your button mapping doesn’t count there. This works for Bluetooth controllers, keyboards, mice and remotes that it takes.'],
+        [b('Can’t work'), ': sound, an Xbox (its controllers don’t use standard Bluetooth there), and controllers made for the Switch 2 passed on as they are. Whether a PlayStation takes one isn’t known.'],
+        [b('When it’s off or asleep'), ': a press calls it. Whether that wakes a sleeping Switch isn’t known, so turn it on yourself. A device passed on as it is stays there. Any other goes to play on a PC after a few seconds; HOME (PS, Xbox) or + calls the console back.']),
       h('h3', { class: 'h3' }, 'Other consoles'),
       p('With node firmware 0.20 or newer, a node can show itself as other controllers. On its page, choose the ', b('Console'), ' under ', b('USB port'), '. In ', go('#/consoles', 'Play → Consoles'), ' you can change each preset, add your own, and put a changed one back. That counts for every node with that preset; to change one node only, use ', b('Change for this node'), ' on its page.'),
       ul(

@@ -271,8 +271,9 @@ pub struct NodeChange {
     /// Bluetooth off after this many seconds without a server; 0 never (sent
     /// to the node).
     pub rest_after_s: Option<u16>,
-    /// What its USB port is for: `"computer"` or `"console"` (sent to the
-    /// node, which restarts).
+    /// What its USB port is for: `"computer"`, `"console"`, or `"bluetooth"`:
+    /// a computer, and the node is a Bluetooth controller (sent to the node,
+    /// which restarts).
     pub usb_port: Option<String>,
     /// The preset (an id) for the console it's plugged into (kept by the
     /// service, shared; the node gets what is in it).
@@ -505,6 +506,7 @@ fn settings_json(node: Option<&NodeRadio>, firmware: Option<[u8; 3]>) -> Value {
             .and_then(|s| Some(u16::from_le_bytes(s.value.as_slice().try_into().ok()?))),
         "usb_port": setting_u8(list, setting::USB_PORT).map(|v| match v {
             usb_port::CONSOLE => "console",
+            usb_port::BLUETOOTH => "bluetooth",
             _ => "computer",
         }),
     })
@@ -612,6 +614,13 @@ impl Radio {
     #[must_use]
     pub fn pairing_supported(&self, serial: &str) -> Option<bool> {
         self.nodes.get(serial).and_then(|n| n.pairing)
+    }
+
+    /// Whether node `serial` is a Bluetooth controller (§27), which takes no
+    /// devices, by the settings it listed.
+    pub fn is_pad(&self, serial: &str) -> bool {
+        let list = self.nodes.get(serial).and_then(|n| n.settings.as_deref());
+        list.and_then(|list| setting_u8(list, setting::USB_PORT)) == Some(usb_port::BLUETOOTH)
     }
 
     /// A node answered one of ours with `ERROR` (unknown type): it's older
@@ -1751,6 +1760,10 @@ impl Shared {
 
     /// A node refused one of our frames as unknown.
     pub fn radio_refused(&self, serial: &str, frame_type: u8) {
+        if self.radio().is_pad(serial) {
+            debug!("node {serial}: is a Bluetooth controller: refused {frame_type:#x}");
+            return;
+        }
         if (kind::SCAN_START..=kind::BOND_PUSHED).contains(&frame_type) {
             warn!("node {serial}: its firmware can't pair from the window");
             self.bonds().node_gone(serial);
@@ -1976,6 +1989,10 @@ impl Shared {
             Message::NodeSettings(settings) => {
                 debug!("node {serial}: {} setting(s)", settings.len());
                 self.radio().node_settings(serial, settings);
+                let pad = self.radio().is_pad(serial);
+                if pad {
+                    self.room_gone(serial); // it takes no devices
+                }
                 self.room_settings_listed(serial);
                 let wanted = wanted_pairing_settings(&self.config().settings.pairing);
                 self.pairing_settings_listed(serial, &wanted);
@@ -2036,7 +2053,7 @@ impl Shared {
         let radio = self.radio();
         connected
             .into_iter()
-            .filter(|n| radio.pairing_supported(n) == Some(true))
+            .filter(|n| radio.pairing_supported(n) == Some(true) && !radio.is_pad(n))
             .collect()
     }
 
@@ -2159,10 +2176,16 @@ impl Shared {
             .filter(|n| n.link == Link::Computer)
             .map(|n| n.serial.clone())
             .collect();
+        let pads: Vec<String> = {
+            let connected: Vec<String> = self.outputs().keys().cloned().collect();
+            let radio = self.radio();
+            connected.into_iter().filter(|s| radio.is_pad(s)).collect()
+        };
         let wanted = nodes.unwrap_or_else(|| {
             self.outputs()
                 .keys()
                 .filter(|s| !computers.contains(*s) && !crate::computers::is_computer_id(s))
+                .filter(|s| !pads.contains(*s))
                 .cloned()
                 .collect()
         });
@@ -2506,6 +2529,7 @@ impl Shared {
             None => None,
             Some("computer") => Some(usb_port::COMPUTER),
             Some("console") => Some(usb_port::CONSOLE),
+            Some("bluetooth") => Some(usb_port::BLUETOOTH),
             Some(_) => return Err(refused(400, "The USB port is for a computer or a console")),
         };
         if !self.knows_node(serial) {
@@ -2516,6 +2540,25 @@ impl Shared {
                 409,
                 "Set up this node's Wi-Fi first: on a console that's the only way to it",
             ));
+        }
+        if port == Some(usb_port::BLUETOOTH) {
+            let (can, busy) = {
+                let model = self.model();
+                let node = model.nodes.iter().find(|n| n.serial == serial);
+                let board = node.and_then(|n| n.board.as_ref());
+                let busy = node.and_then(|n| n.tv).is_some_and(super::tvs::in_use);
+                (board.is_some_and(|b| b.pad), busy)
+            };
+            if !can {
+                let why = "This node can't be a Bluetooth controller. It takes a Pico 2 W or a \
+                           Pimoroni Pico Plus 2 W with firmware 0.26.0.";
+                return Err(refused(409, why));
+            }
+            if busy {
+                let why =
+                    "This node is a TV box's remote. Forget the box first, or use another node";
+                return Err(refused(409, why));
+            }
         }
         let mut send = Vec::new();
         if let Some(port) = port {

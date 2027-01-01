@@ -143,6 +143,22 @@ impl Session<'_> {
                 asleep,
                 asked,
             }) if !self.computer => self.console_status(attached, asleep, asked),
+            Ok(Message::PadStatus(link)) if !self.computer => self.pad_status(link),
+            Ok(Message::PadReport {
+                report_type,
+                report,
+            }) if !self.computer => {
+                options
+                    .shared
+                    .pads()
+                    .said(node, pads::Said::Report(report_type, report));
+            }
+            Ok(Message::PadAsk { report_type, id }) if !self.computer => {
+                options
+                    .shared
+                    .pads()
+                    .said(node, pads::Said::Ask(report_type, id));
+            }
             Ok(Message::ConsoleOutput(wants)) => {
                 if let Some(console) = &self.console {
                     console.wants(wants);
@@ -561,6 +577,18 @@ impl Session<'_> {
         self.forget(dev);
     }
 
+    /// How it is with its receiver, as a Bluetooth controller.
+    fn pad_status(&mut self, link: PadLink) {
+        let options = self.options;
+        options.shared.pad_status(self.node, link);
+        // One that is made from what players hold says this itself (§23.3).
+        let as_is = options.shared.config().pads.contains_key(self.node);
+        if as_is || self.console.is_none() {
+            let there = link == PadLink::Connected;
+            self.console_status(there, false, u8::from(there));
+        }
+    }
+
     /// What the console it is plugged into does.
     fn console_status(&mut self, attached: bool, asleep: bool, asked: u8) {
         let (node, options) = (self.node, self.options);
@@ -696,6 +724,17 @@ impl Session<'_> {
         report: &[u8],
     ) {
         let (node, options) = (self.node, self.options);
+        let answer = if status == ReplyStatus::Ok {
+            report
+        } else {
+            &[]
+        };
+        if self
+            .presenting
+            .receiver_answered(dev, request, report_type, answer)
+        {
+            return;
+        }
         let Some(asked) = self.requests.answer(dev, request) else {
             debug!("node {node} dev {dev}: late or unknown REPORT_REPLY {request}");
             return;

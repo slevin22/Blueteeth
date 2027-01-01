@@ -175,6 +175,8 @@ pub enum Route {
     PlayHere(String),
     /// `POST /api/v1/nodes/<serial>/tv` ([`crate::web::tvs`]).
     NodeTv(String),
+    /// `POST /api/v1/nodes/<serial>/pad` ([`crate::web::pads`]).
+    NodePad(String),
     /// `POST /api/v1/tvs/search`: the TV boxes on the home network.
     FindTvs,
     /// `POST /api/v1/tvs/pair`: pairs with one over it.
@@ -274,6 +276,7 @@ pub(super) fn passed_on_about(route: &Route) -> Option<About<'_>> {
         | Route::IdentifyNode(s)
         | Route::RestartNode(s)
         | Route::NodeTv(s)
+        | Route::NodePad(s)
         | Route::NodeIdentity(s)
         | Route::ForgetNode(s)
         | Route::Radio(s, _) => Some(About::Node(s)),
@@ -515,6 +518,9 @@ pub fn route(method: &str, url: &str) -> Route {
             }
             ["nodes", serial, "tv"] if valid_serial(serial) => {
                 only("POST", Route::NodeTv((*serial).to_owned()))
+            }
+            ["nodes", serial, "pad"] if valid_serial(serial) => {
+                only("POST", Route::NodePad((*serial).to_owned()))
             }
             ["nodes", serial, "restart"] if valid_serial(serial) => {
                 only("POST", Route::RestartNode((*serial).to_owned()))

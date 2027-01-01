@@ -494,3 +494,109 @@ fn a_pad_on_one_servers_node_plays_on_another_servers_console() {
     main.close();
     desk.close();
 }
+
+/// A node passes a pad on to its receiver as it is, which talks to the pad.
+#[test]
+fn a_node_passes_a_device_on_as_it_is() {
+    use blueteeth::tunnel::message::{
+        setting, usb_port, NodeSetting, PadIdentity, PadLink, NODE_BOARD_PAD, PAD_ANSWER,
+    };
+    let main = Computer::new("pads", true);
+    let key = main.keys.key_or_new(NODE_SERIAL).unwrap();
+    let node = FakeNode::connect(main.listener.local_addr(), &key);
+    let controller = pad(2, 0x09CC, "Pad");
+    let shared = main.shared();
+    wait_until("the node", || {
+        let link = shared.model().node_link(NODE_SERIAL);
+        link.is_some_and(|(_, firmware)| firmware.is_some())
+    });
+    node.give(Message::NodeBoard {
+        features: NODE_BOARD_PAD,
+        serial: Some(NODE_SERIAL.into()),
+        board: "pico2_w".into(),
+    });
+    node.give(Message::DevConnected(controller.clone()));
+    wait_until("the pad", || {
+        shared.state_now()["devices"][0]["connected"] == true
+    });
+    let text = address(&controller.address);
+    let be = json!({ "action": "be", "device": text });
+    shared.node_pad(NODE_SERIAL, &be).unwrap();
+    assert_eq!(
+        shared.config().device(&text).computer,
+        format!("node:{NODE_SERIAL}")
+    );
+    node.give(Message::NodeSettings(vec![NodeSetting {
+        key: setting::USB_PORT,
+        value: vec![usb_port::BLUETOOTH],
+    }]));
+    node.give(Message::PadStatus(PadLink::Connected));
+
+    // Found out from the pad itself, once it has sent something.
+    let still = vec![1, 0x80, 0x80, 0x80, 0x80, 8, 0, 0, 0, 0];
+    let mut cross = still.clone();
+    cross[5] |= 0x20;
+    let give = |report: &[u8]| {
+        node.give(Message::InputReport {
+            dev: 2,
+            report: report.to_vec(),
+        });
+    };
+    let got = |what: &str, press: &dyn Fn(), want: &dyn Fn(&Message) -> bool| {
+        wait_until(what, || {
+            press();
+            node.got.try_iter().any(|m| want(&m))
+        });
+    };
+    got(
+        "its identity",
+        &|| give(&still),
+        &|m| matches!(m, Message::PadIdentity(PadIdentity::AsIs(d)) if d.descriptor == controller.descriptor),
+    );
+    let input = |want: &Vec<u8>, m: &Message| matches!(m, Message::PadReport { report_type: 1, report } if report == want);
+    got("the press", &|| give(&cross), &|m| input(&cross, m));
+
+    // The receiver rumbles it, and asks it something.
+    node.give(Message::PadReport {
+        report_type: 2,
+        report: vec![5, 0xFF],
+    });
+    got(
+        "the rumble",
+        &|| {},
+        &|m| matches!(m, Message::OutputReport { dev: 2, report_type: 2, report } if *report == [5, 0xFF]),
+    );
+    node.give(Message::PadAsk {
+        report_type: 3,
+        id: 0xA3,
+    });
+    let asked = std::cell::Cell::new(0);
+    got("the question", &|| {}, &|m| match m {
+        Message::GetReport {
+            report_id: 0xA3,
+            request,
+            ..
+        } if *request >= 0xFF00 => {
+            asked.set(*request);
+            true
+        }
+        _ => false,
+    });
+    node.give(Message::ReportReply {
+        dev: 2,
+        request: asked.get(),
+        status: blueteeth::tunnel::message::ReplyStatus::Ok,
+        report_type: 3,
+        report: vec![0xA3, 7],
+    });
+    got(
+        "the answer",
+        &|| {},
+        &|m| matches!(m, Message::PadReport { report_type, report } if *report_type == 3 | PAD_ANSWER && *report == [0xA3, 7]),
+    );
+
+    // Gone: it lets go of what it held.
+    give(&cross);
+    node.give(Message::DevDisconnected { dev: 2, reason: 0 });
+    got("the release", &|| {}, &|m| input(&still, m));
+}

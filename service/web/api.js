@@ -690,6 +690,8 @@ export const findTvs = () => act('tvs', 'POST', '/tvs/search', {}, { applies: fa
 export const pairTvNet = (body) => act('tvs', 'POST', '/tvs/pair', body, { applies: false });
 export const saveTv = (id, body) => act('tvs', 'PATCH', '/tvs/' + id, body);
 export const removeTv = (id) => act('tvs', 'DELETE', '/tvs/' + id);
+// ---------- a node as a Bluetooth controller (docs/bt-console-plan.md) ----------
+export const askPad = (serial, body) => act('pads', 'POST', '/nodes/' + encodeURIComponent(serial) + '/pad', body, { applies: false });
 // ---------- automations (docs/automations.md) ----------
 export const saveAutomation = (id, body) => act('automation', id ? 'PATCH' : 'POST', '/automations' + (id ? '/' + id : ''), body);
 export const removeAutomation = (id) => act('automation', 'DELETE', '/automations/' + id);

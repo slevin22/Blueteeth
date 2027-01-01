@@ -82,6 +82,7 @@ pub const ASSETS: &[Asset] = &[
     asset!("rooms.js", JS),
     asset!("node-page.js", JS),
     asset!("node-wifi.js", JS),
+    asset!("pads.js", JS),
     asset!("places.js", JS),
     asset!("icons.js", JS),
     asset!("looks.js", JS),

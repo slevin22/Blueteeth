@@ -452,18 +452,20 @@ export const playsAt = (st, d) => (!d.connected ? null : d.plays_on || d.held_by
 export function playsElsewhere(st, d) {
   const id = playsAt(st, d);
   if (!id || id === st.computers?.this?.id) return null;
-  if (isConsole(id)) return (d.plays_on_name || 'a removed node') + ' (console)';
+  if (isConsole(id)) return (d.plays_on_name || 'a removed node') + (isPadNode(nodeBySerial(st, id.slice(5))) ? ' (Bluetooth)' : ' (console)');
   if (isTv(id)) return (d.plays_on_name || 'a removed TV box') + ' (TV box)';
   return d.plays_on ? d.plays_on_name || 'another PC' : d.held_by.name || 'another PC';
 }
 // ---------- game consoles (docs/console-usb-plan.md) ----------
 // A console is named by the node plugged into it; settings call it 'node:<serial>'.
 export const isConsole = (id) => String(id || '').startsWith('node:');
+// A node that is a Bluetooth controller to a console (pads.js) is such a place too. `only`: the one device it passes on.
+export const isPadNode = (n) => n?.settings?.usb_port === 'bluetooth';
 // The consoles there are, listed as the cluster's PCs are: those a node is plugged into now, and those a device is set to.
 export function consoles(st) {
   const set = new Set(st.devices.map((d) => d.settings?.computer).filter(isConsole));
-  return realNodes(st).filter((n) => n.console || (!n.plugged_in && n.settings?.usb_port === 'console') || set.has('node:' + n.serial)).map((n) => ({
-    id: 'node:' + n.serial, name: nodeLabel(n), console: true, state: n.console?.connected ? 'connected' : 'away',
+  return realNodes(st).filter((n) => n.console || (!n.plugged_in && n.settings?.usb_port === 'console') || isPadNode(n) || set.has('node:' + n.serial)).map((n) => ({
+    id: 'node:' + n.serial, name: nodeLabel(n), console: true, pad: isPadNode(n), only: (isPadNode(n) && n.pad?.device) || null, state: n.console?.connected ? 'connected' : 'away',
     room_name: n.room_name, server: n.held_by?.id || null }));
 }
 // ---------- TV boxes (docs/tv-plan.md) ----------
@@ -477,7 +479,7 @@ export const removedPlace = (id) => (isTv(id) ? 'A removed TV box' : 'A removed 
 // Why a device can't be sent to a PC, a console or a TV box now, in a word or two; null: it can. A TV box may be asleep:
 // it's chosen all the same.
 export function cantPlayOn(st, d, m) {
-  if (m.console && !isPlayer(d)) return 'controllers only';
+  if (m.only ? m.only !== d.address : m.console && !isPlayer(d)) return m.only ? 'passes another device on' : 'controllers only';
   if (m.tv) {
     if (isSound(d)) return 'no sound';
     const by = d.connected ? nodeBySerial(st, nodeOf(d)) : null;
@@ -489,7 +491,7 @@ export function cantPlayOn(st, d, m) {
   const elsewhere = !!node && (node.held_by?.id || null) !== m.server;
   return elsewhere && !node.any_console ? 'update ' + (node.held_by?.name || 'this PC') + ' first' : null;
 }
-export const placeName = (m) => (m.this ? 'This PC' : m.console ? m.name + ' (console)' : m.tv ? m.name + ' (TV box)' : m.name);
+export const placeName = (m) => (m.this ? 'This PC' : m.pad ? m.name + ' (Bluetooth)' : m.console ? m.name + ' (console)' : m.tv ? m.name + ' (TV box)' : m.name);
 // It waits for one of the console's places, or null.
 export const seatWait = (d) => (d.connected && d.console_full ? 'Waiting: ' + (d.plays_on_name || 'its console') + ' has all the players it can take' : null);
 export const isSound = (d) => d.kind === 'audio'; // headphones and speakers

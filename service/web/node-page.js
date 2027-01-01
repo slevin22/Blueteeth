@@ -1,7 +1,8 @@
 // A node's own page (#/nodes/<serial>, drawn by pages/nodes.js): what it does now, then its settings by subject.
 import { store, emit, patchSettings, setNodeWifi, forgetNodeWifi, showSetupNetwork, updateNode, setNodeBluetooth, setNodeSettings, nodeAction, useSharedIdentity, isAdmin, removeNode, setNodeSolo, wakeSwitch } from './api.js';
-import { roomChoices, spent, h, mark, notice, note, num, group, choose, field, slider, dbm, signalText, WIFI_WEAK_DBM, savedBadge, nodeOf, realNodes, badInput, inputNote, confirmBox, errorLine, saveFailed, nodeLabel, devLabel, andList, progressBar, visibleDevices, consoles } from './dom.js';
+import { roomChoices, spent, h, mark, notice, note, num, group, choose, field, slider, dbm, signalText, WIFI_WEAK_DBM, savedBadge, nodeOf, realNodes, badInput, inputNote, confirmBox, errorLine, saveFailed, nodeLabel, devLabel, andList, progressBar, visibleDevices, consoles, isPadNode } from './dom.js';
 import { consoleText } from './places.js';
+import { padCard } from './pads.js';
 import { nodeLookButton } from './looks.js';
 import { presets, presetOf, presetText, presetLimit, shownBy, optionFields, optionsOf } from './pages/consoles.js';
 import { changesOverWifi, changeOne, scanBox } from './node-wifi.js';
@@ -436,14 +437,15 @@ function consoleOwn(n, f) {
       h('button', { type: 'button', class: 'act', onclick: close }, 'Cancel')));
 }
 function usbPort(st, n, ns, save) {
-  const value = ns.usb_port || 'computer';
+  const pad = isPadNode(n);
+  const value = pad ? 'computer' : ns.usb_port || 'computer';
   const onConsole = !!n.console?.connected; // what it started as: a change counts from its next start
   const wifi = n.link === 'wifi' || n.wifi?.state === 'connected';
   const there = st.devices.filter((d) => d.connected && d.plays_on === 'node:' + n.serial).length;
-  const pick = (v) => { if (v === 'computer' && there) { store.ui.usbAsk = n.serial; emit(); } else save({ usb_port: v }); };
+  const pick = (v) => { if (v === value) return; if (v === 'computer' && there) { store.ui.usbAsk = n.serial; emit(); } else save({ usb_port: v }); };
   const done = () => { store.ui.usbAsk = null; emit(); };
   return h('div', { class: 'stack6' }, h('p', { class: 'lbl' }, 'What the USB port is for'),
-    group({ label: 'USB port', value, onPick: pick, options: [['computer', 'PC'], ['console', 'Console', !wifi && value !== 'console' ? 'Needs Wi-Fi' : null]] }),
+    group({ label: 'USB port', value, onPick: pick, options: [['computer', 'PC'], ['console', 'Console', pad ? 'It’s a Bluetooth controller now' : !wifi && value !== 'console' ? 'Needs Wi-Fi' : null]] }),
     store.ui.usbAsk === n.serial ? confirmBox({ id: 'usb-' + n.serial, title: 'Stop playing on this console?', why: (there === 1 ? 'The controller' : 'The ' + there + ' controllers') + ' playing there will play on a PC, or wait.', yes: 'Change to PC',
       onYes: () => { store.ui.usbAsk = null; save({ usb_port: 'computer' }); }, onNo: done }) : null,
     note('What it’s plugged into. A change to Console counts from the next time the node is plugged in.'),
@@ -613,11 +615,12 @@ export function nodePage(st, n, chip) {
   const tv = part('np-tv', 'TV box', null, remoteOf ? h('p', { class: 'nomar' }, 'This node is the Bluetooth remote of ' + remoteOf.name + '. Controllers still connect through it.')
     : n.tv ? h('p', { class: 'sm muted nomar' }, 'This node can be the Bluetooth remote of a Google TV box near it, beside its controllers.') : null,
   remoteOf || n.tv ? h('a', { class: 'link', href: '#/tvs' }, 'TV boxes →') : null);
+  const pad = sets ? part('np-pad', 'Bluetooth controller', null, ...padCard(st, n)) : null;
   const usb = sets ? part('np-usb', 'USB port and console', null, has(USB_PORT_KEY) ? usbPort(st, n, ns, save) : wakesWhileOff(st, n) ? wakeBox(st, n) : null) : null;
   const light = sets ? part('np-light', 'Light', null, has(2) ? statusLight(ns, save) : null, has(LIGHT_FITTED_KEY) ? fittedLight(n, ns, save) : null) : null;
   const wifi = part('np-wifi', 'Wi-Fi', null, f.wifi_setup && !isSoftware(n) ? wifiSection(st, n) : null, sets && !isSoftware(n) ? statusPage(n, ns, on, save) : null);
   const firmware = part('np-fw', 'Firmware', null, f.ota ? updateSection(st, n) : null);
   const more = part('np-more', 'More', null, technical(n), f.node_forget ? removeSection(st, n) : null);
   return h('main', { class: 'main nodepage' }, head,
-    h('div', { class: 'row loose' }, h('div', { class: 'col col2' }, place, bluetooth, light), h('div', { class: 'col col2' }, wifi, usb, tv, firmware, more)));
+    h('div', { class: 'row loose' }, h('div', { class: 'col col2' }, place, bluetooth, light), h('div', { class: 'col col2' }, wifi, usb, pad, tv, firmware, more)));
 }

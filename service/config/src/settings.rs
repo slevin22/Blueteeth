@@ -22,6 +22,7 @@ use crate::console::presets::{self, ConsolePreset};
 use crate::console_wake::ConsoleWake;
 use crate::fields::{self, Fields};
 use crate::looks::{Gradient, NodeLook};
+use crate::pads_kept::PassedOn;
 use crate::profile::actions::{self, Actions, Step};
 use crate::profile::remap::{self, ButtonMap};
 use crate::profile::tuning::{SoundDelay, Tuning};
@@ -889,6 +890,10 @@ pub struct Config {
     /// (`super::console_wake`), by serial. Apart for the same reason.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub console_wake: BTreeMap<String, ConsoleWake>,
+    /// The device each node passes on as it is (`crate::pads_kept`), by the
+    /// node's serial. Apart for the same reason.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub pads: BTreeMap<String, PassedOn>,
     /// How each node looks (`super::looks`), by serial. Apart for the same
     /// reason.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -2388,6 +2393,7 @@ impl Config {
     pub fn forget_node(&mut self, serial: &str) -> bool {
         let mut changed = self.nodes.remove(serial).is_some();
         changed |= self.node_looks.remove(serial).is_some();
+        changed |= self.pads.remove(serial).is_some();
         if !serial.is_empty() && self.solo == serial {
             self.solo.clear();
             changed = true;

@@ -195,6 +195,8 @@ pub struct NodeState {
     pub switch2_heard: Option<super::console_wake::Heard>,
     /// How it is with its TV box, once it has said (§26).
     pub tv: Option<crate::tunnel::message::TvState>,
+    /// How it is with its receiver, if it's a Bluetooth controller (§27).
+    pub pad: Option<crate::tunnel::message::PadLink>,
     /// What it last said of a change of its Wi-Fi, and when.
     pub wifi_change: Option<(super::node_wifi::Said, Instant)>,
     /// Its firmware update, once one was started.
@@ -250,6 +252,8 @@ pub struct NodeBoard {
     pub sound: bool,
     /// It can be a TV box's remote (§26).
     pub tv: bool,
+    /// It can be a Bluetooth controller (§27).
+    pub pad: bool,
 }
 
 /// One device.
@@ -458,6 +462,7 @@ impl NodeState {
             wifi_scan: None,
             switch2_heard: None,
             tv: None,
+            pad: None,
             wifi_change: None,
             update: None,
             firmware: None,
@@ -938,6 +943,7 @@ impl Model {
         }
         node.plugged_in = false;
         node.tv = None;
+        node.pad = None;
         if let Some(seen) = &mut node.seen {
             seen.0 = crate::share::now_ms();
         }
@@ -2059,6 +2065,7 @@ fn node_json(n: &NodeState, config: &Config, now: Instant) -> Value {
         "console_wake": config.console_wake.get(&n.serial),
         "switch2_heard": n.switch2_heard.as_ref().and_then(|heard| heard.json(now)),
         "tv": super::tvs::node_json(n),
+        "pad": super::pads::node_json(n, config),
         "console_shows": shows.json(shows != config.node_preset_options(&n.serial)),
         "plugged_in": n.plugged_in,
         "firmware": n.firmware.map(|f| format!("{}.{}.{}", f[0], f[1], f[2])),
