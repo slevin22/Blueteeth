@@ -92,11 +92,19 @@ impl Quick {
 #[derive(Debug, Default)]
 pub(crate) struct Repeats(HashMap<u8, Repeat>);
 
+/// A device's last report.
+#[derive(Debug, Clone)]
+pub(crate) struct Last {
+    pub(crate) report: Vec<u8>,
+    /// What was made of it, before the buttons' settings.
+    pub(crate) made: Option<(u8, Vec<u8>)>,
+    pub(crate) timestamp: u32,
+}
+
 #[derive(Debug)]
 struct Repeat {
     cell: TuningCell,
-    report: Vec<u8>,
-    timestamp: u32,
+    last: Last,
     /// When it was last taken.
     at: Instant,
 }
@@ -105,15 +113,15 @@ impl Repeats {
     /// A device silent for this long sends only changes.
     const SILENT: Duration = Duration::from_millis(20);
 
-    pub(crate) fn keep(&mut self, dev: u8, cell: &TuningCell, report: &[u8], timestamp: u32) {
+    pub(crate) fn keep(&mut self, dev: u8, cell: &TuningCell, last: Last) {
+        cell.taken();
         if !cell.has_actions() {
             self.0.remove(&dev);
             return;
         }
         let repeat = Repeat {
             cell: cell.clone(),
-            report: report.to_vec(),
-            timestamp,
+            last,
             at: Instant::now(),
         };
         self.0.insert(dev, repeat);
@@ -128,13 +136,14 @@ impl Repeats {
         self.0.values().filter_map(Repeat::due_at).min()
     }
 
-    pub(crate) fn due(&mut self, now: Instant) -> Option<(u8, Vec<u8>, u32)> {
+    pub(crate) fn due(&mut self, now: Instant) -> Option<(u8, Last)> {
         let (dev, repeat) = self
             .0
             .iter_mut()
             .find(|(_, r)| r.due_at().is_some_and(|at| at <= now))?;
         repeat.at = now;
-        Some((*dev, repeat.report.clone(), repeat.timestamp))
+        repeat.cell.taken();
+        Some((*dev, repeat.last.clone()))
     }
 }
 

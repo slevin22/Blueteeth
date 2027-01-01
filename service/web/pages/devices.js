@@ -414,7 +414,7 @@ function detail(st, d, features, weakDbm) {
       savedBadge(store, key), closeButton()),
     h('div', { class: 'readouts' },
       h('div', null, h('span', { class: 'lbl' }, 'Signal'), h('span', { class: 'strong500' + (d.connected && d.rssi != null && d.rssi <= weakDbm ? ' changed' : '') }, d.connected ? signalText(d.rssi, weakDbm) : '—'),
-        d.connected ? sp || h('span', { class: 'sm muted' }, d.rssi == null ? 'Needs node firmware 0.9.5.' : 'Its last minutes show here soon.') : null),
+        d.connected ? sp || h('span', { class: 'sm muted' }, d.rssi == null ? 'No readings yet. They need node firmware 0.9.5.' : 'Its last minutes show here soon.') : null),
       h('div', null, h('span', { class: 'lbl' }, 'Battery'), h('span', { class: 'strong500' }, batteryText(st, d))),
       h('div', null, h('span', { class: 'lbl' }, 'Delay to the PC'), h('span', { class: 'strong500' }, d.connected ? num(d.latency_ms, 'ms') : '—'))),
     h('div', { class: 'wrap gap8' },

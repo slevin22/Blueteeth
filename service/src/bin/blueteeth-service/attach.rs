@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use blueteeth::hex::{address_text as address, encode as hex};
 use blueteeth::linux_attach;
-use blueteeth::plugging::Plugs;
+use blueteeth::plugging::{AfterFailure, Plugs};
 use blueteeth::profile::{self, Choices, Converter};
 use blueteeth::server::{DeviceHandle, Server};
 use blueteeth::touch_mouse::{self, TouchMouse};
@@ -89,17 +89,15 @@ impl Attach {
             return;
         };
         if self.helper {
-            match linux_attach::attach(USBIP_PORT.load(Ordering::Relaxed), busid) {
+            let result = linux_attach::attach(USBIP_PORT.load(Ordering::Relaxed), busid);
+            match &result {
                 Ok(()) => info!("{busid}: attached"),
                 Err(e) => warn!("{busid}: attach failed: {e}"),
             }
-            if self.plugs.attach_ended() {
-                info!("{busid}: removed while it was being attached; detaching it");
-                self.detach(busid);
-            }
+            self.after_attach(busid, result.is_ok());
             return;
         }
-        // --once: don't keep trying if the first attempt fails.
+        // --once: one try (`Plugs` asks for the next).
         // --terse: print just the port, needed to detach.
         let result = usbip_command(usbip)
             .args([
@@ -112,6 +110,7 @@ impl Attach {
                 "--terse",
             ])
             .output();
+        let attached = matches!(&result, Ok(output) if output.status.success());
         match result {
             Ok(output) if output.status.success() => {
                 let text = String::from_utf8_lossy(&output.stdout);
@@ -133,7 +132,28 @@ impl Attach {
             ),
             Err(e) => warn!("{busid}: can't run {}: {e}", usbip.display()),
         }
-        if self.plugs.attach_ended() {
+        self.after_attach(busid, attached);
+    }
+
+    /// An attach has ended, well or not: a device removed meanwhile is
+    /// detached, and one that failed is tried again later.
+    fn after_attach(&self, busid: &str, attached: bool) {
+        let removed = if attached {
+            self.plugs.attach_ended()
+        } else {
+            match self.plugs.attach_failed(Instant::now()) {
+                AfterFailure::Detach => true,
+                AfterFailure::Retry(wait) => {
+                    info!("{busid}: trying again in {} s", wait.as_secs());
+                    false
+                }
+                AfterFailure::GiveUp => {
+                    warn!("{busid}: not attached after several tries; given up");
+                    false
+                }
+            }
+        };
+        if removed {
             info!("{busid}: removed while it was being attached; detaching it");
             self.detach(busid);
         }

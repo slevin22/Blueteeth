@@ -108,7 +108,7 @@ function partText(st, what, p) {
     case 'do plays': return (p.value === 'on' ? 'play devices on ' : 'play no devices on ') + pcText(st, p.pc) + (p.value === 'on' ? ' again' : '');
     case 'do wake': return 'wake ' + pcText(st, p.pc);
     case 'do bluetooth': return 'turn the Bluetooth of ' + (st.nodes.find((n) => n.serial === p.node)?.name || 'a removed node') + ' ' + p.value;
-    case 'do notify': return 'say “' + p.value + '”' + (p.pc ? ' on ' + pcText(st, p.pc) : '');
+    case 'do notify': return 'say ' + (p.value ? '“' + p.value + '”' : 'a message') + (p.pc ? ' on ' + pcText(st, p.pc) : '');
     default: return 'something this version doesn’t know';
   }
 }

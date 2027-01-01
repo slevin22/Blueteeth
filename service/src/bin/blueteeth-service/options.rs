@@ -99,9 +99,22 @@ pub(crate) fn load_settings(path: Option<PathBuf>) -> (Config, Option<PathBuf>) 
         warn!("no place for the settings file; settings last until the service stops");
         return (Config::default(), None);
     };
-    let e = match Config::load(&path) {
-        Ok(config) => {
+    let e = match Config::load_noting(&path) {
+        Ok((config, note)) => {
             info!("settings from {}", path.display());
+            if !note.refused.is_empty() {
+                warn!(
+                    "{}: this version can't use {}; left out",
+                    path.display(),
+                    note.refused.join(", ")
+                );
+                if note.closed_window() {
+                    warn!(
+                        "who may use the window from the network isn't known then, so it's off: \
+                         check Settings \u{2192} Access and Network \u{2192} Who may connect, and turn it on again"
+                    );
+                }
+            }
             return (config, Some(path));
         }
         Err(e) => e,

@@ -1,13 +1,14 @@
 [package]
 name = "blueteeth-config"
-# Not Blueteeth's version, which is in service/Cargo.toml: this part is built
-# again only when it changes.
+# Not Blueteeth's version, which is in service/Cargo.toml.
 version = "0.0.0"
 edition = "2021"
 rust-version = "1.85"
 description = "Blueteeth service: the settings file, and the rules in it (automations, rooms, sign-in)"
 license = "GPL-3.0-only"
 publish = false
+# Blueteeth's version, for the settings file to say who wrote it.
+build = "../cluster/build.rs"
 
 [lib]
 doctest = false

@@ -13,6 +13,8 @@
 //! - A device removed before its turn to be attached never is. One removed
 //!   while its attach runs is detached again when that ends
 //!   ([`Plugs::attach_ended`]): only then is its port known.
+//! - An attach that failed is tried again a few times, after a pause in which
+//!   others go first ([`Plugs::attach_failed`]).
 //!
 //! Attaches go one at a time, in player slot order ([`AttachQueue`]). A
 //! removal never waits for one.
@@ -26,6 +28,17 @@ use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::players::AttachQueue;
+
+// =============================================================================
+// Constants
+// =============================================================================
+
+/// How long after each failed attach it's tried again; then it's given up.
+const RETRY_AFTER: [Duration; 3] = [
+    Duration::from_secs(1),
+    Duration::from_secs(3),
+    Duration::from_secs(10),
+];
 
 // =============================================================================
 // Types
@@ -46,9 +59,29 @@ struct State<T> {
     due: VecDeque<String>,
     /// Being attached now, and whether it was removed meanwhile.
     attaching: Option<(String, bool)>,
+    /// Those whose attach failed, until they're attached or given up.
+    failed: Vec<Failed>,
     removals: VecDeque<T>,
     /// A removal was taken and hasn't ended.
     removing: bool,
+}
+
+struct Failed {
+    busid: String,
+    times: usize,
+    /// When to try again; `None` while that try runs.
+    again: Option<Instant>,
+}
+
+/// What to do after a failed attach ([`Plugs::attach_failed`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AfterFailure {
+    /// It was removed meanwhile: detach it, as part of it may be there.
+    Detach,
+    /// It's tried again by itself after this long.
+    Retry(Duration),
+    /// It failed too often.
+    GiveUp,
 }
 
 impl<T> Default for Plugs<T> {
@@ -58,6 +91,7 @@ impl<T> Default for Plugs<T> {
                 queue: AttachQueue::default(),
                 due: VecDeque::new(),
                 attaching: None,
+                failed: Vec::new(),
                 removals: VecDeque::new(),
                 removing: false,
             }),
@@ -101,7 +135,15 @@ impl<T> Plugs<T> {
         if state.due.is_empty() {
             state.due = state.queue.take_due(now, slot_of).into();
         }
-        let busid = state.due.pop_front()?;
+        let busid = match state.due.pop_front() {
+            Some(busid) => busid,
+            None => {
+                let due = |f: &&mut Failed| f.again.is_some_and(|at| at <= now);
+                let failed = state.failed.iter_mut().find(due)?;
+                failed.again = None;
+                failed.busid.clone()
+            }
+        };
         state.attaching = Some((busid.clone(), false));
         Some(busid)
     }
@@ -110,10 +152,37 @@ impl<T> Plugs<T> {
     /// was removed meanwhile: it must be detached now.
     #[must_use]
     pub fn attach_ended(&self) -> bool {
-        self.state()
-            .attaching
-            .take()
-            .is_some_and(|(_, removed)| removed)
+        let mut state = self.state();
+        let Some((busid, removed)) = state.attaching.take() else {
+            return false;
+        };
+        state.failed.retain(|f| f.busid != busid);
+        removed
+    }
+
+    /// The attach [`Plugs::next_attach`] gave has failed, at `now`. Called
+    /// instead of [`Plugs::attach_ended`].
+    #[must_use]
+    pub fn attach_failed(&self, now: Instant) -> AfterFailure {
+        let mut state = self.state();
+        let Some((busid, removed)) = state.attaching.take() else {
+            return AfterFailure::GiveUp;
+        };
+        let before = state.failed.iter().find(|f| f.busid == busid);
+        let times = before.map_or(0, |f| f.times);
+        state.failed.retain(|f| f.busid != busid);
+        if removed {
+            return AfterFailure::Detach;
+        }
+        let Some(wait) = RETRY_AFTER.get(times) else {
+            return AfterFailure::GiveUp;
+        };
+        state.failed.push(Failed {
+            busid,
+            times: times + 1,
+            again: Some(now + *wait),
+        });
+        AfterFailure::Retry(*wait)
     }
 
     /// Has `busid` removed, with what that needs. Never waits.
@@ -121,6 +190,7 @@ impl<T> Plugs<T> {
         let mut state = self.state();
         state.queue.remove(busid);
         state.due.retain(|b| b != busid);
+        state.failed.retain(|f| f.busid != busid);
         if let Some((attaching, removed)) = &mut state.attaching {
             *removed |= attaching == busid;
         }
@@ -249,6 +319,49 @@ mod tests {
         plugs.unplugged();
         assert!(plugs.attach_ended());
         assert!(!plugs.attach_ended(), "once");
+    }
+
+    #[test]
+    fn a_failed_attach_is_tried_again_after_others_and_given_up_in_the_end() {
+        let plugs = Plugs::<&str>::default();
+        let mut now = Instant::now() + LATER;
+        plugs.plug("1-1", now - LATER);
+        for wait in RETRY_AFTER {
+            let given = plugs.next_attach(now, |_| None);
+            assert_eq!(given.as_deref(), Some("1-1"));
+            assert_eq!(plugs.attach_failed(now), AfterFailure::Retry(wait));
+            assert_eq!(plugs.next_attach(now, |_| None), None, "after a pause");
+            now += wait;
+        }
+        // Due again, but one that hasn't been tried goes first.
+        plugs.plug("1-2", now - LATER);
+        let given = plugs.next_attach(now, |_| None);
+        assert_eq!(given.as_deref(), Some("1-2"));
+        assert!(!plugs.attach_ended());
+        let given = plugs.next_attach(now, |_| None);
+        assert_eq!(given.as_deref(), Some("1-1"));
+        assert_eq!(plugs.attach_failed(now), AfterFailure::GiveUp);
+        assert_eq!(next(&plugs, now), None);
+    }
+
+    #[test]
+    fn a_failed_attach_isnt_tried_again_once_its_device_is_removed() {
+        let plugs = Plugs::default();
+        let now = Instant::now();
+        for busid in ["1-1", "1-2"] {
+            plugs.plug(busid, now);
+        }
+        assert_eq!(next(&plugs, now).as_deref(), Some("1-1"));
+        let _ = plugs.attach_failed(now);
+        plugs.unplug("1-1", "while it waits");
+        plugs.next_unplug();
+        plugs.unplugged();
+        assert_eq!(next(&plugs, now).as_deref(), Some("1-2"));
+        plugs.unplug("1-2", "while it fails");
+        plugs.next_unplug();
+        plugs.unplugged();
+        assert_eq!(plugs.attach_failed(now), AfterFailure::Detach);
+        assert_eq!(next(&plugs, now), None);
     }
 
     #[test]

@@ -37,7 +37,7 @@ async function measure(d, name, ask) {
   const readings = {};
   const heard = (store.history[d.address] || []).filter((p) => p.t >= began);
   for (const node of new Set(heard.map((p) => p.node))) readings[node] = median(heard.filter((p) => p.node === node).map((p) => p.v));
-  let all = false;
+  let all = false, couldSay = null;
   if (ask) {
     mine.phase = 'call'; mine.until = Date.now() + CALL_MS;
     emit();
@@ -51,6 +51,8 @@ async function measure(d, name, ask) {
       // A choice made since it was asked; its age is in whole seconds.
       if (!now?.connected || !c || Date.now() - c.ago_s * 1000 < asked) continue;
       for (const x of c.readings || []) readings[x.node] = x.dbm;
+      // Who could say: not those that were full, off or too old.
+      couldSay = Object.keys(readings).concat((c.unheard || []).filter((x) => x.why === UNHEARD).map((x) => x.node));
       all = true;
       break;
     }
@@ -61,7 +63,7 @@ async function measure(d, name, ask) {
   if (!Object.keys(readings).length) { stop('No readings came. Press buttons or move a stick while it measures: a controller at rest says little.'); return; }
   mine.phase = 'save';
   emit();
-  if (await saveSpot({ name, device: mine.label, all_nodes: all, readings })) store.ui.spotName = '';
+  if (await saveSpot({ name, device: mine.label, all_nodes: all, asked: couldSay || Object.keys(readings), readings })) store.ui.spotName = '';
   if (run === mine) stop();
 }
 
@@ -101,16 +103,19 @@ function start(st) {
 }
 
 // ---------- what was found ----------
+const UNHEARD = "didn't hear it"; // rooms.rs DIDNT_HEAR
+// Spots of older versions don't say which nodes were asked, only that it was all of them.
+const wasAsked = (x, n) => (x.asked?.length ? x.asked.includes(n) : x.all_nodes);
 const LOOK = { good: 'good', fair: 'fair', weak: 'poor', '': 'none' };
 
 function table(st, spots, weak, may) {
   const known = realNodes(st).map((n) => n.serial);
   const seen = new Set(spots.flatMap((x) => Object.keys(x.readings)));
   // Nodes that were measured, and those that were asked and heard nothing anywhere.
-  const nodes = known.filter((n) => seen.has(n) || spots.some((x) => x.all_nodes));
+  const nodes = known.filter((n) => seen.has(n) || spots.some((x) => wasAsked(x, n)));
   const cell = (x, n) => {
     const v = x.readings[n], best = v != null && v === Math.max(...nodes.map((k) => x.readings[k] ?? -999));
-    if (v == null && !x.all_nodes) return h('td', { class: 'muted', 'data-l': nodeName(st, n) }, 'not asked');
+    if (v == null && !wasAsked(x, n)) return h('td', { class: 'muted', 'data-l': nodeName(st, n) }, 'not asked');
     const word = signalWord(v, weak);
     return h('td', { 'data-l': nodeName(st, n) }, h('span', { class: 'cov ' + LOOK[word] + (best ? ' best' : '') }, v == null ? 'not heard' : dbm(v) + ' dBm', v == null ? null : h('span', null, word)));
   };
@@ -133,8 +138,8 @@ function advice(st, spots, weak) {
     else if (best[1] < GOOD) out.push([2, x.name + ': fair, through ' + nodeName(st, best[0]) + '. Fine for most play; a wall or a person in between can make it stutter.']);
   }
   const bestAnywhere = new Set(spots.map((x) => Object.entries(x.readings).sort((p, q) => q[1] - p[1])[0]?.[0]));
-  const idle = realNodes(st).filter((n) => n.plugged_in && !n.console && !bestAnywhere.has(n.serial)).map((n) => nodeName(st, n.serial));
-  if (idle.length && spots.length > 2 && spots.every((x) => x.all_nodes)) out.push([3, 'Best at none of these spots: ' + idle.join(', ') + (out.some(([k]) => k < 2) ? '. Moving one to where the signal is weak would help more.' : '.')]);
+  const idle = realNodes(st).filter((n) => n.plugged_in && !n.console && !bestAnywhere.has(n.serial) && spots.every((x) => x.all_nodes && wasAsked(x, n.serial))).map((n) => nodeName(st, n.serial));
+  if (idle.length && spots.length > 2) out.push([3, 'Best at none of these spots: ' + idle.join(', ') + (out.some(([k]) => k < 2) ? '. Moving one to where the signal is weak would help more.' : '.')]);
   return out.sort((a, b) => a[0] - b[0]);
 }
 

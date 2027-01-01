@@ -47,6 +47,10 @@ impl DeviceHandler for Rumble {
             *self.0.lock().unwrap_or_else(PoisonError::into_inner) = (strong, weak);
         }
     }
+
+    fn detached(&mut self) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = (0, 0);
+    }
 }
 
 impl PadHost for GuestPads {

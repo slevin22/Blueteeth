@@ -649,6 +649,10 @@ impl DeviceHandler for Handler {
             lock(&self.writer).set_rumble(tuning.motor(strong), tuning.motor(weak), Instant::now());
         }
     }
+
+    fn detached(&mut self) {
+        lock(&self.writer).set_rumble(0, 0, Instant::now());
+    }
 }
 
 // =============================================================================
@@ -874,6 +878,21 @@ mod tests {
         let stop = drain(&mut converter, &rx);
         assert_eq!(stop.len(), 1);
         assert_eq!(&stop[0].1[4..], &[0, 0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn the_hosts_rumble_ends_with_the_host() {
+        let (mut converter, mut handler, rx) = built(0x1303);
+        let on = [0x00, 0x08, 0x00, 255, 128, 0, 0, 0];
+        handler.interrupt_out(2, &on);
+        assert!(lock(&converter.writer).next_rumble.is_some());
+        handler.detached();
+        assert!(lock(&converter.writer).next_rumble.is_none());
+        let sent = drain(&mut converter, &rx);
+        assert_eq!(&sent.last().unwrap().1[4..], &[0, 0, 0, 0, 0, 0]);
+        // The next host's counts.
+        handler.interrupt_out(2, &on);
+        assert!(lock(&converter.writer).next_rumble.is_some());
     }
 
     #[test]

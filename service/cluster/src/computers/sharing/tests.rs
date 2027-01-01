@@ -795,6 +795,7 @@ struct KeptState {
     identity: Option<String>,
     mqtt: MqttSecrets,
     unread: Unread,
+    file: FileNote,
     full_disk: bool,
     /// How often everything here was read.
     reads: usize,
@@ -817,6 +818,9 @@ impl SettingsIo for Kept {
     }
     fn unread(&self) -> Unread {
         lock(&self.0).unread
+    }
+    fn file(&self) -> Arc<FileNote> {
+        Arc::new(lock(&self.0).file.clone())
     }
     fn marks(&self) -> Option<Marks> {
         let kept = lock(&self.0);
@@ -856,6 +860,17 @@ impl SettingsIo for Kept {
             mqtt.id_key = Some(key.to_owned().into());
         }
         true
+    }
+}
+
+/// The note of `config`'s file as written by a version without `unknown`
+/// fields and sections.
+fn from_another_version(config: &Config, unknown: &[&str]) -> FileNote {
+    let fields = share::flatten("", &serde_json::to_value(config).unwrap());
+    let known = |key: &String| !unknown.iter().any(|u| key.starts_with(u));
+    FileNote {
+        has: Some(fields.into_keys().filter(known).collect()),
+        refused: Vec::new(),
     }
 }
 
@@ -1080,6 +1095,7 @@ fn rooms_missing_from_an_older_versions_file_are_taken_not_removed() {
     kept.edit(|k| {
         k.config = Config::default();
         k.config.set_node_name("N1", Some("Shelf"));
+        k.file = from_another_version(&k.config, &[]);
     });
     let a = server(A, &kept, Some(&dir), None);
     assert!(a.tick(share::now_ms()).is_empty());
@@ -1117,6 +1133,7 @@ fn an_update_from_0_8_0_takes_what_its_file_cant_have() {
         k.config = Config::default();
         k.config.devices.insert(PAD.into(), device("pad", "this"));
         k.config.settings.controllers.rumble = 40;
+        k.file = from_another_version(&k.config, &["quick_popup"]);
     });
     let a = server(A, &kept, Some(&dir), None);
     assert_eq!(a.tick(share::now_ms()).len(), 1, "the rumble alone");
@@ -1127,9 +1144,10 @@ fn an_update_from_0_8_0_takes_what_its_file_cant_have() {
     assert_eq!(a.changes().len(), shared.len());
 
     // Once updated, what goes is removed everywhere, also while it's off.
-    kept.edit(|k| k.config.rooms_made = true);
-    a.tick(share::now_ms());
-    kept.edit(|k| k.config.automations.clear());
+    kept.edit(|k| {
+        k.config.automations.clear();
+        k.file = FileNote::default();
+    });
     let a = server(A, &kept, Some(&dir), None);
     assert!(!a.tick(share::now_ms()).is_empty());
     assert!(a.under(&format!("{SETTINGS}automations/")).is_empty());
@@ -1166,6 +1184,7 @@ fn console_presets_missing_from_an_older_versions_file_are_taken_not_removed() {
         k.config.console_own.clear();
         k.config.node_looks.clear();
         k.config.gradients.clear();
+        k.file = from_another_version(&k.config, &[]);
     });
     let a = server(A, &kept, Some(&dir), None);
     assert!(a.tick(share::now_ms()).is_empty());
@@ -1176,6 +1195,7 @@ fn console_presets_missing_from_an_older_versions_file_are_taken_not_removed() {
         k.config.console_own.clear();
         k.config.node_looks.clear();
         k.config.gradients.clear();
+        k.file = from_another_version(&k.config, &[]);
     });
     let a = server(A, &kept, Some(&dir), None);
     assert!(a.tick(share::now_ms()).is_empty());
@@ -1185,6 +1205,115 @@ fn console_presets_missing_from_an_older_versions_file_are_taken_not_removed() {
     assert!(!a.tick(share::now_ms()).is_empty());
     assert!(a.under(&format!("{SETTINGS}console_presets/")).is_empty());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn what_an_older_versions_file_cant_have_is_no_edit_but_a_reset_is() {
+    let dir = temporary_dir("older-file");
+    let kept = Kept::default();
+    kept.edit(|k| {
+        let c = &mut k.config;
+        c.settings.network.rebalance = true;
+        c.settings.network.quiet_wifi = true;
+        c.settings.controllers.rumble = 30;
+        let colours = json!({"controllers": {"player_colours": {"2": "#ff0000"}}});
+        c.patch_settings(&colours).unwrap();
+        c.devices.insert(PAD.into(), device("pad", "this"));
+        c.patch_device(PAD, &json!({"touchpad": "stick"})).unwrap();
+    });
+    let whole = kept.read();
+    server(A, &kept, Some(&dir), None).tick(share::now_ms());
+    // As the older version has it, the rumble changed by hand since.
+    let old = |k: &mut KeptState| {
+        k.config = Config::default();
+        k.config.settings.controllers.rumble = 40;
+        k.config.devices.insert(PAD.into(), device("pad", "this"));
+    };
+    let unknown = ["network/rebalance", "network/quiet_wifi"];
+    kept.edit(|k| {
+        old(k);
+        k.file = from_another_version(&k.config, &unknown);
+    });
+    let a = server(A, &kept, Some(&dir), None);
+    assert_eq!(a.tick(share::now_ms()).len(), 1);
+    let mut wanted = whole;
+    wanted.settings.controllers.rumble = 40;
+    assert_eq!(kept.read(), wanted);
+    assert!(a.tick(share::now_ms()).is_empty());
+
+    // This version's own file: what isn't set there was reset.
+    kept.edit(|k| {
+        old(k);
+        k.file = FileNote::default();
+    });
+    let reset = kept.read();
+    let a = server(A, &kept, Some(&dir), None);
+    assert!(!a.tick(share::now_ms()).is_empty());
+    assert_eq!(kept.read(), reset);
+    assert_eq!(a.get("settings/network/rebalance"), Some(json!(false)));
+    assert!(a.under("settings/controllers/player_colours/").is_empty());
+    assert_eq!(
+        a.get(&format!("settings/devices/{PAD}/touchpad")),
+        None,
+        "removed"
+    );
+
+    // Nothing in the table to take (a server on its own, updated): its own.
+    let alone = Kept::default();
+    alone.edit(|k| k.file = from_another_version(&k.config, &unknown));
+    let b = server(B, &alone, None, None);
+    b.tick(share::now_ms());
+    assert_eq!(b.get("settings/network/rebalance"), Some(json!(false)));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_cleared_player_colour_is_cleared_on_the_others() {
+    let (a_kept, b_kept) = (Kept::default(), Kept::default());
+    let a = server(A, &a_kept, None, None);
+    let b = server(B, &b_kept, None, joining(true));
+    let colours = json!({"controllers": {"player_colours": {"2": "#ff0000"}}});
+    a_kept.edit(|k| {
+        k.config.patch_settings(&colours).unwrap();
+    });
+    settle((A, &a), (B, &b));
+    assert_eq!(
+        b_kept.read().settings.controllers.player_colours["2"],
+        "#ff0000"
+    );
+    a_kept.edit(|k| k.config.settings.controllers.player_colours.clear());
+    settle((A, &a), (B, &b));
+    assert!(b_kept.read().settings.controllers.player_colours.is_empty());
+}
+
+#[test]
+fn a_per_server_value_out_of_range_or_in_the_way_is_refused_and_never_applied() {
+    let (a, store) = computer(A, false);
+    a.tick(share::now_ms());
+    let node_port = Config::default().settings.network.port;
+    for (path, value) in [
+        ("general/theme", json!("sepia")),
+        ("advanced/window_port", json!(node_port)),
+        ("advanced/window_port", json!("none")),
+    ] {
+        for server in [None, Some(A), Some(B)] {
+            let set = a.set_per_server(server, path, Some(value.clone()));
+            assert!(set.is_err(), "{path} {server:?}");
+        }
+    }
+    // Beside that server's own other values.
+    a.set_per_server(Some(B), "network/port", Some(json!(50_000)))
+        .unwrap();
+    let set = a.set_per_server(Some(B), "advanced/window_port", Some(json!(node_port)));
+    assert!(set.is_ok(), "free there");
+    // From a server that didn't check: only that one is left out.
+    a.set(&per_server_key(A, "general/theme"), Some(json!("sepia")));
+    a.set_per_server(Some(A), "advanced/keep_logs_days", Some(json!(3)))
+        .unwrap();
+    let config = store.read();
+    config.check().unwrap();
+    assert_eq!(config.settings.general.theme, "dark");
+    assert_eq!(config.settings.advanced.keep_logs_days, 3);
 }
 
 #[test]
@@ -1506,6 +1635,23 @@ fn settings_from_a_newer_version_are_applied_but_for_what_isnt_known() {
     let next = from_shared(&doc, &current, B).unwrap();
     assert_eq!(next.settings.controllers.rumble, 30);
     assert_eq!(next.settings.players.slots, 8, "as it was here");
+}
+
+#[test]
+fn a_field_that_isnt_known_leaves_those_that_need_each_other() {
+    let mut doc = to_shared(&Config::default(), A);
+    put(&mut doc, "access/oidc/on", json!(true));
+    put(&mut doc, "access/oidc/issuer", json!("https://example.com"));
+    put(&mut doc, "access/oidc/client_id", json!("blueteeth"));
+    put(&mut doc, "access/from_a_newer_version", json!(true));
+    put(&mut doc, "controllers/rumble", json!(200));
+    let next = from_shared(&doc, &Config::default(), B).unwrap();
+    assert!(next.settings.access.oidc.on);
+    assert_eq!(next.settings.access.oidc.client_id, "blueteeth");
+    assert_eq!(
+        next.settings.controllers.rumble,
+        Config::default().settings.controllers.rumble
+    );
 }
 
 #[test]

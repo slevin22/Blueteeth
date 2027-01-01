@@ -5,11 +5,18 @@ use std::sync::Arc;
 use blueteeth::web::{http, token, Shared};
 use log::{error, info, warn};
 
-/// Makes the window tokens, writes the one for everyone where the tray reads
-/// it and the administrators' where only they do, and starts the web server
-/// on `advanced.window_port`, writing that port beside the token for the
-/// tray. The service runs on without the window if that fails.
+/// Opens `advanced.window_port`, makes the window tokens, writes the one for
+/// everyone where the tray reads it and the administrators' where only they
+/// do, and starts the web server, writing its port beside the token for the
+/// tray. The service runs on without the window if that fails. Without the
+/// port no token is written: a Blueteeth that runs already may have it, and
+/// its token must stay.
 pub(crate) fn start_window(shared: &Arc<Shared>) {
+    let port = shared.config().settings.advanced.window_port;
+    let listener = match http::open(port) {
+        Ok(listener) => listener,
+        Err(e) => return cant_serve(port, &e),
+    };
     let tokens = http::Tokens::with(token::generate());
     if let Err(e) = token::write_admin(&tokens.administrators) {
         warn!("can't write the administrators' window token: {e}");
@@ -23,9 +30,8 @@ pub(crate) fn start_window(shared: &Arc<Shared>) {
         }
         None => warn!("no place for the window token; the tray can't open the window"),
     }
-    let port = shared.config().settings.advanced.window_port;
 
-    match http::start(shared.clone(), tokens, port) {
+    match http::start(shared.clone(), tokens, listener) {
         Ok(()) => {
             info!("Blueteeth window on http://127.0.0.1:{port}/");
             if let Some(path) = &path {
@@ -38,9 +44,13 @@ pub(crate) fn start_window(shared: &Arc<Shared>) {
                 }
             }
         }
-        Err(e) => error!(
-            "can't serve the Blueteeth window on 127.0.0.1:{port}: {e}; change Settings \u{2192} \
-             Advanced \u{2192} Window port in config.toml (advanced.window_port)"
-        ),
+        Err(e) => cant_serve(port, &e),
     }
+}
+
+fn cant_serve(port: u16, why: &std::io::Error) {
+    error!(
+        "can't serve the Blueteeth window on 127.0.0.1:{port}: {why}; change Settings \u{2192} \
+         Advanced \u{2192} Window port in config.toml (advanced.window_port)"
+    );
 }

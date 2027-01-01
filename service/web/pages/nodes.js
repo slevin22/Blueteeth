@@ -262,6 +262,7 @@ export default function nodes({ route, chip }) {
     h('header', { class: 'panel head' }, h('h1', { class: 'h1' }, 'Nodes'), chip(),
       h('span', { class: 'muted' }, 'Your controllers see all nodes as one Bluetooth adapter.')),
     route.arg && !isLimited() ? notice('No node with serial ' + route.arg + '. It may have been removed.') : null,
+    isLimited() && !st.nodes.length ? h('p', null, 'No nodes yet. An admin can add one.') : null,
     h('div', { class: 'cards' }, st.nodes.map((n) => card(st, n)),
       isLimited() ? null : h('div', { class: 'ncard dashedcard' }, h('span', { class: 'h2' }, 'Adding a node'),
         h('span', { class: 'sm muted' }, 'Plug the new board into this PC by USB, then install Blueteeth on it from the Firmware page.'),

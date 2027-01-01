@@ -15,7 +15,7 @@ use blueteeth::web::serial_flash::Probe;
 use blueteeth::web::Shared;
 use log::{debug, info, warn};
 
-use crate::active::{claim, release_node, usb_contact, ActiveNodes};
+use crate::active::{claim, usb_contact, ActiveNodes};
 use crate::options::Options;
 use crate::session::{run_fenced, run_node};
 
@@ -75,7 +75,7 @@ pub(crate) fn start_serial_nodes(server: &Server, options: &Options, active: &Ac
         }
         // The port is held while it's probed, so it's opened once at a time.
         let port_key = format!("port:{port}");
-        let Some(port_stop) = claim(active, &port_key, Link::Usb) else {
+        let Some(port_claimed) = claim(active, &port_key, Link::Usb) else {
             continue;
         };
         let (server, options, active) = (server.clone(), options.clone(), active.clone());
@@ -87,7 +87,7 @@ pub(crate) fn start_serial_nodes(server: &Server, options: &Options, active: &Ac
                     .serial_ports()
                     .probed(&port, probe, Instant::now());
             }
-            release_node(&active, &port_key, &port_stop);
+            drop(port_claimed);
         });
     }
 }
@@ -128,7 +128,7 @@ fn run_serial_port(port: &str, server: &Server, options: &Options, active: &Acti
     }
     // On a serial port now: its Wi-Fi link, if any, is closed (claim) and
     // the next scan takes it.
-    let Some(stop) = claim(active, &serial, Link::Usb) else {
+    let Some(claimed) = claim(active, &serial, Link::Usb) else {
         return Probe::Node;
     };
     // Again from the start: run_fenced wants the node's HELLO and device list.
@@ -140,7 +140,14 @@ fn run_serial_port(port: &str, server: &Server, options: &Options, active: &Acti
             usb_contact(options, &serial);
             options.shared.model().node_via(&serial, "usb", Some(port));
             options.shared.serial_node_on(port, Some(&serial));
-            let result = run_fenced(&serial, (reader, writer), stats, server, options, &stop);
+            let result = run_fenced(
+                &serial,
+                (reader, writer),
+                stats,
+                server,
+                options,
+                &claimed.stop,
+            );
             options.shared.serial_node_on(port, None);
             options.shared.model().node_stopped(&serial);
             usb_contact(options, &serial);
@@ -150,7 +157,7 @@ fn run_serial_port(port: &str, server: &Server, options: &Options, active: &Acti
         Ok(()) => info!("node {serial}: stopped"),
         Err(e) => warn!("node {serial}: stopped: {e}"),
     }
-    release_node(active, &serial, &stop);
+    drop(claimed);
     Probe::Node
 }
 
@@ -193,25 +200,25 @@ pub(crate) fn start_new_nodes(server: &Server, options: &Options, active: &Activ
             ));
             continue;
         }
-        let Some(stop) = claim(active, &serial, Link::Usb) else {
+        let Some(claimed) = claim(active, &serial, Link::Usb) else {
             continue;
         };
 
-        let (server, options, active) = (server.clone(), options.clone(), active.clone());
+        let (server, options) = (server.clone(), options.clone());
         thread::spawn(move || {
             info!("node {serial}: found");
             options.shared.model().node_found(&serial, Link::Usb);
             usb_contact(&options, &serial);
             let result = link::open(&info)
                 .map_err(Box::<dyn Error>::from)
-                .and_then(|tunnel| run_node(&serial, tunnel, &server, &options, &stop));
+                .and_then(|tunnel| run_node(&serial, tunnel, &server, &options, &claimed.stop));
             match result {
                 Ok(()) => info!("node {serial}: stopped"),
                 Err(e) => warn!("node {serial}: stopped: {e}"),
             }
             options.shared.model().node_stopped(&serial);
             usb_contact(&options, &serial);
-            release_node(&active, &serial, &stop);
+            drop(claimed);
         });
     }
 }

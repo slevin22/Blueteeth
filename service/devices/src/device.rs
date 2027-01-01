@@ -13,6 +13,7 @@
 // =============================================================================
 
 use std::collections::{HashMap, VecDeque};
+use std::time::{Duration, Instant};
 
 use log::{debug, info, warn};
 
@@ -20,6 +21,7 @@ use crate::console::ConsoleOutput;
 use crate::descriptors::{
     descriptor_type, language_ids_descriptor, string_descriptor, Configuration, DeviceDescriptor,
 };
+use crate::hid_report::InputMap;
 use crate::host_player::HostPlayer;
 use crate::usbip::{code, Direction, ExportedDevice, SubmitCommand, SubmitReply, SETUP_LEN};
 use crate::xbox360;
@@ -67,6 +69,11 @@ const HID_REPORT_PROTOCOL: u8 = 1;
 /// are dropped first. Enough to ride out a scheduling hiccup on the host
 /// without letting a stalled client grow memory without bound.
 const MAX_BUFFERED_REPORTS: usize = 32;
+
+/// A report kept this long is dropped if a newer one with its ID follows:
+/// presses and movement from before a pause (a game that wasn't reading, the
+/// computer asleep) aren't played back.
+const REPORT_STALE: Duration = Duration::from_millis(500);
 
 /// IN URBs one endpoint may hold. Clients keep a handful in flight; this only
 /// bounds what a misbehaving client can make us store.
@@ -212,6 +219,11 @@ pub trait DeviceHandler: Send {
         }
     }
 
+    /// The host has gone (detached, or its driver restarted) and can't stop
+    /// what it started: a rumble that is on stops. The next host's first
+    /// output counts as new, even if it's the same.
+    fn detached(&mut self) {}
+
     /// Input reports the device sends on its own, such as replies to the
     /// host's output: IN endpoint number and report. Collected after every
     /// request the host makes.
@@ -237,7 +249,52 @@ pub struct DeviceDescriptors {
 #[derive(Debug, Default)]
 struct InEndpointQueue {
     pending: VecDeque<PendingUrb>,
-    buffered: VecDeque<Vec<u8>>,
+    buffered: VecDeque<Buffered>,
+}
+
+/// An input report kept until the host asks.
+#[derive(Debug)]
+struct Buffered {
+    report: Vec<u8>,
+    at: Instant,
+}
+
+impl InEndpointQueue {
+    /// Whether a newer report with the ID of the one at `index` is kept.
+    /// Without IDs (`report_ids`) they're all the same one.
+    fn superseded(&self, index: usize, report_ids: bool) -> bool {
+        let id = |b: &Buffered| b.report.first().copied().filter(|_| report_ids);
+        self.buffered.get(index).is_some_and(|old| {
+            self.buffered
+                .iter()
+                .skip(index + 1)
+                .any(|b| id(b) == id(old))
+        })
+    }
+
+    /// Keeps a report. Over the limit, the oldest one that has a newer one
+    /// goes: the last of each ID stays, as it may be a release.
+    fn buffer(&mut self, report: Vec<u8>, report_ids: bool, now: Instant) {
+        self.buffered.push_back(Buffered { report, at: now });
+        if self.buffered.len() > MAX_BUFFERED_REPORTS {
+            let oldest = (0..self.buffered.len()).find(|i| self.superseded(*i, report_ids));
+            self.buffered.remove(oldest.unwrap_or(0));
+        }
+    }
+
+    /// The next kept report, passing over those of before a pause
+    /// ([`REPORT_STALE`]).
+    fn next_buffered(&mut self, report_ids: bool, now: Instant) -> Option<Vec<u8>> {
+        while self
+            .buffered
+            .front()
+            .is_some_and(|b| now.saturating_duration_since(b.at) >= REPORT_STALE)
+            && self.superseded(0, report_ids)
+        {
+            self.buffered.pop_front();
+        }
+        self.buffered.pop_front().map(|b| b.report)
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -261,6 +318,8 @@ pub struct VirtualDevice {
     in_endpoints: HashMap<u8, InEndpointQueue>,
     out_endpoints: Vec<u8>,
     hid_state: HashMap<u8, HidInterfaceState>,
+    /// Whether its input reports start with an ID (or a message type).
+    report_ids: bool,
     /// IN URBs completed by the handler's own input, not yet sent.
     completed: Vec<SubmitReply>,
     /// The player number the computer last gave it ([`HostPlayer`]).
@@ -317,6 +376,12 @@ impl VirtualDevice {
                 )
             })
             .collect();
+        // One that can't be read counts as having IDs: then more is kept.
+        let reports = &descriptors.report_descriptors;
+        let report_ids = reports.is_empty()
+            || reports
+                .iter()
+                .any(|(_, d)| InputMap::parse(d).map_or(true, |map| map.uses_report_ids));
 
         Self {
             descriptors,
@@ -325,6 +390,7 @@ impl VirtualDevice {
             in_endpoints,
             out_endpoints,
             hid_state,
+            report_ids,
             completed: Vec::new(),
             host_player: HostPlayer::default(),
         }
@@ -422,10 +488,7 @@ impl VirtualDevice {
                 truncated(report, urb.max_length),
             ));
         }
-        if queue.buffered.len() == MAX_BUFFERED_REPORTS {
-            queue.buffered.pop_front();
-        }
-        queue.buffered.push_back(report);
+        queue.buffer(report, self.report_ids, Instant::now());
         None
     }
 
@@ -448,6 +511,13 @@ impl VirtualDevice {
         false
     }
 
+    /// The host has gone: [`reset`](Self::reset), and the device stops what
+    /// that host can't stop any more.
+    pub fn detached(&mut self) {
+        self.reset();
+        self.handler.detached();
+    }
+
     /// Forgets all pending URBs and buffered reports and returns to the
     /// unconfigured state, as after a detach.
     pub fn reset(&mut self) {
@@ -468,11 +538,13 @@ impl VirtualDevice {
             return Some(SubmitReply::stall(seqnum));
         };
         let max_length = max_length as usize;
-        if let Some(report) = queue.buffered.pop_front() {
-            return Some(SubmitReply::with_data(
-                seqnum,
-                truncated(report, max_length),
-            ));
+        if !queue.buffered.is_empty() {
+            if let Some(report) = queue.next_buffered(self.report_ids, Instant::now()) {
+                return Some(SubmitReply::with_data(
+                    seqnum,
+                    truncated(report, max_length),
+                ));
+            }
         }
         if queue.pending.len() == MAX_PENDING_URBS {
             warn!(
@@ -792,6 +864,44 @@ mod tests {
         let (mut other, _) = device();
         other.submit(interrupt(1, 2, Direction::Out, 3, vec![0x01, 0x03, 0x08]));
         assert_eq!(other.host_player().get(), None);
+    }
+
+    #[test]
+    fn reports_from_before_a_pause_are_dropped_but_the_last_of_each_id() {
+        let start = Instant::now();
+        let paused = start + REPORT_STALE;
+        let mut queue = InEndpointQueue::default();
+        for report in [[1, 9], [2, 9], [1, 8], [2, 0]] {
+            queue.buffer(report.to_vec(), true, start);
+        }
+        queue.buffer(vec![1, 7], true, paused);
+        queue.buffer(vec![1, 0], true, paused);
+        let mut left = Vec::new();
+        while let Some(report) = queue.next_buffered(true, paused) {
+            left.push(report);
+        }
+        // Report 2's release, then what is fresh, all of it.
+        assert_eq!(left, [[2, 0], [1, 7], [1, 0]]);
+
+        // Without IDs the first byte is data: only the newest counts.
+        for report in [[1, 9], [0, 0]] {
+            queue.buffer(report.to_vec(), false, start);
+        }
+        assert_eq!(queue.next_buffered(false, paused), Some(vec![0, 0]));
+        assert_eq!(queue.next_buffered(false, paused), None);
+    }
+
+    #[test]
+    fn a_release_isnt_pushed_out_by_other_reports() {
+        let now = Instant::now();
+        let mut queue = InEndpointQueue::default();
+        queue.buffer(vec![3, 0], true, now);
+        for n in 0..100 {
+            queue.buffer(vec![1, n], true, now);
+        }
+        assert_eq!(queue.buffered.len(), MAX_BUFFERED_REPORTS);
+        assert_eq!(queue.next_buffered(true, now), Some(vec![3, 0]));
+        assert_eq!(queue.next_buffered(true, now), Some(vec![1, 69]));
     }
 
     #[test]

@@ -20,6 +20,7 @@ use serde_json::Value;
 use crate::automation::{Active, Automation, PlayedBefore};
 use crate::console::presets::{self, ConsolePreset};
 use crate::console_wake::ConsoleWake;
+use crate::fields::{self, Fields};
 use crate::looks::{Gradient, NodeLook};
 use crate::profile::actions::{self, Actions, Step};
 use crate::profile::remap::{self, ButtonMap};
@@ -919,6 +920,59 @@ pub struct Config {
     pub borrowed_devices: BTreeMap<String, Vec<(String, String)>>,
 }
 
+/// What the settings file held when it was read: a field it can't have, or
+/// that couldn't be read, is missing here without having been removed.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct FileNote {
+    /// The fields it has (as `fields::flatten` names them), if another version
+    /// wrote it, or one that didn't say so. `None`: this version wrote it, so
+    /// what isn't in it isn't set.
+    pub has: Option<BTreeSet<String>>,
+    /// The fields and sections this version doesn't know or can't use.
+    pub refused: Vec<String>,
+}
+
+impl FileNote {
+    /// Whether the window was closed to the network, as a field that says who
+    /// may use it couldn't be read.
+    #[must_use]
+    pub fn closed_window(&self) -> bool {
+        limits_who(&self.refused)
+    }
+
+    /// Whether the file says nothing about `field`.
+    #[must_use]
+    pub fn lacks(&self, field: &str) -> bool {
+        self.has.as_ref().is_some_and(|has| !has.contains(field))
+            || self.refused.iter().any(|refused| {
+                field
+                    .strip_prefix(refused.as_str())
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            })
+    }
+}
+
+/// Fields that say who may use the window: while one in the file can't be
+/// read, the window is for this PC alone.
+const LIMITS_WHO: &[&str] = &[
+    "network/only_local",
+    "network/allow_subnets",
+    "network/block_subnets",
+    "access/roles/admins",
+    "access/roles/operators",
+    "access/oidc/allowed",
+    "access/ldap/allowed",
+];
+
+fn limits_who(fields: &[String]) -> bool {
+    fields.iter().any(|f| LIMITS_WHO.contains(&f.as_str()))
+}
+
+/// The line in the settings file that says which version wrote it.
+fn written_by() -> String {
+    format!("# Written by Blueteeth {}", env!("BLUETEETH_VERSION"))
+}
+
 /// The home server of a borrowed node (`super::node_loans`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -1456,14 +1510,70 @@ impl Config {
     /// [`SettingsError::Io`] if it can't be read, [`SettingsError::Parse`]
     /// if it isn't valid.
     pub fn load(path: &Path) -> Result<Self, SettingsError> {
+        Self::load_noting(path).map(|(config, _)| config)
+    }
+
+    /// [`load`](Self::load), and what the file held.
+    ///
+    /// # Errors
+    /// As [`load`](Self::load).
+    pub fn load_noting(path: &Path) -> Result<(Self, FileNote), SettingsError> {
         match crate::private_files::read_to_string(path) {
-            Ok(text) => Self::from_toml(&text),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Ok(text) => Self::from_file(&text),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                Ok((Self::default(), FileNote::default()))
+            }
             Err(e) => Err(e.into()),
         }
     }
 
-    /// Parses settings from TOML text, and checks them.
+    /// Parses a settings file. A field this version doesn't know, or whose
+    /// value it can't use (a newer version's), costs only itself.
+    fn from_file(text: &str) -> Result<(Self, FileNote), SettingsError> {
+        let strict = Self::from_toml(text);
+        let doc: Value = toml::from_str(text).map_err(|e| SettingsError::Parse(e.to_string()))?;
+        let mut has = fields::flatten("", &doc);
+        // Unknown sections are passed over without an error. No known one can
+        // be null.
+        let sections = doc.as_object().into_iter().flat_map(|doc| doc.keys());
+        let mut refused: Vec<String> = sections
+            .filter(|name| {
+                let alone = Fields::from([((*name).clone(), Value::Null)]);
+                Self::from_fields(&alone).is_ok()
+            })
+            .cloned()
+            .collect();
+        let config = if let Ok(config) = strict {
+            config
+        } else {
+            let fits = |fields: &Fields| Self::from_fields(fields).is_ok();
+            let (kept, bad) = fields::fitting(Fields::new(), has, &fits);
+            let mut config = Self::from_fields(&kept)?;
+            if limits_who(&bad) {
+                config.settings.network.lan_window = false;
+            }
+            refused.extend(bad);
+            has = kept;
+            config
+        };
+        let this = written_by();
+        let by_this = text.lines().any(|line| line.trim() == this);
+        let note = FileNote {
+            has: (!by_this).then(|| has.into_keys().collect()),
+            refused,
+        };
+        Ok((config, note))
+    }
+
+    fn from_fields(fields: &Fields) -> Result<Self, SettingsError> {
+        let doc = fields::unflatten(fields.iter().map(|(k, v)| (k.as_str(), v)));
+        let config: Self =
+            serde_json::from_value(doc).map_err(|e| SettingsError::Parse(e.to_string()))?;
+        config.check()?;
+        Ok(config)
+    }
+
+    /// Parses settings from TOML text, and checks them: nothing unknown in it.
     ///
     /// # Errors
     /// [`SettingsError::Parse`] or a value error.
@@ -1494,6 +1604,8 @@ impl Config {
     /// [`SettingsError::Io`] or [`SettingsError::Parse`].
     pub fn save(&self, path: &Path) -> Result<(), SettingsError> {
         let text = toml::to_string_pretty(self).map_err(|e| SettingsError::Parse(e.to_string()))?;
+        // A comment, which every version can read.
+        let text = format!("{}\n{text}", written_by());
         if let Some(dir) = path.parent() {
             crate::private_files::create_dir(dir)?;
         }

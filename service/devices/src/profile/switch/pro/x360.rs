@@ -142,6 +142,17 @@ impl Pad {
     }
 }
 
+impl Pad {
+    /// Stops the Xbox 360 host's rumble if it's on.
+    pub(super) fn stop_xbox_rumble(&mut self, now: Instant) {
+        if std::mem::replace(&mut self.xbox_rumble, RUMBLE_OFF) != RUMBLE_OFF {
+            for half in &mut self.halves {
+                give_rumble(half, RUMBLE_OFF, now);
+            }
+        }
+    }
+}
+
 /// Gives `half` the rumble again if it's on and due.
 pub(super) fn refresh_rumble(half: &mut Half, rumble: [u8; 4], now: Instant) {
     let due = half
@@ -233,6 +244,10 @@ fn player_lights(pattern: u8) -> Option<u8> {
 impl DeviceHandler for XboxHandler {
     fn interrupt_out(&mut self, _endpoint: u8, data: &[u8]) {
         lock(&self.pad).xbox_output(data, Instant::now());
+    }
+
+    fn detached(&mut self) {
+        lock(&self.pad).host_gone(Instant::now());
     }
 
     /// Its own kind of rumble and lights: as they are.
@@ -518,6 +533,43 @@ mod tests {
         rig.step(Duration::from_millis(60));
         assert!(rig.outputs(Role::Left).is_empty());
         assert!(rig.pad.wake_at(Role::Left).is_none());
+
+        // On again, and the host goes: the same.
+        rig.pad
+            .xbox_output(&[0x00, 0x08, 0x00, 0xFF, 0x80, 0, 0, 0], rig.now);
+        rig.step(Duration::from_millis(60));
+        rig.now += Duration::from_millis(60);
+        rig.outputs(Role::Left);
+        rig.pad.host_gone(rig.now);
+        let out = rig.outputs(Role::Left);
+        assert_eq!(
+            &out.last().unwrap()[2..10],
+            &crate::profile::switch::NEUTRAL_RUMBLE
+        );
+        rig.step(Duration::from_millis(60));
+        assert!(rig.pad.wake_at(Role::Left).is_none());
+    }
+
+    #[test]
+    fn a_pro_controllers_rumble_ends_with_its_host() {
+        let mut rig = Rig::new(Pad::new(false));
+        rig.pad.xbox360 = false;
+        rig.add(Role::Whole, 4);
+        rig.run();
+        rig.now += Duration::from_millis(60);
+        rig.outputs(Role::Whole);
+        let frame = rumble::frame(200, 200);
+        let on = [&[0x10, 0][..], &frame, &frame].concat();
+        rig.pad.host_output(&on, rig.now);
+        assert_eq!(&rig.outputs(Role::Whole)[0][2..10], &on[2..]);
+        rig.now += Duration::from_millis(60);
+        rig.pad.host_gone(rig.now);
+        let out = rig.outputs(Role::Whole);
+        assert_eq!(&out[0][2..10], &crate::profile::switch::NEUTRAL_RUMBLE);
+        // Not on: nothing to stop.
+        rig.now += Duration::from_millis(60);
+        rig.pad.host_gone(rig.now);
+        assert!(rig.outputs(Role::Whole).is_empty());
     }
 
     #[test]

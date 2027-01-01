@@ -462,3 +462,21 @@ fn nothing_starts_without_a_good_board_and_files() {
         );
     }
 }
+
+#[test]
+fn the_flashed_board_is_on_usb_and_rather_one_that_wasnt_there() {
+    let bench = Bench::new("newnode");
+    let shared = &bench.shared;
+    let hello = |serial: &str, link: Link| {
+        shared.model().node_found(serial, link);
+        shared.model().node_hello(serial, [0, 11, 16], 1, 8);
+    };
+    hello("HERE", Link::Usb);
+    let before = nodes_on_usb(shared, None);
+    let since = Instant::now();
+    hello("AIR", Link::Wifi);
+    assert_eq!(new_node(shared, since, &before), None);
+    hello("HERE", Link::Usb);
+    hello("NEW", Link::Usb);
+    assert_eq!(new_node(shared, since, &before).as_deref(), Some("NEW"));
+}

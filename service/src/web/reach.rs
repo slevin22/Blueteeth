@@ -13,7 +13,9 @@ use serde_json::{json, Value};
 use super::pairing::{refused, Refused};
 use super::settings::Network;
 use super::Shared;
-use crate::subnets::{self, Door, Rules, Subnet, Why};
+use crate::computer_id::is_computer_id;
+use crate::subnets::{Door, Rules, Subnet, Why};
+use crate::tunnel::net::Caller;
 
 // =============================================================================
 // Public API
@@ -28,6 +30,20 @@ impl Shared {
     #[must_use]
     pub fn admits(&self, ip: IpAddr, door: Door) -> bool {
         ip.is_loopback() || self.gate.admits(ip, door, &self.reach_rules())
+    }
+
+    /// Whether the node listener takes a connection from `ip`. A server of
+    /// the cluster is let in wherever it calls from, unless it's blocked: it
+    /// may have a new address. Until it says who it is, one that could be a
+    /// server is heard.
+    #[must_use]
+    pub fn admits_link(&self, ip: IpAddr, caller: Caller<'_>) -> bool {
+        let heard = match caller {
+            Caller::Unknown => true,
+            Caller::Joining => false,
+            Caller::Node(serial) => is_computer_id(serial) && self.computers().is_used_by(serial),
+        };
+        (heard && self.gate.may_be_server(ip, &self.reach_rules())) || self.admits(ip, Door::Link)
     }
 
     /// For the window: this computer's subnets and whom it refused.
@@ -68,7 +84,9 @@ impl Shared {
             return Ok(());
         };
         let rules = self.rules_of(network);
-        subnets::admitted(ip, &rules, &self.gate.local()).map_err(|_| refused(409, SHUTS_OUT))
+        self.gate
+            .admitted(ip, &rules)
+            .map_err(|_| refused(409, SHUTS_OUT))
     }
 
     fn reach_rules(&self) -> Rules {

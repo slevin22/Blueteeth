@@ -59,12 +59,20 @@ pub struct Place<K: Eq + Hash> {
     key: K,
 }
 
-/// Starts the web server on `127.0.0.1:<port>` in its own thread.
+/// Opens the web server's port on `127.0.0.1`, for [`start`].
 ///
 /// # Errors
-/// If the port can't be opened.
-pub fn start(shared: Arc<Shared>, tokens: Tokens, port: u16) -> io::Result<()> {
-    let listener = TcpListener::bind(("127.0.0.1", port))?;
+/// If it can't be opened.
+pub fn open(port: u16) -> io::Result<TcpListener> {
+    TcpListener::bind(("127.0.0.1", port))
+}
+
+/// Starts the web server on `listener` ([`open`]) in its own thread.
+///
+/// # Errors
+/// If the thread can't be started.
+pub fn start(shared: Arc<Shared>, tokens: Tokens, listener: TcpListener) -> io::Result<()> {
+    let port = listener.local_addr()?.port();
     if let Err(e) = boards::watch(shared.clone()) {
         warn!("window: can't look for boards in boot mode: {e}");
     }

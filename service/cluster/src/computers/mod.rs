@@ -31,7 +31,7 @@ pub use blueteeth_core::computer_id::{is_computer_id, DEFAULT, THIS};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::net::{IpAddr, SocketAddr, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -207,6 +207,9 @@ struct SavedMain {
 #[derive(Default)]
 struct Inner {
     keys: Option<Arc<KeyStore>>,
+    /// `computers.json` is there but couldn't be read: this computer has no id
+    /// then, so it shares nothing, and the list is left alone.
+    unread: bool,
     id: String,
     /// This computer's host name, which the other servers find it by.
     name: String,
@@ -482,9 +485,41 @@ fn with_dev(message: Message, dev: u8) -> Option<Message> {
     })
 }
 
+/// What `computers.json` at `path` holds, or nothing if there is none. One
+/// that isn't valid is moved aside. Another program may hold it for a moment
+/// (a virus scanner, a backup), so it is tried a few times.
+fn read_saved(path: &Path) -> std::io::Result<Saved> {
+    use std::io::ErrorKind;
+    let mut tries = 0;
+    let problem = loop {
+        match crate::private_files::read_to_string(path) {
+            Ok(text) => match serde_json::from_str(&text) {
+                Ok(saved) => return Ok(saved),
+                Err(e) => break e.to_string(),
+            },
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Saved::default()),
+            Err(e) if e.kind() == ErrorKind::InvalidData => break e.to_string(),
+            Err(e) if tries == 5 => return Err(e),
+            Err(_) => tries += 1,
+        }
+        thread::sleep(Duration::from_millis(200));
+    };
+    let aside = crate::private_files::keep_aside(path)?;
+    warn!(
+        "computers: {} isn't valid ({problem}); kept as {}, starting afresh",
+        path.display(),
+        aside.unwrap_or_default().display()
+    );
+    Ok(Saved::default())
+}
+
 impl Inner {
-    /// The list to save, as it is now. `None` with nowhere to keep it.
+    /// The list to save, as it is now. `None` with nowhere to keep it, or
+    /// if it would replace one that couldn't be read.
     fn list(&mut self) -> Option<List> {
+        if self.unread {
+            return None;
+        }
         let file = self.keys.as_ref()?.dir().join(COMPUTERS_FILE);
         let saved = Saved {
             id: self.id.clone(),
@@ -562,16 +597,14 @@ impl Computers {
         inner.running = true;
         if let Some(store) = &keys {
             let path = store.dir().join(COMPUTERS_FILE);
-            let saved: Saved = match crate::private_files::read_to_string(&path) {
-                Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
-                    warn!(
-                        "computers: {} isn't valid ({e}); starting afresh",
-                        path.display()
-                    );
-                    Saved::default()
-                }),
-                Err(_) => Saved::default(),
-            };
+            let saved = read_saved(&path).unwrap_or_else(|e| {
+                warn!(
+                    "computers: can't read {} ({e}); no other server until the next start",
+                    path.display()
+                );
+                inner.unread = true;
+                Saved::default()
+            });
             if is_computer_id(&saved.id) {
                 inner.id = saved.id;
             }
@@ -600,7 +633,7 @@ impl Computers {
             (true, _) => None,
         };
         Self::both_ways(&mut inner);
-        if inner.id.is_empty() {
+        if inner.id.is_empty() && !inner.unread {
             match join::new_computer_id() {
                 Ok(id) => inner.id = id,
                 Err(e) => warn!("computers: no id for this computer: {e}"),

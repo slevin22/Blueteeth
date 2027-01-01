@@ -277,14 +277,9 @@ pub(crate) fn serve(logs: Arc<LogRing>) -> Result<(), Box<dyn Error>> {
     shared.approve_known();
     ensure_signing_key(&shared);
     host_us(); // starts the clock
-    start_window(&shared);
-    blueteeth::mqtt::start(shared.clone());
-    if let Err(e) = blueteeth::wifi_quiet::supervise(shared.clone()) {
-        warn!("can't follow who plays, for the Wi-Fi option: {e}");
-    }
 
-    let server = Server::new();
-    // Loopback only: USB/IP has no authentication.
+    // Loopback only: USB/IP has no authentication. Before the window: a second
+    // copy ends here, and leaves the first one's window token alone.
     let usbip_port = shared.config().settings.advanced.usbip_port;
     USBIP_PORT.store(usbip_port, Ordering::Relaxed);
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, usbip_port)).map_err(|e| {
@@ -293,6 +288,13 @@ pub(crate) fn serve(logs: Arc<LogRing>) -> Result<(), Box<dyn Error>> {
              advanced.usbip_port in config.toml"
         )
     })?;
+    start_window(&shared);
+    blueteeth::mqtt::start(shared.clone());
+    if let Err(e) = blueteeth::wifi_quiet::supervise(shared.clone()) {
+        warn!("can't follow who plays, for the Wi-Fi option: {e}");
+    }
+
+    let server = Server::new();
     let serving = server.clone();
     thread::spawn(move || {
         if let Err(e) = serving.serve(&listener) {
@@ -338,7 +340,7 @@ pub(crate) fn serve(logs: Arc<LogRing>) -> Result<(), Box<dyn Error>> {
         start_new_nodes(&server, &options, &active);
         start_serial_nodes(&server, &options, &active);
         rooms_made = rooms_made || shared.make_rooms(started.elapsed());
-        thread::sleep(NODE_SCAN_INTERVAL);
+        blueteeth::winservice::pause(NODE_SCAN_INTERVAL);
     }
     info!("Blueteeth service stopping");
     // What the Test page borrowed: the next start knows nothing of it.

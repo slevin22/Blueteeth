@@ -356,6 +356,26 @@ fn a_node_chosen_by_hand_wins_and_others_wait_only_a_while() {
 }
 
 #[test]
+fn a_node_chosen_by_hand_counts_again_once_its_refusal_is_over() {
+    let mut rooms = Rooms::default();
+    for node in ["A", "B"] {
+        rooms.node_hello(node, [0, 11, 0]);
+    }
+    let views = views(&[("A", view(0)), ("B", view(0))]);
+    let rules = rules();
+    let t0 = Instant::now();
+    rooms.wish(PAD, "B", t0);
+    rooms.connect_failed("B", PAD, 5, t0, &views);
+    let t1 = t0 + REFUSED_AFTER_FAILURE;
+    rooms.advert("B", 0, PAD, -80, false, t1);
+    let taken = rooms.tick(t1, &rules, &views);
+    assert_eq!(
+        (taken[0].node.as_deref(), &taken[0].why),
+        (Some("B"), &Why::Asked)
+    );
+}
+
+#[test]
 fn a_failed_connect_tries_the_next_node_that_still_hears_it() {
     let t0 = Instant::now();
     let r = rules();

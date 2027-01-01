@@ -25,6 +25,8 @@
 // =============================================================================
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Condvar, Mutex, PoisonError};
+use std::time::Duration;
 
 // =============================================================================
 // Constants
@@ -47,6 +49,8 @@ pub const SERVICE_SDDL: &str = "D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)\
 
 static AS_SERVICE: AtomicBool = AtomicBool::new(false);
 static STOPPING: AtomicBool = AtomicBool::new(false);
+/// Ends [`pause`] when `STOPPING` turns true.
+static PAUSE: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
 
 /// Whether this process runs as the Windows service (`--service`).
 #[must_use]
@@ -59,6 +63,24 @@ pub fn as_service() -> bool {
 #[must_use]
 pub fn stopping() -> bool {
     STOPPING.load(Ordering::Relaxed)
+}
+
+/// Waits `time`, or until Windows asks the service to stop: it may end the
+/// process a few seconds later, as it shuts down.
+pub fn pause(time: Duration) {
+    let (lock, asked) = &PAUSE;
+    let held = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    drop(asked.wait_timeout_while(held, time, |()| !stopping()));
+}
+
+/// Notes that the service is to stop.
+#[cfg(any(windows, test))]
+fn ask_to_stop() {
+    let (lock, asked) = &PAUSE;
+    let held = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    STOPPING.store(true, Ordering::Relaxed);
+    drop(held);
+    asked.notify_all();
 }
 
 /// Marks this process as the service, before anything reads a path that
@@ -76,7 +98,7 @@ mod imp {
     use std::ffi::OsString;
     use std::path::Path;
     use std::process::Command;
-    use std::sync::OnceLock;
+    use std::sync::{Mutex, OnceLock, PoisonError};
     use std::time::Duration;
 
     use log::{error, info, warn};
@@ -85,15 +107,21 @@ mod imp {
         ServiceErrorControl, ServiceExitCode, ServiceFailureActions, ServiceFailureResetPeriod,
         ServiceInfo, ServiceStartType, ServiceState, ServiceStatus, ServiceType,
     };
-    use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
+    use windows_service::service_control_handler::{
+        self, ServiceControlHandlerResult, ServiceStatusHandle,
+    };
     use windows_service::service_dispatcher;
     use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 
-    use super::{NAME, SERVICE_SDDL, STOPPING};
+    use super::{NAME, SERVICE_SDDL};
 
     /// The service's body, as [`run`] was given it.
     type Body = Box<dyn Fn() -> Result<(), String> + Send + Sync>;
     static BODY: OnceLock<Body> = OnceLock::new();
+
+    /// Where the state is told while the service runs; none once it ends, so
+    /// that a late stop can't say "stopping" after "stopped".
+    static RUNNING: Mutex<Option<ServiceStatusHandle>> = Mutex::new(None);
 
     pub fn run(body: Body) -> Result<(), String> {
         super::mark_as_service();
@@ -116,7 +144,8 @@ mod imp {
         }
     }
 
-    fn status(state: ServiceState, exit: u32) -> ServiceStatus {
+    /// `step` rises while the service is stopping, and is 0 otherwise.
+    fn status(state: ServiceState, exit: u32, step: u32) -> ServiceStatus {
         ServiceStatus {
             service_type: ServiceType::OWN_PROCESS,
             current_state: state,
@@ -130,7 +159,7 @@ mod imp {
             } else {
                 ServiceExitCode::ServiceSpecific(exit)
             },
-            checkpoint: 0,
+            checkpoint: step,
             wait_hint: Duration::from_secs(10),
             process_id: None,
         }
@@ -140,15 +169,20 @@ mod imp {
         let handle = service_control_handler::register(NAME, |control| match control {
             ServiceControl::Stop | ServiceControl::Shutdown => {
                 info!("Windows asked the service to stop");
-                STOPPING.store(true, std::sync::atomic::Ordering::Relaxed);
+                super::ask_to_stop();
+                let running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Some(handle) = running.as_ref() {
+                    let _ = handle.set_service_status(status(ServiceState::StopPending, 0, 1));
+                }
                 ServiceControlHandlerResult::NoError
             }
             ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
             _ => ServiceControlHandlerResult::NotImplemented,
         })
         .map_err(|e| format!("can't take service controls: {e}"))?;
+        *RUNNING.lock().unwrap_or_else(PoisonError::into_inner) = Some(handle);
         handle
-            .set_service_status(status(ServiceState::Running, 0))
+            .set_service_status(status(ServiceState::Running, 0, 0))
             .map_err(|e| format!("can't say it's running: {e}"))?;
         let result = BODY.get().map_or(Ok(()), |body| body());
         let exit = match &result {
@@ -158,8 +192,9 @@ mod imp {
                 1
             }
         };
-        let _ = handle.set_service_status(status(ServiceState::StopPending, exit));
-        let _ = handle.set_service_status(status(ServiceState::Stopped, exit));
+        *RUNNING.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        let _ = handle.set_service_status(status(ServiceState::StopPending, exit, 2));
+        let _ = handle.set_service_status(status(ServiceState::Stopped, exit, 0));
         // Threads (USB/IP, nodes, the window) end with the process.
         std::process::exit(i32::from(exit != 0));
     }
@@ -355,7 +390,18 @@ mod tests {
     }
 
     #[test]
-    fn not_a_service_unless_marked() {
-        assert!(!stopping());
+    fn a_pause_ends_when_the_service_is_asked_to_stop() {
+        assert!(!stopping(), "not before anybody asks");
+        let started = std::time::Instant::now();
+        pause(Duration::from_millis(50));
+        assert!(started.elapsed() >= Duration::from_millis(50));
+        let asking = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(50));
+            ask_to_stop();
+        });
+        pause(Duration::from_secs(60));
+        assert!(stopping());
+        assert!(started.elapsed() < Duration::from_secs(30));
+        assert!(asking.join().is_ok());
     }
 }

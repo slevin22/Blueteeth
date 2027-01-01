@@ -125,7 +125,8 @@ fn the_server_answers_over_http() {
     };
     let logs = Arc::new(LogRing::default());
     let shared = Arc::new(Shared::new(Config::default(), None, logs.clone()));
-    start(shared, Tokens::with(TOKEN.into()), port).unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
+    start(shared, Tokens::with(TOKEN.into()), listener).unwrap();
 
     let get = |path: &str, extra: &str| {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();

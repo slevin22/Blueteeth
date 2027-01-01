@@ -185,6 +185,8 @@ struct Shared {
     /// The host's last output as it was sent on (USB form, at the rumble
     /// strength), to send again when the pad is back.
     host_output: Option<Vec<u8>>,
+    /// The host has the motors on.
+    rumbling: bool,
 }
 
 /// Converts a DS4's Bluetooth reports to the wired DS4's.
@@ -206,8 +208,9 @@ pub struct Converter {
     motion: Option<PadMotion>,
     /// Where its touchpad is touched, as last said.
     touchpad: Pad,
-    /// The pad has just come back: the host's output goes out again once
-    /// the player number has been shown, so its light bar still wins.
+    /// The pad has just come back, or Identify ended: the host's output goes
+    /// out again once the player number has been shown, so its light bar
+    /// still wins.
     host_output_due: bool,
 }
 
@@ -514,9 +517,23 @@ impl Converter {
     }
 
     /// Identify: rumbles the pad (`on`) or stops it, and as the wired DS4
-    /// also flashes the light bar white, then gives it back its colour.
-    /// Through the same output as the host's rumble, at a fixed strength.
+    /// also flashes the light bar white, then gives it back its colour and
+    /// the host's last output. Through the same output as the host's rumble,
+    /// at a fixed strength.
     pub fn identify(&mut self, on: bool) {
+        self.flash(on);
+        if !on {
+            self.send_host_output();
+            self.host_output_due = true;
+        }
+    }
+
+    /// Stops the rumble, whatever the host last said.
+    pub fn stop_rumble(&mut self) {
+        self.flash(false);
+    }
+
+    fn flash(&mut self, on: bool) {
         let mut usb = vec![0u8; report::USB_OUTPUT_LEN];
         usb[0] = report::USB_OUTPUT;
         usb[1] = VALID_RUMBLE;
@@ -639,6 +656,29 @@ fn calibration_from_bt(bt: &[u8]) -> Option<[u8; report::CALIBRATION_LEN]> {
 // Helpers: the virtual device
 // =============================================================================
 
+/// The host has gone: stops its rumble if it's on.
+fn host_gone(dev: u8, outputs: &Sender<Message>, shared: &Mutex<Shared>) {
+    let mut shared = lock(shared);
+    if !std::mem::take(&mut shared.rumbling) {
+        return;
+    }
+    if let Some(motors) = shared
+        .host_output
+        .as_mut()
+        .and_then(|usb| usb.get_mut(WEAK_MOTOR..=STRONG_MOTOR))
+    {
+        motors.fill(0);
+    }
+    let mut usb = [0u8; report::USB_OUTPUT_LEN];
+    usb[0] = report::USB_OUTPUT;
+    usb[1] = VALID_RUMBLE;
+    let _ = outputs.send(Message::OutputReport {
+        dev,
+        report_type: 2,
+        report: output_to_bt(&usb),
+    });
+}
+
 impl Handler {
     fn send_output(&mut self, usb: &[u8]) {
         if usb.first() != Some(&report::USB_OUTPUT) {
@@ -655,7 +695,15 @@ impl Handler {
                 *speed = tuning.motor(*speed);
             }
         }
-        lock(&self.shared).host_output = Some(usb.clone());
+        {
+            let mut shared = lock(&self.shared);
+            if usb.get(1).is_some_and(|flags| flags & VALID_RUMBLE != 0) {
+                shared.rumbling = [WEAK_MOTOR, STRONG_MOTOR]
+                    .iter()
+                    .any(|at| usb.get(*at).is_some_and(|speed| *speed != 0));
+            }
+            shared.host_output = Some(usb.clone());
+        }
         let _ = self.outputs.send(Message::OutputReport {
             dev: self.dev,
             report_type: 2,
@@ -680,7 +728,11 @@ impl DeviceHandler for XboxHandler {
         usb[1] = VALID_RUMBLE;
         usb[WEAK_MOTOR] = weak;
         usb[STRONG_MOTOR] = strong;
-        lock(&self.shared).host_output = Some(usb.to_vec());
+        {
+            let mut shared = lock(&self.shared);
+            shared.rumbling = (strong, weak) != (0, 0);
+            shared.host_output = Some(usb.to_vec());
+        }
         let _ = self.outputs.send(Message::OutputReport {
             dev: self.dev,
             report_type: 2,
@@ -699,6 +751,11 @@ impl DeviceHandler for XboxHandler {
         } else if let Some(message) = output.for_xbox360() {
             self.interrupt_out(xbox360::OUT_ENDPOINT, &message);
         }
+    }
+
+    fn detached(&mut self) {
+        self.last = None;
+        host_gone(self.dev, &self.outputs, &self.shared);
     }
 }
 
@@ -748,6 +805,11 @@ impl DeviceHandler for Handler {
 
     fn interrupt_out(&mut self, _endpoint: u8, data: &[u8]) {
         self.send_output(data);
+    }
+
+    fn detached(&mut self) {
+        self.last_output = None;
+        host_gone(self.dev, &self.outputs, &self.shared);
     }
 }
 

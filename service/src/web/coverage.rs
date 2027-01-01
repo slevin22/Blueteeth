@@ -8,7 +8,7 @@
 // Imports
 // =============================================================================
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -50,6 +50,10 @@ struct Spot {
     /// Every node was asked, so one without a reading didn't hear it. Else
     /// only the node in use could say.
     all_nodes: bool,
+    /// The nodes that could have heard it. Empty in spots of before 0.9.8,
+    /// which don't say.
+    #[serde(default)]
+    asked: BTreeSet<String>,
     /// By node serial, dBm.
     readings: BTreeMap<String, i8>,
 }
@@ -60,6 +64,8 @@ struct Measured {
     name: String,
     device: String,
     all_nodes: bool,
+    #[serde(default)]
+    asked: BTreeSet<String>,
     readings: BTreeMap<String, i8>,
 }
 
@@ -99,8 +105,12 @@ impl Shared {
             return Err(refused(400, "A spot's name has 1 to 48 characters"));
         }
         let readings = measured.readings;
-        if !named(&measured.device)
+        // A label can be longer than a spot's name: it's only shown.
+        let device: String = measured.device.chars().take(MAX_NAME).collect();
+        if !named(&device)
             || readings.len() > MAX_NODES
+            || measured.asked.len() > MAX_NODES
+            || !measured.asked.iter().all(|node| named(node))
             || readings
                 .iter()
                 .any(|(node, dbm)| !named(node) || !DBM.contains(dbm))
@@ -121,9 +131,10 @@ impl Shared {
             let spot = Spot {
                 id: same.map_or(new, |at| spots[at].id.clone()),
                 name,
-                device: measured.device,
+                device,
                 at: seconds(SystemTime::now()),
                 all_nodes: measured.all_nodes,
+                asked: measured.asked,
                 readings,
             };
             let id = spot.id.clone();

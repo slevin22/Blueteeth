@@ -77,7 +77,7 @@ pub(crate) use routes::valid_serial;
 pub use routes::{route, Route};
 pub(crate) use serve::stream_events;
 pub use serve::{
-    serve_local, sse_frame, sse_head, start, Place, Places, Slot, DEFAULT_PORT, MAX_HANDLERS,
+    open, serve_local, sse_frame, sse_head, start, Place, Places, Slot, DEFAULT_PORT, MAX_HANDLERS,
     MAX_LAN_STREAMS, MAX_LOCAL_CONNECTIONS, MAX_STREAMS, MAX_STREAMS_PER_SESSION,
 };
 pub(crate) use state::service_json;

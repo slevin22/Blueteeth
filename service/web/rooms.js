@@ -1,5 +1,5 @@
-// Room-choosing settings (docs/room-choosing.md): one set of labels and hints, used by the Settings and Signal
-// pages so the same setting reads the same on both. Each control's aria-label is its visible label.
+// Room-choosing settings (docs/room-choosing.md): one set of labels and hints, on the Settings page.
+// Each control's aria-label is its visible label.
 export const ROOM = {
   by_signal: { label: 'When a device wakes near two nodes', hint: 'Bluetooth LE devices, with every node on firmware 0.11. Classic Bluetooth devices go to the node they call.', options: [[true, 'Strongest signal'], [false, 'First to answer']] },
   window_ms: { label: 'Listen for', hint: 'How long to compare nodes before connecting. Longer is surer and slower.' },

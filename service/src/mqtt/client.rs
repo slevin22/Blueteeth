@@ -163,6 +163,7 @@ struct Session {
     connection: Connection,
     topics: Topics,
     connected: bool,
+    connected_at: Option<Instant>,
     backoff: Duration,
     retry_at: Option<Instant>,
     next_round: Instant,
@@ -596,6 +597,7 @@ impl Session {
             connection,
             topics,
             connected: false,
+            connected_at: None,
             backoff: FIRST_BACKOFF,
             retry_at: None,
             next_round: Instant::now(),
@@ -665,7 +667,7 @@ impl Session {
 
     fn connected_now(&mut self) {
         self.connected = true;
-        self.backoff = FIRST_BACKOFF;
+        self.connected_at = Some(Instant::now());
         self.tracker.clear();
         self.cleared = false;
         self.next_round = Instant::now();
@@ -687,6 +689,12 @@ impl Session {
 
     fn lost(&mut self, why: String) -> Polled {
         self.connected = false;
+        // Only after one that lasted: two servers that can't reach each other
+        // end each other's connection, as both use the cluster's client id.
+        let connected = self.connected_at.take().map(|at| at.elapsed());
+        if connected.is_some_and(|lasted| lasted >= MAX_BACKOFF) {
+            self.backoff = FIRST_BACKOFF;
+        }
         // Everything is published again once connected.
         self.outbox = Outbox::default();
         self.retry_at = Some(Instant::now() + self.backoff);

@@ -23,9 +23,6 @@ impl Session<'_> {
             .or_else(|| announced.map(|(_, choices)| choices.tuning.clone()))
             .unwrap_or_default();
         let mut tuning = cell.get();
-        if !again {
-            self.repeats.keep(dev, &cell, &report, timestamp);
-        }
         if converter.touchpad().is_some() {
             let at = announced.and_then(|(_, choices)| choices.console.as_deref());
             let mouse = at.is_some_and(|at| options.shared.consoles().has_mouse(at));
@@ -45,7 +42,24 @@ impl Session<'_> {
         if testing.is_some() {
             tuning.deadzone = 0;
         }
-        if let Some((endpoint, mut report)) = converter.input(report, tuning) {
+        // Only reports that say what is held are kept for turbo and macros.
+        let raw = (!again && cell.has_actions()).then(|| report.clone());
+        let made = match self.made.take() {
+            Some(made) if again => Some(made),
+            _ => converter.input(report, tuning),
+        };
+        if !again && !cell.has_actions() {
+            cell.taken();
+        }
+        if let Some((endpoint, mut report)) = made {
+            if let Some(raw) = raw.filter(|_| converter.says_held(&report)) {
+                let last = Last {
+                    report: raw,
+                    made: (!converter.made_anew()).then(|| (endpoint, report.clone())),
+                    timestamp,
+                };
+                self.repeats.keep(dev, &cell, last);
+            }
             if let Some((address, _)) = &testing {
                 if let Some(sticks) = converter.sticks(&report) {
                     options.shared.test_sticks(address, sticks);

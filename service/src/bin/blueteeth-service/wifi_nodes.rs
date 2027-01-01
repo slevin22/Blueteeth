@@ -7,13 +7,12 @@ use std::sync::Arc;
 
 use blueteeth::computers;
 use blueteeth::server::Server;
-use blueteeth::subnets::Door;
 use blueteeth::tunnel::link;
 use blueteeth::tunnel::net::{self, Incoming, Listener};
 use blueteeth::web::model::Link;
 use log::{debug, error, info, warn};
 
-use crate::active::{claim, is_active, release_node, ActiveNodes};
+use crate::active::{claim, is_active, ActiveNodes};
 use crate::options::Options;
 use crate::session::run_fenced;
 
@@ -23,12 +22,19 @@ pub(crate) struct WifiListening {
     /// What it was set up for: listening, the port, discovery beacons, and
     /// Wi-Fi nodes (rather than only computers).
     wanted: Option<(bool, u16, bool, bool)>,
+    /// It couldn't listen: it's tried again each time.
+    failed: bool,
     listener: Option<Listener>,
     /// The discovery beacon thread (protocol §18), while it runs.
     beacon: Option<(Arc<AtomicBool>, std::thread::JoinHandle<()>)>,
 }
 
 impl WifiListening {
+    /// Whether there's something to do for `wanted`: it's new, or it failed.
+    fn due(&self, wanted: (bool, u16, bool, bool)) -> bool {
+        self.failed || self.wanted != Some(wanted)
+    }
+
     fn stop_beacon(&mut self) {
         if let Some((stop, handle)) = self.beacon.take() {
             stop.store(true, Ordering::Relaxed);
@@ -112,7 +118,7 @@ pub(crate) fn run_wifi_node(
         // and would have this one call them, and keep their address.
         options.shared.computers().note_incoming(&serial, peer.ip());
     }
-    let Some(stop) = claim(active, &serial, link) else {
+    let Some(claimed) = claim(active, &serial, link) else {
         warn!("node {serial}: already connected; refusing its Wi-Fi connection from {peer}");
         return;
     };
@@ -122,13 +128,20 @@ pub(crate) fn run_wifi_node(
         .shared
         .model()
         .node_via(&serial, "wifi", Some(&peer.to_string()));
-    let result = run_fenced(&serial, (reader, writer), stats, server, options, &stop);
+    let result = run_fenced(
+        &serial,
+        (reader, writer),
+        stats,
+        server,
+        options,
+        &claimed.stop,
+    );
     options.shared.model().node_stopped(&serial);
     match result {
         Ok(()) => info!("node {serial}: Wi-Fi link closed"),
         Err(e) => warn!("node {serial}: Wi-Fi link closed: {e}"),
     }
-    release_node(active, &serial, &stop);
+    drop(claimed);
 }
 
 /// Starts, stops or moves the Wi-Fi listener to match the settings. When
@@ -146,11 +159,14 @@ pub(crate) fn update_wifi_listener(
     let listen = network.wifi_nodes || for_computers;
     let beacons = network.wifi_nodes && network.discovery == "mdns";
     let wanted = (listen, network.port, beacons, network.wifi_nodes);
-    if listening.wanted == Some(wanted) {
+    // Said once, not at every try.
+    let said = listening.failed && listening.wanted == Some(wanted);
+    if !listening.due(wanted) {
         return;
     }
     let nodes_were_on = listening.wanted.is_some_and(|(_, _, _, nodes)| nodes);
     listening.wanted = Some(wanted);
+    listening.failed = false;
     listening.listener = None; // stops the old one
     listening.stop_beacon();
     if nodes_were_on && !network.wifi_nodes {
@@ -180,7 +196,7 @@ pub(crate) fn update_wifi_listener(
     let hub = options.shared.computers().clone();
     let join: net::JoinHandler = Arc::new(move |stream, peer| hub.serve_join(stream, peer));
     let shared = options.shared.clone();
-    let admits: net::Admits = Arc::new(move |ip| shared.admits(ip, Door::Link));
+    let admits: net::Admits = Arc::new(move |ip, caller| shared.admits_link(ip, caller));
     match Listener::start_with_join(address, keys, handler, Some(join), admits) {
         Ok(listener) => {
             info!(
@@ -219,9 +235,31 @@ pub(crate) fn update_wifi_listener(
                 }
             }
         }
-        Err(e) => error!(
-            "can't listen on port {} for nodes and computers: {e}; change network.port",
-            network.port
-        ),
+        Err(e) => {
+            listening.failed = true;
+            if !said {
+                error!(
+                    "can't listen on port {} for nodes and computers: {e}; trying again until it's free, or change network.port",
+                    network.port
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_listener_that_failed_is_tried_again() {
+        let wanted = (true, 7000, true, true);
+        let mut listening = WifiListening::default();
+        assert!(listening.due(wanted));
+        listening.wanted = Some(wanted);
+        assert!(!listening.due(wanted));
+        assert!(listening.due((true, 7001, true, true)));
+        listening.failed = true;
+        assert!(listening.due(wanted));
     }
 }

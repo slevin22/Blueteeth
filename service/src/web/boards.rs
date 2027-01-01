@@ -48,6 +48,7 @@ use std::time::{Duration, Instant};
 use log::{debug, info, warn};
 use serde_json::{json, Value};
 
+use super::model::Link;
 use super::Shared;
 use crate::firmware::{self, version_text, Board, FirmwareImage, MAX_TABLE_FILE, RP2040};
 
@@ -919,6 +920,7 @@ fn run(shared: &Shared, plan: &Plan) -> Result<String, String> {
 
     shared.boards().step(FlashStep::Firmware);
     let since = Instant::now();
+    let before = nodes_on_usb(shared, None);
     let shown = drive_text(&board.id);
     copy_to(&board, FIRMWARE_FILE, firmware)
         .map_err(|e| format!("Couldn't write the firmware to drive {shown} ({e}). {again}"))?;
@@ -936,7 +938,7 @@ fn run(shared: &Shared, plan: &Plan) -> Result<String, String> {
     shared.boards().step(FlashStep::WaitingForNode);
     let deadline = Instant::now() + timing.hello;
     loop {
-        if let Some(serial) = new_node(shared, since) {
+        if let Some(serial) = new_node(shared, since, &before) {
             return Ok(serial);
         }
         if probe(&board.id, &board.root).is_some_and(|d| d.chip == board.chip) {
@@ -1005,14 +1007,20 @@ fn back_in_boot_mode(shared: &Shared, plan: &Plan) -> Option<BootDrive> {
     }
 }
 
-/// A node that has said `HELLO` since `since`.
-fn new_node(shared: &Shared, since: Instant) -> Option<String> {
+/// The nodes on USB, or those that said `HELLO` since `since`.
+fn nodes_on_usb(shared: &Shared, since: Option<Instant>) -> Vec<String> {
     let model = shared.model();
-    model
-        .nodes
-        .iter()
-        .find(|n| n.plugged_in && n.hello_at.is_some_and(|at| at >= since))
-        .map(|n| n.serial.clone())
+    let on_usb = model.nodes.iter().filter(|n| {
+        n.plugged_in && n.link == Link::Usb && since.is_none_or(|t| n.hello_at >= Some(t))
+    });
+    on_usb.map(|n| n.serial.clone()).collect()
+}
+
+/// A node on USB that has said `HELLO` since `since`, rather one that wasn't
+/// there `before`.
+fn new_node(shared: &Shared, since: Instant, before: &[String]) -> Option<String> {
+    let said = nodes_on_usb(shared, Some(since));
+    said.into_iter().min_by_key(|n| before.contains(n))
 }
 
 /// Calls `check` every poll until it gives something or `limit` passes.

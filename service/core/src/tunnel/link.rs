@@ -413,9 +413,12 @@ pub fn fence(reader: &mut LinkReader, writer: &mut LinkWriter) -> Result<FenceSt
 fn restarted(expected: u16, seq: u16) -> bool {
     /// Frames a link can lose in one go and still be the same session.
     const LOST_AT_MOST: u16 = 1000;
+    /// The same just before the wrap. Fewer, as a node that starts again
+    /// while its number is that high isn't noticed.
+    const LOST_AT_WRAP: u16 = 32;
     let gap = seq.wrapping_sub(expected);
     match seq {
-        0 => expected != 0,
+        0 => gap > LOST_AT_WRAP,
         _ => gap > u16::MAX / 2 || (seq < LOST_AT_MOST && gap > LOST_AT_MOST),
     }
 }
@@ -663,6 +666,10 @@ mod tests {
         // Frames lost on the way, also across the wrap, aren't one.
         assert!(!restarted(500, 520));
         assert!(!restarted(65_530, 4));
+        assert!(!restarted(65_535, 0));
+        assert!(!restarted(65_520, 0));
+        assert!(restarted(65_000, 0));
+        assert!(restarted(1, 0));
         assert!(!restarted(2000, 9000));
         assert_eq!(reader.lost, 0);
     }

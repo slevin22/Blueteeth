@@ -21,6 +21,7 @@ use log::{debug, warn};
 
 use crate::descriptors::{hid_device, DescriptorError, HidDeviceSpec};
 use crate::device::{DeviceHandler, ReportType, VirtualDevice};
+use crate::tunnel::frame::MAX_PAYLOAD;
 use crate::tunnel::message::{DevConnected, IdSource, Message, Transport};
 
 // =============================================================================
@@ -45,6 +46,10 @@ mod test_ids {
 /// polling only bounds how long a ready report waits.
 const INTERVAL_MS: u8 = 1;
 
+/// The longest report a message to the node holds, after its device index and
+/// report type.
+const MAX_REPORT_LEN: usize = MAX_PAYLOAD - 2;
+
 const BCD_DEVICE_UNKNOWN: u16 = 0x0100;
 
 // =============================================================================
@@ -60,6 +65,15 @@ struct PassthroughHandler {
 impl PassthroughHandler {
     fn forward(&self, report_type: u8, data: &[u8]) {
         if data.is_empty() {
+            return;
+        }
+        if data.len() > MAX_REPORT_LEN {
+            // Sending it would fail, which ends the node's whole link.
+            warn!(
+                "dev {}: report of {} bytes is too long; dropped",
+                self.dev,
+                data.len()
+            );
             return;
         }
         let message = Message::OutputReport {
@@ -177,6 +191,19 @@ mod tests {
             name: String::new(),
             descriptor: vec![0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0xC0],
         }
+    }
+
+    #[test]
+    fn a_report_too_long_for_the_link_is_dropped() {
+        let (tx, rx) = mpsc::channel();
+        let mut handler = PassthroughHandler {
+            dev: 4,
+            outputs: tx,
+        };
+        handler.interrupt_out(OUT_ENDPOINT, &[7; MAX_REPORT_LEN + 1]);
+        assert!(rx.try_recv().is_err());
+        handler.set_report(0, ReportType::Output, 7, &[7; MAX_REPORT_LEN]);
+        assert!(rx.try_recv().unwrap().encode().is_ok());
     }
 
     #[test]

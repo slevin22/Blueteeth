@@ -303,6 +303,28 @@ fn identify_rumbles_lights_everything_then_gives_the_lights_back() {
 }
 
 #[test]
+fn the_hosts_rumble_ends_with_the_host() {
+    let (_device, converter, mut handler, rx) = built();
+    let _ = sent(&rx);
+    handler.interrupt_out(OUT_ENDPOINT, &rumble(10, 90));
+    let _ = sent(&rx);
+    handler.detached();
+    handler.detached();
+    let reports = sent(&rx);
+    assert_eq!(reports.len(), 1, "once");
+    assert_eq!(reports[0][5..7], [0, 0]);
+    // A pad back later doesn't rumble, but has the host's light bar.
+    let outputs = lock(&converter.shared).outputs.clone();
+    let _ = converter.rejoin(&dualsense(DUALSENSE), outputs);
+    let back = sent(&rx);
+    let back = back.last().unwrap();
+    assert_eq!((back[5], back[6], back[48]), (0, 0, 0xFF));
+    // The next host sends the same.
+    handler.interrupt_out(OUT_ENDPOINT, &rumble(10, 90));
+    assert_eq!(sent(&rx)[0][5..7], [10, 90]);
+}
+
+#[test]
 fn features_are_answered_and_risky_writes_dropped() {
     let (_device, mut converter, mut handler, rx) = built();
     let calibration = handler.get_report(0, ReportType::Feature, 0x05).unwrap();

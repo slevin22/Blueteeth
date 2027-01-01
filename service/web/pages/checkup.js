@@ -21,7 +21,7 @@ const names = (r) => (r.one ? ['Stick'] : ['Left stick', 'Right stick']);
 
 function start(address, one) {
   const sticks = one ? [0] : [0, 1];
-  run = { address, one, step: 'rest', at: performance.now(), seen: false, rest: sticks.map(() => []), edge: sticks.map(() => Array(PARTS).fill(0)), now: sticks.map(() => []) };
+  run = { address, one, step: 'rest', at: performance.now(), seen: false, rest: sticks.map(() => []), edge: sticks.map(() => Array(PARTS).fill(0)), far: sticks.map(() => Array(PARTS).fill(0)), now: sticks.map(() => []) };
   emit();
 }
 function step(to) { run.step = to; run.at = performance.now(); run.now = run.now.map(() => []); emit(); }
@@ -37,26 +37,33 @@ export function sample(address, sticks) {
     return;
   }
   const first = !run.seen;
+  // The page or its tab wasn't shown for a while: what was held then isn't known.
+  const now = performance.now(), gap = now - (run.last ?? now);
+  run.last = now;
+  if (gap > 1500 && run.step !== 'edge') { run.at = now; run.now = run.now.map(() => []); }
   run.seen = true;
   if (first) { run.at = performance.now(); emit(); }
   const at = run.now.map((_, i) => [sticks[i * 2], sticks[i * 2 + 1]]);
   const passed = performance.now() - run.at;
   if (run.step === 'edge') {
     at.forEach((p, i) => {
-      if (dist(p) < PUSHED) return;
       const part = Math.round(Math.atan2(p[1], p[0]) / (2 * Math.PI) * PARTS + PARTS) % PARTS;
+      run.far[i][part] = Math.max(run.far[i][part], dist(p));
+      if (dist(p) < PUSHED) return;
       run.edge[i][part] = Math.max(run.edge[i][part], dist(p));
     });
     paint();
     // Once round and let go again.
-    if (run.edge.every((e) => e.every(Boolean)) && at.every((p) => dist(p) < MOVED)) step('again');
+    // Let go is near where it rested: a worn stick may rest far from the centre.
+    const home = run.rest.map((all) => all[all.length - 1] || [0, 0]);
+    if (run.edge.every((e) => e.every(Boolean)) && at.every((p, i) => Math.hypot(p[0] - home[i][0], p[1] - home[i][1]) < MOVED)) step('again');
     return;
   }
   if (passed < SETTLE_MS) return;
   at.forEach((p, i) => run.now[i].push(p));
   paint();
   if (run.now.some((all) => spread(all) > MOVED)) { run.at = performance.now(); run.now = run.now.map(() => []); run.nudged = true; emit(); return; }
-  if (passed < SETTLE_MS + REST_S * 1000) return;
+  if (passed < SETTLE_MS + REST_S * 1000 || run.now[0].length < 3) return;
   run.now.forEach((all, i) => run.rest[i].push(...all));
   run.nudged = false;
   step(run.step === 'rest' ? 'edge' : 'done');
@@ -98,7 +105,8 @@ export function checkup(d, { one, all }) {
       again: ['3 of 3', 'Let go once more: a worn stick rests somewhere else each time.'] }[mine.step];
     body = [h('p', { class: 'nomar', role: 'status' }, h('strong', null, says[0] + '. '), says[1]),
       mine.nudged ? h('p', { class: 'sm bad nomar', role: 'status' }, 'A stick moved, so this step starts again.') : null,
-      h('p', { id: 'cu-now', class: 'mono sm nomar' }, progress()), h('div', { class: 'actions' }, stop)];
+      h('p', { id: 'cu-now', class: 'mono sm nomar' }, progress()), h('div', { class: 'actions' },
+        mine.step === 'edge' ? h('button', { type: 'button', class: 'act', title: 'For a stick that doesn’t reach every direction', onclick: () => { mine.edge = mine.far; step('again'); } }, 'It goes no further') : null, stop)];
   } else {
     const r = result(mine);
     const set = store.state?.devices.find((x) => x.address === d.address)?.settings || {};
@@ -115,8 +123,8 @@ export function checkup(d, { one, all }) {
       r.zone > MOST ? notice('That is more than the widest dead zone, ' + MOST + ' %. The stick is worn: it needs cleaning, calibrating or replacing.', 'warn') : null,
       r.sticks.some((x) => x.reaches < FULL) ? h('p', { class: 'sm muted nomar' }, 'A stick that doesn’t reach 90 % in every direction can’t run at full speed there in some games. If you turned it loosely, check again.') : null,
       h('div', { class: 'actions' },
-        !saved ? h('button', { type: 'button', class: 'pri', disabled: !!why, onclick: () => { for (const a of all) patchDevice(a, { deadzone: zone }); } }, 'Set the dead zone to ' + zone + ' %') : null,
-        again('Check again'), why && !saved ? h('span', { class: 'sm muted' }, why) : null),
+        now < zone ? h('button', { type: 'button', class: 'pri', disabled: !!why, onclick: () => { for (const a of all) patchDevice(a, { deadzone: zone }); } }, 'Set the dead zone to ' + zone + ' %') : null,
+        again('Check again'), why && now < zone ? h('span', { class: 'sm muted' }, why) : null),
       !saved ? h('p', { class: 'note' }, 'Now ' + now + ' %' + (set.deadzone == null ? ', from Settings' : '') + '. This changes ' + devLabel(d) + ' only, and you can change it on its page.') : null];
   }
   return h('section', { class: 'raisedbox checkup', 'aria-labelledby': 'cu-h' }, h('h3', { id: 'cu-h', class: 'h3' }, 'Stick check-up'), body);

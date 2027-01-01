@@ -5,7 +5,7 @@
 *{box-sizing:border-box}
 html{color-scheme:dark}
 html.light{color-scheme:light}
-body{margin:0;background:var(--page);color:var(--text);font:14px/20px Inter,system-ui,sans-serif}
+body{margin:0;background:var(--page);overflow-wrap:break-word;color:var(--text);font:14px/20px Inter,system-ui,sans-serif}
 a{color:inherit;text-decoration:none}
 button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-align:inherit}
 button:disabled,input:disabled,select:disabled{opacity:.5;cursor:not-allowed}
@@ -325,7 +325,7 @@ button.dev{width:100%}
 .srow{min-height:24px}
 .qslist{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
 .qscard{display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:12px;border-radius:10px;background:var(--raised)}
-.qscard>.grow{flex:1 1 260px;min-width:0;display:flex;flex-direction:column;gap:2px}
+.qscard>.grow{flex:1 1 260px;min-width:0;overflow-wrap:anywhere;display:flex;flex-direction:column;gap:2px}
 .qsform{display:flex;flex-direction:column;gap:20px;padding-top:20px;border-top:1px solid var(--line)}
 .qsform select,.qsform input.fld{width:100%;max-width:360px}
 .qsset{border:0;padding:0;margin:0;display:flex;flex-direction:column;gap:6px}

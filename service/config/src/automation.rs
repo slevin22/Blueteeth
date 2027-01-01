@@ -1141,6 +1141,20 @@ impl Part {
 }
 
 impl Do {
+    /// Whether it puts `back` back.
+    #[must_use]
+    pub fn puts_back(&self, back: &Back) -> bool {
+        match self {
+            Self::Plays { pc, .. } => back.what == "plays" && back.about == *pc,
+            Self::Bluetooth { node, .. } => back.what == "bluetooth" && back.about == *node,
+            Self::Buttons { devices, .. } => {
+                back.what == "buttons" && devices.contains(&back.about)
+            }
+            Self::Numbers { back: numbers } => numbers.contains(back),
+            _ => false,
+        }
+    }
+
     /// What it does, as a sentence without its full stop.
     #[must_use]
     pub fn text(&self, world: &World) -> String {

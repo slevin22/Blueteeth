@@ -93,6 +93,9 @@ impl Habit {
     pub fn level(&mut self, percent: u8, passed: u32) -> bool {
         let fell = self.percent.saturating_sub(percent);
         let first = self.percent == 0;
+        if first && percent == 0 {
+            return false; // empty, or not known
+        }
         if fell == 0 && percent <= self.percent.saturating_add(WAVERS) && !first {
             self.since = self.since.map(|s| s.saturating_add(passed));
             return false;
@@ -114,6 +117,11 @@ impl Habit {
         }
         self.percent = percent;
         true
+    }
+
+    /// It wasn't here: what it lost meanwhile says nothing.
+    pub fn away(&mut self) {
+        self.since = None;
     }
 
     /// How long each percent lasts, in seconds, once that's known.
@@ -184,6 +192,19 @@ mod tests {
     use super::*;
 
     const HOUR: u32 = 3600;
+
+    #[test]
+    fn what_it_lost_elsewhere_and_an_empty_battery_teach_nothing() {
+        let mut habit = Habit::default();
+        assert!(!habit.level(0, 5), "nothing to save, each time");
+        for percent in [80, 79, 78] {
+            habit.level(percent, 600);
+        }
+        let before = (habit.fell, habit.took);
+        habit.away();
+        assert!(habit.level(40, 5));
+        assert_eq!((habit.fell, habit.took), before);
+    }
 
     #[test]
     fn time_counts_from_one_fall_to_the_next_and_not_while_charging() {

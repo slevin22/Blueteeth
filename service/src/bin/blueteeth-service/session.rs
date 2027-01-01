@@ -50,7 +50,7 @@ use crate::node_setup::{
 use crate::options::Options;
 use crate::players::{disconnect_idle, show_players, Idle, ShownPlayers};
 use crate::presenting::{lock_joycons, Presenting};
-use crate::quick::{Quick, Repeats, Testers};
+use crate::quick::{Last, Quick, Repeats, Testers};
 use crate::routing::{choices_for, routing_owner, target_for, Routing};
 
 mod input;
@@ -255,6 +255,7 @@ fn run_session(
         quick: Quick::default(),
         testers: Testers::default(),
         repeats: Repeats::default(),
+        made: None,
     };
     session.run()
 }
@@ -344,6 +345,8 @@ struct Session<'a> {
     quick: Quick,
     testers: Testers,
     repeats: Repeats,
+    /// What was made of the report that is taken again now.
+    made: Option<(u8, Vec<u8>)>,
 }
 
 impl Session<'_> {
@@ -802,10 +805,14 @@ impl Session<'_> {
                 timestamp: 0,
                 again: false,
             }
-        } else if let Some((dev, report, timestamp)) = self.repeats.due(now) {
+        } else if let Some((dev, last)) = self.repeats.due(now) {
+            self.made = last.made;
             Arrived {
-                message: Ok(Message::InputReport { dev, report }),
-                timestamp,
+                message: Ok(Message::InputReport {
+                    dev,
+                    report: last.report,
+                }),
+                timestamp: last.timestamp,
                 again: true,
             }
         } else {

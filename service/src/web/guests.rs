@@ -145,6 +145,8 @@ pub struct Joined {
 
 /// An open invite.
 struct Invite {
+    /// Its public id: windows tell with it whether they show this one.
+    id: String,
     code: String,
     opened: Instant,
     /// Guests may use a keyboard and mouse.
@@ -207,19 +209,20 @@ impl Guests {
     }
 
     /// Opens an invite, in place of any before; `keyboard` lets guests type
-    /// and use the mouse too. Returns its code.
+    /// and use the mouse too. Returns its code and its public id.
     ///
     /// # Errors
     /// 409 if this computer can't take guests; 500 without random numbers.
-    pub fn invite(&self, keyboard: bool, now: Instant) -> Result<String, Refused> {
+    pub fn invite(&self, keyboard: bool, now: Instant) -> Result<(String, String), Refused> {
         self.ready()?;
-        let code = random::<16>()?;
+        let (code, id) = (random::<16>()?, random::<8>()?);
         self.inner().invite = Some(Invite {
+            id: id.clone(),
             code: code.clone(),
             opened: now,
             keyboard,
         });
-        Ok(code)
+        Ok((code, id))
     }
 
     /// Closes the invite. Who has joined stays.
@@ -289,7 +292,7 @@ impl Guests {
             .find(|g| token::matches(&input.key, &g.key))
             .ok_or_else(|| refused(403, "You've left the game. Scan a new code to play."))?;
         guest.heard = now;
-        guest.let_go = false;
+        let let_go = std::mem::take(&mut guest.let_go);
         if let Some(keys) = &guest.keys {
             for &(modifiers, held) in input.keys.iter().take(MOST_STEPS) {
                 keys.keys(Keys {
@@ -315,11 +318,15 @@ impl Guests {
                 }
             };
             pad.send(&held.state());
+        } else if let Some(pad) = &guest.pad {
+            // It shows the keyboard now: the controller's last message may
+            // have been lost.
+            pad.send(&State::default());
         }
         let pad = guest.pad.as_ref();
         let (strong, weak) = pad.map_or((0, 0), |p| p.rumble());
         let player = pad.and_then(|p| p.player());
-        Ok(json!({ "rumble": [strong, weak], "player": player }))
+        Ok(json!({ "rumble": [strong, weak], "player": player, "let_go": let_go }))
     }
 
     /// The guest with `key` leaves.
@@ -356,6 +363,7 @@ impl Guests {
             "can": self.ready().is_ok(),
             "most": MAX_GUESTS,
             "open_s": open_s,
+            "invite": open_s.and(inner.invite.as_ref()).map(|invite| &invite.id),
             "playing": guests.collect::<Vec<_>>(),
         })
     }
@@ -544,7 +552,7 @@ mod tests {
             serde_json::from_value(json!({"key": key, "keys": keys})).unwrap()
         };
         for keyboard in [false, true] {
-            let code = guests.invite(keyboard, now).unwrap();
+            let code = guests.invite(keyboard, now).unwrap().0;
             let joined = guests.join(&code, "", String::new(), now).unwrap();
             assert_eq!(joined.keyboard, keyboard);
             let said = guests.input(&text(&joined.key), now).unwrap();
@@ -562,7 +570,7 @@ mod tests {
         let now = Instant::now();
         let join = |code: &str, at| guests.join(code, " Ana\n ", "Safari".into(), at);
         assert_eq!(join("", now).unwrap_err().status, 403, "none is open");
-        let code = guests.invite(false, now).unwrap();
+        let code = guests.invite(false, now).unwrap().0;
         assert_eq!(join("0123", now).unwrap_err().status, 403);
         assert_eq!(join(&code, now + INVITE_VALID).unwrap_err().status, 403);
         let keys: Vec<String> = (0..MAX_GUESTS)
@@ -586,15 +594,34 @@ mod tests {
     }
 
     #[test]
+    fn a_phone_that_shows_the_keyboard_holds_nothing_on_the_controller() {
+        let (guests, sent) = guests();
+        let now = Instant::now();
+        let code = guests.invite(false, now).unwrap().0;
+        let key = guests.join(&code, "", String::new(), now).unwrap().key;
+        guests.input(&holding(&key, button::A), now).unwrap();
+        let mut typing = holding(&key, 0);
+        typing.pad = None;
+        guests.input(&typing, now).unwrap();
+        assert_eq!(sent.lock().unwrap().last(), Some(&Some(State::default())));
+        guests.tidy(now + LET_GO);
+        assert_eq!(guests.input(&typing, now).unwrap()["let_go"], true);
+        assert_eq!(guests.input(&typing, now).unwrap()["let_go"], false);
+    }
+
+    #[test]
     fn a_silent_phone_lets_go_and_then_leaves() {
         let (guests, sent) = guests();
         let now = Instant::now();
-        let code = guests.invite(false, now).unwrap();
+        let code = guests.invite(false, now).unwrap().0;
         let key = guests.join(&code, "", String::new(), now).unwrap().key;
         let said = guests
             .input(&holding(&key, button::A | button::SHARE), now)
             .unwrap();
-        assert_eq!(said, json!({"rumble": [200, 10], "player": 2}));
+        assert_eq!(
+            said,
+            json!({"rumble": [200, 10], "player": 2, "let_go": false})
+        );
         let first = sent.lock().unwrap()[0].unwrap();
         assert_eq!(
             (first.buttons, first.right_trigger, first.left_y),

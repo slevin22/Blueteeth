@@ -18,13 +18,34 @@ pub(crate) struct ActiveNode {
     pub(crate) stop: Arc<AtomicBool>,
 }
 
+/// A node claimed for this thread ([`claim`]): released when it's dropped,
+/// also if the thread panics, or the node could never connect again.
+pub(crate) struct Claimed {
+    active: ActiveNodes,
+    serial: String,
+    /// The node's stop flag.
+    pub(crate) stop: Arc<AtomicBool>,
+}
+
+impl Drop for Claimed {
+    fn drop(&mut self) {
+        let mut running = self.active.lock().unwrap_or_else(PoisonError::into_inner);
+        if running
+            .get(&self.serial)
+            .is_some_and(|n| Arc::ptr_eq(&n.stop, &self.stop))
+        {
+            running.remove(&self.serial);
+        }
+    }
+}
+
 /// Nodes with a running thread, by USB serial number.
 pub(crate) type ActiveNodes = Arc<Mutex<HashMap<String, ActiveNode>>>;
 
-/// Marks a node as running over `link`, giving its stop flag; `None` if
-/// it's already running. A node found on USB while on Wi-Fi has its Wi-Fi
+/// Marks a node as running over `link` until what it gives is dropped; `None`
+/// if it's already running. A node found on USB while on Wi-Fi has its Wi-Fi
 /// session stopped, so the next scan opens it on USB (USB wins).
-pub(crate) fn claim(active: &ActiveNodes, serial: &str, link: Link) -> Option<Arc<AtomicBool>> {
+pub(crate) fn claim(active: &ActiveNodes, serial: &str, link: Link) -> Option<Claimed> {
     let mut running = active.lock().ok()?;
     if let Some(current) = running.get(serial) {
         if link == Link::Usb
@@ -43,19 +64,11 @@ pub(crate) fn claim(active: &ActiveNodes, serial: &str, link: Link) -> Option<Ar
             stop: stop.clone(),
         },
     );
-    Some(stop)
-}
-
-/// A node's thread has finished.
-pub(crate) fn release_node(active: &ActiveNodes, serial: &str, stop: &Arc<AtomicBool>) {
-    if let Ok(mut running) = active.lock() {
-        if running
-            .get(serial)
-            .is_some_and(|n| Arc::ptr_eq(&n.stop, stop))
-        {
-            running.remove(serial);
-        }
-    }
+    Some(Claimed {
+        active: active.clone(),
+        serial: serial.to_owned(),
+        stop,
+    })
 }
 
 /// Notes that node `serial` is connected by USB (or stopped being) now, so
@@ -88,4 +101,26 @@ pub(crate) fn is_active(active: &ActiveNodes, serial: &str) -> bool {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .contains_key(serial)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_node_is_released_also_when_its_thread_panics() {
+        let active = ActiveNodes::default();
+        let claimed = claim(&active, "N1", Link::Wifi);
+        assert!(claimed.is_some() && claim(&active, "N1", Link::Wifi).is_none());
+        drop(claimed);
+        assert!(!is_active(&active, "N1"));
+        let running = active.clone();
+        let ended = std::thread::spawn(move || {
+            let _claimed = claim(&running, "N1", Link::Usb);
+            panic!("as a session might");
+        })
+        .join();
+        assert!(ended.is_err());
+        assert!(!is_active(&active, "N1"));
+    }
 }

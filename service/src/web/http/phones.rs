@@ -75,10 +75,10 @@ impl Window {
                         "This window isn't open to phones. Turn it on under Network, Remote access.",
                     ));
                 }
-                let invite = guests.invite(keyboard, Instant::now()).map(|code: String| {
+                let invite = guests.invite(keyboard, Instant::now()).map(|(code, id)| {
                     let links = self.lan.guest_links(&code).into_iter();
                     let links = links.map(|(url, qr)| json!({ "url": url, "qr": qr }));
-                    json!({ "links": links.collect::<Vec<_>>() })
+                    json!({ "id": id, "links": links.collect::<Vec<_>>() })
                 });
                 refusable(invite, 200)
             }

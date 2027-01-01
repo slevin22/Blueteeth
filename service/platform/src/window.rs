@@ -10,9 +10,9 @@ use std::ptr;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GetClassNameW, GetWindowLongW, GetWindowTextW, IsIconic, IsWindowVisible,
-    SetForegroundWindow, ShowWindow, GWL_EXSTYLE, SW_RESTORE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST,
+    FindWindowExW, GetClassNameW, GetWindowLongW, GetWindowTextW, IsIconic, IsWindow,
+    IsWindowVisible, SetForegroundWindow, ShowWindow, GWL_EXSTYLE, SW_RESTORE, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 
 // =============================================================================
@@ -28,6 +28,9 @@ const MAX_TEXT: usize = 256;
 
 /// The most windows looked at: they can come and go meanwhile.
 const MAX_WINDOWS: usize = 4096;
+
+/// How often the search starts again, as the window it had got to closed.
+const MAX_RESTARTS: usize = 5;
 
 // =============================================================================
 // Public API
@@ -60,13 +63,21 @@ pub fn bring_forward(title: &str) -> Option<bool> {
 #[allow(unsafe_code)]
 fn find(wanted: impl Fn(HWND, &str, &str) -> bool) -> Option<HWND> {
     let mut window: HWND = ptr::null_mut();
+    let mut restarts = 0;
     for _ in 0..MAX_WINDOWS {
+        let before = window;
         // SAFETY: null for the desktop and for any class and title; `window`
         // is null or a window's handle, and one that has closed since makes
         // the call fail.
         window = unsafe { FindWindowExW(ptr::null_mut(), window, ptr::null(), ptr::null()) };
         if window.is_null() {
-            return None;
+            // The last window, unless the one before it has closed.
+            // SAFETY: takes the handle only, whatever became of its window.
+            if before.is_null() || unsafe { IsWindow(before) } != 0 || restarts == MAX_RESTARTS {
+                return None;
+            }
+            restarts += 1;
+            continue;
         }
         // SAFETY: takes the handle only; one no longer valid answers 0.
         if unsafe { IsWindowVisible(window) } == 0 {

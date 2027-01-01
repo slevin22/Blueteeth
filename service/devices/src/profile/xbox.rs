@@ -189,12 +189,9 @@ fn rumble_message(dev: u8, strong: u8, weak: u8) -> Message {
     }
 }
 
-/// Rumbles the controller (or stops it) for Identify, through the same
-/// output as the host's rumble. Not scaled by the rumble strength, so a
-/// controller set to 0 % can still be found.
-pub fn identify(dev: u8, outputs: &Sender<Message>, on: bool) {
-    let speed = if on { super::IDENTIFY_SPEED } else { 0 };
-    let _ = outputs.send(rumble_message(dev, speed, speed));
+/// Stops the rumble, whatever the host last said.
+pub fn stop_rumble(dev: u8, outputs: &Sender<Message>) {
+    let _ = outputs.send(rumble_message(dev, 0, 0));
 }
 
 impl DeviceHandler for RumbleHandler {
@@ -218,6 +215,13 @@ impl DeviceHandler for RumbleHandler {
             }
             Some(Output::Led(pattern)) => debug!("dev {}: LED pattern {pattern}", self.dev),
             None => debug!("dev {}: Xbox 360 output ignored: {data:02x?}", self.dev),
+        }
+    }
+
+    fn detached(&mut self) {
+        let last = lock(&self.last).take();
+        if last.is_some_and(|speeds| speeds != (0, 0)) {
+            stop_rumble(self.dev, &self.outputs);
         }
     }
 }
@@ -368,6 +372,18 @@ impl Converter {
             state: State::default(),
             ..self.clone()
         }
+    }
+
+    /// Identify: rumbles the controller (`on`), through the same output as
+    /// the host's rumble, or goes back to the host's. Not scaled by the
+    /// rumble strength, so a controller set to 0 % can still be found.
+    pub fn identify(&self, dev: u8, outputs: &Sender<Message>, on: bool) {
+        let (strong, weak) = if on {
+            (super::IDENTIFY_SPEED, super::IDENTIFY_SPEED)
+        } else {
+            lock(&self.rumble).unwrap_or_default()
+        };
+        let _ = outputs.send(rumble_message(dev, strong, weak));
     }
 
     /// Which layout the controller uses.
@@ -754,8 +770,9 @@ mod tests {
     #[test]
     fn identify_rumbles_at_a_fixed_strength() {
         let (tx, rx) = mpsc::channel();
-        identify(4, &tx, true);
-        identify(4, &tx, false);
+        let converter = Converter::for_device(&controller(IdSource::UsbIf, 0x045E)).unwrap();
+        converter.identify(4, &tx, true);
+        converter.identify(4, &tx, false);
         let sent: Vec<Message> = rx.try_iter().collect();
         assert_eq!(
             sent,
@@ -772,6 +789,34 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn the_hosts_rumble_goes_on_after_identify_and_ends_with_the_host() {
+        let dev = controller(IdSource::UsbIf, 0x045E);
+        let (tx, rx) = mpsc::channel();
+        let converter = Converter::for_device(&dev).unwrap();
+        let mut handler = RumbleHandler {
+            dev: dev.dev,
+            outputs: tx.clone(),
+            last: converter.rumble.clone(),
+            tuning: TuningCell::default(),
+        };
+        let on = [0x00, 0x08, 0x00, 0xFF, 0x80, 0, 0, 0];
+        handler.interrupt_out(xbox360::OUT_ENDPOINT, &on);
+        let hosts = rx.try_recv().unwrap();
+        converter.identify(dev.dev, &tx, true);
+        converter.identify(dev.dev, &tx, false);
+        assert_eq!(rx.try_iter().last().unwrap(), hosts);
+        // The host goes: it stops, once, also for a controller back later.
+        handler.detached();
+        handler.detached();
+        let _ = converter.rejoin(&dev, &tx);
+        let sent: Vec<Message> = rx.try_iter().collect();
+        assert_eq!(sent, vec![rumble_message(dev.dev, 0, 0)]);
+        // The next host asks for the same rumble.
+        handler.interrupt_out(xbox360::OUT_ENDPOINT, &on);
+        assert_eq!(rx.try_recv().unwrap(), hosts);
     }
 
     #[test]

@@ -509,6 +509,7 @@ pub(crate) struct State {
     /// Said once: no signing key, removed from the cluster.
     warned_no_key: bool,
     warned_removed: bool,
+    warned_no_slot: bool,
     /// Parts received so far, per link and direction.
     parts: HashMap<(String, bool), Vec<u8>>,
     status_out: Option<StatusOut>,
@@ -1398,7 +1399,12 @@ impl Computers {
                     .find(|m| m.id != own_id && !m.removed && m.slot == Some(slot));
                 if holder.is_some_and(|h| h.earlier_than(&me)) {
                     let Some(free) = free_slot(&uses, Some(slot)) else {
-                        warn!("cluster: all 7 key slots for servers are in use; this PC has none of its own");
+                        if !std::mem::replace(&mut lock(&self.cluster).warned_no_slot, true) {
+                            warn!("cluster: all 7 key slots for servers are in use; this PC has none of its own");
+                        }
+                        // Still a member, which the others must know of.
+                        me.slot = None;
+                        self.publish(&format!("{MEMBERS}{own_id}"), Some(me.to_value()));
                         return;
                     };
                     info!(
@@ -1431,6 +1437,7 @@ impl Computers {
                 );
             }
         }
+        lock(&self.cluster).warned_no_slot = false;
         me.slot = Some(slot);
         self.publish(&format!("{MEMBERS}{own_id}"), Some(me.to_value()));
     }

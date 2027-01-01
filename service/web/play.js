@@ -6,6 +6,7 @@
 // hears nothing for a second.
 const DEMO = location.search === '?demo';
 const QUIET = 250;       // ms between messages while nothing changes
+const GIVE_UP = 2000;     // ms before a message is taken for lost
 const AGAIN = 400;       // ms before trying again when one is lost
 const STEPS = 12;        // of keys, and of the mouse, in one message
 const STEP_MS = 5;
@@ -33,7 +34,12 @@ function h(tag, props, ...kids) {
   return el;
 }
 const post = async (what, body) => {
-  const r = await fetch('/api/v1/guest/' + what, { method: 'POST', cache: 'no-store', credentials: 'omit', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  // A connection that died without a word would hold up what's pressed next.
+  const gone = new AbortController(), timer = setTimeout(() => gone.abort(), what === 'input' ? GIVE_UP : 15000);
+  try { return await ask(what, body, gone.signal); } finally { clearTimeout(timer); }
+};
+const ask = async (what, body, signal) => {
+  const r = await fetch('/api/v1/guest/' + what, { signal, method: 'POST', cache: 'no-store', credentials: 'omit', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const said = await r.json().catch(() => ({}));
   if (!r.ok) throw Object.assign(new Error(said.error || 'The PC answered with an error (' + r.status + ')'), { status: r.status });
   return said;
@@ -79,6 +85,8 @@ async function pump() {
       const said = DEMO ? { rumble: [0, 0], player: 2 } : await post('input', body);
       if (state.me !== me) return;
       rumble(said.rumble);
+      // It had let go of everything meanwhile: what is held still is pressed again.
+      if (said.let_go && state.mode === 'keys') { keySteps.push(keysNow()); mouseSteps.push([mouseHeld, 0, 0, 0]); changed = true; }
       if (state.lost || said.player !== state.player) { state.lost = false; state.player = said.player; head(); }
       // The PC takes one step every 4 ms: a word at once has to wait its turn.
       const due = (sentKeys.length + sentMouse.length) * STEP_MS - (performance.now() - sent);
@@ -86,7 +94,8 @@ async function pump() {
     } catch (e) {
       if (state.me !== me) return;
       if (e.status === 403) { end(e.message); return; }
-      if (!state.lost) { state.lost = true; head(); }
+      const lost = e.status === 409 ? e.message : true; // the PC's own reason, or no answer
+      if (state.lost !== lost) { state.lost = lost; head(); }
       // How things are now: what was pressed meanwhile is old by the time it arrives.
       keySteps = [keysNow()]; mouseSteps = [[mouseHeld, 0, 0, 0]];
       changed = true;
@@ -301,7 +310,7 @@ function mouse(x, y, wheel) {
   if (last && last[0] === mouseHeld && Math.abs(last[1] + x) < 30000 && Math.abs(last[2] + y) < 30000 && Math.abs(last[3] + wheel) < 120) { last[1] += x; last[2] += y; last[3] += wheel; } else mouseSteps.push([mouseHeld, x, y, wheel]);
   touch();
 }
-function click(bit) { mouseHeld |= bit; mouseSteps.push([mouseHeld, 0, 0, 0]); mouseHeld &= ~bit; mouseSteps.push([mouseHeld, 0, 0, 0]); touch(); }
+function click(bit) { if (mouseHeld & bit) return; mouseHeld |= bit; mouseSteps.push([mouseHeld, 0, 0, 0]); mouseHeld &= ~bit; mouseSteps.push([mouseHeld, 0, 0, 0]); touch(); }
 // One finger moves, two scroll; a tap is a click, with two fingers a right click.
 function touchpad() {
   const el = h('div', { class: 'touch', role: 'img', 'aria-label': 'Touchpad' }, 'Move with one finger, scroll with two. Tap to click, with two fingers to right-click.');
@@ -374,7 +383,7 @@ function head() {
 function top() {
   const mode = (id, label) => h('button', { type: 'button', 'aria-pressed': String(state.mode === id), onclick: () => { if (state.mode === id) return; letGo(); leavePad(); state.mode = id; draw(); } }, label);
   return h('div', { class: 'top' },
-    h('span', { class: 'who' + (state.lost ? ' lost' : ''), role: 'status' }, state.lost ? 'Connecting again…' : state.me.name + (state.mode === 'pad' && state.player ? ', player ' + state.player : '')),
+    h('span', { class: 'who' + (state.lost ? ' lost' : ''), role: 'status' }, state.lost ? (state.lost === true ? 'Connecting again…' : state.lost) : state.me.name + (state.mode === 'pad' && state.player ? ', player ' + state.player : '')),
     state.me.keyboard ? [mode('pad', 'Controller'), mode('keys', 'Keyboard')] : null,
     document.documentElement.requestFullscreen ? h('button', { type: 'button', 'aria-label': 'Full screen', onclick: full }, '⛶') : null,
     h('button', { type: 'button', onclick: () => { if (!DEMO) post('leave', { key: state.me.key }).catch(() => {}); end('You’ve left the game.'); } }, 'Leave'));
@@ -422,4 +431,4 @@ let saved = null;
 try { saved = JSON.parse(sessionStorage.getItem(SAVED)); } catch (e) { saved = null; }
 if (code || DEMO) joinForm(code);
 else if (saved?.key) begin(saved);
-else end('Scan the code that the PC shows under Play, Players.');
+else end('Scan the code that the PC shows under Play, Phone controller.');

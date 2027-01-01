@@ -45,7 +45,7 @@ function chart(st, d, weak, note) {
     return s('polyline', { points: mine.map((p) => (X0 + (1 - (now - p.t) / WINDOW) * (X1 - X0)).toFixed(1) + ',' + y(Math.max(-100, Math.min(-40, p.v))).toFixed(1)).join(' '),
       fill: 'none', stroke: col, 'stroke-width': 2.5, 'stroke-dasharray': dash || null });
   });
-  const label = d ? (pts.length ? sideName(st, d) + ': signal over the last 10 minutes, heard by ' + nodes.map((n) => nodeName(st, n)).join(' and ') : sideName(st, d) + ': no signal readings') : 'No device chosen';
+  const label = d ? (pts.length ? sideName(st, d) + ': signal over the last 10 minutes, heard by ' + nodes.map((n) => nodeName(st, n) || 'its node').join(' and ') : sideName(st, d) + ': no signal readings') : 'No device chosen';
   const chartEl = s('svg', { viewBox: '0 0 ' + (X1 + 4) + ' 260', role: 'img', 'aria-label': label, class: 'chart' },
     s('g', { 'font-size': 11, fill: 'var(--muted)' },
       [[-40, 24], [-60, 84], [-80, 144], [-100, 204]].map(([t, yy]) => s('text', { x: 0, y: yy }, '−' + Math.abs(t))),
@@ -59,7 +59,7 @@ function chart(st, d, weak, note) {
     // Said inside the chart, so the page doesn't move when readings start or stop.
     note ? s('text', { x: (X0 + X1) / 2, y: 115, 'text-anchor': 'middle', 'font-size': 14, fill: 'var(--muted)' }, note) : null);
   const legend = h('div', { class: 'legend' }, nodes.map((nd, i) => h('span', { class: 'inl' },
-    s('svg', { width: 22, height: 6, 'aria-hidden': 'true' }, s('path', { d: 'M0 3h22', stroke: nodeLook(nd).color || STYLES[i % 3][0], 'stroke-width': 2.5, 'stroke-dasharray': STYLES[i % 3][1] || null })), 'heard by ' + nodeName(st, nd))),
+    s('svg', { width: 22, height: 6, 'aria-hidden': 'true' }, s('path', { d: 'M0 3h22', stroke: nodeLook(nd).color || STYLES[i % 3][0], 'stroke-width': 2.5, 'stroke-dasharray': STYLES[i % 3][1] || null })), 'heard by ' + (nodeName(st, nd) || 'its node'))),
     h('span', null, 'A Classic Bluetooth device is heard only by the node it’s connected to.'));
   return [chartEl, legend];
 }

@@ -16,7 +16,8 @@ export function phonePanel(st) {
   const ui = store.ui;
   const may = !isLimited() && (!looksOnly() || st.service?.role === 'client');
   const running = !!st.lan?.running;
-  if (ui.invite && !g.open_s) ui.invite = null; // expired or closed
+  // Expired, closed, or another window made a new one. A state from just before it was made doesn't count.
+  if (ui.invite && Date.now() - ui.invite.at > 2000 && (!g.open_s || (g.invite && g.invite !== ui.invite.id))) ui.invite = null;
   const title = h('div', { class: 'between wrap gap12' }, h('h2', { id: 'pp-h', class: 'h2' }, 'Play with a phone'), savedBadge(store, 'guests'));
   const about = h('p', { class: 'sm muted nomar' }, 'A guest’s phone becomes an Xbox 360 controller on this PC. Nothing to install: it scans a code and plays in its browser. Up to ' + g.most + ' at once.');
   const limits = h('p', { class: 'note' }, 'A phone reacts later than a real controller, and has no buttons to feel: fine for party games, not for fast ones. The games see it, but it has no player slot of its own here. It can’t play on a console or another PC, and an iPhone can’t vibrate.');

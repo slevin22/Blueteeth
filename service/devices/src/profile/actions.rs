@@ -94,6 +94,15 @@ impl Actions {
 }
 
 impl Player {
+    /// One that plays nothing, with the same held.
+    #[must_use]
+    pub fn stopped(&self) -> Self {
+        Self {
+            held: self.held,
+            ..Self::default()
+        }
+    }
+
     /// What the buttons do now, with `held` of them held: `map`, changed.
     pub fn map(
         &mut self,

@@ -16,7 +16,7 @@ use blueteeth::tunnel::link;
 use blueteeth::web::model::Link;
 use log::{info, warn};
 
-use crate::active::{claim, release_node, usb_contact, ActiveNodes};
+use crate::active::{claim, usb_contact, ActiveNodes};
 use crate::options::Options;
 use crate::session::run_fenced;
 use crate::usb_nodes::{serial_number_from_board, warn_once};
@@ -341,7 +341,7 @@ fn run_adapter_once(
         return (running.end(), said);
     }
     note_node(&adapter.device, &serial);
-    let Some(stop) = claim(active, &serial, Link::Usb) else {
+    let Some(claimed) = claim(active, &serial, Link::Usb) else {
         warn_once(&format!(
             "{name}: node {serial} is running already; two adapters may share an address"
         ));
@@ -352,10 +352,10 @@ fn run_adapter_once(
     // The watcher ends the node through this when the adapter leaves the
     // file, is stopped or is restarted.
     if let Ok(mut slot) = flags.node_stop.lock() {
-        *slot = Some(stop.clone());
+        *slot = Some(claimed.stop.clone());
     }
     if flags.halt() {
-        stop.store(true, Ordering::Relaxed);
+        claimed.stop.store(true, Ordering::Relaxed);
     }
     // Again from the start: run_fenced wants the node's HELLO and device list.
     let result = link::fence(&mut reader, &mut writer)
@@ -368,7 +368,14 @@ fn run_adapter_once(
             options.shared.model().node_via(&serial, "adapter", None);
             // Takes the reader and the writer: the program's input closes
             // when the session ends, which is how it is told to stop.
-            let result = run_fenced(&serial, (reader, writer), stats, server, options, &stop);
+            let result = run_fenced(
+                &serial,
+                (reader, writer),
+                stats,
+                server,
+                options,
+                &claimed.stop,
+            );
             options.shared.model().node_stopped(&serial);
             usb_contact(options, &serial);
             result
@@ -380,6 +387,6 @@ fn run_adapter_once(
     if let Ok(mut slot) = flags.node_stop.lock() {
         *slot = None;
     }
-    release_node(active, &serial, &stop);
+    drop(claimed);
     (running.end(), said)
 }

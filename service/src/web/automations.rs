@@ -60,6 +60,10 @@ const SETTLE: Duration = Duration::from_secs(30);
 const REST: Duration = Duration::from_secs(10);
 /// What set it off has to be over this long before all is put back.
 const OVER_AFTER: Duration = Duration::from_secs(5);
+/// What couldn't be put back is tried again this long after...
+const UNDO_AGAIN: Duration = Duration::from_secs(60);
+/// ...this many times in all.
+const UNDO_TRIES: u32 = 5;
 /// What an automation did sets none off for this long.
 const QUIET: Duration = Duration::from_secs(30);
 /// A PC takes this long to come on.
@@ -147,6 +151,8 @@ struct Runner {
     ran: HashMap<(String, String), Instant>,
     /// Since when what set one off has been over.
     over: HashMap<String, Instant>,
+    /// What couldn't all be put back: how often it was tried, and when last.
+    undo_failed: HashMap<String, (u32, Instant)>,
     /// Where each device is set to play, as last seen: another place since
     /// was chosen by hand, but for what these two say.
     set_to: BTreeMap<String, String>,
@@ -504,6 +510,8 @@ impl Runner {
     ) -> Vec<Order> {
         let mut orders = Vec::new();
         self.over.retain(|id, _| world.active.contains_key(id));
+        self.undo_failed
+            .retain(|id, _| world.active.contains_key(id));
         for (id, active) in &world.active {
             let automation = all.get(id);
             let why = match automation {
@@ -512,6 +520,7 @@ impl Runner {
                 Some(a) if a.undo => {
                     if self.tracker.lasts(active, now) {
                         self.over.remove(id);
+                        self.undo_failed.remove(id);
                         continue;
                     }
                     if now - *self.over.entry(id.clone()).or_insert(now) < OVER_AFTER {
@@ -521,6 +530,10 @@ impl Runner {
                 }
                 Some(_) => "It puts nothing back any more",
             };
+            let tried = self.undo_failed.get(id);
+            if tried.is_some_and(|(_, at)| now.saturating_duration_since(*at) < UNDO_AGAIN) {
+                continue;
+            }
             self.over.remove(id);
             let undo = automation.is_none_or(|a| a.undo);
             // Also with nothing to do: it isn't active any more.
@@ -974,25 +987,23 @@ impl Shared {
         let mut failed = Vec::new();
         let mut done = Vec::new();
         let mut back = Vec::new();
-        if order.undoing {
-            self.edit_settings_anyway(|c| {
-                if let Some(gone) = c.automations_active.remove(&order.automation) {
-                    for other in c.automations_active.values_mut() {
-                        other.without(&gone);
-                    }
-                }
-            });
-            if order.todo.is_empty() {
-                return;
-            }
+        let mut left = Vec::new();
+        if order.undoing && order.todo.is_empty() {
+            self.undone(order, &left);
+            return;
         }
         for one in &order.todo {
             match self.run_one(order, one, world, &mut back) {
                 Ok(()) => done.push(one.clone()),
-                Err(why) => failed.push(format!("{}: {}", one.text(world), why.text)),
+                Err(why) => {
+                    failed.push(format!("{}: {}", one.text(world), why.text));
+                    left.push(one.clone());
+                }
             }
         }
-        if !order.undoing {
+        if order.undoing {
+            self.undone(order, &left);
+        } else {
             let moved = done.iter().any(|d| matches!(d, Do::Play { .. }));
             self.keep_back(order, back, moved);
         }
@@ -1013,6 +1024,37 @@ impl Shared {
             (true, false) => "done",
         };
         runner.note(&order.automation, &order.name, &order.why, outcome, &text);
+    }
+
+    /// `order` put back what its automation did, but for `left`: that is kept
+    /// and tried again a few times.
+    fn undone(&self, order: &Order, left: &[Do]) {
+        let id = &order.automation;
+        let again = {
+            let mut runner = lock(&self.automation.runner);
+            let tried = runner.undo_failed.remove(id).map_or(0, |(tried, _)| tried) + 1;
+            let again = !left.is_empty() && tried < UNDO_TRIES;
+            if again {
+                let failed = (tried, Instant::now());
+                runner.undo_failed.insert(id.clone(), failed);
+            }
+            again
+        };
+        self.edit_settings_anyway(|c| {
+            let Some(mut gone) = c.automations_active.remove(id) else {
+                return;
+            };
+            let mut rest = gone.clone();
+            rest.back
+                .retain(|b| again && left.iter().any(|one| one.puts_back(b)));
+            gone.back.retain(|b| !rest.back.contains(b));
+            for other in c.automations_active.values_mut() {
+                other.without(&gone);
+            }
+            if again {
+                c.automations_active.insert(id.clone(), rest);
+            }
+        });
     }
 
     /// Keeps what `order` changed, to put `back` when it's over, if its

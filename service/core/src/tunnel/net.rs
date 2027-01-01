@@ -270,8 +270,20 @@ pub struct Incoming {
 /// [`JOIN_MAGIC`]: the stream (those four bytes read) and where it's from.
 pub type JoinHandler = Arc<dyn Fn(TcpStream, SocketAddr) + Send + Sync>;
 
-/// Whether connections from an address are read at all.
-pub type Admits = Arc<dyn Fn(IpAddr) -> bool + Send + Sync>;
+/// Who a connection is from, as far as it has said (nothing is proven yet).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Caller<'a> {
+    /// Nothing was read yet.
+    Unknown,
+    /// A computer that wants to join ([`JOIN_MAGIC`]).
+    Joining,
+    /// A node or computer with this serial or id.
+    Node(&'a str),
+}
+
+/// Whether a connection from an address is taken: asked before anything is
+/// read, and again once it said who it is.
+pub type Admits = Arc<dyn Fn(IpAddr, Caller<'_>) -> bool + Send + Sync>;
 
 /// Listens for nodes on a TCP port, each connection on its own thread.
 /// Dropping it stops listening (connections already let in carry on).
@@ -1167,6 +1179,7 @@ fn greet(
     keys: &KeyStore,
     handler: &(dyn Fn(Incoming) + Send + Sync),
     join: Option<&JoinHandler>,
+    admits: &Admits,
 ) {
     let deadline = Instant::now() + HELLO_TIMEOUT;
     let mut bytes = [0; HELLO_LEN];
@@ -1181,6 +1194,9 @@ fn greet(
         return;
     }
     if bytes[..4] == JOIN_MAGIC {
+        if !admits(peer.ip(), Caller::Joining) {
+            return;
+        }
         match join {
             Some(join) => join(stream, peer),
             None => warn_refused(
@@ -1212,6 +1228,9 @@ fn greet(
             return;
         }
     };
+    if !admits(peer.ip(), Caller::Node(&hello.serial)) {
+        return;
+    }
     let link_key = match keys.link_keys(&hello.serial).map(|mut all| {
         // Only link version 3 says which slot a key is in, and a node
         // with a key in the shared one speaks it.
@@ -1343,13 +1362,13 @@ impl Listener {
         keys: Arc<KeyStore>,
         handler: Arc<dyn Fn(Incoming) + Send + Sync>,
     ) -> io::Result<Self> {
-        Self::start_with_join(address, keys, handler, None, Arc::new(|_| true))
+        Self::start_with_join(address, keys, handler, None, Arc::new(|_, _| true))
     }
 
     /// [`start`](Self::start), with connections that start with
     /// [`JOIN_MAGIC`] given to `join` (if any) on their own thread, counted
     /// with the handshakes until it returns. One from an address `admits`
-    /// refuses is closed unread.
+    /// refuses is closed.
     ///
     /// # Errors
     /// If the address can't be bound (in use, or not allowed).
@@ -1387,7 +1406,7 @@ impl Listener {
                         continue;
                     }
                 };
-                if !admits(peer.ip()) {
+                if !admits(peer.ip(), Caller::Unknown) {
                     continue;
                 }
                 if !lock_greeting(&greeting).start(peer.ip()) {
@@ -1399,7 +1418,7 @@ impl Listener {
                 }
                 let (keys, handler, greeting) = (keys.clone(), handler.clone(), greeting.clone());
                 let input = input.clone();
-                let join = join.clone();
+                let (join, admits) = (join.clone(), admits.clone());
                 thread::spawn(move || {
                     // The handshake count drops once the node has proved its key.
                     let counted = Arc::new(AtomicBool::new(true));
@@ -1425,7 +1444,7 @@ impl Listener {
                             }
                         })));
                     };
-                    greet(stream, peer, &keys, &wrapped, join.as_ref());
+                    greet(stream, peer, &keys, &wrapped, join.as_ref(), &admits);
                     release();
                 });
             }

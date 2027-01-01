@@ -1311,7 +1311,7 @@ export async function cancelLanCode() {
 export async function inviteGuests(keyboard) {
   store.ui.guestError = null;
   try {
-    store.ui.invite = { ...await backend.send('POST', '/guests/invite', { keyboard }), keyboard };
+    store.ui.invite = { ...await backend.send('POST', '/guests/invite', { keyboard }), keyboard, at: Date.now() };
     store.ui.inviteAt = 0;
     await refreshState();
   } catch (e) {

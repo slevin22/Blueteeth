@@ -1,7 +1,7 @@
 import { store, looksOnly, isAdmin, isLimited } from '../api.js';
 import { roomsPanel } from '../places.js';
 import { bluetoothInfo, ownAddressNotice, updatable } from './nodes.js';
-import { h, s, checkIcon, triIcon, updateNotice, clockNotice, hhmm, devLabel, visibleDevices, liveSlots, realNodes, weakLevel, aboutTime } from '../dom.js';
+import { h, s, checkIcon, triIcon, updateNotice, clockNotice, hhmm, devLabel, visibleDevices, liveSlots, realNodes, weakLevel, aboutTime, halves } from '../dom.js';
 
 const driverName = (st) => (st.service.system === 'Linux' ? 'USB/IP driver' : 'usbip-win2 driver');
 
@@ -75,7 +75,8 @@ export default function home({ chip }) {
     h('a', { class: 'link', href: '#/firmware' }, 'Open the Firmware page'))) : null;
 
   // Usually played tomorrow, and likely to run out (service: web/forecast.rs).
-  const empty = visibleDevices(st).filter((d) => d.charge);
+  // Of a pair, the half that runs out first.
+  const empty = visibleDevices(st).map((d) => halves(st, d).filter((x) => x.charge).sort((a, b) => (a.last_battery?.left_s ?? 0) - (b.last_battery?.left_s ?? 0))[0]).filter(Boolean);
   const charge = empty.length ? h('div', { class: 'notice info', role: 'note' }, h('span', null, 'Charge tonight: ',
     empty.map((d, i) => [i ? ', ' : '', h('a', { class: 'link', href: '#/devices/' + d.address }, devLabel(d)), d.last_battery?.left_s != null ? ' (' + aboutTime(d.last_battery.left_s) + ' left)' : '']),
     '. You usually play on ' + DAYS[empty[0].charge.weekday] + '.')) : null;

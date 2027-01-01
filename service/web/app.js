@@ -324,7 +324,8 @@ function build() {
     const parts = main.classList.contains('msgmain') ? null : tabs();
     if (parts) main.insertBefore(parts, main.firstChild);
     // Before edits are held below: who may only look can't change anything there either.
-    const popup = main.classList.contains('msgmain') ? null : popupBox();
+    let popup = null;
+    try { popup = main.classList.contains('msgmain') ? null : popupBox(); } catch (e) { console.error(e); store.ui.popup = null; }
     if (popup) main.append(popup);
     // The banners have a place of their own, there even with none: morph() goes by position, so one coming or
     // going would otherwise rebuild the page below it, and lose what is being typed there.
@@ -407,6 +408,9 @@ function keepFocus(before) {
   const again = findByKey(before) || (before.dialog && findByKey(opener));
   if (before.dialog) opener = null;
   if (again) { again.focus(); return; }
+  // In a pop-up it stays there: the page behind it can't be used.
+  const box = root.querySelector('.popbox');
+  if (box) { (box.querySelector('button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled)') || box).focus(); return; }
   focusPage(false);
 }
 
@@ -465,7 +469,7 @@ function redirect() {
 
 // The questions asked before something is lost (store.ui): none is still open on the next page, or on coming back.
 const ASKS = ['roomAsk', 'confirmForget', 'dropAsk', 'serialAsk', 'confirmComputer', 'joinAsk', 'confirmAutomation', 'confirmButtons', 'confirmQuick', 'confirmLan', 'confirmAccount',
-  'adapterAsk', 'adapterBackAsk', 'backAsk', 'btAsk', 'soloAsk', 'updateAsk', 'updateAllAsk', 'identityAsk', 'removeNodeAsk', 'restartAsk', 'upgradeAsk', 'wifiForget', 'confirmSavedWifi', 'serverMenu', 'popup'];
+  'adapterAsk', 'adapterBackAsk', 'backAsk', 'btAsk', 'soloAsk', 'updateAsk', 'updateAllAsk', 'identityAsk', 'removeNodeAsk', 'restartAsk', 'upgradeAsk', 'wifiForget', 'confirmSavedWifi', 'serverMenu', 'confirmCoverage', 'popup'];
 function closeAsks() {
   for (const k of ASKS) store.ui[k] = null;
   store.ui.joinErr = {};

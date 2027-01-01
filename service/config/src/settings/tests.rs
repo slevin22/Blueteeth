@@ -842,6 +842,95 @@ fn files_are_saved_and_loaded() {
 }
 
 #[test]
+fn a_newer_versions_file_costs_only_what_isnt_known() {
+    let text = r##"
+from_later = 1
+[general]
+theme = "light"
+colour = 1
+[controllers]
+rumble = 200
+deadzone = 7
+[access.oidc]
+on = true
+issuer = "https://example.com"
+client_id = "blueteeth"
+[advanced]
+usbip_port = 47800
+window_port = 50000
+[later]
+on = true
+[devices."AA:00:00:00:00:01"]
+name = "Pad"
+player = "12"
+aura = { on = true }
+"##;
+    assert!(Config::from_toml(text).is_err(), "strict elsewhere");
+    let (config, note) = Config::from_file(text).unwrap();
+    config.check().unwrap();
+    let s = &config.settings;
+    assert_eq!(
+        (s.general.theme.as_str(), s.controllers.deadzone),
+        ("light", 7)
+    );
+    assert_eq!(s.controllers.rumble, Controllers::default().rumble);
+    assert!(s.access.oidc.on);
+    assert_eq!(
+        (s.advanced.usbip_port, s.advanced.window_port),
+        (47_800, 50_000)
+    );
+    let pad = &config.devices["AA:00:00:00:00:01"];
+    assert_eq!(
+        (pad.name.as_deref(), pad.player.as_str()),
+        (Some("Pad"), "auto")
+    );
+    let mut refused = note.refused.clone();
+    refused.sort();
+    assert_eq!(
+        refused,
+        [
+            "controllers/rumble",
+            "devices/AA:00:00:00:00:01/aura/on",
+            "devices/AA:00:00:00:00:01/player",
+            "from_later",
+            "general/colour",
+            "later",
+        ]
+    );
+    assert!(note.lacks("controllers/rumble") && note.lacks("controllers/joycon"));
+    assert!(!note.lacks("controllers/deadzone"));
+    assert!(Config::from_file("not toml").is_err());
+    // Every section of this version is known.
+    let all = toml::to_string(&Config::default()).unwrap();
+    assert_eq!(Config::from_file(&all).unwrap().1.refused, [""; 0]);
+}
+
+#[test]
+fn who_may_use_the_window_isnt_widened_by_a_limit_that_cant_be_read() {
+    let text = "[network]\nlan_window = true\nblock_subnets = [{ later = 1 }]\n";
+    let (config, _) = Config::from_file(text).unwrap();
+    assert!(!config.settings.network.lan_window);
+}
+
+#[test]
+fn a_file_says_which_version_wrote_it() {
+    let dir = std::env::temp_dir().join(format!("blueteeth-written-{}", std::process::id()));
+    let path = dir.join("config.toml");
+    Config::default().save(&path).unwrap();
+    assert_eq!(Config::load_noting(&path).unwrap().1, FileNote::default());
+    // Another version's: what it doesn't say isn't known.
+    let text = fs::read_to_string(&path).unwrap();
+    let (_, rest) = text.split_once('\n').unwrap();
+    for first in ["", "# Written by Blueteeth 0.0.1\n"] {
+        fs::write(&path, format!("{first}{rest}")).unwrap();
+        let note = Config::load_noting(&path).unwrap().1;
+        assert!(note.lacks("controllers/player_colours/2"));
+        assert!(!note.lacks("controllers/rumble"));
+    }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn moving_by_kind_and_each_devices_choice() {
     let mut config = Config::default();
     assert_eq!(

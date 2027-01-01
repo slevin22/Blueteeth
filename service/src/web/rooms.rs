@@ -703,10 +703,11 @@ impl Rooms {
                 gave_up.push((*address, pending.node));
             }
             // A node wished for takes it as soon as it hears it.
+            let refuses = |node: &str| device.refused.get(node).is_some_and(|u| *u > now);
             let wished = device
                 .wish
                 .as_ref()
-                .filter(|w| w.waiting(now) && !device.refused.contains_key(&w.node))
+                .filter(|w| w.waiting(now) && !refuses(&w.node))
                 .filter(|w| {
                     let can = |v: &NodeView| !v.bluetooth_off && !v.full;
                     views.get(&w.node).is_some_and(can)

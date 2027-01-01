@@ -82,6 +82,8 @@ struct Packed {
     touch: AtomicU64,
     /// Whether it has any turbo button or macro: only then is there a lock.
     acts: AtomicBool,
+    /// The actions changed since a report was last taken with them.
+    changed: AtomicBool,
     actions: Mutex<(Actions, Player)>,
 }
 
@@ -157,6 +159,7 @@ impl TuningCell {
             buttons: tuning.buttons.pack().map(AtomicU64::new),
             touch: AtomicU64::new(tuning.touch.pack()),
             acts: AtomicBool::new(false),
+            changed: AtomicBool::new(false),
             actions: Mutex::default(),
         }))
     }
@@ -195,7 +198,10 @@ impl TuningCell {
         let mut now = self.actions();
         if now.0 != actions {
             self.0.acts.store(!actions.is_empty(), Ordering::Relaxed);
-            *now = (actions, Player::default());
+            // What is held stays so: it starts no macro.
+            let player = now.1.stopped();
+            *now = (actions, player);
+            self.0.changed.store(true, Ordering::Relaxed);
         }
     }
 
@@ -216,9 +222,18 @@ impl TuningCell {
         player.map(actions, map, held, now)
     }
 
-    /// When the buttons change by themselves next ([`Player::next_at`]).
+    /// A report is taken: it goes by the actions as they are now.
+    pub fn taken(&self) {
+        self.0.changed.store(false, Ordering::Relaxed);
+    }
+
+    /// When the buttons change by themselves next ([`Player::next_at`]): at
+    /// once after other actions were set, which let go of what they held.
     #[must_use]
     pub fn next_at(&self, now: Instant) -> Option<Instant> {
+        if self.0.changed.load(Ordering::Relaxed) {
+            return Some(now);
+        }
         if !self.has_actions() {
             return None;
         }
@@ -365,6 +380,31 @@ fn moved(before: &State, now: &State) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn other_actions_are_due_at_once_and_start_no_macro() {
+        let (cell, now) = (TuningCell::default(), Instant::now());
+        let step = |button: &str| super::super::actions::Step {
+            buttons: super::super::remap::bits_of(&[button.to_owned()]),
+            hold: Duration::from_secs(5),
+            wait: Duration::ZERO,
+        };
+        let plays =
+            |button| Actions::new(std::iter::empty(), [("A", vec![step(button)])].into_iter());
+        let map = ButtonMap::default();
+        cell.set_actions(plays("X"));
+        cell.taken();
+        assert_eq!(cell.next_at(now), None);
+        let _ = cell.buttons_now(map, 1, now);
+        assert_eq!(cell.next_at(now), Some(now + Duration::from_secs(5)));
+        cell.set_actions(plays("Y"));
+        assert_eq!(cell.next_at(now), Some(now), "lets go of X");
+        cell.taken();
+        let _ = cell.buttons_now(map, 1, now);
+        assert_eq!(cell.next_at(now), None, "A was held already");
+        cell.set_actions(Actions::default());
+        assert_eq!(cell.next_at(now), Some(now));
+    }
 
     #[test]
     fn a_cell_keeps_every_field_and_is_shared() {

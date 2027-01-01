@@ -1385,6 +1385,28 @@ fn two_computers_join_route_play_and_move_a_device() {
             .is_some_and(|d| d.connected && d.busid.is_some())
     });
 
+    // The node's Bluetooth goes off: both leave, also the one after the one
+    // that plays elsewhere.
+    let here = super::pad(1, 0x09CC, "Second pad");
+    patch_device(&main.options, &here, &json!({"computer": "this"}));
+    node.give(Message::DevConnected(here.clone()));
+    wait_until("the second pad on main", || {
+        main.device(&here.address)
+            .is_some_and(|d| d.connected && d.busid.is_some())
+    });
+    node.give(Message::BluetoothState { enabled: false });
+    for gone in [&dev, &here] {
+        wait_until("its disconnect on main", || {
+            main.device(&gone.address).is_some_and(|d| !d.connected)
+        });
+    }
+    node.give(Message::BluetoothState { enabled: true });
+    node.give(Message::DevConnected(dev.clone()));
+    wait_until("the DS4 back on the desk", || {
+        desk.device(&dev.address)
+            .is_some_and(|d| d.connected && d.busid.is_some())
+    });
+
     // The desk goes away (it removes main): main falls back to playing it.
     main.settings(&json!({"roaming": {"grace_s": 0}}));
     assert!(desk.shared().remove_computer(&main_id).is_ok());

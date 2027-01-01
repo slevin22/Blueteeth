@@ -47,8 +47,8 @@ function findings(st, weakDbm) {
     if (d.waiting) add(devLabel(d) + ' plays nowhere', 'It waits for ' + (d.plays_on_name || 'its PC') + ', which is offline. Choose another PC for it on Home.', '#/', 'Home', { device: d.address });
     const pair = halves(st, d), low = weakest(st, d);
     const flat = pair.filter((x) => x.connected && x.battery != null).sort((a, b) => a.battery - b.battery)[0];
-    if (low && low.rssi <= weakDbm) add(devLabel(d) + ' has a weak signal (' + (pair.length > 1 ? sideOf(low) + ', ' : '') + dbm(low.rssi) + ')', 'Inputs can go missing and it may drop. Bring it nearer to ' + (nodeName(st, nodeOf(low)) || 'its node') + ', take that node out from behind the TV or PC, or add a node.', to, 'Its page', { device: d.address });
-    if (flat && flat.battery <= 10) add(devLabel(d) + '’s battery is at ' + Math.round(flat.battery) + ' %' + (pair.length > 1 ? ' (' + sideOf(flat) + ')' : ''), 'A low battery weakens its signal, and it soon switches off.', to, 'Its page', { device: d.address });
+    if (low && low.rssi <= weakDbm) add(devLabel(d) + ' has a weak signal (' + (pair.length > 1 ? sideOf(low) + ', ' : '') + dbm(low.rssi) + ')', 'Inputs can go missing and it may drop. Bring it nearer to ' + (nodeName(st, nodeOf(low)) || 'its node') + ', take that node out from behind the TV or PC, or add a node.', to, 'Open ' + devLabel(d), { device: d.address });
+    if (flat && flat.battery <= 10) add(devLabel(d) + '’s battery is at ' + Math.round(flat.battery) + ' %' + (pair.length > 1 ? ' (' + sideOf(flat) + ')' : ''), 'A low battery weakens its signal, and it soon switches off.', to, 'Open ' + devLabel(d), { device: d.address });
   }
   return out;
 }

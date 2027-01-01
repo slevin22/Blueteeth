@@ -253,6 +253,21 @@ impl Converter {
         swapped(&tuning.buttons.state(&swapped(state)))
     }
 
+    /// Whether `report` is taken again through [`Self::input`] for turbo and
+    /// macros: a Switch controller shown as itself has them in the report it
+    /// makes. The others' are put on what it made.
+    #[must_use]
+    pub fn made_anew(&self) -> bool {
+        matches!(self, Self::Switch(_)) && !self.presents_xbox360()
+    }
+
+    /// Whether `made` ([`Self::input`] made it) says what is held: not the
+    /// answer of a Switch controller to its host.
+    #[must_use]
+    pub fn says_held(&self, made: &[u8]) -> bool {
+        self.controls(made).is_some() && (!self.made_anew() || made.first() == Some(&0x30))
+    }
+
     /// What each button does at this moment, with turbo and macros
     /// ([`actions`]): `tuning`'s with what `cell` plays, for the controls in
     /// `report` ([`Self::input`] made it).
@@ -373,7 +388,7 @@ impl Converter {
     /// can't rumble (generic gamepads, passthrough).
     pub fn identify(&mut self, on: bool, dev: u8, outputs: &Sender<Message>) -> bool {
         match self {
-            Self::Xbox(_) => xbox::identify(dev, outputs, on),
+            Self::Xbox(c) => c.identify(dev, outputs, on),
             Self::Ds4(c) => c.identify(on),
             Self::DualSense(c) => c.identify(on),
             Self::Switch(c) => c.identify(on),
@@ -388,6 +403,8 @@ impl Converter {
     /// plugged in again): stops the rumble the host can't stop any more.
     pub fn stop_rumble(&mut self, dev: u8, outputs: &Sender<Message>) {
         match self {
+            Self::Xbox(_) => xbox::stop_rumble(dev, outputs),
+            Self::Ds4(c) => c.stop_rumble(),
             Self::DualSense(c) => c.stop_rumble(),
             Self::Switch(c) => c.stop_rumble(),
             _ => {

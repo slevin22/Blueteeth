@@ -856,6 +856,11 @@ mod tests {
         tick(1);
         assert_eq!(shared.rebalanced_to(NODE).as_deref(), Some(DESK));
         assert!(shared.node_goes_home(NODE), "it's let go");
+        shared.model().update_started(NODE, [0, 24, 0], 1000);
+        assert!(!shared.node_goes_home(NODE), "not during an update");
+        for node in &mut shared.model().nodes {
+            node.update = None;
+        }
         assert_eq!(shared.rebalance_status()["checking"], true);
         // It never gets there: this server keeps it again.
         tick(60);

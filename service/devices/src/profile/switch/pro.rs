@@ -325,6 +325,18 @@ impl Pad {
         self.identify(false, Instant::now());
     }
 
+    /// The host has gone: its rumble, if it's on, stops.
+    fn host_gone(&mut self, now: Instant) {
+        if self.xbox360 {
+            self.stop_xbox_rumble(now);
+        } else {
+            self.set_rumble(&super::NEUTRAL_RUMBLE, false);
+        }
+        for half in &mut self.halves {
+            half.link.pump(now);
+        }
+    }
+
     /// Whether the controller that joined with `token` is still in.
     pub fn holds(&self, token: u64) -> bool {
         self.halves.iter().any(|h| h.token == token)
@@ -347,7 +359,12 @@ impl Pad {
         if self.xbox360 {
             return Some(xbox360::State::default().report().to_vec());
         }
-        self.streaming.then(|| self.full_report())
+        self.streaming.then(|| {
+            let mut usb = self.full_report();
+            // Without what a macro that still plays would press.
+            usb[2..13].copy_from_slice(&self.raw_state());
+            usb
+        })
     }
 
     /// The USB report for an input report from the `role` controller.
@@ -1182,6 +1199,10 @@ impl DeviceHandler for Handler {
 
     fn interrupt_out(&mut self, _endpoint: u8, data: &[u8]) {
         lock(&self.pad).host_output(data, Instant::now());
+    }
+
+    fn detached(&mut self) {
+        lock(&self.pad).host_gone(Instant::now());
     }
 
     fn take_input(&mut self) -> Vec<(u8, Vec<u8>)> {

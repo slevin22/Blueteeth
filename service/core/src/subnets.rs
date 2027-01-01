@@ -30,8 +30,10 @@ use serde::{Deserialize, Serialize};
 /// looks again sooner: the network may just have changed.
 const OWN_VALID: Duration = Duration::from_secs(30);
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
-/// Refused addresses kept for the window.
+/// Refused addresses shown in the window.
 const MOST_REFUSED: usize = 12;
+/// Refused addresses remembered, so one that keeps trying is logged once.
+const REMEMBERED: usize = 256;
 /// Tailscale's and carriers' shared addresses: a VPN's computers have
 /// single ones of these, without a subnet.
 const SHARED: Subnet = Subnet {
@@ -97,6 +99,15 @@ pub struct Refused {
     pub at: Instant,
 }
 
+/// Where this computer is.
+#[derive(Debug, Clone, Default)]
+struct Own {
+    /// The private subnets it's on.
+    subnets: Vec<Subnet>,
+    /// Its own addresses.
+    addresses: Vec<Ipv4Addr>,
+}
+
 /// Lets connections in by the rules, and remembers whom it refused.
 #[derive(Default)]
 pub struct Gate {
@@ -105,7 +116,7 @@ pub struct Gate {
 
 #[derive(Default)]
 struct Inner {
-    own: Vec<Subnet>,
+    own: Own,
     looked: Option<Instant>,
     /// Newest last.
     refused: VecDeque<Refused>,
@@ -208,23 +219,25 @@ pub fn admitted(ip: Ipv4Addr, rules: &Rules, own: &[Subnet]) -> Result<(), Why> 
     }
 }
 
-/// The subnets this computer is on, without loopback and single addresses.
-#[must_use]
-pub fn own() -> Vec<Subnet> {
+/// Where this computer is. Loopback, single addresses and public subnets
+/// (a neighbour there is a stranger) are no subnets of its own.
+fn own() -> Own {
     let listed = if_addrs::get_if_addrs().unwrap_or_else(|e| {
         warn!("can't list this computer's networks: {e}");
         Vec::new()
     });
-    let mut own: Vec<Subnet> = Vec::new();
+    let mut own = Own::default();
     for interface in listed {
         let if_addrs::IfAddr::V4(at) = interface.addr else {
             continue;
         };
+        own.addresses.push(at.ip);
         let bits = u32::from(at.netmask).leading_ones();
         let subnet = Subnet::of(at.ip, u8::try_from(bits).unwrap_or(32));
         // A mask of 0 would be everyone.
-        if !at.ip.is_loopback() && (1..32).contains(&subnet.bits) && !own.contains(&subnet) {
-            own.push(subnet);
+        let whole = private(at.ip) && (1..32).contains(&subnet.bits);
+        if whole && !own.subnets.contains(&subnet) {
+            own.subnets.push(subnet);
         }
     }
     own
@@ -238,20 +251,47 @@ impl Gate {
         let Some(ip) = v4(ip) else {
             return ip.is_loopback();
         };
-        let now = Instant::now();
-        let mut said = admitted(ip, rules, &self.own(now, OWN_VALID));
-        if said == Err(Why::NotLocal) {
-            said = admitted(ip, rules, &self.own(now, LOOK_AGAIN));
-        }
+        let said = self.admitted(ip, rules);
         if let Err(why) = said {
-            self.inner().note(ip, door, why, now);
+            self.inner().note(ip, door, why, Instant::now());
         }
         said.is_ok()
     }
 
-    /// The subnets this computer is on, looked at no longer than `valid`
-    /// ago.
-    fn own(&self, now: Instant, valid: Duration) -> Vec<Subnet> {
+    /// Whether a connection from `ip` is let in by `rules`. This computer's
+    /// own addresses always are. A refusal isn't kept.
+    ///
+    /// # Errors
+    /// Why not.
+    pub fn admitted(&self, ip: Ipv4Addr, rules: &Rules) -> Result<(), Why> {
+        let now = Instant::now();
+        let by = |own: Own| {
+            if own.addresses.contains(&ip) {
+                Ok(())
+            } else {
+                admitted(ip, rules, &own.subnets)
+            }
+        };
+        match by(self.own(now, OWN_VALID)) {
+            Ok(()) => Ok(()),
+            // The network may just have changed.
+            Err(_) => by(self.own(now, LOOK_AGAIN)),
+        }
+    }
+
+    /// Whether `ip` may say who it is before it's refused: another server of
+    /// the cluster may have a new address, on another subnet.
+    #[must_use]
+    pub fn may_be_server(&self, ip: IpAddr, rules: &Rules) -> bool {
+        v4(ip).is_some_and(|ip| {
+            !rules.servers.is_empty()
+                && private(ip)
+                && self.admitted(ip, rules) != Err(Why::Blocked)
+        })
+    }
+
+    /// Where this computer is, looked at no longer than `valid` ago.
+    fn own(&self, now: Instant, valid: Duration) -> Own {
         let mut inner = self.inner();
         let old = |at: Instant| now.saturating_duration_since(at) >= valid;
         if inner.looked.is_none_or(old) {
@@ -264,7 +304,7 @@ impl Gate {
     /// The subnets this computer is on.
     #[must_use]
     pub fn local(&self) -> Vec<Subnet> {
-        self.own(Instant::now(), OWN_VALID)
+        self.own(Instant::now(), OWN_VALID).subnets
     }
 
     /// Whom it refused that `rules` refuse still, newest first.
@@ -273,7 +313,8 @@ impl Gate {
         let own = self.local();
         let inner = self.inner();
         let still = |r: &&Refused| admitted(r.ip, rules, &own).is_err();
-        inner.refused.iter().rev().filter(still).cloned().collect()
+        let refused = inner.refused.iter().rev().filter(still);
+        refused.take(MOST_REFUSED).cloned().collect()
     }
 
     fn inner(&self) -> MutexGuard<'_, Inner> {
@@ -305,7 +346,7 @@ impl Inner {
             times: times.saturating_add(1),
             at: now,
         });
-        if self.refused.len() > MOST_REFUSED {
+        if self.refused.len() > REMEMBERED {
             self.refused.pop_front();
         }
     }
@@ -334,6 +375,41 @@ mod tests {
 
     fn subnets(list: &[&str]) -> Vec<Subnet> {
         list.iter().map(|s| s.parse().unwrap()).collect()
+    }
+
+    #[test]
+    fn a_server_with_a_new_address_is_heard_but_nobody_blocked_or_outside() {
+        let gate = Gate::default();
+        let ip = |text: &str| text.parse::<IpAddr>().unwrap();
+        let mut rules = Rules {
+            only_local: true,
+            block: subnets(&["10.9.9.0/24"]),
+            ..Rules::default()
+        };
+        assert!(!gate.may_be_server(ip("10.8.8.1"), &rules), "no cluster");
+        rules.servers = vec![ip("10.7.7.1")];
+        assert!(gate.may_be_server(ip("10.8.8.1"), &rules));
+        assert!(!gate.may_be_server(ip("10.9.9.1"), &rules), "blocked");
+        assert!(!gate.may_be_server(ip("8.8.8.8"), &rules), "outside");
+        assert!(gate.refused(&rules).is_empty(), "asking isn't refusing");
+    }
+
+    #[test]
+    fn a_refused_address_is_remembered_past_those_shown() {
+        let gate = Gate::default();
+        let rules = Rules {
+            only_local: true,
+            ..Rules::default()
+        };
+        for _ in 0..2 {
+            for n in 1..=40 {
+                let ip = IpAddr::from([203, 0, 113, n]);
+                assert!(!gate.admits(ip, Door::Link, &rules));
+            }
+        }
+        let refused = gate.refused(&rules);
+        assert_eq!(refused.len(), MOST_REFUSED);
+        assert!(refused.iter().all(|r| r.times == 2));
     }
 
     #[test]

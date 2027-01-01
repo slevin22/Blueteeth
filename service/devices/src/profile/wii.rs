@@ -500,6 +500,12 @@ impl DeviceHandler for Handler {
         }
         writer.pump(Instant::now());
     }
+
+    fn detached(&mut self) {
+        let mut writer = lock(&self.writer);
+        writer.set_rumble(false);
+        writer.pump(Instant::now());
+    }
 }
 
 // =============================================================================
@@ -669,6 +675,9 @@ mod tests {
         tuning.set(crate::profile::tuning::Tuning::default());
         handler.interrupt_out(2, &[0x00, 0x08, 0x00, 0xFF, 0xFF, 0, 0, 0]);
         assert!(lock(&writer).rumble);
+        // Nor does it stay on when the host goes.
+        handler.detached();
+        assert!(!lock(&writer).rumble);
         let _ = sent(&rx);
     }
 

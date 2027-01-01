@@ -746,6 +746,10 @@ impl DeviceHandler for Handler {
     fn interrupt_out(&mut self, _endpoint: u8, data: &[u8]) {
         lock(&self.shared).host_output(data);
     }
+
+    fn detached(&mut self) {
+        lock(&self.shared).host_gone();
+    }
 }
 
 impl DeviceHandler for XboxHandler {
@@ -762,6 +766,10 @@ impl DeviceHandler for XboxHandler {
         } else if let Some(message) = output.for_xbox360() {
             self.interrupt_out(xbox360::OUT_ENDPOINT, &message);
         }
+    }
+
+    fn detached(&mut self) {
+        lock(&self.shared).host_gone();
     }
 }
 
@@ -808,6 +816,20 @@ impl Shared {
         self.last_output = Some(usb.to_vec());
         self.host_state = Some(with_earlier(usb, self.host_state.as_deref()));
         self.send_host(usb);
+    }
+
+    /// The host has gone: stops its rumble if it's on.
+    fn host_gone(&mut self) {
+        self.last_output = None;
+        let motors = self
+            .host_state
+            .as_mut()
+            .and_then(|usb| usb.get_mut(output::WEAK_MOTOR..=output::STRONG_MOTOR));
+        if let Some(motors) = motors.filter(|motors| motors.iter().any(|speed| *speed != 0)) {
+            motors.fill(0);
+            let usb = self.rumble_output(0);
+            self.send(&usb);
+        }
     }
 
     /// Sends the host's output with its motors at the rumble strength.

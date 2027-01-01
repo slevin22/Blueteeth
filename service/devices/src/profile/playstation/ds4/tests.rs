@@ -340,6 +340,44 @@ fn identify_rumbles_and_flashes_the_light_bar_then_restores_it() {
 }
 
 #[test]
+fn the_hosts_output_goes_on_after_identify_and_its_rumble_ends_with_it() {
+    let (_device, mut converter, rx) = built();
+    let mut handler = Handler {
+        dev: 3,
+        outputs: converter.outputs.clone(),
+        address: ds4().address,
+        shared: converter.shared.clone(),
+        last_output: None,
+        tuning: TuningCell::default(),
+    };
+    let _ = sent(&rx);
+    let mut usb = vec![0u8; 32];
+    usb[..9].copy_from_slice(&[0x05, 0x03, 0, 0, 0x10, 0x80, 0xFF, 0, 0]);
+    handler.interrupt_out(OUT_ENDPOINT, &usb);
+    let hosts = sent(&rx).remove(0);
+    converter.identify(true);
+    converter.identify(false);
+    assert_eq!(sent(&rx).last(), Some(&hosts));
+    // Again after the player number, so the host's light bar stays.
+    converter.show_player([0, 0, 0x40]);
+    assert_eq!(sent(&rx).last(), Some(&hosts));
+
+    // The host goes: only the motors stop, once.
+    handler.detached();
+    handler.detached();
+    let reports = sent(&rx);
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0][3..8], [0x01, 0, 0, 0, 0]);
+    // A pad back later doesn't rumble, but has the host's light bar.
+    let _ = converter.rejoin(&ds4(), converter.outputs.clone());
+    let reports = sent(&rx);
+    assert_eq!(reports.last().unwrap()[6..11], [0, 0, 0xFF, 0, 0]);
+    // The next host sends the same.
+    handler.interrupt_out(OUT_ENDPOINT, &usb);
+    assert_eq!(sent(&rx), [hosts]);
+}
+
+#[test]
 fn calibration_comes_from_the_pad_once_read() {
     let (_device, mut converter, _rx) = built();
     let mut handler = Handler {

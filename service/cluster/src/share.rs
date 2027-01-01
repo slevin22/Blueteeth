@@ -27,9 +27,10 @@ use std::io::{self, ErrorKind};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+pub use crate::fields::{flatten, unflatten, Fields};
 use crate::private_files;
 use crate::tunnel::frame::MAX_PAYLOAD;
 use crate::tunnel::message::{kind, Message, ShareBody};
@@ -127,9 +128,6 @@ pub enum Applied {
 pub struct Table {
     items: BTreeMap<String, Item>,
 }
-
-/// The fields of a document by key, as [`flatten`] gives them.
-pub type Fields = BTreeMap<String, Value>;
 
 /// Why a server holds back its own data and takes the cluster's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -600,78 +598,6 @@ fn refused(key: &str, held: &Value, incoming: Option<&Value>) -> bool {
             });
     }
     false
-}
-
-// =============================================================================
-// Public API: documents as items
-// =============================================================================
-
-/// Every leaf of `document` as an item: objects are walked, each field's
-/// key appended to `prefix` with `/` between levels; anything else (a
-/// string, number, bool or a list) is one item. Keys with `/` in
-/// them are escaped (`~1`, and `~` as `~0`, as JSON Pointer does). An empty
-/// object is one item, so it isn't lost. A null field has no item, as if it
-/// weren't there ([`Table::set`]).
-#[must_use]
-pub fn flatten(prefix: &str, document: &Value) -> Fields {
-    let mut out = BTreeMap::new();
-    walk(prefix, document, &mut out);
-    out
-}
-
-fn walk(path: &str, value: &Value, out: &mut BTreeMap<String, Value>) {
-    match value {
-        Value::Object(fields) if !fields.is_empty() => {
-            for (name, inner) in fields {
-                let name = name.replace('~', "~0").replace('/', "~1");
-                let joined = if path.is_empty() || path.ends_with('/') {
-                    format!("{path}{name}")
-                } else {
-                    format!("{path}/{name}")
-                };
-                walk(&joined, inner, out);
-            }
-        }
-        Value::Null => {}
-        other => {
-            out.insert(path.to_owned(), other.clone());
-        }
-    }
-}
-
-/// The document [`flatten`] made `items` from (keys without the prefix).
-#[must_use]
-pub fn unflatten<'a>(items: impl IntoIterator<Item = (&'a str, &'a Value)>) -> Value {
-    let mut root = Value::Object(Map::new());
-    for (key, value) in items {
-        let parts: Vec<String> = key
-            .split('/')
-            .map(|p| p.replace("~1", "/").replace("~0", "~"))
-            .collect();
-        let mut at = &mut root;
-        for (i, part) in parts.iter().enumerate() {
-            if !at.is_object() {
-                *at = Value::Object(Map::new());
-            }
-            let Value::Object(fields) = at else {
-                break;
-            };
-            if i + 1 == parts.len() {
-                // An empty object (one item) must not replace fields
-                // already filled in under it.
-                let keep = value.as_object().is_some_and(Map::is_empty)
-                    && fields.get(part).is_some_and(Value::is_object);
-                if !keep {
-                    fields.insert(part.clone(), value.clone());
-                }
-                break;
-            }
-            at = fields
-                .entry(part.clone())
-                .or_insert_with(|| Value::Object(Map::new()));
-        }
-    }
-    root
 }
 
 // =============================================================================

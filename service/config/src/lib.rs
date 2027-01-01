@@ -12,6 +12,7 @@ pub use blueteeth_devices::*;
 pub mod access;
 pub mod automation;
 pub mod console_wake;
+pub mod fields;
 pub mod id;
 pub mod ldap;
 pub mod looks;

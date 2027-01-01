@@ -60,7 +60,13 @@ function pausedNote(members, cl) {
 
 // ---------- adding a PC: two pop-ups, needed once per PC ----------
 const openAdd = () => openPopup({ id: 'add-server', wide: true, title: () => 'Add a server', body: addServer });
-const openJoin = () => openPopup({ id: 'join', wide: true, typing: true, title: () => 'Join a cluster', body: joinCluster, onClose: () => { if (location.hash === '#/network/join') location.hash = '#/network'; } });
+const openJoin = () => openPopup({ id: 'join', wide: true, typing: true, title: () => 'Join a cluster', body: joinCluster, onClose: () => {
+  const ui = store.ui;
+  ui.joinAsk = null; ui.joinErr = {};
+  if (ui.computer?.state === 'error') ui.computer = null;
+  // In place of the address that opened it, so Back doesn't open it again.
+  if (location.hash === '#/network/join') location.replace('#/network');
+} });
 
 function addServer() {
   const ui = store.ui, c = store.state.computers, join = c?.join || {};

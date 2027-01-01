@@ -380,7 +380,7 @@ impl Session<'_> {
                 self.routing.note_right(options, dev, None);
                 if self.routing.take(options, dev, reason).is_some() {
                     options.shared.model().device_disconnected(node, dev);
-                    return;
+                    continue;
                 }
                 self.presenting
                     .disconnected(self.server, options, node, dev, reason);

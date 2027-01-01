@@ -292,7 +292,7 @@ function fittedLight(n, ns, save) {
     ui.lightDraft = { serial: n.serial, kind, pins: kind === now.kind ? [...now.pins] : [], inverted: now.inverted || false, rgb_order: now.rgb_order || false };
     emit();
   };
-  const edit = () => { if (!draft) ui.lightDraft = { serial: n.serial, kind: now.kind, pins: [...now.pins], inverted: !!now.inverted, rgb_order: !!now.rgb_order }; return ui.lightDraft; };
+  const edit = () => { if (ui.lightDraft?.serial !== n.serial) ui.lightDraft = { serial: n.serial, kind: now.kind, pins: [...now.pins], inverted: !!now.inverted, rgb_order: !!now.rgb_order }; return ui.lightDraft; };
   const pinsOk = draft && labels.every((_, i) => Number.isInteger(draft.pins[i]));
   const use = () => {
     const d = ui.lightDraft;

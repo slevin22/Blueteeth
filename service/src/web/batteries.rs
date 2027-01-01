@@ -79,6 +79,8 @@ struct Habits {
     of: BTreeMap<String, Habit>,
     clock: LocalClock,
     looked: Option<Instant>,
+    /// Whose level was read then.
+    here: BTreeSet<String>,
     saved: Option<Instant>,
     /// Which to charge tonight.
     charge: BTreeMap<String, Charge>,
@@ -205,14 +207,18 @@ impl Shared {
         habits.looked = Some(now);
         let minutes = habits.clock.minutes();
         let mut save = habits.saved.is_none_or(|at| now - at >= SAVE_HABITS);
-        for (address, level) in read {
+        for (address, level) in &mut *read {
             let habit = habits.of.entry(address.clone()).or_default();
+            if !habits.here.contains(address) {
+                habit.away();
+            }
             save |= habit.level(level.percent, passed);
             level.per_percent = habit.per_percent();
             if let (Some(minutes), true) = (minutes, playing.contains(address)) {
                 habit.played(forecast::day_of(minutes), passed);
             }
         }
+        habits.here = read.iter().map(|(address, _)| address.clone()).collect();
         if let Some(known) = known {
             habits
                 .of

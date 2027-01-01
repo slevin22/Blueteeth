@@ -1245,7 +1245,7 @@ export function createBackend() {
         setTimeout(() => { if (state.guests.open_s && !state.guests.playing.length) state.guests.playing.push({ id: 'g1', name: 'Ana', agent: 'Safari on iPhone', player: 2, keyboard: !!body.keyboard, silent: false }); }, 4000);
         const box = (x, y) => '<path d="M' + x + ' ' + y + 'h7v7h-7zM' + (x + 1) + ' ' + (y + 1) + 'v5h5v-5zM' + (x + 2) + ' ' + (y + 2) + 'h3v3h-3z" fill-rule="evenodd"/>';
         const qr = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 25 25">' + box(0, 0) + box(18, 0) + box(0, 18) + '</svg>';
-        return { links: (state.lan?.urls || []).map((u) => ({ url: u + '/play.html#demo', qr })) };
+        return { id: state.guests.invite = 'i' + Date.now(), links: (state.lan?.urls || []).map((u) => ({ url: u + '/play.html#demo', qr })) };
       }
       if (path.startsWith('/guests/') && method === 'DELETE') { state.guests.playing = state.guests.playing.filter((g) => g.id !== path.slice(8)); return {}; }
       if (path === '/rebalance' && method === 'POST') {

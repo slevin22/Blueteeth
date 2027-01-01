@@ -72,7 +72,7 @@ impl Computer {
             keys.clone(),
             handler,
             Some(join),
-            Arc::new(|_| true),
+            Arc::new(|_, _| true),
         )
         .unwrap();
         // Dialled back here, never on the default port (a real

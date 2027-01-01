@@ -43,7 +43,7 @@ export function whoMayConnect(st, set) {
     h('p', { class: 'sm muted nomar' }, 'Anyone else is refused before they can sign in.'),
     scopePicker('network'),
     h('div', null, h('p', { class: 'lbl' }, 'Let in'), group({ label: 'Let in', disabled: !set, value: only.value, onPick: only.onPick, options: [[true, 'The PC’s own subnets'], [false, 'Any private network']] }), only.tag,
-      h('p', { class: 'note' }, (otherServer() ? '' : local.length ? 'This PC is on ' + local.join(', ') + '. ' : 'This PC is on no network now. ') + 'The servers of a cluster are let in from anywhere. Any private network also takes other subnets at home or work, and VPNs such as Tailscale, never the internet.')),
+      h('p', { class: 'note' }, (otherServer() ? '' : local.length ? 'This PC is on ' + local.join(', ') + '. ' : 'This PC is on no network now. ') + 'The servers of a cluster are let in too, also from another subnet. Any private network also takes other subnets at home or work, and VPNs such as Tailscale, never the internet.')),
     h('div', { class: 'cols' },
       subnetList({ set, name: 'allow_subnets', id: 'allow', label: 'Also let in', note: 'For example a separate Wi-Fi for your nodes, or a VPN.' }),
       subnetList({ set, name: 'block_subnets', id: 'block', label: 'Never let in', note: 'Comes before everything above, also before the cluster’s servers. A node or browser that’s connected now stays until it connects again.' })),

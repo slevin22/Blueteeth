@@ -515,9 +515,13 @@ impl Shared {
     }
 
     /// Whether node `serial` should go to its home server now (clusters):
-    /// see [`Computers::leaves_for_home`].
+    /// see [`Computers::leaves_for_home`]. Not during a firmware update, which
+    /// that would cut off.
     #[must_use]
     pub fn node_goes_home(&self, serial: &str) -> bool {
+        if self.model().update_running(serial, Instant::now()) {
+            return false;
+        }
         let home = self.home_of_node(serial);
         self.computers.leaves_for_home(serial, home.as_deref())
     }
@@ -978,6 +982,13 @@ impl computers::sharing::SettingsIo for SharedSettings {
 
     fn unread(&self) -> computers::sharing::Unread {
         self.2
+    }
+
+    fn file(&self) -> Arc<super::settings::FileNote> {
+        self.0
+            .upgrade()
+            .map(|shared| shared.file_note.clone())
+            .unwrap_or_default()
     }
 
     fn marks(&self) -> Option<computers::sharing::Marks> {

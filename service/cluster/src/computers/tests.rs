@@ -392,6 +392,34 @@ fn an_earlier_list_never_replaces_a_later_one() {
 }
 
 #[test]
+fn a_list_that_cant_be_read_is_never_replaced() {
+    let dir = std::env::temp_dir().join(format!("blueteeth-unread-list-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let file = dir.join(COMPUTERS_FILE);
+    // There, but not to be read as a file.
+    fs::create_dir_all(&file).unwrap();
+    let keys = || Some(Arc::new(KeyStore::new(dir.clone())));
+    let hub = Arc::new(Computers::default());
+    hub.start(keys());
+    assert_eq!(hub.own_id(), "", "no new id");
+    assert!(hub.inner().list().is_none());
+    assert!(file.is_dir());
+
+    // Not valid: kept beside it.
+    fs::remove_dir(&file).unwrap();
+    fs::write(&file, "{").unwrap();
+    let hub = Arc::new(Computers::default());
+    hub.start(keys());
+    assert!(is_computer_id(&hub.own_id()));
+    let aside = dir.join(format!("{COMPUTERS_FILE}.bad"));
+    assert_eq!(fs::read_to_string(aside).unwrap(), "{");
+    let again = Arc::new(Computers::default());
+    again.start(keys());
+    assert_eq!(again.own_id(), hub.own_id());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_server_to_join_is_typed_as_an_address_or_a_name() {
     assert_eq!(
         resolve_address("10.0.0.9", 47130),

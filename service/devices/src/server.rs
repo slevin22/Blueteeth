@@ -117,6 +117,9 @@ const MAX_ASKING: usize = 32;
 /// How long a connection has to say what it wants.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// How long to wait after a connection couldn't be taken: that may last.
+const ACCEPT_RETRY: Duration = Duration::from_millis(200);
+
 /// One connection's place among those without a device, given up on drop.
 struct Asking(Arc<Registry>);
 
@@ -268,6 +271,7 @@ impl Server {
                 Ok(stream) => stream,
                 Err(error) => {
                     warn!("accept failed: {error}");
+                    thread::sleep(ACCEPT_RETRY);
                     continue;
                 }
             };
@@ -377,7 +381,7 @@ fn import(mut stream: TcpStream, entry: &ExportedSlot, asking: Asking) -> Result
 
     let mut slot = entry.lock()?;
     slot.client = None;
-    slot.device.reset();
+    slot.device.detached();
     info!("{}: detached", entry.busid);
     result
 }

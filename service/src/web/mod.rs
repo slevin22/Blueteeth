@@ -316,6 +316,8 @@ pub struct Shared {
     config: Mutex<Config>,
     /// Where the settings are saved; `None` keeps them in memory only.
     pub config_path: Option<PathBuf>,
+    /// What that file held at the start, for the sharing.
+    file_note: Arc<settings::FileNote>,
     /// The kept log lines.
     pub logs: Arc<LogRing>,
     /// The last capture of connections.
@@ -395,6 +397,8 @@ impl Shared {
         };
         model.set_player_rules(config.player_rules(""));
         let players_epoch = model.players_epoch.clone();
+        let noted = config_path.as_deref().map(Config::load_noting);
+        let file_note = noted.and_then(Result::ok).unwrap_or_default().1;
         let shared = Self {
             model: Mutex::new(model),
             node_outputs: Mutex::new(HashMap::new()),
@@ -440,6 +444,7 @@ impl Shared {
             players_epoch,
             config: Mutex::new(config),
             config_path,
+            file_note: Arc::new(file_note),
             logs,
             capture: capture::Capture::default(),
             started: SystemTime::now(),

@@ -35,8 +35,9 @@ use std::sync::{Arc, Mutex};
 use log::{debug, info, warn};
 use serde_json::Value;
 
+use crate::fields::fitting;
 use crate::private_files;
-use crate::settings::Config;
+use crate::settings::{Config, FileNote};
 use crate::share::{self, Adopting, Change, Clock, Fields, Loaded, Session, Share, Table};
 use crate::sync::lock;
 use crate::tunnel::message::{Message, SharedIdentity};
@@ -152,39 +153,8 @@ const ENTRIES: &[&str] = &[
     "solo",
     "lent",
 ];
-/// Whether `key` (a [`SETTINGS`] item) is new in 0.9.0, so that a settings
-/// file from before can't have it.
-fn since_rooms(key: &str) -> bool {
-    let Some(field) = key.strip_prefix(SETTINGS) else {
-        return false;
-    };
-    let mut parts = field.split('/');
-    let section = parts.next().unwrap_or_default();
-    match section {
-        "rooms" | "server_rooms" | "rooms_made" | "moved_away" | "button_profiles"
-        | "automations" | "played_before" | "automations_active" | "server_cards"
-        | "quick_popup" => true,
-        // `<section>/<id>/<field>`
-        "nodes" | "quick_switches" => parts.nth(1) == Some("room"),
-        "devices" | "forgotten" => matches!(
-            parts.nth(1),
-            Some("room" | "buttons" | "buttons_on" | "buttons_now" | "player_on")
-        ),
-        _ => false,
-    }
-}
-/// Whether `key` is of the console presets, which a settings file of a version
-/// before 0.9.7 can't have.
-fn of_console_presets(key: &str) -> bool {
-    let field = key.strip_prefix(SETTINGS).unwrap_or_default();
-    field.starts_with("console_presets/") || field.starts_with("console_nodes/")
-}
-/// Whether `key` is of `section`, which a settings file of a version before
-/// 0.9.8 can't have.
-fn of_section(key: &str, section: &str) -> bool {
-    let field = key.strip_prefix(SETTINGS).unwrap_or_default();
-    field.split('/').next() == Some(section)
-}
+/// Likewise a map with entries, in a section that isn't one.
+const PLAYER_COLOURS: &str = "controllers/player_colours/";
 /// This computer's data is looked at this often even when [`Marks`] say
 /// nothing changed, in case they missed something.
 const LOOK_EVERY_MS: u64 = 60 * 1000;
@@ -218,6 +188,10 @@ pub trait SettingsIo: Send + Sync {
     /// table, and what stands in for it is never shared.
     fn unread(&self) -> Unread {
         Unread::default()
+    }
+    /// What the settings file held when the service started.
+    fn file(&self) -> Arc<FileNote> {
+        Arc::default()
     }
     /// The pairings now: `{address: {"record": hex, "name": text}}`.
     fn read_bonds(&self) -> Value {
@@ -306,6 +280,8 @@ struct Local {
     bonds: Value,
     identity: Option<String>,
     mqtt: MqttSecrets,
+    /// The settings file at the start.
+    file: Arc<FileNote>,
 }
 
 impl Local {
@@ -315,6 +291,7 @@ impl Local {
             bonds: io.read_bonds(),
             identity: io.read_identity(),
             mqtt: io.read_mqtt(),
+            file: io.file(),
         }
     }
 }
@@ -545,23 +522,43 @@ fn effective<'a>(table: &'a Table, own_id: &str, path: &str) -> Option<&'a Value
 }
 
 /// `config` with its per-server fields set from `table`: this server's
-/// override, else the cluster default, else as it was.
+/// override, else the cluster default, else as it was, also where the
+/// table's can't be used here.
 ///
 /// # Errors
 /// If the result isn't a valid settings file.
 fn with_per_server(config: Config, table: &Table, own_id: &str) -> Result<Config, String> {
-    let mut doc = serde_json::to_value(&config).map_err(|e| e.to_string())?;
-    let mut changed = false;
-    for (path, value) in per_server_fields(&config) {
-        if let Some(effective) = effective(table, own_id, &path).filter(|e| **e != value) {
-            put(&mut doc, &path, effective.clone());
-            changed = true;
-        }
-    }
-    if !changed {
+    let theirs: Fields = per_server_fields(&config)
+        .into_iter()
+        .filter_map(|(path, value)| {
+            let effective = effective(table, own_id, &path).filter(|e| **e != value)?;
+            Some((path, effective.clone()))
+        })
+        .collect();
+    if theirs.is_empty() {
         return Ok(config);
     }
-    serde_json::from_value(doc).map_err(|e| e.to_string())
+    let doc = serde_json::to_value(&config).map_err(|e| e.to_string())?;
+    let with = |fields: &Fields| {
+        let mut doc = doc.clone();
+        for (path, value) in fields {
+            put(&mut doc, path, value.clone());
+        }
+        valid(doc)
+    };
+    let (usable, refused) = fitting(Fields::new(), theirs, &|fields| with(fields).is_ok());
+    for path in refused {
+        warn!("sharing: {path} can't be as the cluster has it here; as it was");
+    }
+    with(&usable)
+}
+
+/// The settings in `doc`, if they can be used: a value out of range would be
+/// left out at the next start.
+fn valid(doc: Value) -> Result<Config, String> {
+    let config: Config = serde_json::from_value(doc).map_err(|e| e.to_string())?;
+    config.check().map_err(|e| e.to_string())?;
+    Ok(config)
 }
 
 /// The settings as shared: without [`LOCAL`] fields, `this` as `own_id`.
@@ -600,33 +597,29 @@ pub fn from_shared(doc: &Value, current: &Config, own_id: &str) -> Result<Config
                 *value = Value::String("this".into());
             }
         });
-        // A value out of range here would make the file unreadable at the next
-        // start.
-        let config: Config = serde_json::from_value(doc).map_err(|e| e.to_string())?;
-        config.check().map_err(|e| e.to_string())?;
-        Ok(config)
+        valid(doc)
     };
     let own = share::flatten("", &to_shared(current, own_id));
-    let mut fields: Fields = own
+    let base: Fields = own
         .iter()
-        .filter(|(key, _)| !ENTRIES.contains(&key.split('/').next().unwrap_or_default()))
+        .filter(|(key, _)| {
+            !ENTRIES.contains(&key.split('/').next().unwrap_or_default())
+                && !key.starts_with(PLAYER_COLOURS)
+        })
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
-    fields.extend(share::flatten("", doc));
-    parse(&fields).or_else(|_| {
-        // Another version's: each field that can't be read alone is left out.
-        fields.retain(|key, value| {
-            let alone = Fields::from([(key.clone(), value.clone())]);
-            if parse(&alone).is_ok() {
-                return true;
-            }
+    let theirs = share::flatten("", doc);
+    let mut all = base.clone();
+    all.extend(theirs.clone());
+    parse(&all).or_else(|_| {
+        // Another version's: each field that can't be used is as it was here.
+        let fits = |fields: &Fields| parse(fields).is_ok();
+        let (fields, refused) = fitting(base, theirs, &fits);
+        let mine = refused.iter().filter_map(|key| {
             debug!("sharing: this version can't use {SETTINGS}{key}");
-            own.get(key).is_some_and(|mine| {
-                value.clone_from(mine);
-                true
-            })
+            Some((key.clone(), own.get(key)?.clone()))
         });
-        parse(&fields)
+        parse(&fitting(fields, mine.collect(), &fits).0)
     })
 }
 
@@ -1238,9 +1231,9 @@ impl Sharing {
     /// The first look at this computer's data since the service started: the
     /// table as it was left is what was last seen, so an edit made meanwhile
     /// (in the settings file) counts. What couldn't be read is taken from the
-    /// table instead, if the table has it. Returns whether the settings lack
-    /// some that the table has, for an update's sake: to take from it once
-    /// this computer's edits are in it.
+    /// table instead, if the table has it. Returns whether the table has
+    /// settings that the file, another version's, couldn't ([`FileNote`]): to
+    /// take from it once this computer's edits are in it.
     fn first_look(state: &mut State, here: &Local, unread: Unread, effects: &mut Effects) -> bool {
         let mut updated = false;
         let mut seen = Seen::of(here, &state.own_id);
@@ -1252,47 +1245,32 @@ impl Sharing {
         } else if let Ok(config) =
             from_shared(&table.document(SETTINGS), &here.config, &state.own_id)
         {
+            let own = std::mem::take(&mut seen.settings);
             // Only what the table has: a field it lacks is shared now.
             seen.settings = share::flatten(SETTINGS, &to_shared(&config, &state.own_id));
             seen.settings.retain(|key, _| table.get(key).is_some());
-            if !here.config.rooms_made && seen.settings.keys().any(|key| since_rooms(key)) {
-                // Just updated from a version without them: they are missing
-                // from the file, not removed. No edit, so taken from the table.
-                updated = true;
-                let own = share::flatten(SETTINGS, &to_shared(&here.config, &state.own_id));
-                seen.settings.retain(|key, value| {
-                    !since_rooms(key)
-                        || own.get(key).is_some_and(|mine| {
-                            value.clone_from(mine);
-                            true
-                        })
-                });
-            }
-            let none =
-                here.config.console_presets.is_empty() && here.config.console_nodes.is_empty();
-            if none && seen.settings.keys().any(|key| of_console_presets(key)) {
-                // Likewise. The last one removed from the file by hand while
-                // the service was off comes back too: nothing tells the two
-                // apart.
-                updated = true;
-                seen.settings.retain(|key, _| !of_console_presets(key));
-            }
-            for (section, none) in [
-                ("console_own", here.config.console_own.is_empty()),
-                ("console_wake", here.config.console_wake.is_empty()),
-                ("node_looks", here.config.node_looks.is_empty()),
-                ("gradients", here.config.gradients.is_empty()),
-            ] {
-                if none && seen.settings.keys().any(|key| of_section(key, section)) {
-                    updated = true;
-                    seen.settings.retain(|key, _| !of_section(key, section));
+            // What the file couldn't say, as another version wrote it, isn't an
+            // edit: taken from the table.
+            seen.settings.retain(|key, value| {
+                if !here.file.lacks(key.strip_prefix(SETTINGS).unwrap_or(key)) {
+                    return true;
                 }
-            }
+                let mine = own.get(key);
+                updated |= mine != Some(&*value);
+                mine.is_some_and(|mine| {
+                    value.clone_from(mine);
+                    true
+                })
+            });
             seen.per_server = per_server_fields(&here.config)
                 .into_iter()
-                .filter_map(|(path, _)| {
-                    let value = effective(table, &state.own_id, &path)?.clone();
-                    Some((path, value))
+                .filter_map(|(path, mine)| {
+                    let value = effective(table, &state.own_id, &path)?;
+                    if here.file.lacks(&path) {
+                        updated |= *value != mine;
+                        return Some((path, mine));
+                    }
+                    Some((path, value.clone()))
                 })
                 .collect();
         }
@@ -1589,10 +1567,18 @@ impl Sharing {
             return Err(format!("{path} isn't a setting that can differ per server"));
         }
         if let Some(value) = &value {
-            let mut doc = serde_json::to_value(current).map_err(|e| e.to_string())?;
+            // Beside that server's other values: its ports aren't this one's.
+            let target = server.unwrap_or(DEFAULT_ID);
+            let theirs = if target == state.own_id {
+                current.clone()
+            } else {
+                with_per_server(current.clone(), &state.table, target)?
+            };
+            let mut doc = serde_json::to_value(theirs).map_err(|e| e.to_string())?;
             put(&mut doc, path, value.clone());
-            serde_json::from_value::<Config>(doc)
+            let config = serde_json::from_value::<Config>(doc)
                 .map_err(|_| format!("That isn't a valid value for {path}"))?;
+            config.check().map_err(|e| e.to_string())?;
         }
         if server.is_none() && value.is_none() {
             return Err("The cluster default can't be cleared".to_owned());

@@ -374,6 +374,38 @@ fn numbers_and_profiles_are_kept_in_the_settings_and_put_back() {
 }
 
 #[test]
+fn what_cant_be_put_back_is_kept_and_tried_again() {
+    let shared = Shared::new(Config::default(), None, Arc::default());
+    let id = "0000000a".to_owned();
+    let active = crate::automation::Active {
+        // No such server, so it's refused.
+        back: vec![Back::plays(TV, false)],
+        ..crate::automation::Active::default()
+    };
+    shared.edit_settings_anyway(|c| {
+        c.automations_active.insert(id.clone(), active.clone());
+    });
+    let order = Order {
+        automation: id.clone(),
+        name: "Couch".into(),
+        why: "It is over".into(),
+        todo: vec![Do::Plays {
+            pc: TV.into(),
+            on: true,
+        }],
+        why_not: Vec::new(),
+        event: Event::default(),
+        undoing: true,
+    };
+    for _ in 1..UNDO_TRIES {
+        shared.run_order(&order, &world());
+        assert_eq!(shared.config().automations_active[&id], active);
+    }
+    shared.run_order(&order, &world());
+    assert!(shared.config().automations_active.is_empty(), "given up");
+}
+
+#[test]
 fn a_device_set_elsewhere_by_hand_is_left_alone() {
     let mut world = world();
     let mut runner = Runner::default();
