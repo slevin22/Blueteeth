@@ -159,7 +159,7 @@ function body(id) {
     ];
     case 'sound': return [
       flow('Headphones: put them in pairing mode, pair them on the Pair page, and choose them as the sound output on the PC.',
-        ['Put the headphones or speaker in pairing mode', 'Pair page: Start looking, then Pair', 'The PC has a new sound output with their name', 'Choose it in the PC’s sound settings']),
+        ['Put the headphones in pairing mode', 'Pair page: Start looking, then Pair', 'They’re a new sound output on the PC', 'Choose it in the PC’s sound settings']),
       ul(
         ['They need a node that plays sound: a ', b('Pico 2'), ' board, or a PC’s own Bluetooth as a node, with firmware 0.24 or newer. A Pico W or an ESP32 can’t. Each such node plays on one pair at a time.'],
         ['They ', b('lag'), ' by 200 to 300 ms, as Bluetooth headphones do. Video players make up for it; games don’t.'],

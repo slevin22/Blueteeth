@@ -193,7 +193,7 @@ export function createBackend() {
     [0, 'info', 'Bedroom', 'Xbox Wireless Controller connected (−62 dBm; TV shelf −71). Presented as Xbox controller, player 3.'],
   ].map(([m, level, source, text], i) => ({ seq: i + 1, time: ago(m * 20 / 3 + 1, -i), level, source, text }));
 
-  const isMouseKb = (d) => /keyboard|mouse|master/i.test(d.family + ' ' + d.name);
+  const isMouseKb = (d) => d.kind === 'audio' || /keyboard|mouse|master/i.test(d.family + ' ' + d.name);
   const joySide = (d) => { const m = /^Joy-Con (?:2 )?\((L|R)\)/.exec(d.name || ''); return m ? (m[1] === 'L' ? 'left' : 'right') : null; };
   // Joy-Con pairs as the service makes them (profile/switch/partners.rs), through any node: a chosen
   // partner first (a choice works both ways), then the last partner, then the most recently
