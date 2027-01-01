@@ -172,16 +172,67 @@ function serialArea(st) {
   return h('span', { class: 'block', 'aria-live': 'polite' }, out);
 }
 
+// The steps for a Pico, in BOOTSEL mode.
+function picoGuide(st, flashing) {
+  return [
+    h('p', { class: 'sm muted' }, 'About two minutes. You need the board and a USB cable that carries data (some charging cables don’t).'),
+    h('ol', { class: 'guide' }, STEPS.map(([t, b], i) => h('li', { class: 'gstep' },
+      h('span', { class: 'gnum' }, i + 1),
+      h('span', { class: 'gbody' }, h('span', { class: 'strong block' }, t), h('span', { class: 'block muted g13' }, b),
+        i === 1 ? h('span', { class: 'inl topgap12' }, board(), h('span', { class: 'sm muted' }, 'Hold it, plug in, then let go.', h('br'), 'The board’s light stays off: that’s normal.')) : null,
+        i === 2 && !flashing ? h('span', { class: 'block sm muted topgap12' }, 'This Blueteeth service can’t flash boards itself: copy the files by hand, as described below.') : null,
+        i === 2 && flashing ? flashArea(st) : null,
+        i === 4 ? h('a', { class: 'pri inlineb topgap12', href: '#/nodes' }, 'Open the Nodes page') : null)))),
+    h('details', { class: 'by-hand' },
+      h('summary', null, 'Doing it by hand, or Blueteeth doesn’t see the board'),
+      h('ol', { class: 'sm muted handlist' },
+        h('li', null, 'With BOOTSEL held as above, the board shows up as a drive named ', h('b', { class: 'mono text' }, 'RP2350'), ' (a Pico W: ', h('b', { class: 'mono text' }, 'RPI-RP2'), '). Take the files from the folder for your board: ', h('code', { class: 'mono' }, 'pimoroni'), ', ', h('code', { class: 'mono' }, 'pico2_w'), ' or ', h('code', { class: 'mono' }, 'pico_w'), '.'),
+        h('li', null, 'Copy ', h('code', { class: 'mono' }, 'blueteeth_pt.uf2'), ' (the partition table) onto that drive. The drive disappears and comes back by itself. (A Pico W has none: skip this.)'),
+        h('li', null, 'Then copy ', h('code', { class: 'mono' }, 'blueteeth_m4.uf2'), ' onto it. The drive disappears again and the node starts, with Blueteeth running so it keeps the new firmware.'),
+        h('li', null, 'No drive at all? Try another cable or USB port, and hold BOOTSEL until it’s fully plugged in.')))];
+}
+
+// The steps for an ESP32, on a USB-serial port. A node that won't take an update is reflashed here too.
 function esp32Guide(st, flashing) {
-  return h('section', { class: 'panel c-tl', 'aria-labelledby': 'esp-h' },
-    h('h2', { id: 'esp-h', class: 'h2 indent' }, 'Set up or reflash an ESP32 node'),
-    h('p', { class: 'sm muted indent' }, 'ESP32 boards work like the Picos, a little slower: an update takes about 3 minutes over USB. The Nodes part of the guide says which models work and their limits.'),
+  return [
+    h('p', { class: 'sm muted' }, 'Sets up a new board, or reflashes a node. ESP32 boards work like the Picos, a little slower: an update takes about 3 minutes over USB. The Nodes part of the guide says which models work and their limits.'),
     h('ol', { class: 'guide' }, ESP_STEPS.map(([t, b], i) => h('li', { class: 'gstep' },
       h('span', { class: 'gnum' }, i + 1),
       h('span', { class: 'gbody' }, h('span', { class: 'strong block' }, t), h('span', { class: 'block muted g13' }, b),
         i === 2 && flashing ? serialArea(st) : null,
         i === 2 && !flashing ? h('span', { class: 'block sm muted topgap12' }, 'This Blueteeth service can’t flash ESP32 boards itself.') : null,
-        i === 3 ? h('a', { class: 'pri inlineb topgap12', href: '#/nodes' }, 'Open the Nodes page') : null)))));
+        i === 3 ? h('a', { class: 'pri inlineb topgap12', href: '#/nodes' }, 'Open the Nodes page') : null))))];
+}
+
+// What the tab that isn't open has to say: a board waiting there, or one being flashed.
+function tabNews(st, kind) {
+  if (kind === 'pico') {
+    const boards = st.boot_boards || [];
+    return boards.some((b) => BUSY.includes(b.state)) ? 'flashing' : boards.some((b) => b.state === 'ready') ? 'board found' : boards.some((b) => b.state === 'failed') ? 'failed' : null;
+  }
+  const job = st.serial_flash?.state;
+  return SERIAL_BUSY.includes(job) ? 'flashing' : job === 'failed' ? 'failed' : (st.serial_boards || []).some((p) => !p.node) ? 'board found' : null;
+}
+
+// One panel for both kinds of board, the Picos first. ESP32 boards only from a service that knows them.
+const BOARD_TABS = [['pico', 'Pico'], ['esp32', 'ESP32']];
+function setUp(st, flashing, corner) {
+  const both = Array.isArray(st.serial_boards);
+  const open = both && store.ui.boardTab === 'esp32' ? 'esp32' : 'pico';
+  const pick = (kind) => { store.ui.boardTab = kind; emit(); requestAnimationFrame(() => document.getElementById('board-' + kind)?.focus()); };
+  const keys = (e) => {
+    const to = { ArrowLeft: 'pico', Home: 'pico', ArrowRight: 'esp32', End: 'esp32' }[e.key];
+    if (to) { e.preventDefault(); pick(to); }
+  };
+  const guide = open === 'esp32' ? esp32Guide(st, flashing) : picoGuide(st, flashing);
+  return h('section', { class: 'panel grow2 ' + corner, 'aria-labelledby': 'new-h' },
+    h('div', { class: 'between wrap gap12 panelhead' }, h('h2', { id: 'new-h', class: 'h2' }, 'Set up a node'),
+      both ? h('div', { class: 'tabs inpanel', role: 'tablist', 'aria-labelledby': 'new-h', 'data-view': '', onkeydown: keys }, BOARD_TABS.map(([kind, label]) => {
+        const news = kind === open ? null : tabNews(st, kind);
+        return h('button', { type: 'button', role: 'tab', id: 'board-' + kind, 'aria-selected': kind === open ? 'true' : 'false', 'aria-controls': 'board-guide', tabindex: kind === open ? 0 : -1, onclick: () => pick(kind) },
+          label, news ? h('span', { class: 'sm ' + (news === 'failed' ? 'bad' : 'live') }, news) : null);
+      })) : null),
+    both ? h('div', { id: 'board-guide', role: 'tabpanel', 'aria-labelledby': 'board-' + open }, guide) : guide);
 }
 
 // Signed updates (docs/ota.md §9): whether this PC has its signing key.
@@ -236,23 +287,7 @@ export default function firmware({ chip }) {
 
   // With nodes, they come first and the setup guide after.
   const first = st.nodes.length > 0;
-  const guide = h('section', { class: 'panel grow2 ' + (first ? 'c-br' : 'c-tl'), 'aria-labelledby': 'new-h' },
-    h('h2', { id: 'new-h', class: 'h2 indent' }, 'Set up a new node'),
-    h('p', { class: 'sm muted indent' }, 'About two minutes. You need the board and a USB cable that carries data (some charging cables don’t).'),
-    h('ol', { class: 'guide' }, STEPS.map(([t, b], i) => h('li', { class: 'gstep' },
-      h('span', { class: 'gnum' }, i + 1),
-      h('span', { class: 'gbody' }, h('span', { class: 'strong block' }, t), h('span', { class: 'block muted g13' }, b),
-        i === 1 ? h('span', { class: 'inl topgap12' }, board(), h('span', { class: 'sm muted' }, 'Hold it, plug in, then let go.', h('br'), 'The board’s light stays off: that’s normal.')) : null,
-        i === 2 && !flashing ? h('span', { class: 'block sm muted topgap12' }, 'This Blueteeth service can’t flash boards itself: copy the files by hand, as described below.') : null,
-        i === 2 && flashing ? flashArea(st) : null,
-        i === 4 ? h('a', { class: 'pri inlineb topgap12', href: '#/nodes' }, 'Open the Nodes page') : null)))),
-    h('details', { class: 'by-hand' },
-      h('summary', null, 'Doing it by hand, or Blueteeth doesn’t see the board'),
-      h('ol', { class: 'sm muted handlist' },
-        h('li', null, 'With BOOTSEL held as above, the board shows up as a drive named ', h('b', { class: 'mono text' }, 'RP2350'), ' (a Pico W: ', h('b', { class: 'mono text' }, 'RPI-RP2'), '). Take the files from the folder for your board: ', h('code', { class: 'mono' }, 'pimoroni'), ', ', h('code', { class: 'mono' }, 'pico2_w'), ' or ', h('code', { class: 'mono' }, 'pico_w'), '.'),
-        h('li', null, 'Copy ', h('code', { class: 'mono' }, 'blueteeth_pt.uf2'), ' (the partition table) onto that drive. The drive disappears and comes back by itself. (A Pico W has none: skip this.)'),
-        h('li', null, 'Then copy ', h('code', { class: 'mono' }, 'blueteeth_m4.uf2'), ' onto it. The drive disappears again and the node starts, with Blueteeth running so it keeps the new firmware.'),
-        h('li', null, 'No drive at all? Try another cable or USB port, and hold BOOTSEL until it’s fully plugged in.'))));
+  const guide = setUp(st, flashing, first ? 'c-br' : 'c-tl');
 
   // Every Blueteeth service with this window updates nodes itself (features.ota); without it, by hand.
   const list = h('section', { class: 'panel col3 ' + (first ? 'c-tl' : 'c-br'), 'aria-labelledby': 'up-h' },
@@ -271,12 +306,11 @@ export default function firmware({ chip }) {
       return h('div', { class: 'frow', 'data-key': 'fw-' + n.serial },
         h('span', { class: 'iconrow' }, mark(n.plugged_in ? 'nodeok' : 'nodeoff'), nodeIcon(n.serial, 18)),
         h('span', { class: 'grow0' }, h('span', { class: 'block strong' }, nodeLabel(n)),
-          h('span', { class: 'mono sm block ' + (old || there ? 'changed' : 'muted') }, (n.firmware || '?') + (n.board ? ' · ' + n.board.name : '') + (there ? ' ▲ ' + there.version + ' on this PC' : old ? ' ▲ ' + (avail || newest) + ' available' : n.plugged_in ? ' · current' : ' · ' + offlineText(n))),
+          h('span', { class: 'mono sm block ' + (old || there ? 'changed' : 'muted') }, (n.firmware || '?') + (n.board ? ' · ' + n.board.name : '') + (there ? ' ▲ ' + there.version + ' on this PC' : old ? ' ▲ ' + (avail || newest) + ' available' : '')),
+          can || there || u.state === 'borrowing' ? null : h('span', { class: 'sm muted block' }, !n.plugged_in ? offlineText(n) : soft ? 'Comes with Blueteeth' : !old && avail && isOlder(avail, n.firmware) ? 'Newer than ' + (n.held_by?.name || 'this PC') + '’s' : !old ? 'Up to date' : !boardUpdates(n) ? 'USB drive only' : ota ? 'Flash by USB once' : 'Flash by hand'),
           u.text ? h('span', { class: 'sm block ' + (u.kind === 'bad' ? 'bad' : 'muted') }, updateText(u)) : null,
           !boardUpdates(n) && n.board.why ? h('span', { class: 'sm muted block' }, n.board.why) : null),
-        can ? (ask ? h('span') : updateButton(n, 'Update', busy))
-          : there || u.state === 'borrowing' ? h('span')
-          : h('span', { class: 'sm muted' }, !n.plugged_in ? 'Offline' : soft ? 'Comes with Blueteeth' : !old && avail && isOlder(avail, n.firmware) ? 'Newer than ' + (n.held_by?.name || 'this PC') + '’s' : !old ? 'Up to date' : !boardUpdates(n) ? 'USB drive only' : ota ? 'Flash by USB once' : 'Flash by hand'),
+        can && !ask ? updateButton(n, 'Update', busy) : h('span'),
         ask || borrowOffer(n));
     }) : h('p', { class: 'sm muted' }, 'No nodes yet.'),
     ota ? signingNote(st) : null,
@@ -284,7 +318,5 @@ export default function firmware({ chip }) {
       : notice('This Blueteeth service can’t update nodes from the window. Flash the new .uf2 by hand (see the guide), or update Blueteeth on this PC.', 'info'),
     h('p', { class: 'sm muted' }, 'An update restarts the node by itself, no button needed. Its devices drop for a few seconds and may reconnect through another node meanwhile.'));
 
-  // ESP32 boards: a second guide, only for a service that knows them (serial_boards in its state).
-  const esp = Array.isArray(st.serial_boards) ? esp32Guide(st, flashing) : null;
-  return h('main', { class: 'main' }, head, updateNotice(store.state), h('div', { class: 'row grow' }, first ? [list, guide] : [guide, list]), esp);
+  return h('main', { class: 'main' }, head, updateNotice(store.state), h('div', { class: 'row grow' }, first ? [list, guide] : [guide, list]));
 }

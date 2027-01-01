@@ -1,8 +1,9 @@
-// The editors for how things look: a device's icon, colour or gradient, and a node's icon and colour (service:
+// The editors for how things look, each in a pop-up: a device's icon, colour or gradient, and a node's icon and colour (service:
 // src/web/looks.rs).
 import { store, emit, patchDevice, setNodeLook } from './api.js';
-import { h, group, field, slider, savedBadge, halves } from './dom.js';
-import { DEVICE_ICONS, JOYCON_ICONS, DEVICE_COLORS, NODE_ICONS, autoIcon, gradientOf, gradientCss, iconById, nodeLook } from './icons.js';
+import { h, group, field, slider, savedBadge, halves, devLabel, nodeLabel } from './dom.js';
+import { DEVICE_ICONS, JOYCON_ICONS, DEVICE_COLORS, NODE_ICONS, autoIcon, gradientOf, gradientCss, iconById, nodeLook, deviceIcon, nodeIcon } from './icons.js';
+import { openPopup } from './popup.js';
 
 const FIRST = '#3b82f6';
 const MOST = 8;
@@ -152,25 +153,29 @@ function gradientEditor(d, saved) {
 }
 
 // ---------- a device's ----------
-// Its icon and colour: in the window, and in Home Assistant (docs/mqtt.md). Folded: chosen once, if at all.
-// Joy-Cons used together: each half's own, one at a time.
-export function deviceLookBox(d) {
+// Its icon and colour: in the window, and in Home Assistant (docs/mqtt.md). Chosen once, if at all, so they open from
+// the icon itself. Joy-Cons used together: each half's own, one at a time.
+export const deviceLookButton = (d) => lookButton(deviceIcon(d, 40), devLabel(d), () => store.state.devices.find((x) => x.address === d.address), deviceLook);
+export const nodeLookButton = (n) => lookButton(nodeIcon(n.serial, 32), nodeLabel(n), () => store.state.nodes.find((x) => x.serial === n.serial), nodeLookChoice);
+const lookButton = (pic, name, now, draw) => h('button', { type: 'button', class: 'headicon', title: 'Change its icon and colour', 'aria-label': 'Icon and colour of ' + name, 'aria-haspopup': 'dialog',
+  onclick: () => openPopup({ id: 'look', wide: true, title: () => 'Icon and colour', body: () => { const x = now(); return x && h('div', { class: 'lookbox' }, draw(x)); } }) },
+pic, h('span', { class: 'sm' }, 'Change'));
+
+function deviceLook(d) {
   const both = halves(store.state, d);
-  if (both.length < 2) return h('details', { class: 'lookbox', 'data-key': 'look-' + d.address }, h('summary', null, 'Icon and colour'), lookEditor(d));
+  if (both.length < 2) return lookEditor(d);
   const at = store.ui.lookHalf === 'left' ? 0 : 1;
   const half = both[at], other = both[1 - at];
   const same = () => {
     const color = half.settings.color || '', gradient = gradientOf(half.address, color);
     patchDevice(other.address, { icon: half.settings.icon || 'auto', ...(gradient ? { gradient } : { color }) });
   };
-  return h('details', { class: 'lookbox', 'data-key': 'look-' + d.address },
-    h('summary', null, 'Icon and colour'),
-    h('div', { class: 'wrap gap8' },
+  return [h('div', { class: 'wrap gap8' },
       group({ label: 'Which half', view: true, value: at, options: [[0, 'Left half'], [1, 'Right half']], onPick: (v) => { store.ui.lookHalf = v ? 'right' : 'left'; emit(); } }),
       h('button', { type: 'button', class: 'act', onclick: same }, at ? 'Use on the left half too' : 'Use on the right half too'),
       both.filter((x) => x !== d).map((x) => savedBadge(store, 'device:' + x.address))),
     h('p', { class: 'note' }, 'Each half keeps its own look. Together they’re shown side by side.'),
-    lookEditor(half));
+    lookEditor(half)];
 }
 
 const iconName = (id) => DEVICE_ICONS.concat(JOYCON_ICONS).find(([i]) => i === id)[1];
@@ -201,14 +206,12 @@ function lookEditor(d) {
 }
 
 // ---------- a node's ----------
-export function nodeLookBox(n) {
+function nodeLookChoice(n) {
   const { icon, color } = nodeLook(n.serial);
   const save = (part) => setNodeLook(n.serial, part);
-  return h('details', { class: 'lookbox', 'data-key': 'nlook-' + n.serial },
-    h('summary', null, 'Icon and colour'),
-    h('p', { class: 'lbl inl' }, 'Icon', savedBadge(store, 'look:' + n.serial)),
+  return [h('p', { class: 'lbl inl' }, 'Icon', savedBadge(store, 'look:' + n.serial)),
     iconGrid({ groups: NODE_ICONS, chosen: icon || 'auto', auto: 'node', autoTitle: 'Auto: a node', color, onPick: (id) => save({ icon: id === 'auto' ? '' : id }) }),
     h('p', { class: 'lbl' }, 'Colour'),
     swatches({ label: 'Colour', color, none: true, onPick: (c) => save({ color: c }) }),
-    h('p', { class: 'note' }, 'Shown wherever this node is, on every server. Its line on the Signal page has the colour too.'));
+    h('p', { class: 'note' }, 'Shown wherever this node is, on every server. Its line on the Signal page has the colour too.')];
 }

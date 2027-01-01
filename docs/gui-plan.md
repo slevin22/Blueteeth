@@ -97,8 +97,8 @@ the slim bar into a bottom row.
 | **Devices** | What's paired, how is each presented, and its settings | A table with search, filters and sorting; a device's details open beside it and close again (`devtable.js`) |
 | **Players** | Who is player 1-8? | Eight slots on a baseline, device discs standing on them |
 | **Add** | Pair a new device | A step bar (put in pairing mode → find → pair → set up), scan results with live signal |
-| **Nodes** | The nodes (the boards): where, how connected, firmware, health | One card per node with its link and load |
-| **Firmware** | Flash a new node; update existing ones | Five-step guide for a new board, then a list of nodes with their version (a node newer than this PC's firmware shows "Newer than this PC's"; the Nodes page offers **Go back to x.y.z**, always confirmed first, node firmware 0.11.25+, docs/ota.md §9) |
+| **Nodes** | The nodes (the boards): where, how connected, firmware, health | One card per node with its link and load; each opens the node's own page (`node-page.js`) |
+| **Firmware** | Flash a new node; update existing ones | One guide for a new board, with a tab for the Picos (first) and one for ESP32 boards; a closed tab says when a board waits there, then a list of nodes with their version (a node newer than this PC's firmware shows "Newer than this PC's"; the Nodes page offers **Go back to x.y.z**, always confirmed first, node firmware 0.11.25+, docs/ota.md §9) |
 | **Radio** | What does a node's radio do with its time, and what does it hear? | Nodes from firmware 0.15.0, reporting only while the page is open: an estimate of each second (LE, Classic, listening), adverts, silence, traffic, USB events, and the channels each connection avoids (owner, 2026-12-25; `service/web/pages/radio.js`) |
 | **Signal** | Why did that device connect there? Tune roaming | RSSI over time per device, per node, with the threshold drawn in (built, §6.3) |
 | **Network** | Nodes over Wi-Fi (next work) | Node links drawn as USB or Wi-Fi, latency per node |
@@ -113,6 +113,18 @@ what it changes. So **Play → Phone controller** is its own page, not a panel b
 rules; **Network → Who may connect** is its own page, as it covers nodes and servers too, not only Remote
 access; **Settings → Updates** has the check, the channel, the upgrade and the Update address, which were in
 General and Advanced. A client, which has no Play pages, has the phone controller under Remote access.
+How servers listen for nodes (Allow nodes over Wi-Fi, the port, Hold off Wi-Fi scans) is on **Network → Wi-Fi**.
+
+**How values are shown** (owner, 2026-12-31):
+- **A word with the number:** "Good, −58 dBm", and one mark for weak in every signal bar (`signalText`, `signalBar`).
+- **One fact once:** not in a table and a drawing of the same page, nor in two pages' settings.
+- **What it does now on top** (`.readouts`), then its settings in groups by subject; serials and addresses folded.
+- **A pop-up** (`popup.js`) only for a short choice that is made and left: where a device plays, an icon, adding or
+  joining a server. Forms that are written at length and "are you sure?" stay in the page.
+- **A hint is one sentence;** the rest of a long one is under More (`fold`). A cost or a risk is in the first sentence.
+- **Lined up:** every panel has the same side padding, headings of panels side by side are level, a fold's arrow comes
+  after its heading, and a setting's label and control keep to their two columns.
+- **As tall as what it says:** no panel is stretched to the window's end.
 
 ### 3.1 Glossary: the words the window uses (approved 2026-12-16)
 
@@ -471,8 +483,8 @@ From plan §3.4.
 | Grace period after a handoff or lost link | G | off · 2 · 5 · 10 s | 5 s |
 
 Built 2026-12-16 (service side of firmware 0.11, `docs/room-choosing.md` "Service 0.11
-side"): Settings → **Choosing a room** has all of these; the Signal page's panel keeps the
-common ones with a link there. Applies at once; keys 0x04–0x08 go to every 0.11 node.
+side"): Settings → **Choosing a node** has all of these; the Signal page links there (its own panel went on
+2026-12-31: the same settings in two places). Applies at once; keys 0x04–0x08 go to every 0.11 node.
 
 The Signal page draws each threshold on the chart it changes, so the effect is visible.
 
@@ -678,7 +690,7 @@ says "Needs node firmware 0.10 — update it from the Firmware page".
   `BONDS_GET` doesn't bring it back). The device's own settings are dropped too. In a cluster every
   server does the same for its own nodes, for a device without a bond (a Switch 2 controller) too,
   and one that was off does it when it's back.
-- **Node settings** (Nodes page, selected node): from the node's `NODE_SETTINGS`; only listed keys
+- **Node settings** (the node's own page): from the node's `NODE_SETTINGS`; only listed keys
   show. Room name and Signal correction are service-side (config.toml `[nodes.<serial>]`).
   Signal correction is used when choosing the node that pairs; nothing else picks nodes by signal
   yet, so roaming doesn't use it.

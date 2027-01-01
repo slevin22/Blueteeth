@@ -1,5 +1,5 @@
 import { store, emit, LAN, readControls, deviceAction, role, lend } from '../api.js';
-import { h, s, mark, choose, dbm, num, batteryText, devLabel, visibleDevices, nodeBySerial, nodeName, nodeOf, isPlayer, weakPct, weakLevel, errorLine, isConsole } from '../dom.js';
+import { h, s, mark, choose, signalText, signalBar, num, batteryText, devLabel, visibleDevices, nodeBySerial, nodeName, nodeOf, isPlayer, weakLevel, errorLine, isConsole } from '../dom.js';
 import { controller, familyOf, familyInfo, paintKnobs, paintTouch, motionView, paintMotion, keyboard, mouse, paintHeld } from '../testviews.js';
 import { buttonName } from './quick.js';
 import { checkup, measuring, sample } from './checkup.js';
@@ -204,10 +204,8 @@ function connection(st, d) {
   return h('div', { class: 'pd-conn', role: 'group', 'aria-label': 'How ' + devLabel(d) + ' is connected' },
     h('div', { class: 'pd-signal' },
       h('div', { class: 'between sm' }, h('span', { class: 'inl' }, mark(d.rssi == null ? 'asleep' : weak ? 'weak' : 'live'), 'Signal'),
-        h('span', { class: 'mono' }, dbm(d.rssi) + (d.rssi == null ? '' : weak ? ', weak' : d.rssi >= -60 ? ', strong' : ', good'))),
-      h('span', { class: 'bar', 'aria-hidden': 'true' },
-        d.rssi != null ? h('span', { class: 'fill' + (weak ? ' weak' : ''), style: { width: weakPct(d.rssi) + '%' } }) : null,
-        h('span', { class: 'tick', style: { left: weakPct(weakAt) + '%' } }))),
+        h('span', { class: 'mono' }, signalText(d.rssi, weakAt))),
+      signalBar(d.rssi, weakAt)),
     h('div', { class: 'dgrid' }, facts.map(([k, v]) => h('div', { class: 'between sm srow' }, h('span', { class: 'muted' }, k), h('span', { class: 'wrapany' }, v)))));
 }
 
@@ -237,7 +235,7 @@ function canRumble(gp) {
 }
 
 // ---------- the picture ----------
-const stickText = (key, name) => h('div', { class: 'pd-trig' }, h('span', { class: 'sm' }, name), h('span', { class: 'mono sm', 'data-sv': key }, 'x 0.00  y 0.00'));
+const stickText = (key, name) => h('div', { class: 'pd-trig' }, h('span', { class: 'sm' }, name), h('span', { class: 'mono sm', 'data-sv': key }, 'x  0.00   y  0.00'));
 function trigBar(i, name) {
   return h('div', { class: 'pd-trig' },
     h('span', { class: 'sm' }, name),
@@ -252,9 +250,10 @@ function raw(gp, names) {
   return h('div', { class: 'pd-raw' },
     h('p', { class: 'lbl' }, 'Buttons (' + gp.buttons.length + ')'),
     h('div', { class: 'pd-grid' }, gp.buttons.map((b, i) =>
-      h('div', { class: 'pd-cell', 'data-rb': i }, h('span', { class: 'muted sm ell' }, (names && names[i]) || 'Button ' + i), h('span', { class: 'mono sm', 'data-rbv': i }, '0.00')))),
-    h('p', { class: 'lbl topgap12' }, 'Axes (' + gp.axes.length + ')'),
-    h('div', { class: 'pd-grid' }, gp.axes.map((a, i) =>
+      h('div', { class: 'pd-cell', 'data-rb': i }, h('span', { class: 'muted sm ell' }, (names && names[i]) || 'Button ' + i), h('span', { class: 'mono sm', 'data-rbv': i })))),
+    // The picture has the sticks' numbers already.
+    names && gp.axes.length <= 4 ? null : h('p', { class: 'lbl topgap12' }, 'Axes (' + gp.axes.length + ')'),
+    names && gp.axes.length <= 4 ? null : h('div', { class: 'pd-grid' }, gp.axes.map((a, i) =>
       h('div', { class: 'pd-cell', 'data-ra': i }, h('span', { class: 'muted sm ell' }, (names && AXES[i]) || 'Axis ' + i), h('span', { class: 'mono sm', 'data-rav': i }, '0.00')))));
 }
 
@@ -290,7 +289,7 @@ function paint(root, gp) {
     for (const [key, ax, ay] of [['l', 0, 1], ['r', 2, 3]]) {
       const x = gp.axes[ax] || 0, y = gp.axes[ay] || 0;
       const t = root.querySelector('[data-sv="' + key + '"]');
-      if (t) setText(t, 'x' + f2(x) + '  y' + f2(y));
+      if (t) setText(t, 'x ' + f2(x) + '   y ' + f2(y));
     }
     paintKnobs(root, gp.axes);
     for (const i of [6, 7]) {
@@ -305,7 +304,9 @@ function paint(root, gp) {
     const i = Number(el.getAttribute('data-rb'));
     el.classList.toggle('on', bpressed(gp, i));
     const t = el.querySelector('[data-rbv]');
-    if (t) setText(t, bval(gp, i).toFixed(2));
+    // A number only for one that is pressed part of the way.
+    const v = bval(gp, i);
+    if (t) setText(t, v > 0 && v < 1 ? v.toFixed(2) : '');
   }
   for (const el of root.querySelectorAll('[data-ra]')) {
     const i = Number(el.getAttribute('data-ra'));

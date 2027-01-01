@@ -3,17 +3,6 @@ import { roomsPanel } from '../places.js';
 import { bluetoothInfo, ownAddressNotice, updatable } from './nodes.js';
 import { h, s, checkIcon, triIcon, updateNotice, clockNotice, hhmm, devLabel, visibleDevices, liveSlots, realNodes, weakLevel, aboutTime } from '../dom.js';
 
-function ring(taken, total) {
-  const f = total ? Math.min(1, taken / total) : 0;
-  const a = Math.PI * f;
-  const x = (100 - 80 * Math.cos(a)).toFixed(1), y = (100 - 80 * Math.sin(a)).toFixed(1);
-  return s('svg', { viewBox: '0 0 200 110', class: 'ringsvg', role: 'img', 'aria-label': taken + ' of ' + total + ' player slots taken' },
-    s('path', { d: 'M20 100a80 80 0 0 1 160 0', fill: 'none', stroke: 'var(--line)', 'stroke-width': 14, 'stroke-linecap': 'round' }),
-    f > 0 ? s('path', { d: 'M20 100a80 80 0 0 1 ' + (f >= 1 ? '160 0' : (x - 20) + ' ' + (y - 100)), fill: 'none', stroke: 'var(--live)', 'stroke-width': 14, 'stroke-linecap': 'round' }) : null,
-    s('text', { x: 100, y: 84, 'text-anchor': 'middle', 'font-size': 30, 'font-weight': 700, fill: 'var(--text)' }, taken + ' of ' + total),
-    s('text', { x: 100, y: 104, 'text-anchor': 'middle', 'font-size': 12, fill: 'var(--muted)' }, 'player slots taken'));
-}
-
 const driverName = (st) => (st.service.system === 'Linux' ? 'USB/IP driver' : 'usbip-win2 driver');
 
 const DAYS = ['Mondays', 'Tuesdays', 'Wednesdays', 'Thursdays', 'Fridays', 'Saturdays', 'Sundays'];
@@ -56,9 +45,8 @@ export default function home({ chip }) {
   // Switched off by somebody and easily forgotten: counted at the top while there are any.
   const btOff = st.features?.node_bluetooth ? boards.filter((n) => bluetoothInfo(n).off).length : 0;
   const paused = (st.computers?.cluster?.members || []).filter((m) => m.paused || m.unfit).length;
-  const slots = st.players?.slots || 4;
   const live = liveSlots(st);
-  const taken = live.filter(Boolean).length;
+  const held = live.filter((p) => p?.held).length, playing = live.filter((p) => p && !p.held).length, free = live.length - held - playing;
   const unnumbered = st.players?.unnumbered || [];
   const lines = store.log.slice(-4).reverse();
 
@@ -95,8 +83,8 @@ export default function home({ chip }) {
   const setup = setupPanel(st, boards, devs);
 
   const players = h('section', { class: 'panel c-br players', 'aria-labelledby': 'pl-h' },
-    h('h2', { id: 'pl-h', class: 'h2' }, 'Players'),
-    ring(taken, slots),
+    h('div', { class: 'between panelhead' }, h('h2', { id: 'pl-h', class: 'h2' }, 'Players'),
+      h('span', { class: 'sm muted' }, [playing + ' playing', held ? held + ' held' : '', free ? free + ' free' : ''].filter(Boolean).join(', '))),
     h('div', { class: 'stack2' },
       live.map((p, i) => {
         const n = i + 1;

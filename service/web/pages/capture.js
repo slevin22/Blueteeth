@@ -1,7 +1,7 @@
 // Diagnose → Capture: every step of every Bluetooth connection, on all servers and their nodes together, and what
 // became of each try (service: web/capture.rs; firmware/src/bt_capture.c). It runs on with the page closed.
 import { store, emit, readCapture, setCapture } from '../api.js';
-import { h, s, group, choose, notice, errorLine, mark, devLabel, nodeName } from '../dom.js';
+import { h, s, group, notice, errorLine, mark, devLabel, nodeName } from '../dom.js';
 import { clusterServers } from '../scope.js';
 import { download } from '../tools.js';
 

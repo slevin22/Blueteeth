@@ -56,8 +56,8 @@ export function scopePicker(where) {
       members(cl).map((x) => h('option', { value: x.id, selected: s === x.id },
         (x.this ? 'This PC (' + x.name + ')' : x.name) + (x.state === 'away' ? ', offline' : '')))),
     h('span', { class: 'note nomar' }, s === DEFAULT
-      ? 'Settings marked “Per server” change for every server without its own value.'
-      : 'Settings marked “Per server” change only for ' + nameOf(m) + '; the rest are the same on every server.'));
+      ? 'Each counts on every server. Pick one server to give it a value of its own.'
+      : 'A change here gives ' + nameOf(m) + ' its own value. A setting that doesn’t say whose value it is, is the same on every server.'));
 }
 
 // One per-server setting as the picker shows it: { value, onPick, tag } for the page's own control and layout.
@@ -75,9 +75,8 @@ export function scoped(path, mine, setMine) {
     return {
       value: def,
       onPick: (v) => setPerServer(DEFAULT, path, v),
-      // The picker above says what "Per server" means; only a server that differs is worth a line of its own.
-      tag: h('span', { class: 'pstag' }, h('b', null, 'Per server'),
-        own.length ? ' · ' + own.map(nameOf).join(', ') + (own.length === 1 ? ' has its own' : ' have their own') : null),
+      // Only a server that differs is worth a line.
+      tag: own.length ? h('span', { class: 'pstag' }, own.map(nameOf).join(', ') + (own.length === 1 ? ' has its own value' : ' have their own values')) : null,
     };
   }
   const m = all.find((x) => x.id === s);
@@ -86,8 +85,8 @@ export function scoped(path, mine, setMine) {
   return {
     value: has ? theirs[path] : def,
     onPick: (v) => { if (has || !same(v, def)) setPerServer(s, path, v); },
-    tag: h('span', { class: 'pstag' + (has ? ' own' : '') }, h('b', null, 'Per server'),
-      has ? ' · ' + nameOf(m) + '’s own value ' : ' · the cluster default; change it to give ' + nameOf(m) + ' its own',
+    tag: h('span', { class: 'pstag' + (has ? ' own' : '') },
+      has ? nameOf(m) + '’s own value ' : 'Same as the cluster',
       has ? h('button', { type: 'button', class: 'act sm', 'aria-label': 'Use the cluster default on ' + nameOf(m), onclick: () => setPerServer(s, path, null) }, 'Use the cluster default') : null),
   };
 }

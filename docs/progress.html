@@ -138,6 +138,17 @@ const todo=[
 ["low", "2026-12-17", "RGB and dimmable lights on ESP32 boards"]];
 // [day, 1 if it waits to be tried, what]
 const done=[
+["2026-12-31", 1, "Set up a node is one panel on the Firmware page, with a tab for the Picos and one for ESP32 boards. The closed tab says when a board is waiting there"],
+["2026-12-31", 0, "Everything in the window lines up: the same edges in every panel, level headings, labels and controls in columns, and no panels stretched to the window’s end. Measured on every page, also at tablet and phone width"],
+["2026-12-31", 1, "Each node has its own page, with what it does now on top and its settings in groups. The Nodes page is a short overview"],
+["2026-12-31", 1, "Pop-ups for quick choices: where a device plays and connects, icons and colours, adding a server and joining a cluster"],
+["2026-12-31", 1, "Clearer displays: signals say good, fair or weak beside the number, long hints fold, and the node and Wi-Fi settings that stood in two places are in one"],
+["2026-12-31", 0, "An audit of every page: Phone controller, Coverage, Who may connect and Updates have pages of their own"],
+["2026-12-31", 0, "The service’s code is in smaller, clearly named files, with diagrams of its crates and how they work together"],
+["2026-12-31", 1, "Coverage: walk around with a controller and see which node hears it best in each spot. Only Bluetooth LE devices can measure every node, and they disconnect for some seconds"],
+["2026-12-31", 1, "Only devices on a server’s own subnets may connect, until you let other subnets in under Network → Who may connect. Tailscale and other VLANs need letting in after updating"],
+["2026-12-31", 1, "A phone as a controller, or as a keyboard and mouse with the keys phones lack. It lags a little, plays only on the PC that invited it, and an iPhone can’t vibrate"],
+["2026-12-31", 1, "Turbo and macros in button profiles, a stick check-up that suggests a dead zone, and a battery forecast for the evening you usually play"],
 ["2026-12-31", 1, "A PC’s own Bluetooth adapter hears devices that call sooner while it serves others: two connected devices left it a tenth of its hearing. An idle mouse or keyboard now gets a slower connection after 30 seconds, until it’s used again"],
 ["2026-12-31", 0, "The service is split into five crates: testing one part after a change builds in about 2 seconds instead of 10, building all tests in 7"],
 ["2026-12-31", 0, "In a narrow window, the side list of Settings and the Guide fills the width instead of leaving a gap beside it"],
@@ -644,7 +655,12 @@ addEventListener('hashchange',tab);tab();
 // Newest first. An id never changes: the log and deletions are kept under it. why: what Claude is needed for; claude: Claude
 // can do it without the owner, and how.
 const tests=[
-{"id": "busy-adapter-0-9-8-dev-63", "title": "A busy adapter hears sooner (0.9.8-dev.63)", "how": "On the PC whose own adapter is the node, leave the mouse and keyboard alone for a minute, then press a button on a controller beside it: it should connect quickly. Then move the mouse: the first moment may be slightly less smooth, after that it should be as always. Tell Claude if the mouse lags or drops out"},
+{"id": "node-page-0-9-8-dev-76", "title": "Node pages and pop-ups (0.9.8-dev.76)", "how": "Open a node from the Nodes page and change its room or light. On Home, click a controller and move it to another PC or node in the pop-up. Everything you used before should be there; tell Claude what you can’t find"},
+{"id": "subnets-0-9-8-dev-76", "title": "Who may connect (0.9.8-dev.76)", "how": "After updating, check that every node, server and browser still connects. Anything on another subnet or Tailscale is refused until you let its subnet in: Network → Who may connect lists it with a button"},
+{"id": "phone-controller-0-9-8-dev-76", "title": "Phone as a controller (0.9.8-dev.76)", "how": "Turn on remote access, open Play → Phone controller and scan the code with a phone. Play something for a minute, then let it type and use the mouse"},
+{"id": "coverage-0-9-8-dev-76", "title": "Coverage (0.9.8-dev.76)", "how": "On Nodes → Coverage, measure with an Xbox controller in two or three spots. The controller disconnects for some seconds at each"},
+{"id": "turbo-checkup-0-9-8-dev-76", "title": "Turbo, macros and the stick check-up (0.9.8-dev.76)", "how": "Give a button turbo in a button profile and hold it in a game. Then run Check the sticks on Diagnose → Test"},
+{"id": "busy-adapter-0-9-8-dev-63", "title": "A busy adapter hears sooner (0.9.8-dev.76)", "how": "On the PC whose own adapter is the node, leave the mouse and keyboard alone for a minute, then press a button on a controller beside it: it should connect quickly. Then move the mouse: the first moment may be slightly less smooth, after that it should be as always. Tell Claude if the mouse lags or drops out"},
 {"id": "own-controller-settings-0-9-8-dev-58", "title": "A controller’s own settings (0.9.8-dev.58)", "how": "On the DualSense’s device page, under Tuning, give it another right stick sensitivity than in Settings and play on the Switch: only that controller should change. Set it back to Default: it follows Settings again"},
 {"id": "touchpad-glide-0-9-8-dev-56", "title": "Glide at edge (0.9.8-dev.56)", "how": "Settings → Controller defaults: set Glide at edge to 10 %. On the Switch, slide to the edge of the DualSense’s touchpad and hold: the camera should keep turning until you lift or slide back. Tell Claude if it goes on too fast or too slow"},
 {"id": "dualsense-on-esp32-0-9-8-dev-55", "title": "DualSense on the ESP32 node (0.9.8-dev.55)", "how": "Update the ESP32 node to firmware 0.23.1, choose it as the node for the DualSense on its device page, and play for a minute. The node should stay online and the controller should respond. If not, keep controllers off that node"},

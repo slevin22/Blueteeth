@@ -34,11 +34,11 @@ function findings(st, weakDbm) {
   for (const n of nodes) {
     const name = nodeLabel(n);
     const to = '#/nodes/' + encodeURIComponent(n.serial);
-    if (!n.plugged_in) { add(name + ' is offline', offlineText(n).replace(/^Offline: /, 'Likely reason: ') + '. Devices connect through your other nodes meanwhile.', to, 'Its page', { node: n.serial }); continue; }
+    if (!n.plugged_in) { add(name + ' is offline', offlineText(n).replace(/^Offline: /, 'Likely reason: ') + '. Devices connect through your other nodes meanwhile.', to, 'Open ' + name, { node: n.serial }); continue; }
     if (st.features?.node_bluetooth && bluetoothInfo(n).off) add(name + ' has Bluetooth off', 'Nothing connects through it until it’s on again.', to, 'Turn it on', { node: n.serial });
-    if (recentStutter(n, 600)) { const [what, why] = stutterParagraphs(n); add('Input stuttered through ' + name, what + ' ' + why, to, 'Its page', { node: n.serial }); }
-    else if (n.latency_warning) add(name + ' is slow', 'Inputs take about ' + Math.round(typicalMs(n)) + ' ms to arrive. ' + (n.link === 'wifi' ? 'Its Wi-Fi is weak or busy: move it nearer the router, or plug it into a PC by USB.' : 'Try another USB port.'), to, 'Its page', { node: n.serial });
-    if (n.link === 'wifi' && n.wifi?.rssi != null && n.wifi.rssi <= -75) add(name + '’s Wi-Fi is weak (' + dbm(n.wifi.rssi) + ')', 'Input through it can lag or stutter. Move the node or the access point nearer.', to, 'Its page', { node: n.serial });
+    if (recentStutter(n, 600)) { const [what, why] = stutterParagraphs(n); add('Input stuttered through ' + name, what + ' ' + why, to, 'Open ' + name, { node: n.serial }); }
+    else if (n.latency_warning) add(name + ' is slow', 'Inputs take about ' + Math.round(typicalMs(n)) + ' ms to arrive. ' + (n.link === 'wifi' ? 'Its Wi-Fi is weak or busy: move it nearer the router, or plug it into a PC by USB.' : 'Try another USB port.'), to, 'Open ' + name, { node: n.serial });
+    if (n.link === 'wifi' && n.wifi?.rssi != null && n.wifi.rssi <= -75) add(name + '’s Wi-Fi is weak (' + dbm(n.wifi.rssi) + ')', 'Input through it can lag or stutter. Move the node or the access point nearer.', to, 'Open ' + name, { node: n.serial });
   }
   for (const d of visibleDevices(st)) {
     if (!d.connected) continue;
@@ -58,7 +58,7 @@ function findings(st, weakDbm) {
 function told(l) {
   const t = l.text;
   if (/input stuttered/i.test(t)) {
-    return { kind: 'weak', advice: /cause: .*scan/i.test(t) ? 'The PC was looking for Wi-Fi networks. A network cable avoids it, or Network → Servers → “Hold off Wi-Fi scans while playing”.' : 'A busy or weak Wi-Fi link is the usual cause. Try the node on USB.' };
+    return { kind: 'weak', advice: /cause: .*scan/i.test(t) ? 'The PC was looking for Wi-Fi networks. A network cable avoids it, or Network → Wi-Fi → “Hold off Wi-Fi scans while playing”.' : 'A busy or weak Wi-Fi link is the usual cause. Try the node on USB.' };
   }
   if (/let go|weak|handed off|refus/i.test(t)) return { kind: 'weak', advice: /handed off|let go|weak/i.test(t) ? 'Its signal was weak there, so another node could take it.' : null };
   if (/disconnect|unplugged|lost|dropped|timed out|offline/i.test(t)) return { kind: 'asleep', advice: null };
@@ -83,7 +83,7 @@ export default function diagnose({ chip }) {
   // What isn't about one device or node (the driver, a paused server, no node at all) shows whatever is picked.
   const its = about && (nodeOf(about) || about.room?.node);
   const shownFinds = about ? found.filter((f) => (!f.device && !f.node) || f.device === about.address || (f.node && f.node === its)) : found;
-  if (about && !about.connected) shownFinds.push({ title: devLabel(about) + ' isn’t connected', steps: checks(st, about), link: ['#/devices/' + about.address, 'Its page'] });
+  if (about && !about.connected) shownFinds.push({ title: devLabel(about) + ' isn’t connected', steps: checks(st, about), link: ['#/devices/' + about.address, 'Open ' + devLabel(about)] });
 
   const pick = h('label', { class: 'inl push' }, h('span', { class: 'sm muted' }, 'About'),
     h('select', { class: 'fld', 'data-view': '', 'aria-label': 'About which device', onchange: (e) => { ui.diagDev = e.target.value || null; emit(); } },

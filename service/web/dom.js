@@ -288,12 +288,23 @@ export function field({ id, value, label, mono, width, onCommit, type, disabled,
 export function badInput(errs, key, ok, msg) { if (ok) delete errs[key]; else errs[key] = msg; return !ok; }
 export function inputNote(errs, key) { return errs[key] ? h('p', { class: 'sm bad nomar', role: 'alert' }, errs[key]) : null; }
 
+// A hint: what the setting does in a line or two, and the rest, if that is long, under More. What is kept from nobody's
+// eyes (a cost, a risk) belongs in the first sentence.
+export function fold(text) {
+  if (typeof text !== 'string' || text.length < 200) return text;
+  const ends = [...text.matchAll(/[.!?] (?=[A-Z“0])/g)].map((m) => m.index + 1);
+  const at = ends.find((i) => i >= 45);
+  if (!at || text.length - at < 90) return text;
+  return [text.slice(0, at) + ' ', h('details', { class: 'more' }, h('summary', null, 'More'), text.slice(at + 1))];
+}
+export const note = (...text) => h('div', { class: 'note' }, text.length === 1 ? fold(text[0]) : text);
+
 // One settings row: label | control | hint.
 export function row({ label, forId, control, hint }) {
   return h('div', { class: 'set' },
     forId ? h('label', { for: forId }, label) : h('span', { class: 'sl' }, label),
     control,
-    hint ? h('span', { class: 'hint' }, hint) : null);
+    hint ? h('div', { class: 'hint' }, Array.isArray(hint) ? hint.map(fold) : fold(hint)) : null);
 }
 
 // For what is said a while after something was done: then hidden, but it keeps its room, so nothing moves.
@@ -391,6 +402,16 @@ export function hhmmss(iso) {
   return isNaN(d) ? '' : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
 }
 export function dbm(v) { return v == null ? '—' : '−' + Math.abs(Math.round(v)) + ' dBm'; }
+// What a signal means, the same words everywhere: good from GOOD_DBM up, weak at the weak limit or below.
+export const GOOD_DBM = -65;
+export const WIFI_WEAK_DBM = -75;
+export const signalWord = (v, weak) => (v == null ? '' : v <= weak ? 'weak' : v >= GOOD_DBM ? 'good' : 'fair');
+// "Good, −58 dBm": the word first, for the number says little by itself.
+export function signalText(v, weak) { if (v == null) return '—'; const w = signalWord(v, weak); return w[0].toUpperCase() + w.slice(1) + ', ' + dbm(v); }
+// Its bar, with a mark where weak begins.
+export const signalBar = (v, weak, cls = '') => h('span', { class: 'bar' + cls, 'aria-hidden': 'true', title: 'Weak left of the mark (' + dbm(weak) + ')' },
+  v != null ? h('span', { class: 'fill' + (v <= weak ? ' weak' : ''), style: { width: weakPct(v) + '%' } }) : null,
+  h('span', { class: 'tick', style: { left: weakPct(weak) + '%' } }));
 export function pct(v) { return v == null ? '—' : Math.round(v) + ' %'; }
 export function num(v, unit, digits = 1) { return v == null ? '—' : (Number.isInteger(v) ? v : v.toFixed(digits)) + (unit ? ' ' + unit : ''); }
 

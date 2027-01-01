@@ -45,8 +45,9 @@ body:has(.over:not(:empty)){padding-bottom:120px}
 /* What was said about something done a while ago: gone, but its room stays. */
 .spent{visibility:hidden}
 @media (max-width:640px){.over{right:12px;bottom:84px;width:calc(100vw - 24px)}}
-.main>.grow{flex:1 1 auto}
-.main>.grow2,.col>.grow2{flex:1 1 auto}
+.main>.grow{flex:none}
+/* A page is as tall as what it says: panels beside each other end level, none is stretched down to the window's end. */
+.col>.grow2{flex:1 1 auto}
 .row{display:flex;flex-wrap:wrap;gap:12px;align-items:stretch}
 .col{display:flex;flex-direction:column;gap:12px;min-width:0}
 .col>:last-child{flex:1 1 auto}
@@ -60,13 +61,18 @@ body:has(.over:not(:empty)){padding-bottom:120px}
 .msg{max-width:640px;display:flex;flex-direction:column;gap:10px}
 
 .panel{background:var(--panel);border-radius:12px;padding:18px 22px;min-width:0}
-.c-tl{border-top-left-radius:56px;padding-left:30px;padding-top:24px}
-.c-tr{border-top-right-radius:56px;padding-right:30px;padding-top:24px}
+/* The same side padding as any panel, so what is inside lines up with the panels above and below. */
+.c-tl{border-top-left-radius:56px}
+.c-tr{border-top-right-radius:56px}
+/* The headings of panels side by side are level, with a button beside one of them or not. */
+.row>.panel>.h2:first-child,.row>.panel>.phead,.row>.panel>.between:first-child,.row>.col>.panel:first-child>.h2:first-child,.row>.col>.panel:first-child>.phead,.panelhead{min-height:36px;align-items:center}
+.row>.panel>.h2:first-child,.row>.col>.panel:first-child>.h2:first-child{display:flex}
+.panelhead{margin-bottom:6px}
 .c-br{border-bottom-right-radius:56px;padding-bottom:28px}
 .h1{font-size:24px;line-height:32px;font-weight:600}
 .h2{font-size:18px;line-height:24px;font-weight:600}
 .h3{font-size:14px;font-weight:600}
-.head{display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:12px 18px}
+.head{display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:12px 22px}
 .brand{font-size:24px;line-height:32px;font-weight:600}
 .roam{color:var(--brand)}
 .phead{display:flex;flex-wrap:wrap;align-items:baseline;gap:12px;margin-bottom:14px}
@@ -104,7 +110,6 @@ label.push>select{min-width:0}
 .stackg{display:flex;flex-direction:column;gap:16px}
 .pad8{padding:0 8px 10px}
 .pad10{padding:0 10px}
-.indent{margin-left:14px}
 .topgap{margin-top:14px}
 .topgap12{margin-top:12px}
 .endalign{align-items:flex-end}
@@ -139,6 +144,7 @@ select.fld{background:var(--panel)}
 .slider{display:flex;align-items:center;gap:10px}
 .slider input{width:220px;max-width:60vw;accent-color:var(--live)}
 .val{min-width:64px}
+input[type=checkbox],input[type=radio],input[type=range]{margin:0}
 input[type=checkbox]{width:18px;height:18px;accent-color:var(--live)}
 .check{display:flex;align-items:center;gap:10px}
 .saved{display:inline-flex;align-items:center;gap:6px;font-size:12px}
@@ -149,6 +155,8 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--live)}
 .spin{width:10px;height:10px;border-radius:50%;border:2px solid var(--edge);border-top-color:var(--live);display:inline-block}
 .notice{display:flex;gap:10px;align-items:flex-start;padding:10px 14px;border-radius:10px;background:var(--raised);font-size:13px;margin:6px 0 12px}
 .notice.warn svg{color:var(--changed);flex:none;margin-top:3px}
+.main>.notice{margin:0}
+.notice .link{display:inline;margin:0;font-size:inherit}
 .notice code{background:var(--page);padding:0 4px;border-radius:4px}
 
 /* Marks: shape plus colour, never colour alone */
@@ -166,11 +174,17 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--live)}
 .disc.off{border:1.5px solid var(--skipped);color:var(--muted)}
 .disc.sm22{width:22px;height:22px;font-size:12px}
 .disc.sm22.on{box-shadow:none}
+.discicon{width:32px;height:32px;display:grid;place-items:center;flex:none}
+.discicon.off{opacity:.55}
 
 /* The parts of a page (Play, Nodes, Diagnose…) */
 .tabs{display:flex;flex-wrap:wrap;gap:4px;padding:4px;border-radius:12px;background:var(--panel);align-self:flex-start;max-width:100%}
 .tabs>a{height:32px;padding:0 14px;border-radius:8px;display:inline-flex;align-items:center;color:var(--muted)}
-.tabs>a:hover{background:var(--raised)}
+.tabs>a:hover,.tabs>button:hover{background:var(--raised)}
+.tabs>button{height:32px;padding:0 14px;border-radius:8px;display:inline-flex;align-items:center;gap:8px;color:var(--muted)}
+.tabs>button[aria-selected="true"]{background:var(--text);color:var(--page);font-weight:600}
+.tabs.inpanel{background:var(--page)}
+.live{color:var(--live)}
 .tabs>a[aria-current="page"]{background:var(--text);color:var(--page);font-weight:600}
 
 /* Home */
@@ -188,11 +202,13 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--live)}
 a.pcrow:hover{background:var(--raised)}
 .pcrow .pill{height:22px}
 .pcrow.paused{box-shadow:inset 0 0 0 1.5px var(--failed)}
-.kindicon{flex:none;color:var(--muted)}
+/* The icon column is as wide as a device's player number, so names start on one line. */
+.rowicon{width:34px;flex:none;display:grid;place-items:center}
+.kindicon{color:var(--muted)}
 .dev.open{background:var(--line)}
 button.dev{width:100%}
 [draggable=true]{cursor:grab}
-.playpick{padding:10px;border-radius:10px;background:var(--panel);display:flex;flex-direction:column;gap:8px}
+.playpick{display:flex;flex-direction:column;gap:8px}
 .placeedit{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;align-items:center;font-size:12px}
 .placeedit .fld{width:100%}
 .newroom{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
@@ -203,7 +219,6 @@ button.dev{width:100%}
 .choose{width:240px;min-width:0;max-width:100%}
 .inl>.choose{width:auto}
 .detail .colc>select.fld{width:240px}
-.trow select{width:168px}
 .listp .grp{flex-wrap:nowrap}
 .listp .grp>button{padding:0 9px;white-space:nowrap}
 .actions>.sm{line-height:20px}
@@ -282,9 +297,10 @@ button.dev{width:100%}
 .dashed{padding:14px 10px;font-size:12px;color:var(--muted);border:1px dashed var(--edge);border-radius:10px}
 .sleepers{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:14px;padding:10px 6px 0;border-top:1px solid var(--line)}
 .pill{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px;border-radius:6px;background:var(--raised);font-size:12px}
-.ringsvg{width:100%;max-width:300px;display:block;margin:6px auto 0}
-.ringsvg text{font-family:Inter,system-ui,sans-serif}
 .prow{display:grid;grid-template-columns:24px 1fr auto;gap:10px;align-items:center;min-height:28px;padding:2px 6px;border-radius:6px}
+.homeside>:last-child{flex:none}
+.players .ell{white-space:normal}
+.players .prow{margin:0 -6px}
 .prow:hover{background:var(--raised)}
 .ev{display:grid;grid-template-columns:44px minmax(0,1fr);gap:8px;overflow-wrap:anywhere;font-size:12px;line-height:18px;padding:3px 0}
 
@@ -304,7 +320,7 @@ button.dev{width:100%}
 .joybox>.grow{min-width:260px}
 .partner{display:flex;flex-direction:column;gap:6px;margin-top:10px;max-width:420px}
 .partner .fld{width:100%}
-.trow{display:grid;grid-template-columns:1fr auto auto;gap:12px;align-items:center;min-height:28px;border-bottom:1px solid var(--line)}
+.trow{display:grid;grid-template-columns:minmax(0,1fr) 190px;gap:12px;padding:3px 0;align-items:center;min-height:28px;border-bottom:1px solid var(--line)}
 .sparkbox{padding:10px 12px;border-radius:12px;background:var(--page);margin-bottom:8px}
 .srow{min-height:24px}
 .qslist{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
@@ -319,7 +335,7 @@ button.dev{width:100%}
 .actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding-top:14px;border-top:1px solid var(--line);margin-top:auto}
 .actions .right{margin-left:auto}
 .rchints{flex-basis:100%;display:flex;flex-direction:column;gap:2px}
-.tsel{min-width:0;max-width:150px;height:28px;padding:0 6px}
+.tsel{min-width:0;width:100%;height:28px;padding:0 6px}
 .diag{flex-basis:100%;padding:10px 12px;border-radius:12px;background:var(--page);display:flex;flex-direction:column;gap:8px}
 .dgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));column-gap:24px}
 .dctl{display:flex;flex-wrap:wrap;align-items:center;gap:12px}
@@ -380,8 +396,8 @@ button.dev{width:100%}
 
 /* Nodes, Firmware */
 .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
-.ncard{display:flex;flex-direction:column;align-items:stretch;gap:2px;padding:16px;border-radius:12px;min-height:220px;background:var(--panel);text-align:left}
-.ncard.sel{background:var(--raised);box-shadow:inset 0 3px 0 var(--text)}
+.ncard{display:flex;flex-direction:column;align-items:stretch;gap:2px;padding:16px;border-radius:12px;background:var(--panel);text-align:left}
+a.ncard:hover{background:var(--raised)}
 .ncard.btoff>:not(:first-child){opacity:.55}
 .btbadge{margin-left:auto;height:22px;border:1.5px solid var(--failed);color:var(--failed);background:color-mix(in srgb,var(--failed) 14%,transparent);font-weight:700;white-space:nowrap}
 /* Something switched off, counted at the top of Home. */
@@ -403,8 +419,21 @@ button.dev{width:100%}
 .slotbar{display:flex;gap:4px;margin:8px 0 2px}
 .slotbar span{flex:1;height:10px;border-radius:3px;background:var(--line)}
 .slotbar span.u{background:var(--live)}
-.kvs{display:grid;grid-template-columns:1fr auto;gap:2px 10px;margin-top:8px;font-size:12px}
-.nset .cols>.colc{flex:1 1 360px}
+/* Panels side by side that each keep their own height. */
+.row.loose{align-items:flex-start}
+.row.loose>.col>:last-child{flex:none}
+.nset .note{margin-bottom:0}
+.backlink{align-self:flex-start;color:var(--live);font-weight:500;text-decoration:none}
+.backlink:hover{text-decoration:underline}
+.more{display:inline}
+.more[open]{display:block}
+/* What folds: its heading starts where the text does, and the arrow comes after it. */
+summary{cursor:pointer;list-style:none}
+summary::-webkit-details-marker{display:none}
+summary::after{content:'';display:inline-block;width:6px;height:6px;margin-left:8px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:translateY(-2px) rotate(45deg)}
+details[open]>summary::after{transform:translateY(1px) rotate(-135deg)}
+.more>summary{display:inline;color:var(--live)}
+.more[open]>summary{display:none}
 .guide{list-style:none;margin:18px 0 0;padding:0;display:flex;flex-direction:column;gap:0}
 .gstep{display:grid;grid-template-columns:34px minmax(0,1fr);gap:14px;padding-bottom:16px;position:relative}
 .gnum{width:30px;height:30px;border-radius:50%;display:grid;place-items:center;font-weight:700;border:2px solid var(--edge);color:var(--text)}
@@ -423,7 +452,7 @@ button.dev{width:100%}
 .frow{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px;align-items:center;padding:10px 12px;border-radius:10px;background:var(--raised);margin-bottom:8px}
 
 /* Signal */
-.chart{display:block;width:100%;max-width:560px;max-height:230px}
+.chart{display:block;width:100%;max-width:1100px}
 .chart text{font-family:Inter,system-ui,sans-serif}
 .legend{display:flex;flex-wrap:wrap;gap:18px;margin:8px 0 0 40px;font-size:12px;color:var(--muted)}
 .decision{display:grid;grid-template-columns:48px minmax(0,1fr);gap:10px;min-height:26px;border-top:1px solid var(--line);font-size:13px;padding:4px 0}
@@ -442,17 +471,19 @@ button.dev{width:100%}
 .bandstrip{display:block;width:100%;height:26px;margin:4px 0}
 
 /* Network */
-.links{display:grid;grid-template-columns:100px minmax(0,1fr) 210px;gap:10px 0;align-items:center;margin:8px 0 0}
-.pcbox{height:36px;display:grid;place-items:center;border-radius:10px 0 0 10px;background:var(--raised);font-weight:600}
-.wirecell{position:relative;height:36px;display:flex;align-items:center;justify-content:center}
-.wire{position:absolute;left:0;right:0;top:17px;border-top:3px solid var(--edge)}
+.links{display:grid;grid-template-columns:minmax(90px,auto) minmax(0,1fr) minmax(210px,auto);gap:10px 0;align-items:center;margin:8px 0 0}
+.pcbox{min-height:44px;padding:0 8px;text-align:center;display:grid;place-items:center;border-radius:10px 0 0 10px;background:var(--raised);font-weight:600}
+.wirecell{position:relative;min-height:44px;display:flex;align-items:center;justify-content:center}
+.wire{position:absolute;left:0;right:0;top:50%;margin-top:-1px;border-top:3px solid var(--edge)}
 .wire.off{border-top:3px dotted var(--unreach)}
-.wirelbl{position:relative;padding:0 8px;background:var(--panel);font-size:12px;color:var(--muted)}
-.nodebox{height:44px;display:flex;align-items:center;gap:10px;padding:0 14px;border-radius:0 12px 12px 0;background:var(--raised)}
+.wirelbl{position:relative;padding:0 8px;text-align:center;line-height:18px;background:var(--panel);font-size:12px;color:var(--muted)}
+.nodebox{min-height:44px;color:inherit;text-decoration:none;display:flex;align-items:center;gap:10px;padding:0 14px;border-radius:0 12px 12px 0;background:var(--raised)}
 .tablewrap{overflow-x:auto;margin-top:24px}
 .tbl{width:100%;border-collapse:collapse;font-size:13px}
 .tbl th{text-align:left;font-weight:500;color:var(--muted);font-size:12px;padding:4px 8px}
 .tbl td{padding:6px 8px;border-top:1px solid var(--line)}
+.tbl tr>:first-child{padding-left:0}
+.tbl tr>:last-child{padding-right:0}
 .tbl .capleft{text-align:left;padding:0 8px 6px}
 .sigbar{width:22%;min-width:60px}
 .sigbar .bar{display:block}
@@ -512,10 +543,23 @@ button.dev{width:100%}
 .sbtn[aria-current="true"]{background:var(--text);color:var(--page);font-weight:600}
 .set{display:grid;grid-template-columns:minmax(0,260px) minmax(0,1fr);gap:6px 20px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}
 .set>.sl,.set>label{font-weight:500}
+.set:has(>.tall)>.sl{align-self:start;padding-top:8px}
+.acct{align-items:center}
 .hint{grid-column:2;font-size:12px;color:var(--muted)}
 .setlist{margin-top:8px}
+/* A heading among settings. */
+.setgroup{margin-top:26px;padding-bottom:8px}
+.setgroup:first-child{margin-top:6px}
+.provider{border-top:1px solid var(--line)}
+.provider>summary{min-height:36px;padding:8px 0;color:var(--muted)}
 /* Clusters: a setting's cluster default, then each server */
-.scope{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;margin:4px 0 12px;padding:10px 12px;border:1px solid var(--line);border-radius:8px}
+/* Whose settings these are: the first row of them, with its label and its control in the same columns as theirs. */
+.scope{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:10px 0}
+.scope>.lbl{margin:0;color:var(--text);font-weight:500}
+.scope>.note{flex:1 1 100%;margin:0}
+.setpage .scope{display:grid;grid-template-columns:minmax(0,260px) minmax(0,1fr);gap:6px 20px}
+.setpage .scope>select{justify-self:start}
+.setpage .scope>.note{grid-column:2}
 .pstag{display:block;margin-top:3px;font-size:12px;color:var(--muted)}
 .pstag b{font-weight:600}
 .pstag.own{color:var(--changed)}
@@ -554,8 +598,8 @@ button.dev{width:100%}
   .moremenu a:hover,.moremenu button:hover{background:var(--raised)}
   .moremenu a[aria-current="page"]{background:var(--text);color:var(--page);font-weight:600}
   /* Devices and Nodes: the list, or one item with a way back */
-  .split.picked .listp,.split.picked>.cards,.split.picked>.adpanel,.split.picked>.head{display:none}
-  .split:not(.picked) .detail,.split:not(.picked)>.nset{display:none}
+  .split.picked .listp{display:none}
+  .split:not(.picked) .detail{display:none}
   .back{display:inline-flex;align-items:center;gap:6px;min-height:44px;color:var(--live);font-weight:500}
   .c-tl{border-top-left-radius:44px;padding-left:20px}
   .c-tr{border-top-right-radius:44px;padding-right:20px}
@@ -586,7 +630,6 @@ button.dev{width:100%}
   .insetup>.homeside>.players{order:0}
   .homeside>.recent{order:1}
   .homeside>.players,.homeside>.recent{flex:1 1 100%;min-width:0}
-  .ringsvg{max-width:180px}
   /* Devices: the action row follows the content, no gap above it */
   .detail .actions{margin-top:0}
   /* Players: the slot grows with what's in it */
@@ -601,7 +644,9 @@ button.dev{width:100%}
   .stabs{display:flex;overflow-x:auto;gap:4px;padding-bottom:2px}
   .stabs .sbtn{flex:none}
   /* Network: the node box may shrink and wrap */
-  .links{grid-template-columns:64px minmax(0,1fr) minmax(0,140px)}
+  .links{grid-template-columns:minmax(60px,76px) minmax(60px,1fr) auto}
+  .nodebox .nodeic{display:none}
+  .nodebox .block{white-space:nowrap}
   .nodebox{min-width:0;height:auto;min-height:44px;padding:4px 10px}
   .nodebox>span{min-width:0;overflow-wrap:anywhere}
   .nodebox .mono.sm{white-space:normal}
@@ -736,7 +781,7 @@ button.dev{width:100%}
 .urlrow>:first-child{grid-column:1}
 @media (max-width:600px){.urls{grid-template-columns:minmax(0,1fr) auto}.urlrow>img{grid-column:1/-1}}
 .techbox{margin-top:6px}
-.techbox summary{cursor:pointer;font-size:12px;color:var(--muted);min-height:28px;display:list-item}
+.techbox summary{font-size:12px;color:var(--muted);min-height:28px}
 .pkhalf{margin-right:.35em}
 
 /* The ? beside each page's heading, and the Guide page with its flowcharts */
@@ -744,8 +789,8 @@ button.dev{width:100%}
 .htitle~.chip,.help~.chip{white-space:nowrap}
 .help{flex:none;display:inline-grid;place-items:center;width:28px;height:28px;border-radius:50%;box-shadow:inset 0 0 0 1.5px var(--edge);color:var(--muted);font-weight:600;font-size:15px;line-height:1}
 .help:hover{background:var(--raised);color:var(--text)}
-.gtoc{align-self:flex-start;position:sticky;top:12px}
-@media (max-width:860px){.row>.snav{flex-basis:100%}.gtoc{position:static}}
+.gtoc,.row>.snav{align-self:flex-start;position:sticky;top:12px}
+@media (max-width:860px){.row>.snav{flex-basis:100%}.gtoc,.row>.snav{position:static}}
 .snav .sbtn{display:flex;align-items:center;text-decoration:none;line-height:18px}
 .gtoc .sbtn{display:flex;align-items:center;height:auto;min-height:34px;padding:6px 12px;line-height:18px}
 .gpage{display:flex;flex-direction:column;gap:32px}
@@ -766,7 +811,7 @@ button.dev{width:100%}
 .flabel{fill:var(--muted);font-weight:600}
 .farrow{fill:none;stroke:var(--muted);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 @media (max-width:640px){
-  .gtoc{position:static;align-self:stretch}
+  .gtoc,.row>.snav{position:static;align-self:stretch}
   .gpage{gap:24px}
   .flow-h{display:none}
   .flow-v{display:block}
@@ -777,16 +822,37 @@ button.dev{width:100%}
 /* Device icons and colours (web/icons.js) */
 .devicon{flex:none;color:var(--text)}
 .iconrow{display:flex;align-items:center;gap:10px;min-width:0}
-.headicon{display:flex;align-items:center;padding-top:18px}
+/* A name keeps room for itself; the buttons go under it when there is none beside it. */
+.nodehead{align-items:center}
+.nodehead>:nth-child(2){flex:1 1 200px;min-width:0}
+.headicon{margin:-6px 0 -6px -8px;display:flex;flex-direction:column;align-items:center;gap:2px;padding:6px 8px;border-radius:10px;color:var(--muted);flex:none}
+.headicon:hover{background:var(--raised);color:var(--text)}
+/* What is so now, at the top of a page: a label over its value. */
+.readouts{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+.readouts>div{display:flex;flex-direction:column;gap:2px;padding:10px 14px;border-radius:10px;background:var(--raised);min-width:0}
+.readouts .lbl{margin:0;font-size:12px;color:var(--muted);font-weight:400}
+.readouts svg{margin-top:6px}
+.readouts .link{display:inline;min-height:0}
+/* A heading between groups of settings. */
+.part{padding-top:14px;border-top:1px solid var(--line)}
+.tuning .cols{gap:18px 32px}
+/* The pop-up (popup.js); on a phone it comes from below. */
+.popwrap{position:fixed;inset:0;z-index:20;display:grid;place-items:center;padding:20px;background:rgba(0,0,0,.5)}
+.popbox{width:min(440px,100%);max-height:100%;overflow-y:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:14px;padding:18px 22px;border-radius:14px;background:var(--panel);border:1px solid var(--edge);box-shadow:0 16px 48px rgba(0,0,0,.45)}
+.popbox.wide{width:min(720px,100%)}
+.popbox:focus{outline:none}
+.popclose{flex:none;width:36px;height:36px;display:grid;place-items:center;border-radius:10px;color:var(--muted)}
+.popclose:hover{background:var(--raised);color:var(--text)}
+.popbox .pickrow,.popbox .raisedbox{background:var(--raised)}
+.popbox .pickrow[aria-pressed="true"]{background:var(--text)}
+body:has(.popbox){overflow:hidden}
+@media (max-width:640px){.popwrap{place-items:end stretch;padding:40px 0 0}.popbox,.popbox.wide{width:100%;border-radius:18px 18px 0 0;padding-bottom:24px}.popclose{width:44px;height:44px}}
 .duoicon{display:inline-flex;gap:2px;flex:none}
 .icongrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(40px,1fr));gap:6px;margin-bottom:14px}
 .iconhead{margin:0 0 6px}
 .iconpick{position:relative;display:flex;align-items:center;justify-content:center;height:40px;border-radius:8px;border:1px solid var(--line,transparent);background:var(--raised);cursor:pointer}
 .iconpick[aria-pressed=true]{box-shadow:0 0 0 2px var(--text)}
 .iconpick.auto{grid-column:span 2;gap:6px;font-size:12px}
-.lookbox{margin-top:18px}
-.lookbox summary{cursor:pointer;min-height:24px;font-weight:500}
-.lookbox[open] summary{margin-bottom:12px}
 .swatches{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .swatch{width:26px;height:26px;border-radius:50%;border:1px solid var(--line,#8884);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;color:var(--muted);background:var(--raised)}
 .swatch[aria-pressed=true],.swatch.custom.on{box-shadow:0 0 0 2px var(--surface,#fff),0 0 0 4px var(--text)}
@@ -812,7 +878,7 @@ button.dev{width:100%}
 .checkline{display:flex;gap:8px;align-items:center;cursor:pointer}
 /* Room between a boxed part and the fields after it */
 .wifibox+.cols{margin-top:20px}
-.note+.colc,.colc>.lbl[for="bprof"]{margin-top:14px}
+.note+.colc{margin-top:14px}
 @media (max-width:640px){
   .adbtns.four{grid-template-columns:1fr 1fr;width:100%}
   .adbtns.four .adgap{display:none}
@@ -828,7 +894,7 @@ button.dev{width:100%}
   .sbtn,.lrow,.netrow,.prow,.moremenu a,.moremenu button,.srvitem,.pickrow,.check,.checkline,a.pill,.offfact{min-height:44px}
   .fld{height:44px}
   .act,.grp>button{min-width:44px}
-  .tabs>a,.linkbtn{height:auto;min-height:44px}
+  .tabs>a,.tabs>button,.linkbtn{height:auto;min-height:44px}
   .help,.plus,.swatch{width:44px;height:44px}
   .swatch.wide{width:64px;border-radius:22px}
   .gradbar{height:44px;margin:4px 16px 20px}
@@ -836,7 +902,7 @@ button.dev{width:100%}
   .gradstop::after{inset:0 -8px}
   .icongrid{grid-template-columns:repeat(auto-fill,minmax(44px,1fr))}
   .iconpick{height:44px}
-  .lookbox summary,.techbox summary,.keptbox summary,.by-hand summary{min-height:44px;line-height:44px}
+  .techbox summary,.keptbox summary,.by-hand summary{min-height:44px;line-height:44px}
   .slider input{height:44px}
   .link:not(:is(p,span,h2) .link){display:inline-flex;align-items:center;min-height:44px}
 }
@@ -912,6 +978,7 @@ button.dev{width:100%}
 
 /* The coverage map (pages/coverage.js). */
 .ends{align-items:flex-end}
+.covtbl th:not(:first-child):not(:last-child){padding-left:18px}
 .cov{display:inline-flex;align-items:baseline;gap:6px;padding:3px 9px;border-radius:7px;border:1px solid transparent;white-space:nowrap;font-size:13px}
 .cov>span{font-size:12px;color:var(--muted)}
 .cov.best{font-weight:600;border-color:currentColor}

@@ -3,12 +3,11 @@
 // every node in reach hears it, and the service notes them all (the device's `room` in the state). Classic ones call
 // only their own node: for them just the node in use can be measured.
 import { store, emit, fetchSignal, deviceAction, looksOnly, isAdmin, saveSpot, removeSpot } from '../api.js';
-import { h, choose, notice, savedBadge, sideName, halves, visibleDevices, isPad, nodeName, nodeOf, nodeBySerial, realNodes, weakLevel, agoText, confirmBox, errorLine, isPlayer } from '../dom.js';
+import { h, choose, notice, savedBadge, sideName, halves, visibleDevices, isPad, nodeName, nodeOf, nodeBySerial, realNodes, weakLevel, agoText, confirmBox, errorLine, isPlayer, GOOD_DBM as GOOD, signalWord } from '../dom.js';
 
 const LISTEN_MS = 6000;   // standing still
 const CALL_MS = 30000;    // for the device to come back
 const NOTED_MS = 5000;    // after that, for what the nodes heard
-const GOOD = -65;         // dBm: plenty for play
 
 // The measuring under way: kept here, as the page is drawn again every second.
 let run = null; // {name, address, began, until, phase: 'listen' | 'call' | 'save', own}
@@ -90,7 +89,7 @@ function start(st) {
   const rooms = (st.rooms || []).map((r) => r.name);
   const go = () => { if (name) measure(d, name, ask); };
   return h('form', { class: 'stackg', onsubmit: (e) => { e.preventDefault(); go(); } },
-    h('div', { class: 'wrap gap12 ends' },
+    h('div', { class: 'wrap gap12 endalign' },
       h('div', null, h('p', { class: 'lbl' }, 'With'), choose({ label: 'Device to measure with', view: true, value: d.address, onPick: (v) => { ui.coverageDev = v; emit(); }, options: list.map((x) => [x.address, sideName(st, x)]) })),
       h('div', null, h('label', { class: 'lbl block', for: 'spot' }, 'Where you are'),
         h('input', { id: 'spot', class: 'fld', list: 'spot-rooms', maxlength: 48, placeholder: 'Sofa, kitchen table…', autocomplete: 'off', value: ui.spotName || '', oninput: (e) => { ui.spotName = e.target.value; emit(); } }),
@@ -102,8 +101,7 @@ function start(st) {
 }
 
 // ---------- what was found ----------
-const levelOf = (v, weak) => (v == null ? 'none' : v >= GOOD ? 'good' : v > weak ? 'fair' : 'poor');
-const WORD = { good: 'good', fair: 'fair', poor: 'weak', none: 'not heard' };
+const LOOK = { good: 'good', fair: 'fair', weak: 'poor', '': 'none' };
 
 function table(st, spots, weak, may) {
   const known = realNodes(st).map((n) => n.serial);
@@ -113,8 +111,8 @@ function table(st, spots, weak, may) {
   const cell = (x, n) => {
     const v = x.readings[n], best = v != null && v === Math.max(...nodes.map((k) => x.readings[k] ?? -999));
     if (v == null && !x.all_nodes) return h('td', { class: 'muted', 'data-l': nodeName(st, n) }, 'not asked');
-    const l = levelOf(v, weak);
-    return h('td', { 'data-l': nodeName(st, n) }, h('span', { class: 'cov ' + l + (best ? ' best' : '') }, v == null ? 'not heard' : dbm(v) + ' dBm', v == null ? null : h('span', null, WORD[l])));
+    const word = signalWord(v, weak);
+    return h('td', { 'data-l': nodeName(st, n) }, h('span', { class: 'cov ' + LOOK[word] + (best ? ' best' : '') }, v == null ? 'not heard' : dbm(v) + ' dBm', v == null ? null : h('span', null, word)));
   };
   return h('div', { class: 'tablewrap' }, h('table', { class: 'tbl covtbl' },
     h('thead', null, h('tr', null, h('th', { scope: 'col' }, 'Spot'), nodes.map((n) => h('th', { scope: 'col' }, nodeName(st, n))), h('th', { scope: 'col' }, h('span', { class: 'sr' }, 'Remove')))),

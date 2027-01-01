@@ -1,9 +1,9 @@
 // Network → Wi-Fi: the saved Wi-Fi for new nodes, and changing it on several nodes (docs/node-wifi.md).
 // A password is only ever read from its field when it is sent, and the field is emptied first.
-import { store, emit, patchSettings, rebalanceNow, saveWifi, forgetSavedWifi, changeWifi } from './api.js';
-import { h, mark, group, choose, notice, agoText, andList, errorLine, confirmBox, nodeLabel } from './dom.js';
+import { store, emit, patchSettings, rebalanceNow, scanNodeWifi, saveWifi, forgetSavedWifi, changeWifi } from './api.js';
+import { h, mark, group, choose, notice, agoText, andList, errorLine, confirmBox, nodeLabel, dbm } from './dom.js';
 import { nodeIcon } from './icons.js';
-import { isOlder, scanBox } from './pages/nodes.js';
+import { isOlder } from './pages/nodes.js';
 import { isSoftware, linkName, offlineText } from './wifi.js';
 
 // The first firmware that takes a change over Wi-Fi, and tests it.
@@ -16,6 +16,51 @@ const ui = () => (store.ui.nodeWifi ||= { picked: {}, use: null, test: true, bus
 
 // Whether a node on Wi-Fi can be given another network from there.
 export const changesOverWifi = (st, n) => !!st.node_wifi && !st.node_wifi.client && !!n.firmware && !isOlder(n.firmware, CHANGE_FIRMWARE);
+
+// ---------- looking for networks ----------
+// 1 to 4 bars for a signal in dBm.
+function bars(rssi) {
+  const on = rssi == null ? 0 : rssi >= -55 ? 4 : rssi >= -67 ? 3 : rssi >= -78 ? 2 : 1;
+  return h('span', { class: 'sigbars', role: 'img', 'aria-label': 'Signal ' + on + ' of 4' }, [1, 2, 3, 4].map((i) => h('span', { class: i <= on ? 'u' : '' })));
+}
+
+// The scan button and its results: clicking a network fills in the form, whose fields are `id`-ssid and `id`-pw.
+// key: whose choice it is in ui.wifiPick. before: what goes in front of the button.
+export function scanBox(n, blocked, { id = 'wf', key = n.serial, before = null } = {}) {
+  const ui = store.ui;
+  const scan = n.wifi_scan;
+  const local = ui.wifiScan[n.serial];
+  const scanning = (local && local.state === 'starting') || !!(scan && scan.scanning);
+  const tooOld = isOlder(n.firmware, '0.8.3');
+  const pick = (net) => {
+    const sEl = document.getElementById(id + '-ssid');
+    const pEl = document.getElementById(id + '-pw');
+    if (sEl) sEl.value = net.ssid;
+    ui.wifiPick[key] = { ssid: net.ssid, secured: net.secured };
+    emit();
+    if (pEl && net.secured) pEl.focus();
+  };
+  const nets = scan && scan.networks || [];
+  const picked = ui.wifiPick[key];
+  let status = null;
+  if (local && local.state === 'error') status = errorLine('Couldn’t look for networks', local.msg, 'Try again, or type the network’s name.');
+  else if (scanning) status = h('p', { class: 'sm muted', role: 'status' }, 'Scanning… (2.4 GHz networks only)');
+  else if (scan && scan.ok === false) status = h('p', { class: 'sm bad', role: 'alert' }, 'The node couldn’t scan. Try again.');
+  else if (scan && !nets.length) status = h('p', { class: 'sm muted', role: 'status' }, 'No networks found. The node only sees 2.4 GHz networks.');
+  return h('div', { class: 'scanbox' },
+    h('div', { class: 'wrap gap8' }, before,
+      h('button', { type: 'button', class: 'act solid', disabled: blocked || scanning || tooOld, onclick: () => { scanNodeWifi(n.serial); } }, 'Scan for networks'),
+      tooOld ? h('span', { class: 'sm muted' }, 'Update the node to firmware 0.8.3 to scan.') : null),
+    status,
+    nets.length ? h('ul', { class: 'netlist', 'aria-label': 'Networks found, strongest first' },
+      nets.map((net) => h('li', null,
+        h('button', { type: 'button', class: 'netrow' + (picked && picked.ssid === net.ssid ? ' sel' : ''), disabled: blocked, onclick: () => pick(net) },
+          h('span', { class: 'netname' }, net.ssid),
+          bars(net.rssi),
+          h('span', { class: 'mono sm muted' }, dbm(net.rssi)),
+          net.secured ? h('span', { class: 'lock', role: 'img', 'aria-label': 'Secured', title: 'Secured' }, '🔒') : h('span', { class: 'sm muted' }, 'open'))))) : null,
+    picked && !picked.secured ? h('p', { class: 'sm muted', role: 'status' }, picked.ssid + ' is an open network: no password needed.') : null);
+}
 
 // Opens the page with just this node ticked and another network to type.
 export function changeOne(serial) {

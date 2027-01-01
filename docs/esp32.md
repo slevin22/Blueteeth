@@ -161,7 +161,7 @@ most. A port another program has open is looked at again after 30 s; nothing is 
 instead (`COM9,COM12`), tried every 2 s, or be `off`.
 
 **First install, or a board whose firmware won't run:** plug it in and open the Firmware page.
-Under **Set up or reflash an ESP32 node**, each USB-serial port is listed with **Flash Blueteeth
+Under **Set up a node**, on the **ESP32** tab, each USB-serial port is listed with **Flash Blueteeth
 **. The service resets the board into its ROM loader, checks the chip, writes the bootloader,
 partition table, update data and the app (checking each region's MD5), and restarts it. The
 NVS partition, which holds the pairings, the shared address, the settings, the Wi-Fi network

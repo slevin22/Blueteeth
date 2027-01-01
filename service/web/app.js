@@ -3,6 +3,7 @@ import { h, s, morph, icon, triIcon } from './dom.js';
 import { askBanner, automationAsk } from './ask.js';
 import { pausedStrip } from './paused.js';
 import { closeResetAsk } from './tools.js';
+import { popupBox } from './popup.js';
 
 // The bar's pages (docs/rooms.md, Pages). One with several parts shows them as tabs; each part keeps its own address,
 // so links from before the tabs still open the right one.
@@ -322,6 +323,9 @@ function build() {
     }
     const parts = main.classList.contains('msgmain') ? null : tabs();
     if (parts) main.insertBefore(parts, main.firstChild);
+    // Before edits are held below: who may only look can't change anything there either.
+    const popup = main.classList.contains('msgmain') ? null : popupBox();
+    if (popup) main.append(popup);
     // The banners have a place of their own, there even with none: morph() goes by position, so one coming or
     // going would otherwise rebuild the page below it, and lose what is being typed there.
     const banners = h('div', { class: 'banners', 'data-key': 'banners' });
@@ -406,23 +410,44 @@ function keepFocus(before) {
   focusPage(false);
 }
 
+// A pop-up takes the focus when it opens, and gives it back when it closes.
+let popOpener = null, popOpen = false;
+function popupFocus(before) {
+  const box = root.querySelector('.popbox');
+  if (!!box === popOpen) return;
+  popOpen = !!box;
+  if (box) {
+    popOpener = before;
+    (box.querySelector('[aria-pressed="true"]:not(:disabled)') || box.querySelector(':is(button, select, input):not(:disabled):not(.popclose)') || box).focus({ preventScroll: true });
+  } else {
+    const back = findByKey(popOpener);
+    popOpener = null;
+    if (back) back.focus({ preventScroll: true });
+  }
+}
+
 let lastPage = null;
 function render() {
+  const a = document.activeElement;
+  const before = a && a !== document.body && root.contains(a) ? focusKey(a) : null;
+  draw(before);
+  popupFocus(before);
+}
+
+function draw(before) {
   const neu = build();
   // The tray looks for this title (tray: WINDOW_TITLE): a page that lost the service, or another server's, isn't one to bring back.
   const lost = store.unauthorized || store.fatal || store.down;
   document.title = (lost ? 'Blueteeth (not connected)' : LAN ? 'Blueteeth on ' + location.hostname + ': ' + TITLES[route.page] : 'Blueteeth: ' + TITLES[route.page]);
-  const a = document.activeElement;
-  const before = a && a !== document.body && root.contains(a) ? focusKey(a) : null;
   morph(root, neu);
   if (routeChanged) {
     routeChanged = false;
     const samePage = lastPage === route.page;
     lastPage = route.page;
-    // Picking another device or node on a wide window keeps the place; a new page, or a phone
+    // Picking another device on a wide window keeps the place; a new page, or a phone
     // (where the list gives way to the detail), starts at the top with focus on its heading.
     // The guide's own links move to their section.
-    if (samePage && (!phone() || route.page === 'settings') && route.page !== 'guide') { keepFocus(before); return; }
+    if (samePage && (!phone() || route.page === 'settings') && route.page !== 'guide' && route.page !== 'nodes') { keepFocus(before); return; }
     window.scrollTo(0, 0);
     if (root.querySelector('main')) focusPage(!!route.arg);
     return;
@@ -440,7 +465,7 @@ function redirect() {
 
 // The questions asked before something is lost (store.ui): none is still open on the next page, or on coming back.
 const ASKS = ['roomAsk', 'confirmForget', 'dropAsk', 'serialAsk', 'confirmComputer', 'joinAsk', 'confirmAutomation', 'confirmButtons', 'confirmQuick', 'confirmLan', 'confirmAccount',
-  'adapterAsk', 'adapterBackAsk', 'backAsk', 'btAsk', 'soloAsk', 'updateAsk', 'updateAllAsk', 'identityAsk', 'removeNodeAsk', 'restartAsk', 'upgradeAsk', 'wifiForget', 'confirmSavedWifi', 'serverMenu'];
+  'adapterAsk', 'adapterBackAsk', 'backAsk', 'btAsk', 'soloAsk', 'updateAsk', 'updateAllAsk', 'identityAsk', 'removeNodeAsk', 'restartAsk', 'upgradeAsk', 'wifiForget', 'confirmSavedWifi', 'serverMenu', 'popup'];
 function closeAsks() {
   for (const k of ASKS) store.ui[k] = null;
   store.ui.joinErr = {};

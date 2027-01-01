@@ -1155,7 +1155,6 @@ export async function removeNode(serial) {
   try {
     await backend.send('POST', '/nodes/' + encodeURIComponent(serial) + '/forget', {});
     store.saved[key] = undefined;
-    if (store.ui.node === serial) store.ui.node = null;
     location.hash = '#/nodes';
     await refreshState();
     return true;

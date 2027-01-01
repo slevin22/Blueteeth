@@ -64,7 +64,7 @@ connections, never mid-session.
 
 ## Prefer plugged-in nodes (owner request 2026-12-18)
 
-On the Signal page, per kind of device (controllers, mice, keyboards, other: `roaming.wired_<kind>`,
+Under Settings → Choosing a node, per kind of device (controllers, mice, keyboards, other: `roaming.wired_<kind>`,
 off by default): a node plugged into a computer by USB wins over Wi-Fi nodes, even ones that hear
 the device better, while it hears the device at `roaming.wired_<kind>_dbm` or better (after its
 signal correction; −100 to −30, default −75). The usual rules (margin, the last room) choose among
@@ -223,8 +223,7 @@ where this hardware or BTstack forced something close but different:
   handed-off Classic link with 0x13 from the node's side; such a device is held only if the
   `HANDOFF` came first (a `LINK_WEAK` drop happens before the device is announced, so there's
   nothing to hold).
-- **Window:** Settings → "Choosing a room" has every setting; the Signal page keeps a short
-  panel. A device's detail (Devices and Signal pages) shows its last choice, e.g. "Connected
+- **Window:** Settings → "Choosing a node" has every setting; the Signal page links there. A device's detail (Devices and Signal pages) shows its last choice, e.g. "Connected
   through Bedroom (−58 dBm; Living room −71): strongest signal.", and recent handoffs,
   weak-link drops and failed connects. State: `devices[].room {node, node_name, why,
   readings: [{node, node_name, dbm, corrected, skipped}], ago_s}` (null if none) and

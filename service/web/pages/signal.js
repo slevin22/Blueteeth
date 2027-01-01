@@ -1,8 +1,7 @@
-import { store, patchSettings, emit, fetchSignal, isAdmin, isLimited } from '../api.js';
-import { h, s, group, choose, slider, notice, savedBadge, devLabel, nodeName, nodeOf, nodeBySerial, visibleDevices, halves, sideName, isPad, weakPct, weakLevel, agoText as ago, hhmm } from '../dom.js';
+import { store, emit, fetchSignal, isAdmin, isLimited } from '../api.js';
+import { h, s, choose, notice, devLabel, nodeName, nodeOf, nodeBySerial, visibleDevices, halves, sideName, isPad, weakPct, weakLevel, agoText as ago, hhmm } from '../dom.js';
 import { isOlder } from './nodes.js';
 import { nodeLook } from '../icons.js';
-import { ROOM, ON_OFF } from '../rooms.js';
 
 // The first node firmware that reports signal strength (LINK_QUALITY).
 const SIGNAL_FIRMWARE = '0.9.5';
@@ -27,10 +26,13 @@ function nodeTitle(st, serial) {
 
 // By the order they come in; a node with a colour of its own (looks.js) has its line in that, with the same dashes.
 const STYLES = [['var(--live)', ''], ['var(--brand)', '7 4'], ['var(--ok)', '2 4']];
-const X0 = 40, X1 = 636, WINDOW = 10 * 60 * 1000;
+// The drawing is about as wide as it is shown, so its text keeps its size.
+let X1 = 636;
+const X0 = 40, WINDOW = 10 * 60 * 1000;
 const y = (v) => 20 + (-40 - v) * 3;
 
 function chart(st, d, weak, note) {
+  X1 = Math.max(360, Math.min(1100, innerWidth - (innerWidth > 640 ? 170 : 60))) - 4;
   const hist = d ? (store.history[d.address] || []) : [];
   const now = Date.now();
   const pts = hist.filter((p) => now - p.t <= WINDOW);
@@ -44,18 +46,18 @@ function chart(st, d, weak, note) {
       fill: 'none', stroke: col, 'stroke-width': 2.5, 'stroke-dasharray': dash || null });
   });
   const label = d ? (pts.length ? sideName(st, d) + ': signal over the last 10 minutes, heard by ' + nodes.map((n) => nodeName(st, n)).join(' and ') : sideName(st, d) + ': no signal readings') : 'No device chosen';
-  const chartEl = s('svg', { viewBox: '0 0 640 260', role: 'img', 'aria-label': label, class: 'chart' },
+  const chartEl = s('svg', { viewBox: '0 0 ' + (X1 + 4) + ' 260', role: 'img', 'aria-label': label, class: 'chart' },
     s('g', { 'font-size': 11, fill: 'var(--muted)' },
       [[-40, 24], [-60, 84], [-80, 144], [-100, 204]].map(([t, yy]) => s('text', { x: 0, y: yy }, '−' + Math.abs(t))),
       s('text', { x: 0, y: 10 }, 'dBm'),
-      s('text', { x: 40, y: 252 }, '10 min ago'), s('text', { x: 340, y: 252, 'text-anchor': 'middle' }, '5 min'), s('text', { x: 636, y: 252, 'text-anchor': 'end' }, 'now')),
-    s('path', { d: 'M40 20H636M40 80H636M40 200H636', stroke: 'var(--line)', fill: 'none' }),
-    s('rect', { x: 40, y: y(weak), width: 596, height: 200 - y(weak), fill: 'var(--failed)', opacity: 0.08 }),
-    s('path', { d: 'M40 ' + y(weak) + 'H636', stroke: 'var(--failed)', 'stroke-width': 1.5, 'stroke-dasharray': '6 4', fill: 'none' }),
-    s('text', { x: 632, y: y(weak) + 16, 'text-anchor': 'end', 'font-size': 11, fill: 'var(--failed)' }, 'weak-link limit −' + Math.abs(weak) + ' dBm'),
+      s('text', { x: 40, y: 252 }, '10 min ago'), s('text', { x: (X0 + X1) / 2, y: 252, 'text-anchor': 'middle' }, '5 min'), s('text', { x: X1, y: 252, 'text-anchor': 'end' }, 'now')),
+    s('path', { d: 'M40 20H' + X1 + 'M40 80H' + X1 + 'M40 200H' + X1, stroke: 'var(--line)', fill: 'none' }),
+    s('rect', { x: 40, y: y(weak), width: X1 - X0, height: 200 - y(weak), fill: 'var(--failed)', opacity: 0.08 }),
+    s('path', { d: 'M40 ' + y(weak) + 'H' + X1, stroke: 'var(--failed)', 'stroke-width': 1.5, 'stroke-dasharray': '6 4', fill: 'none' }),
+    s('text', { x: X1 - 4, y: y(weak) + 16, 'text-anchor': 'end', 'font-size': 11, fill: 'var(--failed)' }, 'weak-link limit −' + Math.abs(weak) + ' dBm'),
     lines,
     // Said inside the chart, so the page doesn't move when readings start or stop.
-    note ? s('text', { x: 338, y: 115, 'text-anchor': 'middle', 'font-size': 14, fill: 'var(--muted)' }, note) : null);
+    note ? s('text', { x: (X0 + X1) / 2, y: 115, 'text-anchor': 'middle', 'font-size': 14, fill: 'var(--muted)' }, note) : null);
   const legend = h('div', { class: 'legend' }, nodes.map((nd, i) => h('span', { class: 'inl' },
     s('svg', { width: 22, height: 6, 'aria-hidden': 'true' }, s('path', { d: 'M0 3h22', stroke: nodeLook(nd).color || STYLES[i % 3][0], 'stroke-width': 2.5, 'stroke-dasharray': STYLES[i % 3][1] || null })), 'heard by ' + nodeName(st, nd))),
     h('span', null, 'A Classic Bluetooth device is heard only by the node it’s connected to.'));
@@ -135,7 +137,6 @@ export default function signal({ chip }) {
   const list = all.filter(isPad).concat(all.filter((d) => !isPad(d)));
   const d = list.find((x) => x.address === store.ui.signalDev) || list[0];
   const weak = weakLevel({ roaming: r });
-  const dis = !set;
   if (f.signal) follow(d && d.address);
   const nd = nodeOf(d) ? nodeBySerial(st, nodeOf(d)) : null;
   const oldFw = !!(nd && nd.firmware && isOlder(nd.firmware, SIGNAL_FIRMWARE));
@@ -147,7 +148,6 @@ export default function signal({ chip }) {
   const hist = d ? (store.history[d.address] || []) : [];
   const waiting = f.signal && d && !oldFw && !hist.some((p) => Date.now() - p.t <= WINDOW)
     ? 'No readings yet: they come once a second while it’s used' : null;
-  const P = (o) => patchSettings({ roaming: o }, 'roaming');
 
   const top = h('section', { class: 'panel c-tl', 'aria-labelledby': 's-h' },
     h('div', { class: 'phead wrap' }, h('h1', { id: 's-h', class: 'h1' }, 'Signal'), chip(),
@@ -164,53 +164,12 @@ export default function signal({ chip }) {
         : d.transport === 'classic' ? sideName(st, d) + ' uses Classic Bluetooth: it picks its node itself, and only that node hears it. There are no signals from the other nodes to compare.'
           : 'No choice recorded yet. It’s made when a Bluetooth LE device connects while its nodes have firmware 0.11.'),
     d ? roomEvents(d).map((t) => h('p', { class: 'sm muted nomar' }, t)) : null,
-    d ? decisions(st, d) : null,
-    isAdmin() ? h('a', { class: 'link', href: '#/log' }, 'Open the log →') : null);
+    d ? decisions(st, d) : null);
 
-  // The same labels and hints as Settings → Choosing a node (rooms.js).
-  const knob = (key, id, min, max, val, fmt, step) => h('div', null,
-    h('div', { class: 'between' }, h('label', { for: id, class: 'lbl' }, ROOM[key].label)),
-    slider({ id, label: ROOM[key].label, min, max, step, value: Math.max(min, Math.min(max, val ?? min)), fmt, onCommit: (v) => P({ [key]: v }), disabled: dis }),
-    h('p', { class: 'note tight' }, ROOM[key].hint));
-  const choice = (key, value, onPick, options) => h('div', null, h('p', { class: 'lbl' }, ROOM[key].label),
-    group({ label: ROOM[key].label, disabled: dis, value, onPick, options: options || ON_OFF }));
-  const weakOn = r?.weak_dbm < 0;
+  const more = h('section', { class: 'panel c-br', 'aria-label': 'Related pages' }, h('div', { class: 'wrap gap12' },
+    isLimited() ? null : h('a', { class: 'act', href: '#/settings/rooms' }, 'How a node is chosen'),
+    isLimited() ? null : h('a', { class: 'act', href: '#/coverage' }, 'Measure the coverage'),
+    isAdmin() ? h('a', { class: 'act', href: '#/log' }, 'Open the log') : null));
 
-  // Plugged-in nodes over Wi-Fi ones, per kind of device (settings.rs roaming.wired_*; rooms.rs choose_preferring).
-  const wiredRow = ([kind, label]) => {
-    const on = !!r?.['wired_' + kind];
-    const dbmKey = 'wired_' + kind + '_dbm';
-    const id = 'k-wired-' + kind;
-    return h('div', { class: 'wiredrow' },
-      h('label', { class: 'checkline' },
-        h('input', { type: 'checkbox', checked: on, disabled: dis, onchange: (e) => P({ ['wired_' + kind]: e.target.checked }) }),
-        h('span', null, label)),
-      on ? h('div', null,
-        h('label', { for: id, class: 'lbl' }, 'Unless its signal there is weaker than'),
-        slider({ id, label: label + ': unless its signal there is weaker than', min: -100, max: -30, value: Math.max(-100, Math.min(-30, r?.[dbmKey] ?? -75)),
-          fmt: (v) => '−' + Math.abs(v) + ' dBm', onCommit: (v) => P({ [dbmKey]: v }), disabled: dis })) : null);
-  };
-  const wired = h('div', null,
-    h('p', { class: 'lbl' }, 'Prefer nodes plugged into a PC'),
-    h('p', { class: 'note tight' }, 'Over Wi-Fi nodes, even ones that hear the device better, for these kinds of device. A plugged-in node has to hear it at least this well; if none does, the strongest wins as usual. Bluetooth LE devices only: Classic ones choose their node themselves.'),
-    [['controllers', 'Controllers'], ['mice', 'Mice'], ['keyboards', 'Keyboards'], ['other', 'Other devices']].map(wiredRow));
-
-  const rules = h('section', { class: 'panel c-br col3 stackg', 'aria-labelledby': 'r-h' },
-    h('div', { class: 'between' }, h('h2', { id: 'r-h', class: 'h2' }, 'Choosing a node'), savedBadge(store, 'roaming')),
-    choice('by_signal', r?.by_signal, (v) => P({ by_signal: v }), ROOM.by_signal.options),
-    knob('window_ms', 'k-win', 50, 500, r?.window_ms, (v) => v + ' ms', 10),
-    knob('weak_wait_ms', 'k-weakwait', 0, 3000, r?.weak_wait_ms ?? 1500, (v) => (v ? (v / 1000).toFixed(1) + ' s' : 'Off'), 100),
-    r?.weak_wait_ms === 0 ? null : knob('weak_wait_dbm', 'k-weaklevel', -100, -40, r?.weak_wait_dbm ?? -75, (v) => '−' + Math.abs(v) + ' dBm'),
-    knob('margin_db', 'k-mar', 0, 20, r?.margin_db, (v) => v + ' dB'),
-    choice('weak_on', weakOn, (v) => P({ weak_dbm: v ? -85 : 0 })),
-    weakOn ? knob('weak_dbm', 'k-thr', -100, -50, r?.weak_dbm, (v) => '−' + Math.abs(v) + ' dBm')
-      : h('p', { class: 'note tight' }, ROOM.weak_on.off),
-    knob('deny_s', 'k-deny', 1, 60, r?.deny_s, (v) => v + ' s'),
-    choice('prefer_last', r?.prefer_last, (v) => P({ prefer_last: v })),
-    wired,
-    choice('handoff', r?.handoff, (v) => P({ handoff: v })),
-    isLimited() ? null : h('a', { class: 'link', href: '#/settings/rooms', }, 'All of these settings →'),
-    isLimited() ? null : h('a', { class: 'link', href: '#/coverage' }, 'Where to put nodes: measure the coverage →'));
-
-  return h('main', { class: 'main' }, h('div', { class: 'row grow' }, h('div', { class: 'col grow2' }, top, why), rules));
+  return h('main', { class: 'main' }, top, why, isLimited() ? null : more);
 }

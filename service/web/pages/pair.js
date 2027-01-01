@@ -5,7 +5,7 @@ const HINTS = [
   ['PlayStation', 'Hold Create (Share) and PS until the light flashes'],
   ['Xbox', 'Hold the pair button on top until the logo flashes fast'],
   ['Joy-Con', 'Hold the small sync button on the rail'],
-  ['Switch 2', 'Hold the sync button; then choose it below. This replaces its pairing with a Switch 2'],
+  ['Switch 2', 'Hold the sync button; then choose it in the list. This replaces its pairing with a Switch 2'],
   ['Wii U Pro', 'Press the red sync button by the charging port'],
   ['Keyboard, mouse', 'See its manual; often a long press on a Bluetooth key'],
 ];
@@ -104,13 +104,13 @@ function findPanel(st, scan, able, which, old) {
 
   return h('section', { class: 'panel c-tr grow2', 'aria-labelledby': 'found-h' },
     h('div', { class: 'phead' },
-      h('div', { class: 'grow' }, h('h2', { id: 'found-h', class: 'h2' }, 'Looking for devices'),
-        h('span', { class: 'sm muted' }, h('span', { role: 'status' }, status), running ? ' ' + left + ' s left.' : null)), // the countdown isn't read out
+      h('h2', { id: 'found-h', class: 'h2 grow' }, 'Looking for devices'),
       running
         ? h('button', { type: 'button', class: 'act', onclick: () => { stopScan(); } }, 'Stop')
         : h('span', { class: 'wrap gap8' },
           st.features?.scan_clear && all.length ? h('button', { type: 'button', class: 'act', onclick: () => { clearScan(); } }, 'Clear') : null,
           h('button', { type: 'button', class: 'pri', disabled: !able.length, onclick: look }, scan ? 'Look again' : 'Start looking'))),
+    h('p', { class: 'sm muted nomar' }, h('span', { role: 'status' }, status), running ? ' ' + left + ' s left.' : null), // the countdown isn't read out
     ui.scanError ? notice(ui.scanError) : null,
     ui.pairError ? notice(refusal(ui.pairError)) : null,
     nodes, skipped, list,

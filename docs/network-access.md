@@ -25,7 +25,7 @@ These were let in before and now need their subnet under **Also let in**:
 - a server in a container with its own network, if that shows the devices' real addresses;
 - a new server on another subnet that joins the cluster. Once joined it's known.
 
-Network → Servers and Who may connect list whom a server refused, with a button to let that subnet in.
+Network → Who may connect lists whom a server refused, with a button to let that subnet in.
 The log has a line for the first refusal of each address. On a server without a desktop:
 `blueteeth-setup allow-subnet 192.168.2.0/24`.
 

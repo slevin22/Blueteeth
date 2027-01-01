@@ -12,22 +12,28 @@ const SECTIONS = [['general', 'General'], ['updates', 'Updates'], ['controllers'
 const minus = (v) => (v < 0 ? '−' + Math.abs(v) : String(v));
 
 // Which room a device connects in (docs/room-choosing.md). Sent to nodes on firmware 0.11. Labels: rooms.js.
+const sub = (title) => h('h3', { class: 'h3 setgroup' }, title);
 function roomRows(r, p) {
   const weakOn = r.weak_dbm < 0;
   const sl = (id, label, min, max, value, fmt, key, step) =>
     slider({ id, label, min, max, step, value: Math.max(min, Math.min(max, value)), fmt, onCommit: (v) => p({ [key]: v }) });
   const choice = (key, value, onPick, options) => row({ label: ROOM[key].label, hint: ROOM[key].hint, control: group({ label: ROOM[key].label, value, onPick, options: options || ON_OFF }) });
   const knob = (key, id, min, max, value, fmt, step) => row({ label: ROOM[key].label, forId: id, hint: ROOM[key].hint, control: sl(id, ROOM[key].label, min, max, value, fmt, key, step) });
+  const bySignal = r.by_signal !== false;
   return [
+    sub('Bluetooth LE devices: Blueteeth picks the node'),
     choice('by_signal', r.by_signal, (v) => p({ by_signal: v }), ROOM.by_signal.options),
-    knob('window_ms', 'r-win', 50, 500, r.window_ms, (v) => v + ' ms', 10),
+    !bySignal ? null : [knob('window_ms', 'r-win', 50, 500, r.window_ms, (v) => v + ' ms', 10),
     knob('weak_wait_ms', 'r-weakwait', 0, 3000, r.weak_wait_ms ?? 1500, (v) => (v ? (v / 1000).toFixed(1) + ' s' : 'Off'), 100),
     r.weak_wait_ms === 0 ? null : knob('weak_wait_dbm', 'r-weaklevel', -100, -40, r.weak_wait_dbm ?? -75, (v) => minus(v) + ' dBm'),
     knob('margin_db', 'r-mar', 0, 20, r.margin_db, (v) => v + ' dB'),
     choice('prefer_last', r.prefer_last, (v) => p({ prefer_last: v })),
+    ['controllers', 'mice', 'keyboards', 'other'].map((k) => wiredRow(r, p, k))],
+    sub('Classic Bluetooth devices: they pick the node themselves'),
     choice('weak_on', weakOn, (v) => p({ weak_dbm: v ? -85 : 0 })),
     weakOn ? knob('weak_dbm', 'r-weak', -100, -50, r.weak_dbm, (v) => minus(v) + ' dBm') : null,
-    knob('deny_s', 'r-deny', 1, 60, r.deny_s, (v) => v + ' s'),
+    weakOn ? knob('deny_s', 'r-deny', 1, 60, r.deny_s, (v) => v + ' s') : null,
+    sub('While a device is connected'),
     choice('handoff', r.handoff, (v) => p({ handoff: v })),
     r.handoff ? [
       row({ label: 'When signal stays below', forId: 'r-hdb', control: sl('r-hdb', 'When signal stays below', -100, -50, r.handoff_dbm, (v) => minus(v) + ' dBm', 'handoff_dbm') }),
@@ -38,6 +44,16 @@ function roomRows(r, p) {
     ] : null,
     choice('grace_s', r.grace_s, (v) => p({ grace_s: v }), [[0, 'Off'], [2, '2 s'], [5, '5 s'], [10, '10 s']]),
   ];
+}
+
+// Plugged-in nodes over Wi-Fi ones, per kind of device (settings.rs roaming.wired_*; rooms.rs choose_preferring).
+const WIRED = { controllers: 'Controllers', mice: 'Mice', keyboards: 'Keyboards', other: 'Other devices' };
+function wiredRow(r, p, kind) {
+  const key = 'wired_' + kind, label = 'Prefer a plugged-in node: ' + WIRED[kind].toLowerCase(), on = !!r[key], id = 'r-' + key;
+  return [row({ label, control: group({ label, value: on, onPick: (v) => p({ [key]: v }), options: ON_OFF }),
+    hint: kind === 'controllers' ? 'On: a node plugged into a PC goes before one on Wi-Fi, even one that hears the device better.' : null }),
+  on ? h('div', { class: 'subset' }, row({ label: 'Unless it hears it weaker than', forId: id,
+    control: slider({ id, label: 'Unless a plugged-in node hears ' + WIRED[kind].toLowerCase() + ' weaker than', min: -100, max: -30, value: Math.max(-100, Math.min(-30, r[key + '_dbm'] ?? -75)), fmt: (v) => minus(v) + ' dBm', onCommit: (v) => p({ [key + '_dbm']: v }) }) })) : null];
 }
 
 // A setting that can differ per server: in a cluster it follows "Change settings for" (scope.js), and says whose
@@ -91,7 +107,7 @@ function channelRow(set, p) {
 // Where new versions are looked for, for whoever serves Blueteeth's releases themself.
 const updateAddress = (set) => perServer('advanced/update_url', { label: 'Update address', id: 'a-upd', hint: 'Where Blueteeth looks for new versions: an https:// address. Empty: Blueteeth’s own releases on GitHub. To stop checking, turn it off above.',
   mine: set.advanced?.update_url || '', setMine: (x) => patchSettings({ advanced: { update_url: x } }),
-  make: ({ value, onPick, id, disabled }) => h('div', null, field({ id, mono: true, value: value || '', label: 'Update address', width: 260, disabled, onCommit: (v) => { const x = v.trim(); if (!badInput(store.ui.portErr, 'update_url', x === '' || /^https:\/\/\S+$/.test(x), 'Leave it empty, or start with https://.')) onPick(x); else emit(); } }), inputNote(store.ui.portErr, 'update_url')) });
+  make: ({ value, onPick, id, disabled }) => h('div', null, field({ id, mono: true, value: value || '', label: 'Update address', width: 260, placeholder: 'Blueteeth’s own releases', disabled, onCommit: (v) => { const x = v.trim(); if (!badInput(store.ui.portErr, 'update_url', x === '' || /^https:\/\/\S+$/.test(x), 'Leave it empty, or start with https://.')) onPick(x); else emit(); } }), inputNote(store.ui.portErr, 'update_url')) });
 
 function checkedText() {
   const u = store.state?.update;
@@ -116,16 +132,16 @@ function localRows(o, p) {
     if (!user || !password) { ui.accountsErr = 'Type a user name and a password.'; emit(); return; }
     saveAccount(user, password).then((ok) => { if (ok) u.value = ''; });
   };
-  const item = (a) => h('li', { class: 'wrap gap12 center' }, h('b', { class: 'wrapany' }, a.user),
+  const item = (a) => h('li', { class: 'wrap gap12 acct' }, h('b', { class: 'wrapany' }, a.user),
     ui.confirmAccount === a.user
       ? confirmBox({ id: 'rmacct-' + a.user, title: 'Remove ' + a.user + '?', yes: 'Remove', onYes: () => removeAccount(a.user), onNo: () => { ui.confirmAccount = null; emit(); } })
       : h('button', { type: 'button', class: 'act', onclick: () => { ui.confirmAccount = a.user; emit(); } }, 'Remove\u2026'));
   return [
-    h('h3', { class: 'h3' }, 'Blueteeth accounts'),
+    sub('Blueteeth accounts'),
     row({ label: 'Sign in with a Blueteeth account', control: group({ label: 'Sign in with a Blueteeth account', value: !!o.on, onPick: (v) => p({ on: v }), options: ON_OFF }),
       hint: 'Adds a user name and password form under the code, for the accounts below. Only a salted hash of each password is kept, the same on every server of the cluster. Wrong passwords count like wrong codes.' }),
-    row({ label: 'Accounts', hint: list.length ? 'Removing an account, or giving it a new password, signs out the devices signed in with it.' : 'None yet.',
-      control: h('div', { class: 'stack6' },
+    !o.on && !list.length ? null : row({ label: 'Accounts', hint: list.length ? 'Removing an account, or giving it a new password, signs out the devices signed in with it.' : 'None yet.',
+      control: h('div', { class: 'stack6 tall' },
         list.length ? h('ul', { class: 'plain stack6' }, list.map(item)) : null,
         h('form', { class: 'wrap gap12 endalign', onsubmit: add, 'aria-label': 'Add an account or change its password' },
           h('div', null, h('label', { for: 'a-user', class: 'lbl block' }, 'User name'),
@@ -163,7 +179,8 @@ function accessRows(o, p) {
   const back = url ? url.replace(/\/+$/, '') + '/api/v1/lan/oidc/back' : 'https://<this PC’s name>:47801/api/v1/lan/oidc/back';
   const text = textRows(o, p, 'oidc_');
   return [
-    h('h3', { class: 'h3' }, 'OpenID Connect'),
+    sub('OpenID Connect'),
+    h('details', { class: 'provider', 'data-key': 'oidc', open: o.on || o.issuer ? '' : null }, h('summary', null, o.on ? 'On' : o.issuer ? 'Set up, off' : 'Not set up: sign in with Authentik, Keycloak, Microsoft Entra ID, Google and others'),
     notice('Besides the code shown on this PC, phones, tablets and other PCs can sign in with an account from an OpenID Connect provider (such as Authentik, Keycloak, Microsoft Entra ID or Google). Make Blueteeth a public client there with PKCE, and give it this address to send people back to: ' + back, 'info'),
     row({ label: 'Sign in with an account', control: group({ label: 'Sign in with an account', value: !!o.on, onPick: (v) => p({ on: v }), options: ON_OFF }),
       hint: 'Adds a “Sign in with …” button under the code. Needs the issuer and the client id first. The code still works.' }),
@@ -171,7 +188,7 @@ function accessRows(o, p) {
     text('issuer', 'o-iss', 'Issuer', 'From the provider, an https:// address such as https://auth.example.com/application/o/blueteeth/.', (x) => x === '' || /^https:\/\/\S+$/.test(x), 'Start with https://.'),
     text('client_id', 'o-cid', 'Client id', 'From the provider.', (x) => x.length <= 200, 'Too long.'),
     row({ label: 'Who may sign in', forId: 'o-allow', hint: 'Accounts (e-mail or user name) and groups as group:name, separated by commas. Nobody else gets in; empty lets nobody in.',
-      control: h('div', { class: 'stack6' }, field({ id: 'o-allow', value: (o.allowed || []).join(', '), label: 'Who may sign in', width: 300, onCommit: (v) => p({ allowed: v.split(',').map((x) => x.trim()).filter(Boolean) }) }), whoNote('oidc', o, p)) }),
+      control: h('div', { class: 'stack6' }, field({ id: 'o-allow', value: (o.allowed || []).join(', '), label: 'Who may sign in', width: 300, onCommit: (v) => p({ allowed: v.split(',').map((x) => x.trim()).filter(Boolean) }) }), whoNote('oidc', o, p)) })),
   ];
 }
 
@@ -191,7 +208,8 @@ export function splitNames(text) {
 function ldapRows(o, p) {
   const text = textRows(o, p, 'ldap_');
   return [
-    h('h3', { class: 'h3' }, 'LDAP'),
+    sub('LDAP'),
+    h('details', { class: 'provider', 'data-key': 'ldap', open: o.on || o.url ? '' : null }, h('summary', null, o.on ? 'On' : o.url ? 'Set up, off' : 'Not set up: sign in with Active Directory, FreeIPA, OpenLDAP and others'),
     row({ label: 'Sign in with a directory', control: group({ label: 'Sign in with a directory', value: !!o.on, onPick: (v) => p({ on: v }), options: ON_OFF }),
       hint: 'Adds a user name and password form under the code, checked against an LDAP directory (such as Active Directory, FreeIPA or OpenLDAP) over LDAPS only. The password is used once and never kept. Wrong passwords count like wrong codes.' }),
     text('name', 'l-name', 'Directory’s name', 'Above the form: “Sign in with Home directory”.', (x) => x.length <= 60, 'At most 60 characters.', false),
@@ -200,7 +218,7 @@ function ldapRows(o, p) {
     text('search_base', 'l-base', 'Where users are', 'Only for {user}@domain with groups below: where to look the user up, such as dc=example,dc=com.', () => true, ''),
     text('ca_file', 'l-ca', 'CA file', 'A PEM file of the CA that signed the directory’s certificate, on each server. Empty: the system’s trusted certificates.', () => true, ''),
     row({ label: 'Who may sign in', forId: 'l-allow', hint: 'User names and groups as group:name (its common name or its whole DN, read from memberOf), separated by commas. Nobody else gets in; empty lets nobody in.',
-      control: h('div', { class: 'stack6' }, field({ id: 'l-allow', value: (o.allowed || []).join(', '), label: 'Who may sign in', width: 300, onCommit: (v) => p({ allowed: splitNames(v) }) }), whoNote('ldap', o, p)) }),
+      control: h('div', { class: 'stack6' }, field({ id: 'l-allow', value: (o.allowed || []).join(', '), label: 'Who may sign in', width: 300, onCommit: (v) => p({ allowed: splitNames(v) }) }), whoNote('ldap', o, p)) })),
   ];
 }
 
@@ -210,7 +228,7 @@ function roleRows(o, p) {
     control: field({ id, value: (o[key] || []).join(', '), label, width: 300, onCommit: (v) => p({ [key]: splitNames(v) }) }) });
   const none = !(o.admins || []).length && !(o.operators || []).length;
   return [
-    h('h3', { class: 'h3' }, 'Roles'),
+    sub('Roles'),
     notice(none
       ? 'Everyone who signs in with an account is an admin. Name admins or operators below, and everyone else who may sign in can only look.'
       : 'Everyone else who may sign in can only look. Devices signed in with the code shown on a PC are admins. A change here or under “Who may sign in” counts at once, also for devices signed in now.', 'info'),
@@ -247,12 +265,16 @@ function sectionBody(sec, set) {
   if (sec === 'controllers') {
     const c = set.controllers, p = P('controllers');
     return [
+      sub('How they appear'),
       row({ label: 'New controllers appear as', control: group({ label: 'New controllers appear as', value: c.presentation, onPick: (v) => p({ presentation: v }), options: [['native', 'Their own kind'], ['xbox360', 'Xbox 360']] }), hint: 'Xbox 360 changes PlayStation and Switch controllers. Xbox, Steam and Wii U controllers and other controllers already appear as one; keyboards and mice never change. Connected controllers it changes are replugged at once.' }),
       row({ label: 'Nintendo buttons on an Xbox layout', control: group({ label: 'Nintendo buttons on an Xbox layout', value: c.nintendo_layout, onPick: (v) => p({ nintendo_layout: v }), options: [['label', 'By label'], ['position', 'By position']] }), hint: 'For Switch and Wii U controllers shown as Xbox 360. By label: A stays A. By position: the right button is always Xbox B. On a console it’s the preset’s, under Play → Consoles. Changes at once.' }),
       row({ label: 'Joy-Con halves', control: group({ label: 'Joy-Con halves', value: c.joycon, onPick: (v) => p({ joycon: v }), options: [['pair', 'Together'], ['single', 'On their own']] }), hint: 'For Joy-Cons connecting for the first time. Together: two halves act as one controller. Connected Joy-Cons it changes are replugged at once.' }),
+      sub('Sticks and rumble'),
       row({ label: 'Stick dead zone', forId: 's-dz', control: slider({ id: 's-dz', label: 'Stick dead zone', min: 0, max: 30, value: c.deadzone, fmt: (v) => v + ' %', onCommit: (v) => p({ deadzone: v }) }), hint: 'A stick near the centre reads as centred; pushed all the way, it still reaches the edge. 0 leaves it to the game. Not for devices passed through unchanged.' }),
       row({ label: 'Rumble strength', forId: 's-rm', control: slider({ id: 's-rm', label: 'Rumble strength', min: 0, max: 100, value: Math.min(100, c.rumble), fmt: (v) => v + ' %', onCommit: (v) => p({ rumble: v }) }), hint: 'Of the strength the game asks for. 0 turns rumble off. Not for devices passed through unchanged.' }),
+      c.touchpad ? sub('Touchpad of PlayStation controllers') : null,
       ...touchpadRows(c.touchpad, (o) => p({ touchpad: o })),
+      sub('Battery and idle'),
       row({ label: 'Warn when battery is below', control: group({ label: 'Warn when battery is below', value: c.battery_warning, onPick: (v) => p({ battery_warning: v }), options: [[0, 'Off'], [10, '10 %'], [20, '20 %']] }), hint: 'Where the tray icon’s low-battery notification starts, when Notifications and “A device’s battery is low” are on in General. Off still warns below 15 %.' }),
       row({ label: 'Disconnect idle controllers after', control: choose({ label: 'Disconnect idle controllers after', value: c.idle_minutes, onPick: (v) => p({ idle_minutes: v }), options: [[0, 'Never'], [5, '5 min'], [15, '15 min'], [30, '30 min']] }), hint: 'With no button, stick or trigger moved for that long, the node disconnects it, to save its battery. Keyboards, mice and devices passed through are never disconnected. Nodes on firmware 0.11.1.' }),
     ];
@@ -322,7 +344,7 @@ export default function settings({ chip, route }) {
     h('div', { class: 'stabs' }, sections.map(([id, l]) => h('a', { class: 'sbtn', href: '#/settings/' + id, 'aria-current': id === sec ? 'true' : null }, l))),
     isAdmin() ? null : h('p', { class: 'sm muted pad10' }, 'Only an admin sees Home Assistant, Sign-in and Advanced.'),
     h('p', { class: 'sm muted pad10' }, 'Each device can override the controller defaults on its own page. Players live on the Players page; each node’s signal correction on the Nodes page.'));
-  const body = h('section', { class: 'panel c-tr grow2', 'aria-label': title },
+  const body = h('section', { class: 'panel c-tr grow2 setpage', 'aria-label': title },
     h('div', { class: 'between' }, h('h2', { class: 'h2' }, title), savedBadge(store, 'settings')),
     folderNotice(store.state),
     ['general', 'updates', 'advanced'].includes(sec) ? scopePicker('settings') : null,

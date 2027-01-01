@@ -1,7 +1,7 @@
 // The Devices page's table (docs/gui-plan.md): every device a row, with search, filters and sorting by column. A row
 // opens the device's details beside it; the table then keeps its first three columns.
 import { store, emit } from '../api.js';
-import { roomsAround, roomWithin, roomChoices, h, group, choose, mark, icon, dbm, devLabel, nodeName, nodeOf, playsAt, slotOf, weakPct, batteries, batteryMark, weakest, cantPlayOn, placeName, seatWait } from '../dom.js';
+import { roomsAround, roomWithin, roomChoices, h, group, choose, mark, icon, signalText, signalBar, devLabel, nodeName, nodeOf, playsAt, slotOf, batteries, batteryMark, weakest, cantPlayOn, placeName, seatWait } from '../dom.js';
 import { deviceIcon, nodeIcon } from '../icons.js';
 import { choices, asSetting, playOn, wishLine } from '../places.js';
 
@@ -140,8 +140,7 @@ function line(st, r, cur, weakDbm, withPcs) {
     h('td', { class: 'dc-node' }, r.node ? [h('span', { class: 'iconrow' }, nodeIcon(nodeOf(r.d), 16), h('span', { class: 'wrapany' }, r.node)), place ? h('span', { class: 'block sm muted wrapany' }, place) : null]
       : r.room ? h('span', { class: 'muted wrapany', title: 'Its home room' }, r.room.name) : h('span', { class: 'muted' }, '—')),
     h('td', { class: 'dc-signal' }, r.rssi != null
-      ? [h('span', { class: 'bar thin', 'aria-hidden': 'true' }, h('span', { class: 'fill' + (r.weak ? ' weak' : ''), style: { width: weakPct(r.rssi) + '%' } })),
-        h('span', { class: 'sm nowrap ' + (r.weak ? 'changed' : 'muted') }, dbm(r.rssi) + (r.weak ? ', weak' : ''))]
+      ? [signalBar(r.rssi, weakDbm, ' thin'), h('span', { class: 'sm nowrap ' + (r.weak ? 'changed' : 'muted') }, signalText(r.rssi, weakDbm))]
       : h('span', { class: 'muted' }, '—')));
 }
 
