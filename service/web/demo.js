@@ -74,7 +74,7 @@ export function createBackend() {
     ...(asked.has('lan') ? { lan: { on: true, running: true, here: 'lan', urls: ['https://DESK-PC:47801', 'https://192.168.1.20:47801', 'https://10.0.0.4:47801'], session: 's1', account: 'ana via Authentik', role: asked.has('operator') ? 'operator' : asked.has('readonly') ? 'read_only' : 'admin', fingerprint: 'AB:CD:EF:01:23:45',
       ...(asked.has('operator') || asked.has('readonly') ? {} : { sessions: [{ id: 's1', agent: 'Safari on iPhone', ip: '192.168.1.31', signed_in: started, last_seen: started, role: 'admin' }] }) } } : {}),
     ...(asked.has('limited') ? { lan: { on: false, running: false, here: 'pc', role: 'limited', urls: [] } } : {}),
-    service: { version: '0.1.0', usbip: !fresh, system: asked.has('linux') ? 'Linux' : 'Windows', started, role: asked.has('client') ? 'client' : 'server' },
+    service: { version: '0.1.0', usbip: !fresh, carries_sound: !asked.has('olddriver'), system: asked.has('linux') ? 'Linux' : 'Windows', started, role: asked.has('client') ? 'client' : 'server' },
     wifi_quiet: { state: 'off', error: null },
     features: { quiet_wifi: true, scan_clear: true, settings: true, pairing: true, forget: true, node_settings: true, signal: true, network: true, wifi_setup: true, wifi_scan: true, ota: true, flashing: true, node_bluetooth: true, identity: true, reconnect: true, computers: true, node_forget: true, server_names: true },
     // Several Blueteeth computers (docs/multi-computer.md): this PC is main for one other, the desk PC.
@@ -124,7 +124,7 @@ export function createBackend() {
     node_wifi: { saved: { ssid: 'HomeNet', open: false }, client: false, change: null },
     pairing: { scan: null, pair: null },
     nodes: [
-      { serial: A, any_console: true, name: 'TV shelf', radio: true, room_wanted: '0a0a0a01', plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: '0.11.18', identity: ident(SHARED, SHARED, 6), bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2, 14, 15, 16, 17], rest_after_s: 30, max_devices: 5, status_light: 'quiet', quiet_light: true, tx_power_dbm: null, light_fitted: { kind: 'ws2812', pins: [16], inverted: false, rgb_order: false }, light_level: 60 }, signal_offset_db: 0, protocol: 1, devices: 4, max_devices: 5, frames_per_s: 212, dropped: 0, round_trip_ms: 1.2, delay: { typical_ms: 1.4, worst_ms: 4.2, from: 'input' }, stutter: null },
+      { serial: A, board: { sdk: 'pimoroni_pico_plus2_w_rp2350', name: 'Pimoroni Pico Plus 2 W', updates: true, sound: true, why: null }, any_console: true, name: 'TV shelf', radio: true, room_wanted: '0a0a0a01', plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: '0.11.18', identity: ident(SHARED, SHARED, 6), bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2, 14, 15, 16, 17], rest_after_s: 30, max_devices: 5, status_light: 'quiet', quiet_light: true, tx_power_dbm: null, light_fitted: { kind: 'ws2812', pins: [16], inverted: false, rgb_order: false }, light_level: 60 }, signal_offset_db: 0, protocol: 1, devices: 4, max_devices: 5, frames_per_s: 212, dropped: 0, round_trip_ms: 1.2, delay: { typical_ms: 1.4, worst_ms: 4.2, from: 'input' }, stutter: null },
       { serial: B, any_console: true, name: 'Bedroom', room_wanted: '0a0a0a02', newer_here: { version: '0.11.18', why_not: null }, firmware_available: '0.9.2', held_by: { id: DESK, name: 'DESK-PC' }, plugged_in: true, link: 'wifi', wifi: { configured: true, state: 'connected', ssid: 'HomeNet', ip: '192.168.1.40', rssi: -52, channel: 11, net: 'connected' }, firmware: '0.9.2', bluetooth: { enabled: true, wanted: true, supported: true }, pairing: false, settings: { supported: false, keys: [] }, signal_offset_db: 0, protocol: 1, devices: 2, max_devices: 5, frames_per_s: 139, dropped: 2, round_trip_ms: 6.2, delay: { typical_ms: 8.7, worst_ms: 41.3, from: 'input' }, stutter: { ago_s: 180, length_s: 9.8, stalls: 41, worst_ms: 155.2, cause: 'wifi_scan', ongoing: false } },
       { serial: CONSOLE, any_console: true, name: 'Switch', radio: true, room_wanted: '0a0a0a01', plugged_in: true, link: 'wifi', wifi: { configured: true, state: 'connected', ssid: 'HomeNet', ip: '192.168.1.41', rssi: -49, channel: 11, net: 'connected' }, wifi_scan: null, firmware: '0.21.1', identity: ident(SHARED, SHARED, 6), bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2, 3, 17, 18, 19], max_devices: 5, status_light: 'on', quiet_light: true, tx_power_dbm: 3, rest_after_s: 30, usb_port: 'console' }, console_preset: 'switch2', console: { connected: true, on: true, playing: 0, waiting: 0, most: 4 }, signal_offset_db: 0, protocol: 1, devices: 0, max_devices: 5, frames_per_s: 0, dropped: 0, round_trip_ms: 5.1 },
       { serial: C, any_console: true, name: 'Office', room_wanted: '0a0a0a03', plugged_in: false, link: 'wifi', last_seen: { at: new Date(Date.now() - 26 * 3600 * 1000).toISOString(), server: 'DESK-PC', this: false, link: 'wifi', where: '192.168.1.60:51234' }, wifi: null, firmware: '0.7.1', bluetooth: { enabled: null, wanted: true, supported: false }, pairing: false, settings: { supported: false, keys: [] }, signal_offset_db: 3, protocol: 1, devices: 0, max_devices: 5, frames_per_s: 0, dropped: 0, round_trip_ms: null, delay: null, stutter: null },
@@ -145,6 +145,8 @@ export function createBackend() {
         room: { node: B, node_name: 'Bedroom', why: 'strongest signal', ago_s: 120, last: A, margin_db: 6, unheard: [{ node: E, node_name: 'Garage', why: "didn't hear it" }],
           readings: [{ node: A, node_name: 'TV shelf', dbm: -71, corrected: -71, skipped: null }, { node: B, node_name: 'Bedroom', dbm: -58, corrected: -58, skipped: null }] },
         room_events: [{ kind: 'handoff', node: A, node_name: 'TV shelf', rssi: -82, seconds: 30, status: null, ago_s: 125 }] }),
+      dev('5C:FB:7C:10:42:9D', 'WH-1000XM4', { family: 'sound card', kind: 'audio', identify: false, busid: '1-5', rssi: -56, reports_per_s: 0, latency_ms: null, sound: { rate: 48000, stereo: true, kbit_s: 357, volume: 45, state: 'playing', waiting_ms: 82, missing: 2, late: 0, empty: 1 },
+        settings: { name: null, presentation: 'native', player: 'auto', joycon: 'pair', sound: 'normal' } }),
       // Pinned to 4 and asleep: its slot is held for it.
       dev('B8:78:26:5F:11:90', 'Switch 2 Pro Controller', { connected: false, last_battery: { percent: 65, ago_s: 7800, left_s: 93600 }, node: null, family: 'Switch Pro Controller', latency_ms: null, reports_per_s: 0, settings: { name: null, presentation: 'native', player: '4', joycon: 'pair', joycon_partner: '' } }),
       dev('00:22:D7:7E:41:AA', 'Wii U Pro Controller', { connected: false, node: null, family: 'Wii U Pro Controller', reports_per_s: 0, latency_ms: null, settings: { name: null, presentation: 'xbox360', player: 'auto', joycon: 'pair' } }),
@@ -494,14 +496,14 @@ export function createBackend() {
   // ---------- pairing (tunnel §12) ----------
   // Devices "in pairing mode" nearby: each is heard `at` seconds into a scan, with a signal wandering around `base`
   // (weaker on nodes further away). The keyboard asks for a passkey to be typed on it, the remote for a number to
-  // be confirmed, and the speaker refuses.
+  // be confirmed.
   const FAKE = [
     { address: '98:B6:E9:3C:51:7C', name: 'Pro Controller', transport: 'classic', kind: 'gamepad', cod: 0x002508, app: 0, base: -52, at: 1, nameAt: 3 },
     { address: 'A0:AB:51:62:0E:13', name: 'DualSense Wireless Controller', transport: 'classic', kind: 'gamepad', cod: 0x002508, app: 0, base: -66, at: 2 },
     { address: 'F4:0E:22:7A:90:C1', name: 'Keychron K3', transport: 'le', kind: 'keyboard', cod: 0, app: 0x03C1, base: -58, at: 3, prompt: 'display' },
     { address: 'C8:3F:26:11:4D:E2', name: 'MX Anywhere 3', transport: 'le', kind: 'mouse', cod: 0, app: 0x03C2, base: -71, at: 4 },
     { address: '2C:54:91:6B:E7:30', name: 'TV remote', transport: 'le', kind: 'other', cod: 0, app: 0x0180, base: -62, at: 5, prompt: 'confirm' },
-    { address: '5C:FB:7C:88:21:0A', name: 'JBL Flip 5', transport: 'classic', kind: 'audio', cod: 0x240414, app: 0, base: -80, at: 6, fail: 'refused', noRssi: true },
+    { address: '5C:FB:7C:88:21:0A', name: 'JBL Flip 5', transport: 'classic', kind: 'audio', cod: 0x240414, app: 0, base: -64, at: 6, noRssi: true },
     { address: '7A:31:C2:9E:04:5B', name: '', transport: 'le', kind: 'other', cod: 0, app: 0, base: -88, at: 7 },
   ];
   let scanAt = 0;
@@ -566,7 +568,7 @@ export function createBackend() {
     job.step = 4;
     const f = FAKE.find((x) => x.address === job.address) || {};
     const total = syncing().length;
-    const d = dev(job.address, job.name, { node: job.node, family: { gamepad: 'Switch Pro Controller', keyboard: 'Keyboard', mouse: 'Mouse' }[job.kind] || 'Generic HID', transport: f.transport || 'classic', busid: '1-' + (state.devices.length + 1), rssi: f.base || -60, reports_per_s: job.kind === 'gamepad' ? 120 : 10, paired: { on: 1, of: total } });
+    const d = dev(job.address, job.name, { node: job.node, family: { gamepad: 'Switch Pro Controller', keyboard: 'Keyboard', mouse: 'Mouse', audio: 'sound card' }[job.kind] || 'Generic HID', ...(job.kind === 'audio' ? { kind: 'audio', identify: false, sound: { rate: 48000, stereo: true, kbit_s: 357, volume: null, state: 'stopped', waiting_ms: 0, missing: 0, late: 0, empty: 0 }, settings: { name: null, presentation: 'native', player: 'auto', joycon: 'pair', sound: 'normal' } } : {}), transport: f.transport || 'classic', busid: '1-' + (state.devices.length + 1), rssi: f.base || -60, reports_per_s: job.kind === 'gamepad' ? 120 : 10, paired: { on: 1, of: total } });
     state.devices = state.devices.filter((x) => x.address !== job.address);
     state.devices.push(d);
     base[d.address] = f.base || -60;

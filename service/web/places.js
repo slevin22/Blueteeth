@@ -5,7 +5,7 @@ import { store, emit, patchDevice, connectThrough, addRoom, patchRoom, removeRoo
 import { offlineText, linkName, recentStutter, stutterShort } from './wifi.js';
 import { nodeIcon, deviceIcon } from './icons.js';
 import { openPopup, closePopup } from './popup.js';
-import { roomById, roomsAround, roomWithin, roomChoices, h, icon, triIcon, mark, signalText, signalBar, devLabel, slotOf, nodeName, nodeLabel, realNodes, visibleDevices, batteries, battSaid, weakest, savedBadge, saveFailed, spent, refusal, confirmBox, notice, nodeOf, playsAt, consoles, cantPlayOn, placeName, seatWait } from './dom.js';
+import { roomById, roomsAround, roomWithin, roomChoices, h, icon, triIcon, mark, signalText, signalBar, devLabel, slotOf, nodeName, nodeLabel, realNodes, visibleDevices, batteries, battSaid, weakest, savedBadge, saveFailed, spent, refusal, confirmBox, notice, nodeOf, playsAt, consoles, cantPlayOn, placeName, seatWait, isSound } from './dom.js';
 
 const PC = 'M3 5h18v11H3zM9 20h6M12 16v4';
 const STATE = { this: 'This PC', connected: 'Connected', connecting: 'Connecting', away: 'Offline', refused: 'Refused', not_linked: 'Not linked' };
@@ -39,7 +39,7 @@ const editsRooms = () => !looksOnly() && !isLimited();
 
 export function throughPick(st, d, after) {
   const nodes = realNodes(st);
-  if (nodes.length < 2 || d.phone) return null;
+  if (nodes.length < 2 || d.phone || isSound(d)) return null; // headphones don't come by themselves once dropped
   return [h('p', { class: 'lbl nomar' }, 'Connect through'),
     h('div', { class: 'picklist', 'data-limited': '' }, nodes.map((n) => {
       const now = d.connected && nodeOf(d) === n.serial;
@@ -189,7 +189,7 @@ function nodeRow(st, n, bluetoothInfo) {
   const takes = (x) => {
     const d = x.kind === 'device' && st.devices.find((y) => y.address === x.id);
     if (d && place) return !cantPlayOn(st, d, place) && playsAt(st, d) !== place.id;
-    return !!d && !d.phone && nodeReady(n) && !(d.connected && nodeOf(d) === n.serial);
+    return !!d && !d.phone && !isSound(d) && nodeReady(n) && !(d.connected && nodeOf(d) === n.serial);
   };
   const drop = (x) => { if (place) playOn(st, st.devices.find((y) => y.address === x.id), place); else connectThrough(x.id, n.serial); };
   return h('a', { class: 'pcrow' + (over === key ? ' dropping' : ''), ...(can ? target(key, takes, drop) : {}), href: '#/nodes/' + encodeURIComponent(n.serial), 'data-key': 'node-' + n.serial, ...(editsRooms() ? drag('node', n.serial) : {}) },

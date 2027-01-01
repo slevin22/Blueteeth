@@ -89,6 +89,7 @@ export function autoIcon(d) {
   if (d.phone) return 'phone';
   if (d.kind === 'keyboard') return 'keyboard';
   if (d.kind === 'mouse') return 'mouse';
+  if (d.kind === 'audio') return /speaker|soundbar|\b(flip|charge|boom|soundlink|soundcore motion)\b/i.test(d.name || '') ? 'speaker' : 'headphones';
   if (d.kind === 'other') return 'bluetooth';
   const half = joyconIcon(d);
   if (half) return half;

@@ -7,7 +7,7 @@ import { profiles, mapText } from './buttons.js';
 import { KIND, ROOM } from '../rooms.js';
 import { throughPick, wishLine } from '../places.js';
 import { deviceTable, closeButton } from './devtable.js';
-import { roomChoices, spent, batteryText, ownChoicePcs, playerOn, nodeOf, playsAt, playsElsewhere, h, s, group, choose, notice, savedBadge, note, icon, dbm, signalText, pct, num, devLabel, nodeName, visibleDevices, slotOf, isJoyCon, weakPct, idleServers, weakLevel, realNodes, confirmBox, errorLine, consoles, cantPlayOn, placeName, seatWait, isConsole } from '../dom.js';
+import { roomChoices, spent, batteryText, ownChoicePcs, playerOn, nodeOf, playsAt, playsElsewhere, h, s, group, choose, notice, savedBadge, note, icon, dbm, signalText, pct, num, devLabel, nodeName, visibleDevices, slotOf, isJoyCon, isSound, weakPct, idleServers, weakLevel, realNodes, confirmBox, errorLine, consoles, cantPlayOn, placeName, seatWait, isConsole } from '../dom.js';
 
 // In a cluster: which server the device connects through (its node's), when it isn't this one.
 function viaServer(st, d) {
@@ -220,6 +220,39 @@ function tuneSelect(d, set, save, ctl, [key, label, values, fmt]) {
   opts.map((v) => h('option', { value: String(v), selected: own === v }, fmt(v))));
 }
 
+// ---------- headphones and speakers ----------
+const SOUND_STATE = { stopped: 'Silent', filling: 'Starting', playing: 'Playing' };
+function soundText(d) {
+  if (!d.connected) return '—';
+  if (!d.sound) return 'Getting ready';
+  return d.sound.kbit_s == null ? 'Can’t play' : SOUND_STATE[d.sound.state] || '—';
+}
+
+// Its sound (protocol/tunnel.md §25): how loud, how much waits at the node, how it goes, and what it can't do.
+function soundBox(st, d, set) {
+  const now = d.connected ? d.sound : null;
+  const here = !playsElsewhere(st, d);
+  const lost = now ? [[now.missing, 'lost on the way'], [now.late, 'too late'], [now.empty, now.empty === 1 ? 'gap' : 'gaps']].filter(([n]) => n) : [];
+  return [
+    here && st.service?.carries_sound === false && st.service.usbip !== false ? notice('This PC’s USB/IP driver is too old for sound: it needs usbip-win2 0.9.8. Blueteeth’s installer has it; run it again, then restart the PC.') : null,
+    now && now.kbit_s == null ? notice('It takes only sound formats Blueteeth doesn’t make.') : null,
+    h('div', { class: 'cols' },
+      h('div', { class: 'colc' }, h('p', { class: 'lbl' }, 'Delay'),
+        group({ label: 'Delay', value: set.sound || 'normal', onPick: (v) => patchDevice(d.address, { sound: v }), disabled: !set.sound,
+          options: [['short', 'Short'], ['normal', 'Normal'], ['long', 'Long']] }),
+        note('How much sound the node keeps ready: 40, 80 or 180 ms. The headphones add 100 to 200 ms of their own. Choose Long if it drops out, such as through a node on Wi-Fi.')),
+      h('div', { class: 'colc' }, h('p', { class: 'lbl' }, 'Volume'),
+        h('p', { class: 'nomar strong500' }, !now ? '—' : now.volume == null ? 'Set on the PC only' : now.volume + ' %'),
+        note(now && now.volume == null ? 'It doesn’t let its own volume be set, so the PC’s volume makes the sound quieter before it’s sent.'
+          : 'The PC’s volume sets the headphones’ own. Changed on the headphones, the PC’s slider stays where it was.')),
+      h('div', { class: 'colc' }, h('p', { class: 'lbl' }, 'Since it connected'),
+        h('p', { class: 'nomar strong500' }, !now ? '—' : lost.length ? lost.map(([n, t]) => n + ' ' + t).join(', ') : 'No dropouts'),
+        now && now.kbit_s != null ? note('SBC, ' + now.rate / 1000 + ' kHz, ' + (now.stereo ? 'stereo' : 'mono') + ', ' + now.kbit_s + ' kbit/s' + (now.state === 'playing' && now.waiting_ms != null ? '. ' + now.waiting_ms + ' ms ready at the node' : '') + '.') : null)),
+    note('The PC has it as a sound output under its own name; choose it there if the PC didn’t switch by itself. Its buttons are the PC’s media keys.'),
+    note(h('b', null, 'What it can’t do: '), 'no microphone, and one pair for each node at a time. It never moves to another node by itself: in another room, switch it off and on again.'),
+  ];
+}
+
 // The tray's battery warning: the device's own, or as the tray works it out (tray/src/settings.rs battery_threshold).
 function batteryRow(d, set, save, ctl) {
   const n = store.settings?.general?.notifications || {};
@@ -365,7 +398,7 @@ function detail(st, d, features, weakDbm) {
   const nodeN = nodeName(st, nodeOf(d));
   const ownPcs = ownChoicePcs(st, set.player_on);
   const status = d.phone ? 'A phone’s browser, through ' + (nodeN || 'this PC') + playsOn(st, d)
-    : d.connected ? 'Connected through ' + (nodeN || 'a node') + (d.room_name && d.room_name !== nodeN ? ' in ' + d.room_name : '') + viaServer(st, d) + ' · ' + (d.family || '—') + ' · ' + (d.transport === 'le' ? 'Bluetooth LE' : 'Classic Bluetooth') + playsOn(st, d)
+    : d.connected ? 'Connected through ' + (nodeN || 'a node') + (d.room_name && d.room_name !== nodeN ? ' in ' + d.room_name : '') + viaServer(st, d) + ' · ' + (isSound(d) ? 'Headphones or speaker' : d.family || '—') + ' · ' + (d.transport === 'le' ? 'Bluetooth LE' : 'Classic Bluetooth') + playsOn(st, d)
     : 'Asleep. It connects again when you wake it.';
   const pres = presentation(d, set, single);
   // The technical facts, for a bug report or a curious owner: folded away.
@@ -418,14 +451,15 @@ function detail(st, d, features, weakDbm) {
       h('div', null, h('span', { class: 'lbl' }, 'Signal'), h('span', { class: 'strong500' + (d.connected && d.rssi != null && d.rssi <= weakDbm ? ' changed' : '') }, d.connected ? signalText(d.rssi, weakDbm) : '—'),
         d.connected ? sp || h('span', { class: 'sm muted' }, d.rssi == null ? 'No readings yet. They need node firmware 0.9.5.' : 'Its last minutes show here soon.') : null),
       h('div', null, h('span', { class: 'lbl' }, 'Battery'), h('span', { class: 'strong500' }, batteryText(st, d))),
-      h('div', null, h('span', { class: 'lbl' }, 'Delay to the PC'), h('span', { class: 'strong500' }, d.connected ? num(d.latency_ms, 'ms') : '—'))),
+      isSound(d) ? h('div', null, h('span', { class: 'lbl' }, 'Sound'), h('span', { class: 'strong500' }, soundText(d)))
+        : h('div', null, h('span', { class: 'lbl' }, 'Delay to the PC'), h('span', { class: 'strong500' }, d.connected ? num(d.latency_ms, 'ms') : '—'))),
     h('div', { class: 'wrap gap8' },
-      isLimited() ? null : h('a', { class: 'act', href: '#/test/' + d.address }, 'Test'),
-      h('button', { type: 'button', class: 'act', 'data-limited': '', disabled: !canId || idBusy, title: canId ? IDENTIFY_HINT : idWhy,
+      isLimited() || isSound(d) ? null : h('a', { class: 'act', href: '#/test/' + d.address }, 'Test'),
+      isSound(d) ? null : h('button', { type: 'button', class: 'act', 'data-limited': '', disabled: !canId || idBusy, title: canId ? IDENTIFY_HINT : idWhy,
         onclick: () => deviceAction(d.address, 'identify') }, 'Identify'),
-      isLimited() ? null : h('button', { type: 'button', class: 'act', 'data-view': '', disabled: !d.connected, title: d.connected ? 'Live facts and controls' : 'Connect it first', 'aria-expanded': diagOpen ? 'true' : 'false',
+      isLimited() || isSound(d) ? null : h('button', { type: 'button', class: 'act', 'data-view': '', disabled: !d.connected, title: d.connected ? 'Live facts and controls' : 'Connect it first', 'aria-expanded': diagOpen ? 'true' : 'false',
         onclick: () => { if (diagOpen) { stopDiagnose(); emit(); } else watchDiagnose(d.address); } }, 'Live view'),
-      !d.connected ? h('span', { class: 'sm muted' }, isLimited() ? 'Identify needs it connected.' : 'Identify and Live view need it connected.')
+      isSound(d) ? null : !d.connected ? h('span', { class: 'sm muted' }, isLimited() ? 'Identify needs it connected.' : 'Identify and Live view need it connected.')
         : !d.identify ? h('span', { class: 'sm muted' }, 'Identify: ' + idWhy + '.') : null),
     identified?.state === 'error' ? errorLine('Couldn’t identify it', identified.msg, 'Check that it’s awake, then try again.') : null,
     diagOpen && d.connected ? diagnosePanel(d) : null,
@@ -433,7 +467,7 @@ function detail(st, d, features, weakDbm) {
     h('h3', { class: 'h3 part' }, 'Where it plays'),
     h('div', { class: 'cols' },
       features.computers && st.computers && (st.computers.joined.length || consoles(st).length) ? computerBox(st, d, set) : null,
-      h('div', { class: 'colc' },
+      isSound(d) ? null : h('div', { class: 'colc' },
         h('label', { for: 'plno', class: 'lbl block' }, 'Player'),
         choose({ id: 'plno', label: 'Player', value: set.player, onPick: (v) => patchDevice(d.address, { player: v }), disabled: pres.kind === 'none', options: [['auto', 'Auto'], ...numbers] }),
         pres.kind !== 'none' && ownPcs.length ? h('details', { class: 'techbox', 'data-key': 'ppc-' + d.address, open: Object.values(set.player_on || {}).some(Boolean) ? '' : null }, h('summary', null, 'Different on a PC'),
@@ -442,14 +476,15 @@ function detail(st, d, features, weakDbm) {
         note(playerNote(st, d, set, pres.kind)))),
     d.phone ? null : h('h3', { class: 'h3 part' }, 'How it connects'),
     d.phone ? null : h('div', { class: 'cols' },
-      !looksOnly() && realNodes(st).length > 1 ? h('div', { class: 'colc' }, throughPick(st, d), wishLine(d)) : null,
-      moveBox(d, set),
+      !looksOnly() && realNodes(st).length > 1 && !isSound(d) ? h('div', { class: 'colc' }, throughPick(st, d), wishLine(d)) : null,
+      isSound(d) ? null : moveBox(d, set),
       (st.rooms || []).length ? h('div', { class: 'colc' }, h('label', { for: 'hroom', class: 'lbl block' }, 'Home room'),
         h('select', { id: 'hroom', class: 'fld', onchange: (e) => patchDevice(d.address, { room: e.target.value || null }) },
           h('option', { value: '', selected: !set.room }, 'None'), roomChoices(st).map(([id, name]) => h('option', { value: id, selected: id === set.room }, name))),
         note('Where Home shows it while it’s asleep. Connected, it’s in the room of the node it’s connected to.')) : null),
-    h('h3', { class: 'h3 part' }, pres.kind === 'none' ? 'What games and apps get' : 'What games get'),
-    h('div', { class: 'cols' },
+    isSound(d) ? [h('h3', { class: 'h3 part' }, 'Sound'), soundBox(st, d, set)] : null,
+    isSound(d) ? null : h('h3', { class: 'h3 part' }, pres.kind === 'none' ? 'What games and apps get' : 'What games get'),
+    isSound(d) ? null : h('div', { class: 'cols' },
       h('div', { class: 'colc' },
         h('p', { class: 'lbl' }, 'How the PC sees it'),
         pres.options ? group({ label: 'How the PC sees it', value: pres.value, onPick: (v) => patchDevice(d.address, { presentation: v }),
@@ -466,14 +501,14 @@ function detail(st, d, features, weakDbm) {
           : 'Both halves act as one Pro Controller, connected through one node or two.'),
         single ? null : partnerBox(st, d, set)),
       joyPic(single)) : null,
-    h('h3', { class: 'h3 part' }, 'Fine adjustments'),
-    h('div', { class: 'tuning' }, tuningBox(st, d, set, pres)),
+    isSound(d) ? null : h('h3', { class: 'h3 part' }, 'Fine adjustments'),
+    isSound(d) ? null : h('div', { class: 'tuning' }, tuningBox(st, d, set, pres)),
     h('details', { class: 'techbox', 'data-key': 'tech-' + d.address }, h('summary', null, 'Technical details'),
       tech.map(([k, v]) => h('div', { class: 'between sm srow' }, h('span', { class: 'muted' }, k), h('span', { class: 'mono' }, v)))),
     h('div', { class: 'actions' },
       h('button', { type: 'button', class: 'act', 'data-limited': '', disabled: !canRc || rcBusy, title: canRc ? RECONNECT_HINT : rcWhy,
         onclick: () => deviceAction(d.address, 'reconnect') }, 'Replug'),
-      d.phone ? null : h('button', { type: 'button', class: 'act', 'data-limited': '', disabled: !canRb || rbBusy, title: canRb ? RECONNECT_BT_HINT : rbWhy,
+      d.phone || isSound(d) ? null : h('button', { type: 'button', class: 'act', 'data-limited': '', disabled: !canRb || rbBusy, title: canRb ? RECONNECT_BT_HINT : rbWhy,
         onclick: () => deviceAction(d.address, 'reconnect-bluetooth') }, 'Reconnect Bluetooth'),
       d.phone ? null : h('button', { type: 'button', class: 'act', disabled: !canRb || dbBusy, title: canRb ? DISCONNECT_BT_HINT : rbWhy,
         onclick: () => deviceAction(d.address, 'disconnect-bluetooth') }, 'Disconnect Bluetooth'),
@@ -492,10 +527,10 @@ function detail(st, d, features, weakDbm) {
         d.connected && !features.reconnect ? h('p', { class: 'note nomar' }, 'Replug and the Bluetooth buttons: ' + rcWhy + '.') : null,
         d.connected && canRc && !canRb && !d.phone ? h('p', { class: 'note nomar' }, 'Reconnect and Disconnect Bluetooth: ' + rbWhy + '.') : null,
         !canForget && !d.phone ? h('p', { class: 'note nomar' }, h('b', null, 'Forget: '), 'needs a newer Blueteeth service.') : null,
-        d.phone ? note(RECONNECT_HINT.replace('Bluetooth stays connected', 'The phone stays connected')) : h('details', { class: 'techbox', 'data-key': 'rchelp-' + d.address }, h('summary', null, 'What Replug, Reconnect and Disconnect do'),
+        d.phone ? note(RECONNECT_HINT.replace('Bluetooth stays connected', 'The phone stays connected')) : h('details', { class: 'techbox', 'data-key': 'rchelp-' + d.address }, h('summary', null, isSound(d) ? 'What Replug and Disconnect do' : 'What Replug, Reconnect and Disconnect do'),
           h('p', { class: 'note nomar' }, h('b', null, 'Replug: '), RECONNECT_HINT),
-          h('p', { class: 'note nomar' }, h('b', null, 'Reconnect Bluetooth: '), RECONNECT_BT_HINT),
-          h('p', { class: 'note nomar' }, h('b', null, 'Disconnect Bluetooth: '), DISCONNECT_BT_HINT)))));
+          isSound(d) ? null : h('p', { class: 'note nomar' }, h('b', null, 'Reconnect Bluetooth: '), RECONNECT_BT_HINT),
+          h('p', { class: 'note nomar' }, h('b', null, 'Disconnect Bluetooth: '), isSound(d) ? 'Drops the Bluetooth link. Switch it off and on to connect again.' : DISCONNECT_BT_HINT)))));
 }
 
 // Forgotten devices whose name and settings are kept for if they're paired again.

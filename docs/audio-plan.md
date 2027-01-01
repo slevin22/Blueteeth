@@ -1,7 +1,19 @@
 # Bluetooth audio: plan
 
-Status: **proposed 2026-12-31, nothing built.** Each stage needs the owner's go-ahead and starts only
-when the one before has passed its test.
+Status: **listening is built (2026-12-31, node firmware 0.24.0), not tried on hardware.** The owner
+found the delay acceptable and chose to build it all first and test it in the program itself, so the
+test stages in §6 are done there. Microphones (§5) are not started.
+
+What was built, and where it differs from the plan below:
+
+- The messages are `protocol/tunnel.md` §25. The node's part is `firmware/src/audio.c` and
+  `audio_queue.c`, the sound card and encoder `service/devices/src/sound/`.
+- The node sends at the pace its queue asks for; the PC's clock is the virtual card's.
+- Pico 2 boards and PC nodes play sound, one pair each. The Pico W and the ESP32 don't.
+- The PC's volume sets the headphones' own. The other way round the PC's slider doesn't follow: Windows
+  doesn't ask a card for a volume it set itself.
+- The pairing of a device that plays sound is copied only to nodes that can: others would answer it
+  in vain.
 
 ## 1. Goal
 

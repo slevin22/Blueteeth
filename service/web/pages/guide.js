@@ -7,6 +7,7 @@ export const SECTIONS = [
   ['how', 'How Blueteeth works'],
   ['add', 'Add a controller'],
   ['rooms', 'Moving between nodes'],
+  ['sound', 'Headphones and speakers'],
   ['players', 'Players'],
   ['buttons', 'Button profiles'],
   ['nodes', 'Nodes'],
@@ -155,6 +156,17 @@ function body(id) {
         [b('Move devices mid-session'), ' (experimental) lets a weak device go so a nearer node takes it. Choose which types move (mice, keyboards, controllers, other devices), and on a device’s page set ', b('Always'), ' or ', b('Never'), ' for that one.'],
         ['These live in ', b('Settings → Choosing a node'), '. The ', go('#/signal', 'Signal'), ' page shows why a device connected where it did.'],
         [b('Where to put nodes'), ': walk around with a controller on ', go('#/coverage', 'Nodes → Coverage'), ' and measure where you play. It shows which node hears it best at each spot, and where none hears it well.']),
+    ];
+    case 'sound': return [
+      flow('Headphones: put them in pairing mode, pair them on the Pair page, and choose them as the sound output on the PC.',
+        ['Put the headphones or speaker in pairing mode', 'Pair page: Start looking, then Pair', 'The PC has a new sound output with their name', 'Choose it in the PC’s sound settings']),
+      ul(
+        ['They need a node that plays sound: a ', b('Pico 2'), ' board, or a PC’s own Bluetooth as a node, with firmware 0.24 or newer. A Pico W or an ESP32 can’t. Each such node plays on one pair at a time.'],
+        ['They ', b('lag'), ' by 200 to 300 ms, as Bluetooth headphones do. Video players make up for it; games don’t.'],
+        [b('Microphones'), ' don’t work: a headset is headphones only.'],
+        ['On their page in ', go('#/devices', 'Devices'), ': ', b('Plays on'), ' moves them to another PC, and ', b('Delay'), ' sets how much sound the node keeps ready. Choose ', b('Long'), ' if it drops out, such as through a node on Wi-Fi.'],
+        ['They never move to another node by themselves. In another room, switch them off and on again. They look for the node that answers first, so one out of reach of every node that plays sound doesn’t connect.'],
+        ['Their buttons are the PC’s media keys. The PC’s volume sets the headphones’ own, where they let it; changed on the headphones, the PC’s slider stays where it was.']),
     ];
     case 'players': return [
       ul(

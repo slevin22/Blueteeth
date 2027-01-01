@@ -1,5 +1,5 @@
 import { store, emit, patchSettings, startScan, stopScan, clearScan, pairDevice, pairInput, dismissPair, isAdmin } from '../api.js';
-import { h, group, choose, notice, savedBadge, nodeName, nodeLabel, andList, refusal, weakPct, realNodes } from '../dom.js';
+import { h, group, choose, notice, note, savedBadge, nodeName, nodeLabel, andList, refusal, weakPct, realNodes } from '../dom.js';
 
 const HINTS = [
   ['PlayStation', 'Hold Create (Share) and PS until the light flashes'],
@@ -8,10 +8,11 @@ const HINTS = [
   ['Switch 2', 'Hold the sync button; then choose it in the list. This replaces its pairing with a Switch 2'],
   ['Wii U Pro', 'Press the red sync button by the charging port'],
   ['Keyboard, mouse', 'See its manual; often a long press on a Bluetooth key'],
+  ['Headphones, speaker', 'See its manual; often hold the power or Bluetooth button until a light flashes'],
 ];
 const STEPS = ['Get ready', 'Find', 'Pair', 'Done'];
 const PAIR_STEPS = ['Connecting', 'Pairing', 'Reading the device', 'Connected'];
-const KIND = { gamepad: 'Controller', keyboard: 'Keyboard', mouse: 'Mouse', audio: 'Audio', other: 'Other device' };
+const KIND = { gamepad: 'Controller', keyboard: 'Keyboard', mouse: 'Mouse', audio: 'Headphones or speaker', other: 'Other device' };
 const NODE_STATE = {
   scanning: 'looking…', done: 'done', stopped: 'stopped', bluetooth_off: 'Bluetooth is off', busy: 'busy pairing',
   gone: 'disconnected', old_firmware: 'needs firmware 0.10', failed: 'couldn’t look',
@@ -42,6 +43,10 @@ function signalRow(st, r, s) {
     h('span', { class: 'mono sm', title: s.rssi == null ? 'Heard, but no signal reading' : null }, s.rssi == null ? '—' : '−' + Math.abs(s.rssi) + ' dBm'));
 }
 
+// Whether a connected node plays sound (firmware 0.24 on a Pico 2 board or a PC’s own Bluetooth).
+const soundNode = (st) => st.nodes.some((n) => n.plugged_in && n.board?.sound);
+const NO_SOUND_NODE = 'No node here plays sound now. It needs a Pico 2 board, or a PC’s own Bluetooth as a node, with firmware 0.24 or newer.';
+
 function resultRow(st, r, which, busy) {
   const name = r.name || r.address;
   const sub = [KIND[r.kind] || 'Device', r.transport === 'le' ? 'Bluetooth LE' : 'Classic Bluetooth', r.name ? r.address : null,
@@ -70,8 +75,9 @@ function findPanel(st, scan, able, which, old) {
   const bySignal = ui.pairSort === 'signal';
   if (!bySignal) all.sort((a, b) => order.at[a.address] - order.at[b.address]);
   const controllers = all.filter((r) => r.controller);
-  const others = all.filter((r) => !r.controller);
-  const shown = ui.pairOthers ? all : controllers;
+  const sound = all.filter((r) => !r.controller && r.kind === 'audio');
+  const others = all.filter((r) => !r.controller && r.kind !== 'audio');
+  const shown = ui.pairOthers ? all : controllers.concat(sound);
   const hidden = all.length - shown.length;
   const look = () => { startScan(which === 'all' ? null : [which]); };
 
@@ -97,6 +103,7 @@ function findPanel(st, scan, able, which, old) {
         group({ label: 'Order', view: true, value: bySignal ? 'signal' : 'heard', onPick: (v) => { ui.pairSort = v; emit(); },
           options: [['heard', 'First heard'], ['signal', 'Strongest signal']] })),
       controllers.length ? foundGroup('ctl', 'Controllers', controllers) : h('p', { class: 'sm muted' }, running ? 'No controllers yet…' : 'No controllers found.'),
+      sound.length ? [foundGroup('snd', 'Headphones and speakers', sound), soundNode(st) ? null : note(NO_SOUND_NODE)] : null,
       ui.pairOthers && others.length ? foundGroup('oth', 'Other devices', others) : null);
   }
   else if (running) list = h('p', { class: 'sm muted' }, hidden ? 'Only other kinds of devices so far.' : 'Nothing yet…');

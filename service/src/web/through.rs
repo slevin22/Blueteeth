@@ -211,6 +211,12 @@ fn check(
         if device["connected"] != true {
             continue;
         }
+        if device["kind"] == "audio" {
+            return Err(refused(
+                409,
+                "Headphones and speakers don't come back by themselves once dropped. Switch them off and on again near the node instead",
+            ));
+        }
         if device["phone"] == true {
             return Err(refused(409, "A phone has no Bluetooth node to move to"));
         }
@@ -486,6 +492,10 @@ mod tests {
             assert!(why.text.contains(words), "{}", why.text);
         }
         assert_eq!(to("GONE").unwrap_err().status, 404);
+        let mut headphones = state.clone();
+        headphones["devices"][0]["kind"] = json!("audio");
+        let why = check(&headphones, &[PAD.to_owned()], "DEN").unwrap_err();
+        assert!(why.text.contains("off and on"), "{}", why.text);
         // A pair needs two places.
         assert_eq!(cant_take(&node("DEN", true, 0), 2), None);
         assert!(cant_take(&node("DEN", true, 1), 2)

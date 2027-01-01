@@ -477,7 +477,8 @@ export function cantPlayOn(st, d, m) {
 export const placeName = (m) => (m.this ? 'This PC' : m.console ? m.name + ' (console)' : m.name);
 // It waits for one of the console's places, or null.
 export const seatWait = (d) => (d.connected && d.console_full ? 'Waiting: ' + (d.plays_on_name || 'its console') + ' has all the players it can take' : null);
-export function isPad(d) { return !/keyboard|mouse|master/i.test((d.family || '') + ' ' + (d.name || '')); }
+export const isSound = (d) => d.kind === 'audio'; // headphones and speakers
+export function isPad(d) { return !isSound(d) && !/keyboard|mouse|master/i.test((d.family || '') + ' ' + (d.name || '')); }
 export function isJoyCon(d) { return /^Joy-Con/i.test(d.name || ''); }
 // Joy-Con halves merged into one controller show as one row (the L half is hidden).
 export function visibleDevices(st) {

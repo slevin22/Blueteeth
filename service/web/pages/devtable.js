@@ -10,7 +10,7 @@ const MANY = 8;
 const LOW = 15; // percent, as batteryMark
 const KEPT = 'blueteeth-devices-view';
 const NONE = { show: 'all', type: '', room: '', pc: '', low: false };
-const TYPES = [['controller', 'Controllers'], ['keyboard', 'Keyboards'], ['mouse', 'Mice'], ['other', 'Other devices']];
+const TYPES = [['controller', 'Controllers'], ['keyboard', 'Keyboards'], ['mouse', 'Mice'], ['audio', 'Headphones and speakers'], ['other', 'Other devices']];
 
 // ---------- what's chosen ----------
 // Kept in this browser, but for the search: coming back to a list cut short by an old search would puzzle.

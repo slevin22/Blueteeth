@@ -429,6 +429,7 @@ pub fn device_icon(vendor_id: u16, kind: &str, name: &str) -> &'static str {
     match kind {
         "keyboard" => return "mdi:keyboard",
         "mouse" => return "mdi:mouse",
+        "audio" => return "mdi:headphones",
         "other" => return "mdi:bluetooth",
         _ => {}
     }

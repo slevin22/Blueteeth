@@ -207,8 +207,9 @@ themselves: see [docs/rename.md](docs/rename.md).
 
 ## Limitations
 
-- **Bluetooth input devices only:** controllers, keyboards, mice and remotes. No headsets,
-  speakers or other audio.
+- **Headphones and speakers only play:** no microphones. They lag by 200 to 300 ms, as Bluetooth
+  headphones do, and need a node with a Pico 2 board or a PC's own Bluetooth (not a Pico W or an
+  ESP32), one pair for each node. New and not yet tested on hardware.
 - **Room choosing steers Bluetooth LE devices** (Xbox controllers, most keyboards and mice).
   Classic devices (PlayStation, Switch, Wii U) connect to whichever node they reach first.
 - **Moving a device mid-game to a better room** is experimental and off by default.
