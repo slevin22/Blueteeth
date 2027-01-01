@@ -28,9 +28,13 @@ use blueteeth::test_data;
 use blueteeth::touchpad;
 use blueteeth::tunnel::input::INPUT_FIRMWARE;
 use blueteeth::tunnel::link::{self, LinkReader, LinkWriter};
-use blueteeth::tunnel::message::{kind, DevConnected, Message, PadState, ReplyStatus, SLOT_USB};
+use blueteeth::tunnel::message::{
+    kind, DevConnected, Hello, Message, MessageError, PadState, ReplyStatus, SlotInfo, WifiNetwork,
+    SLOT_USB,
+};
 use blueteeth::web::devtools::IDENTIFY_FOR;
-use blueteeth::web::model::{Link, UpdateEvent};
+
+use blueteeth::web::model::{Later, Link, UpdateEvent};
 use blueteeth::web::node_wifi::Said;
 use blueteeth::web::{Shared, LAST_OPEN_SETUP_FIRMWARE};
 use blueteeth::xbox360::State;
@@ -48,6 +52,9 @@ use crate::players::{disconnect_idle, show_players, Idle, ShownPlayers};
 use crate::presenting::{lock_joycons, Presenting};
 use crate::quick::{Quick, Repeats, Testers};
 use crate::routing::{choices_for, routing_owner, target_for, Routing};
+
+mod input;
+mod messages;
 
 /// How long a node read waits before checking again (no work happens then;
 /// it only bounds how long the thread can't notice it should stop).
@@ -186,14 +193,13 @@ fn may_play(
 /// [`run_node`] once the tunnel is open.
 fn run_session(
     node: &str,
-    mut reader: LinkReader,
+    reader: LinkReader,
     writer: LinkWriter,
     (outputs, outputs_rx): (Sender<Message>, mpsc::Receiver<Message>),
     server: &Server,
     options: &Options,
     stop: &AtomicBool,
 ) -> Result<(), Box<dyn Error>> {
-    let attach = &options.attach;
     let wifi = reader.is_net();
     let sync = Arc::new(Mutex::new(ClockSync::default()));
     let writer_node = node.to_owned();
@@ -202,88 +208,231 @@ fn run_session(
     let writer_failed = failed.clone();
     thread::spawn(move || run_writer(writer_node, writer, outputs_rx, writer_sync, writer_failed));
 
-    let mut presenting = Presenting::default();
-    let mut presentation_epoch = options.shared.presentation_epoch();
-    // Devices that play on other computers, and the hub's count of changes
-    // that can move them.
-    let mut routing = Routing::default();
-    let mut routes_epoch = options.shared.computers().epoch();
-    // A main computer connected as a node: no node actions for it.
     let computer = options.shared.is_computer_link(node);
     if computer {
         // A new connection: its share messages start afresh.
         options.shared.computers().forget_link(node, false);
     }
-    let mut later = blueteeth::web::model::Later::default();
-    let mut latency: HashMap<u8, DeviceLatency> = HashMap::new();
-    let mut next_ping = Instant::now();
-    let mut next_stats = Instant::now() + STATS_INTERVAL;
-    let mut cookie: u32 = 0;
-    let mut requests = ReportRequests::default();
-    let mut can_get_reports = false;
-    let mut net_setup_sent = false;
-    let mut net_setup_target: Option<SocketAddrV4> = None;
-    // Checked now and then, not only at HELLO: the owner may turn Wi-Fi
-    // nodes on while this node is plugged in.
-    let mut can_net_setup = false;
-    let mut node_firmware = [0u8; 3];
-    let mut next_net_setup = Instant::now();
-    let mut last_frame = Instant::now();
-    // A firmware update being sent (docs/ota.md), alongside everything else.
-    let mut update: Option<Updater> = None;
-    // The player slot each device's lights were given, and the slot table
-    // they're from (`None`: look again).
-    let mut shown_players = ShownPlayers::default();
-    let mut players_epoch: Option<u64> = None;
-    // Idle timers, and devices rumbling for Identify until when.
-    let mut idle = Idle::default();
-    let mut identifying: HashMap<u8, Instant> = HashMap::new();
-    // Switch 2 controllers just paired, storing this node's address; held
-    // until they have.
-    let mut remembering: HashMap<u8, (DevConnected, HostPairing)> = HashMap::new();
-    let mut quick = Quick::default();
-    let mut testers = Testers::default();
-    let mut repeats = Repeats::default();
-    // This node is plugged into a game console, and has said so.
-    let mut console: Option<Connection> = None;
-    // A serial port's chip can't be a keyboard, whatever the node behind it is.
-    let cable = !wifi && !computer && !options.shared.on_serial_port(node);
-    let mut waiting = Waiting::new();
-    // Allowed now: handled as if they had just connected.
-    let mut allowed: Vec<DevConnected> = Vec::new();
-    let result = loop {
-        if !presenting.on_console.is_empty() {
-            presenting.leave_consoles(options.shared.grace_period());
-        }
-        if failed.load(Ordering::Relaxed) {
-            break Err("can't write to the node".into());
-        }
-        if stop.load(Ordering::Relaxed) {
-            info!("node {node}: closing its Wi-Fi link");
-            break Ok(());
-        }
-        if computer && !options.shared.computers().is_used_by(node) {
-            info!("node {node}: that computer was removed; closing its link");
-            break Ok(());
-        }
-        let now = Instant::now();
-        if wifi && now.duration_since(last_frame) > WIFI_SILENCE {
-            break Err("nothing from it over Wi-Fi for 5 s".into());
-        }
-        if can_net_setup && !net_setup_sent && now >= next_net_setup {
-            if let Some((setup, target)) = net_setup_for(node, node_firmware, options) {
-                info!("node {node}: setting up its Wi-Fi link to {target}");
-                let _ = outputs.send(setup);
-                net_setup_sent = true;
-                net_setup_target = Some(target);
+    let now = Instant::now();
+    let session = Session {
+        node,
+        server,
+        options,
+        stop,
+        reader,
+        outputs,
+        failed,
+        sync,
+        wifi,
+        computer,
+        cable: !wifi && !computer && !options.shared.on_serial_port(node),
+        firmware: [0; 3],
+        can_get_reports: false,
+        last_frame: now,
+        next_ping: now,
+        cookie: 0,
+        next_stats: now + STATS_INTERVAL,
+        can_net_setup: false,
+        net_setup_sent: false,
+        net_setup_target: None,
+        next_net_setup: now,
+        update: None,
+        console: None,
+        presenting: Presenting::default(),
+        presentation_epoch: options.shared.presentation_epoch(),
+        routing: Routing::default(),
+        routes_epoch: options.shared.computers().epoch(),
+        waiting: Waiting::new(),
+        allowed: Vec::new(),
+        remembering: HashMap::new(),
+        requests: ReportRequests::default(),
+        later: Later::default(),
+        latency: HashMap::new(),
+        shown_players: ShownPlayers::default(),
+        players_epoch: None,
+        idle: Idle::default(),
+        identifying: HashMap::new(),
+        quick: Quick::default(),
+        testers: Testers::default(),
+        repeats: Repeats::default(),
+    };
+    session.run()
+}
+
+/// A message that arrived, or one made here.
+struct Arrived {
+    message: Result<Message, MessageError>,
+    /// The node's clock when it was sent, in µs.
+    timestamp: u32,
+    /// Made here, for turbo or a macro: no new report of the device.
+    again: bool,
+}
+
+/// When a message was sent by the node's clock, when it came by this
+/// computer's, and whether it's one [made here](Arrived::again).
+#[derive(Clone, Copy)]
+struct At {
+    timestamp: u32,
+    received: u64,
+    again: bool,
+}
+
+/// A node's session: what's known of the node, and the devices connected to it.
+struct Session<'a> {
+    node: &'a str,
+    server: &'a Server,
+    options: &'a Options,
+    /// Set to end the session.
+    stop: &'a AtomicBool,
+    reader: LinkReader,
+    /// To the node, through [`run_writer`].
+    outputs: Sender<Message>,
+    /// Writing to the node failed.
+    failed: Arc<AtomicBool>,
+    /// The node's clock against this computer's.
+    sync: Arc<Mutex<ClockSync>>,
+
+    wifi: bool,
+    /// A main computer connected as a node: no node actions for it.
+    computer: bool,
+    /// On this PC's USB. A serial port's chip can't be a keyboard, whatever
+    /// the node behind it is.
+    cable: bool,
+    firmware: [u8; 3],
+    can_get_reports: bool,
+    last_frame: Instant,
+    next_ping: Instant,
+    cookie: u32,
+    next_stats: Instant,
+
+    /// Its Wi-Fi link, set up over USB. Checked now and then, not only at
+    /// HELLO: the owner may turn Wi-Fi nodes on while it's plugged in.
+    can_net_setup: bool,
+    net_setup_sent: bool,
+    net_setup_target: Option<SocketAddrV4>,
+    next_net_setup: Instant,
+    /// A firmware update being sent (docs/ota.md).
+    update: Option<Updater>,
+    /// This node is plugged into a game console, and has said so.
+    console: Option<Connection>,
+
+    /// Devices that play on this computer.
+    presenting: Presenting,
+    presentation_epoch: u64,
+    /// Devices that play on other computers, and the hub's count of changes
+    /// that can move them.
+    routing: Routing,
+    routes_epoch: u64,
+    /// Devices that wait until somebody allows them.
+    waiting: Waiting,
+    /// Allowed now: handled as if they had just connected.
+    allowed: Vec<DevConnected>,
+    /// Switch 2 controllers just paired, storing this node's address; held
+    /// until they have.
+    remembering: HashMap<u8, (DevConnected, HostPairing)>,
+
+    requests: ReportRequests,
+    later: Later,
+    latency: HashMap<u8, DeviceLatency>,
+    /// The player slot each device's lights were given, and the slot table
+    /// they're from (`None`: look again).
+    shown_players: ShownPlayers,
+    players_epoch: Option<u64>,
+    idle: Idle,
+    /// Devices rumbling for Identify, until when.
+    identifying: HashMap<u8, Instant>,
+    quick: Quick,
+    testers: Testers,
+    repeats: Repeats,
+}
+
+impl Session<'_> {
+    /// Runs until the node is gone, or its session has to end.
+    fn run(mut self) -> Result<(), Box<dyn Error>> {
+        let result = loop {
+            if !self.presenting.on_console.is_empty() {
+                self.presenting
+                    .leave_consoles(self.options.shared.grace_period());
             }
-            next_net_setup = now + NET_SETUP_CHECK;
+            let now = Instant::now();
+            if let Some(result) = self.ended(now) {
+                break result;
+            }
+            self.set_up_wifi(now);
+            self.update_firmware(now);
+            self.follow_choices(now);
+            self.identify(now);
+            self.show_player_numbers();
+            self.each_ping(now);
+            self.print_stats(now);
+            self.answer_late(now);
+            let until = self.wait_until(now);
+            match self.next_message(until, now) {
+                Ok(Some(arrived)) => self.take(arrived),
+                Ok(None) => {}
+                Err(e) => break Err(e),
+            }
+        };
+        let (node, options) = (self.node, self.options);
+
+        self.presenting
+            .release_all(self.server, options, node, self.wifi && result.is_err());
+        self.presenting
+            .leave_consoles(options.shared.grace_period());
+        self.routing.release_all(options);
+        result
+    }
+
+    /// Whether the session ends now, and how.
+    fn ended(&self, now: Instant) -> Option<Result<(), Box<dyn Error>>> {
+        let (node, options) = (self.node, self.options);
+        if self.failed.load(Ordering::Relaxed) {
+            return Some(Err("can't write to the node".into()));
         }
-        if update.is_none() {
+        if self.stop.load(Ordering::Relaxed) {
+            info!("node {node}: closing its Wi-Fi link");
+            return Some(Ok(()));
+        }
+        if self.computer && !options.shared.computers().is_used_by(node) {
+            info!("node {node}: that computer was removed; closing its link");
+            return Some(Ok(()));
+        }
+        if self.wifi && now.duration_since(self.last_frame) > WIFI_SILENCE {
+            return Some(Err("nothing from it over Wi-Fi for 5 s".into()));
+        }
+        if self.wifi
+            && !self.computer
+            && now >= self.next_ping
+            && options.shared.node_goes_home(node)
+        {
+            info!("node {node}: going to its home server; closing its Wi-Fi link");
+            return Some(Ok(()));
+        }
+        None
+    }
+
+    /// Gives a node on USB what it needs to connect over Wi-Fi.
+    fn set_up_wifi(&mut self, now: Instant) {
+        let (node, options) = (self.node, self.options);
+        if self.can_net_setup && !self.net_setup_sent && now >= self.next_net_setup {
+            if let Some((setup, target)) = net_setup_for(node, self.firmware, options) {
+                info!("node {node}: setting up its Wi-Fi link to {target}");
+                let _ = self.outputs.send(setup);
+                self.net_setup_sent = true;
+                self.net_setup_target = Some(target);
+            }
+            self.next_net_setup = now + NET_SETUP_CHECK;
+        }
+    }
+
+    /// Sends the node new firmware (docs/ota.md), alongside everything else.
+    fn update_firmware(&mut self, now: Instant) {
+        let (node, options) = (self.node, self.options);
+        if self.update.is_none() {
             if let Some(mut request) = options.shared.take_update_request(node) {
                 // Firmware with key slots checks the slot named; this
                 // server's own slot is the one its signing key is in.
-                if request.signature.is_some() && node_firmware >= SLOTS_FIRMWARE {
+                if request.signature.is_some() && self.firmware >= SLOTS_FIRMWARE {
                     request.slot = options.keys.as_ref().map(|keys| keys.own_slot());
                 }
                 info!(
@@ -297,26 +446,38 @@ fn run_session(
                     }
                 );
                 let (started, begin) = Updater::start(request, now);
-                let _ = outputs.send(begin);
-                update = Some(started);
+                let _ = self.outputs.send(begin);
+                self.update = Some(started);
             }
         }
-        if let Some(actions) = update.as_mut().map(|u| u.poll(now)) {
-            apply_update(node, &mut update, actions, &outputs, &options.shared);
+        if let Some(actions) = self.update.as_mut().map(|u| u.poll(now)) {
+            apply_update(
+                node,
+                &mut self.update,
+                actions,
+                &self.outputs,
+                &options.shared,
+            );
         }
+    }
+
+    /// Follows what was chosen in the window, or changed on another server:
+    /// devices are moved, or plugged in again in Windows, Bluetooth untouched.
+    fn follow_choices(&mut self, now: Instant) {
+        let (node, options) = (self.node, self.options);
         // "Reconnect" from the window, and presentation changes: plugged in
         // again in Windows, Bluetooth untouched.
         let mut rebuild: Vec<u8> = options
             .shared
             .take_reconnects(node)
             .iter()
-            .filter_map(|address| presenting.dev_of(address))
+            .filter_map(|address| self.presenting.dev_of(address))
             .collect();
         // Joy-Cons whose pair changed through another device (on any node).
         let asked: Vec<u8> = lock_joycons(&options.joycons)
             .take_asks(node)
             .iter()
-            .filter_map(|address| presenting.dev_of(address))
+            .filter_map(|address| self.presenting.dev_of(address))
             .collect();
         if !asked.is_empty() {
             info!("node {node}: Joy-Con pairing changed for dev {asked:?}; plugging in again");
@@ -325,83 +486,13 @@ fn run_session(
         let epoch = options.shared.presentation_epoch();
         let computers_epoch = options.shared.computers().epoch();
         // The other half of a Joy-Con pair coming or going is a new route.
-        let look_again = epoch != presentation_epoch || computers_epoch != routes_epoch;
+        let look_again = epoch != self.presentation_epoch || computers_epoch != self.routes_epoch;
         if look_again {
-            routes_epoch = computers_epoch;
-            // Shown as they are from now on, or on another PC: may they be?
-            let playing = presenting.announced.values().map(|(dev, _)| dev);
-            let playing = playing.chain(routing.devices.values().map(|away| &away.announced));
-            let stopped: Vec<DevConnected> = playing
-                .filter(|dev| !may_play(options, (node, cable), dev, None))
-                .cloned()
-                .collect();
-            for announced in stopped {
-                let dev = announced.dev;
-                if routing.take(options, dev, 0x16).is_none() {
-                    presenting.release(server, options, node, dev);
-                    presenting.on_console.remove(&dev);
-                    presenting.announced.remove(&dev);
-                    requests.forget(dev);
-                    latency.remove(&dev);
-                    shown_players.lights.remove(&dev);
-                    idle.forget(dev);
-                    identifying.remove(&dev);
-                }
-                options.shared.model().device_disconnected(node, dev);
-                waiting.insert(dev, (announced, now));
-            }
-            for (dev, target) in routing.moves(&presenting, options, node) {
-                // Out of where it plays now…
-                let reason = routing.reason_to_leave(options, dev);
-                let announced = if let Some(away) = routing.take(options, dev, reason) {
-                    away.announced
-                } else if let Some((announced, _)) = presenting.announced.get(&dev).cloned() {
-                    let lender = options.shared.lent_by(&address(&announced.address));
-                    if lender == Some(options.shared.computers().own_id()) {
-                        presenting.lend(server, options, node, dev);
-                    } else {
-                        presenting.release(server, options, node, dev);
-                    }
-                    // Moved, not away: its slot on a console is free.
-                    presenting.on_console.remove(&dev);
-                    presenting.announced.remove(&dev);
-                    requests.forget(dev);
-                    latency.remove(&dev);
-                    shown_players.lights.remove(&dev);
-                    idle.forget(dev);
-                    identifying.remove(&dev);
-                    announced
-                } else {
-                    continue;
-                };
-                // …and into where it plays from now on.
-                if target != Target::Here {
-                    routing.place(options, node, &announced, target, &outputs);
-                    continue;
-                }
-                info!("node {node} dev {dev}: plays here now");
-                players_epoch = None;
-                let choices = choices_for(options, &announced);
-                if !presenting.carry_on(server, options, node, &announced, &outputs, &choices)
-                    && !presenting.present(server, options, node, &announced, &outputs, choices)
-                {
-                    if !presenting.devices.contains_key(&dev) {
-                        options.shared.model().device_disconnected(node, dev);
-                    }
-                    continue;
-                }
-                if let (true, Some((_, converter))) =
-                    (can_get_reports, presenting.devices.get(&dev))
-                {
-                    for asked in reports_to_read(&announced, converter, options) {
-                        let _ = outputs.send(requests.ask(asked, Instant::now()));
-                    }
-                }
-            }
-        }
-        if look_again {
-            presentation_epoch = epoch;
-            let changed = presenting.changed(options);
+            self.routes_epoch = computers_epoch;
+            self.hold_refused(now);
+            self.move_devices();
+            self.presentation_epoch = epoch;
+            let changed = self.presenting.changed(options);
             if !changed.is_empty() {
                 info!("node {node}: presentation changed for dev {changed:?}; plugging in again");
             }
@@ -409,92 +500,216 @@ fn run_session(
         }
         if !rebuild.is_empty() {
             for dev in &rebuild {
-                requests.forget(*dev);
-                latency.remove(dev);
-                shown_players.lights.remove(dev); // a fresh device: show it again
+                self.requests.forget(*dev);
+                self.latency.remove(dev);
+                self.shown_players.lights.remove(dev); // a fresh device: show it again
             }
-            players_epoch = None;
-            for dev in presenting.rebuild(server, options, node, &rebuild, &outputs) {
-                if let (Some((announced, _)), Some((_, converter))) =
-                    (presenting.announced.get(&dev), presenting.devices.get(&dev))
-                {
-                    if can_get_reports {
+            self.players_epoch = None;
+            for dev in self
+                .presenting
+                .rebuild(self.server, options, node, &rebuild, &self.outputs)
+            {
+                if let (Some((announced, _)), Some((_, converter))) = (
+                    self.presenting.announced.get(&dev),
+                    self.presenting.devices.get(&dev),
+                ) {
+                    if self.can_get_reports {
                         for asked in reports_to_read(announced, converter, options) {
-                            let _ = outputs.send(requests.ask(asked, Instant::now()));
+                            let _ = self.outputs.send(self.requests.ask(asked, Instant::now()));
                         }
                     }
                 }
             }
         }
-        // Identify from the window: rumble, then stop and show the player
-        // number on the lights again.
-        for address in options.shared.take_identify(node) {
-            let Some(dev) = presenting.dev_of(&address) else {
+    }
+
+    /// Holds devices that may no longer play as they are presented.
+    fn hold_refused(&mut self, now: Instant) {
+        let (node, options) = (self.node, self.options);
+        // Shown as they are from now on, or on another PC: may they be?
+        let playing = self.presenting.announced.values().map(|(dev, _)| dev);
+        let playing = playing.chain(self.routing.devices.values().map(|away| &away.announced));
+        let stopped: Vec<DevConnected> = playing
+            .filter(|dev| !may_play(options, (node, self.cable), dev, None))
+            .cloned()
+            .collect();
+        for announced in stopped {
+            let dev = announced.dev;
+            if self.routing.take(options, dev, 0x16).is_none() {
+                self.presenting.release(self.server, options, node, dev);
+                self.presenting.on_console.remove(&dev);
+                self.presenting.announced.remove(&dev);
+                self.forget(dev);
+            }
+            options.shared.model().device_disconnected(node, dev);
+            self.waiting.insert(dev, (announced, now));
+        }
+    }
+
+    /// Moves devices that play on another computer from now on, or here again.
+    fn move_devices(&mut self) {
+        let (node, options) = (self.node, self.options);
+        for (dev, target) in self.routing.moves(&self.presenting, options, node) {
+            // Out of where it plays now…
+            let reason = self.routing.reason_to_leave(options, dev);
+            let announced = if let Some(away) = self.routing.take(options, dev, reason) {
+                away.announced
+            } else if let Some((announced, _)) = self.presenting.announced.get(&dev).cloned() {
+                let lender = options.shared.lent_by(&address(&announced.address));
+                if lender == Some(options.shared.computers().own_id()) {
+                    self.presenting.lend(self.server, options, node, dev);
+                } else {
+                    self.presenting.release(self.server, options, node, dev);
+                }
+                // Moved, not away: its slot on a console is free.
+                self.presenting.on_console.remove(&dev);
+                self.presenting.announced.remove(&dev);
+                self.forget(dev);
+                announced
+            } else {
                 continue;
             };
-            if let Some((_, converter)) = presenting.devices.get_mut(&dev) {
-                if converter.identify(true, dev, &outputs) {
-                    identifying.insert(dev, now + IDENTIFY_FOR);
+            // …and into where it plays from now on.
+            if target != Target::Here {
+                self.routing
+                    .place(options, node, &announced, target, &self.outputs);
+                continue;
+            }
+            info!("node {node} dev {dev}: plays here now");
+            self.players_epoch = None;
+            let choices = choices_for(options, &announced);
+            if !self.presenting.carry_on(
+                self.server,
+                options,
+                node,
+                &announced,
+                &self.outputs,
+                &choices,
+            ) && !self.presenting.present(
+                self.server,
+                options,
+                node,
+                &announced,
+                &self.outputs,
+                choices,
+            ) {
+                if !self.presenting.devices.contains_key(&dev) {
+                    options.shared.model().device_disconnected(node, dev);
+                }
+                continue;
+            }
+            if let (true, Some((_, converter))) =
+                (self.can_get_reports, self.presenting.devices.get(&dev))
+            {
+                for asked in reports_to_read(&announced, converter, options) {
+                    let _ = self.outputs.send(self.requests.ask(asked, Instant::now()));
                 }
             }
         }
-        let finished: Vec<u8> = identifying
+    }
+
+    /// Identify from the window: rumble, then stop and show the player number on
+    /// the lights again.
+    fn identify(&mut self, now: Instant) {
+        let (node, options) = (self.node, self.options);
+        for address in options.shared.take_identify(node) {
+            let Some(dev) = self.presenting.dev_of(&address) else {
+                continue;
+            };
+            if let Some((_, converter)) = self.presenting.devices.get_mut(&dev) {
+                if converter.identify(true, dev, &self.outputs) {
+                    self.identifying.insert(dev, now + IDENTIFY_FOR);
+                }
+            }
+        }
+        let finished: Vec<u8> = self
+            .identifying
             .iter()
             .filter(|(_, until)| **until <= now)
             .map(|(dev, _)| *dev)
             .collect();
         for dev in finished {
-            identifying.remove(&dev);
-            if let Some((_, converter)) = presenting.devices.get_mut(&dev) {
-                converter.identify(false, dev, &outputs);
+            self.identifying.remove(&dev);
+            if let Some((_, converter)) = self.presenting.devices.get_mut(&dev) {
+                converter.identify(false, dev, &self.outputs);
             }
-            shown_players.lights.remove(&dev);
-            players_epoch = None;
+            self.shown_players.lights.remove(&dev);
+            self.players_epoch = None;
         }
+    }
+
+    /// Shows devices' player numbers on their lights, if any changed.
+    fn show_player_numbers(&mut self) {
+        let (node, options) = (self.node, self.options);
         let epoch = options.shared.players_epoch();
-        if players_epoch != Some(epoch) || shown_players.given_changed(&presenting) {
-            players_epoch = Some(epoch);
-            show_players(node, &mut presenting, &mut shown_players, &options.shared);
+        if self.players_epoch != Some(epoch) || self.shown_players.given_changed(&self.presenting) {
+            self.players_epoch = Some(epoch);
+            show_players(
+                node,
+                &mut self.presenting,
+                &mut self.shown_players,
+                &options.shared,
+            );
         }
-        // Clusters: a Wi-Fi node whose home server is connected goes there.
-        if wifi && !computer && now >= next_ping && options.shared.node_goes_home(node) {
-            info!("node {node}: going to its home server; closing its Wi-Fi link");
-            break Ok(());
+    }
+
+    /// What is done every [`PING_INTERVAL`].
+    fn each_ping(&mut self, now: Instant) {
+        let (node, options) = (self.node, self.options);
+        if now < self.next_ping {
+            return;
         }
-        if now >= next_ping {
-            options.shared.identity_tick(now);
-            options.shared.consoles_tick(now);
-            options.shared.name_software_node(node);
-            cookie = cookie.wrapping_add(1);
-            let _ = outputs.send(Message::Ping { cookie });
-            next_ping = now + PING_INTERVAL;
-            disconnect_idle(node, &presenting, &mut idle, &outputs, &options.shared, now);
-            for (dev, since) in waiting.values() {
-                let held_for = Some(now.duration_since(*since));
-                if may_play(options, (node, cable), dev, held_for) {
-                    allowed.push(dev.clone());
-                }
+        options.shared.identity_tick(now);
+        options.shared.consoles_tick(now);
+        options.shared.name_software_node(node);
+        self.cookie = self.cookie.wrapping_add(1);
+        let _ = self.outputs.send(Message::Ping {
+            cookie: self.cookie,
+        });
+        self.next_ping = now + PING_INTERVAL;
+        disconnect_idle(
+            node,
+            &self.presenting,
+            &mut self.idle,
+            &self.outputs,
+            &options.shared,
+            now,
+        );
+        for (dev, since) in self.waiting.values() {
+            let held_for = Some(now.duration_since(*since));
+            if may_play(options, (node, self.cable), dev, held_for) {
+                self.allowed.push(dev.clone());
             }
-            for dev in &allowed {
-                waiting.remove(&dev.dev);
-            }
         }
-        if options.stats && now >= next_stats {
-            for (dev, stats) in &mut latency {
+        for dev in &self.allowed {
+            self.waiting.remove(&dev.dev);
+        }
+    }
+
+    /// `--stats`.
+    fn print_stats(&mut self, now: Instant) {
+        let (node, options) = (self.node, self.options);
+        if options.stats && now >= self.next_stats {
+            for (dev, stats) in &mut self.latency {
                 show_summary(node, *dev, "Bluetooth to service", stats.tunnel.take());
                 show_summary(node, *dev, "Bluetooth to USB/IP", stats.delivered.take());
             }
-            if let Some(rtt) = lock_sync(&sync).best_round_trip() {
+            if let Some(rtt) = lock_sync(&self.sync).best_round_trip() {
                 info!("node {node}: clock estimate within ±{} us", rtt / 2);
             }
-            next_stats = now + STATS_INTERVAL;
+            self.next_stats = now + STATS_INTERVAL;
         }
-        for asked in requests.expired(now) {
+    }
+
+    /// Report requests no answer came to, and converters that wait for a time.
+    fn answer_late(&mut self, now: Instant) {
+        let node = self.node;
+        for asked in self.requests.expired(now) {
             warn!(
                 "node {node} dev {}: no answer to GET_REPORT type {} ID {}",
                 asked.dev, asked.report_type, asked.report_id
             );
-            if let Some((_, converter)) = presenting.devices.get_mut(&asked.dev) {
+            if let Some((_, converter)) = self.presenting.devices.get_mut(&asked.dev) {
                 converter.report_reply(
                     asked.report_type,
                     asked.report_id,
@@ -503,772 +718,119 @@ fn run_session(
                 );
             }
         }
-        for (_, converter) in presenting.devices.values_mut() {
+        for (_, converter) in self.presenting.devices.values_mut() {
             if converter.wake_at().is_some_and(|at| at <= now) {
                 converter.tick(now);
             }
         }
-        let wake = presenting
+    }
+
+    /// When to stop waiting for the node's next message: something else is due.
+    fn wait_until(&mut self, now: Instant) -> Instant {
+        let (node, options) = (self.node, self.options);
+        let wake = self
+            .presenting
             .devices
             .values()
             .filter_map(|(_, c)| c.wake_at())
             .min();
         // The stats deadline counts only when stats are on: otherwise it
         // stays in the past and the read would never wait (or read) again.
-        let mut wait = next_ping.min(now + READ_WAIT);
+        let mut wait = self.next_ping.min(now + READ_WAIT);
         if options.stats {
-            wait = wait.min(next_stats);
+            wait = wait.min(self.next_stats);
         }
-        if let Some(until) = identifying.values().min() {
+        if let Some(until) = self.identifying.values().min() {
             wait = wait.min((*until).max(now));
         }
         // Switch 2 controllers just paired store their node.
-        remembering.retain(|dev, (held, pairing)| match pairing.pump(now) {
-            Ok(report) => {
-                if let Some(report) = report {
-                    let _ = outputs.send(Message::OutputReport {
-                        dev: *dev,
-                        report_type: 2,
-                        report,
-                    });
+        self.remembering
+            .retain(|dev, (held, pairing)| match pairing.pump(now) {
+                Ok(report) => {
+                    if let Some(report) = report {
+                        let _ = self.outputs.send(Message::OutputReport {
+                            dev: *dev,
+                            report_type: 2,
+                            report,
+                        });
+                    }
+                    wait = wait.min(pairing.wake_at().max(now));
+                    true
                 }
-                wait = wait.min(pairing.wake_at().max(now));
-                true
-            }
-            Err(outcome) => {
-                options
-                    .shared
-                    .switch2_host_ended(node, &held.address, outcome);
-                allowed.push(held.clone());
-                wait = now;
-                false
-            }
-        });
-        quick.follow(options, &presenting, now);
-        if let Some(due) = quick.watch.due_at() {
+                Err(outcome) => {
+                    options
+                        .shared
+                        .switch2_host_ended(node, &held.address, outcome);
+                    self.allowed.push(held.clone());
+                    wait = now;
+                    false
+                }
+            });
+        self.quick.follow(options, &self.presenting, now);
+        if let Some(due) = self.quick.watch.due_at() {
             wait = wait.min(due.max(now));
         }
-        let wake = match (wake, update.as_ref().and_then(Updater::wake_at)) {
+        let wake = match (wake, self.update.as_ref().and_then(Updater::wake_at)) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
         let wait = wake.map_or(wait, |at| wait.min(at.max(now)));
         // What input left for the model, as soon as it's free.
-        let wait = if later.any() {
-            settle(options, node, &mut later, false);
+        let wait = if self.later.any() {
+            settle(options, node, &mut self.later, false);
             wait.min(now + Duration::from_millis(10))
         } else {
             wait
         };
-        repeats.only(|dev| presenting.devices.contains_key(&dev));
-        let wait = repeats.next_at().map_or(wait, |at| wait.min(at.max(now)));
-        let mut again = false;
-        let (timestamp, message) = if let Some(dev) = allowed.pop() {
-            (0, Ok(Message::DevConnected(dev)))
-        } else if let Some((dev, report, timestamp)) = repeats.due(now) {
-            again = true;
-            (timestamp, Ok(Message::InputReport { dev, report }))
-        } else {
-            let frame = match reader.next(wait) {
-                Ok(Some(frame)) => frame,
-                Ok(None) => continue,
-                Err(e) => break Err(e.into()),
-            };
-            last_frame = Instant::now();
-            later.frame(last_frame);
-            let message = Message::decode(frame.kind, &frame.payload);
-            (frame.timestamp, message)
-        };
-        let received = host_us();
-        // Only input waits for the model; anything else finds it up to date.
-        settle(
-            options,
-            node,
-            &mut later,
-            !matches!(message, Ok(Message::InputReport { .. })),
-        );
-        if let (Ok(message), Some(updater)) = (&message, update.as_mut()) {
-            let actions = updater.on_message(message, Instant::now());
-            apply_update(node, &mut update, actions, &outputs, &options.shared);
-        }
-        if let Ok(Message::InputReport { dev, report }) = &message {
-            let ended = remembering
-                .get_mut(dev)
-                .and_then(|(_, pairing)| pairing.input(report, Instant::now()));
-            if let Some(outcome) = ended {
-                if let Some((held, _)) = remembering.remove(dev) {
-                    options
-                        .shared
-                        .switch2_host_ended(node, &held.address, outcome);
-                    allowed.push(held);
-                }
-                continue;
-            }
-        }
-        // Pairing, bonds and node settings (protocol/tunnel.md §12-13); not
-        // for a main computer.
-        let message = match message.map(|m| {
-            if computer {
-                Some(m)
-            } else {
-                options.shared.radio_message(node, m)
-            }
-        }) {
-            Ok(Some(message)) => Ok(message),
-            Ok(None) => continue,
-            Err(e) => Err(e),
-        };
-        match message {
-            // Sharing between computers (clusters): answered on this link.
-            Ok(message @ Message::Cluster { .. }) if computer => {
-                for reply in options.shared.computers().cluster_in(node, false, &message) {
-                    let _ = outputs.send(reply);
-                }
-            }
-            Ok(message @ Message::Share { .. }) if computer => {
-                for reply in options.shared.computers().share_in(node, false, &message) {
-                    let _ = outputs.send(reply);
-                }
-            }
-            Ok(Message::Hello(hello)) => {
-                let event = options.shared.model().node_hello(
-                    node,
-                    hello.firmware,
-                    hello.protocol_version,
-                    hello.max_devices,
-                );
-                if let Some(port) = reader
-                    .input_port()
-                    .filter(|_| hello.firmware >= INPUT_FIRMWARE)
-                {
-                    let _ = outputs.send(Message::InputOffer { port });
-                }
-                info!(
-                    "node {node}: firmware {}.{}.{}, protocol {}",
-                    hello.firmware[0], hello.firmware[1], hello.firmware[2], hello.protocol_version
-                );
-                match event {
-                    Some(UpdateEvent::Confirming) => {
-                        info!(
-                            "node {node}: back on the new firmware; waiting for it to confirm it"
-                        );
-                    }
-                    Some(UpdateEvent::Done) => info!("node {node}: firmware update done"),
-                    Some(UpdateEvent::RolledBack(why)) => {
-                        warn!("node {node}: firmware update failed: {why}");
-                    }
-                    None => {}
-                }
-                can_get_reports = ReportRequests::supported_by(hello.firmware);
-                if !can_get_reports {
-                    warn!("node {node}: firmware before 0.5 can't read reports; update it");
-                }
-                node_firmware = hello.firmware;
-                can_net_setup =
-                    !wifi && !reader.is_program() && hello.firmware >= NET_SETUP_FIRMWARE;
-                next_net_setup = Instant::now();
-                if !computer && !reader.is_program() && hello.firmware > LAST_OPEN_SETUP_FIRMWARE {
-                    let _ = outputs.send(Message::SetupNetworkGet);
-                }
-                if !computer {
-                    options.shared.radio_hello(node, hello.firmware);
-                }
-            }
-            Ok(Message::NetSetupDone { status }) => {
-                if status == 0 {
-                    info!("node {node}: Wi-Fi link set up");
-                    if let (Some(keys), Some(target)) = (&options.keys, net_setup_target) {
-                        if let Err(e) = keys.remember_set_up(node, target) {
-                            warn!("node {node}: can't note its Wi-Fi setup: {e}");
-                        }
-                    }
-                } else {
-                    info!("node {node}: Wi-Fi link setup refused (status {status})");
-                }
-            }
-            Ok(Message::Slots { link_slot, slots }) => {
-                debug!(
-                    "node {node}: key slots {} (this link on {})",
-                    slot_summary(&slots[..]),
-                    if link_slot == SLOT_USB {
-                        "USB".to_owned()
-                    } else {
-                        format!("slot {link_slot}")
-                    }
-                );
-                // Clusters: the node's slots follow the cluster's.
-                for change in options.shared.computers().node_slots(node, &slots) {
-                    let _ = outputs.send(change);
-                }
-            }
-            Ok(Message::SlotResult {
-                slot,
-                status,
-                counter,
-            }) => info!(
-                "node {node}: key slot {slot}: {} (status {status}, change {counter})",
-                slot_status_text(status)
-            ),
-            Ok(Message::WifiSetupDone { status }) => match status {
-                0 => info!("node {node}: Wi-Fi network stored; joining"),
-                _ => info!("node {node}: Wi-Fi network refused (status {status})"),
-            },
-            Ok(Message::WifiChangeState { id, state, why }) if !computer => {
-                let said = Said { id, state, why };
-                if options.shared.model().node_wifi_change(node, said) {
-                    let said = said.json();
-                    let why = said["why"].as_str().unwrap_or_default();
-                    match state {
-                        0 => warn!("node {node}: refused a new Wi-Fi network: {why}"),
-                        1 => info!("node {node}: trying a new Wi-Fi network"),
-                        2 => info!("node {node}: the new Wi-Fi network works; kept"),
-                        3 => warn!("node {node}: back on its old Wi-Fi network: {why}"),
-                        _ => info!("node {node}: new Wi-Fi network stored; joining"),
-                    }
-                }
-            }
-            Ok(Message::BluetoothState { enabled }) => {
-                info!(
-                    "node {node}: Bluetooth {}",
-                    if enabled { "on" } else { "off" }
-                );
-                if let Some(set) = options.shared.bluetooth_state(node, enabled) {
-                    info!(
-                        "node {node}: turning its Bluetooth {} as the owner asked",
-                        if enabled { "off" } else { "on" }
-                    );
-                    let _ = outputs.send(set);
-                }
-                // A radio that's off holds no links: end them here, as if
-                // each had reported DEV_DISCONNECTED (a node may not, and a
-                // device left "connected" is never chosen a room again).
-                if !enabled {
-                    remembering.clear();
-                    waiting.clear();
-                    allowed.clear();
-                    let mut held: Vec<u8> = presenting
-                        .devices
-                        .keys()
-                        .chain(routing.devices.keys())
-                        .copied()
-                        .collect();
-                    held.sort_unstable();
-                    held.dedup();
-                    for dev in held {
-                        // 0x16: ended by this side.
-                        let reason = 0x16;
-                        info!("node {node} dev {dev}: its Bluetooth is off; disconnected");
-                        routing.note_right(options, dev, None);
-                        if routing.take(options, dev, reason).is_some() {
-                            options.shared.model().device_disconnected(node, dev);
-                            continue;
-                        }
-                        presenting.disconnected(server, options, node, dev, reason);
-                        options.shared.model().device_disconnected(node, dev);
-                        shown_players.lights.remove(&dev);
-                        latency.remove(&dev);
-                        requests.forget(dev);
-                        idle.forget(dev);
-                        identifying.remove(&dev);
-                    }
-                }
-            }
-            Ok(Message::WifiStatus(status)) => {
-                debug!(
-                    "node {node}: Wi-Fi status {}, link {}",
-                    status.link_status, status.net
-                );
-                options.shared.model().node_wifi(node, status);
-            }
-            Ok(Message::SetupNetwork { ssid, password }) if !computer => {
-                if let Some(keys) = &options.keys {
-                    if let Err(e) = keys.keep_setup_network(node, &ssid, &password) {
-                        warn!("node {node}: can't keep its phone set-up password: {e}");
-                    }
-                }
-            }
-            Ok(Message::WifiScanResult { status, networks }) => {
-                let found = options.shared.model().node_scan_result(
-                    node,
-                    status,
-                    networks,
-                    SystemTime::now(),
-                );
-                if status == 0 {
-                    info!("node {node}: Wi-Fi scan found {found} network(s)");
-                } else {
-                    info!("node {node}: Wi-Fi scan failed (status {status})");
-                }
-            }
-            Ok(Message::DevConnected(dev)) => {
-                let dev = profile::playstation::with_ids(dev);
-                // Its lights are shown its player number once it's in.
-                shown_players.lights.remove(&dev.dev);
-                idle.forget(dev.dev);
-                identifying.remove(&dev.dev);
-                remembering.remove(&dev.dev);
-                players_epoch = None;
-                presenting.release(server, options, node, dev.dev); // announced again
-                presenting.announced.remove(&dev.dev);
-                presenting.waking.remove(&dev.dev);
-                presenting.touching.remove(&dev.dev);
-                routing.take(options, dev.dev, 0x08);
-                waiting.remove(&dev.dev);
-                if !computer && profile::switch::gen2::is_gen2(&dev) {
-                    if !options.shared.switch2_known(&dev.address) {
-                        options.shared.switch2_refused(node, &dev.address);
-                        let _ = outputs.send(Message::DevDrop {
-                            address: dev.address,
-                        });
-                        continue;
-                    }
-                    options.shared.switch2_taken(&dev.address);
-                    let now = Instant::now();
-                    if let Some(pairing) =
-                        options.shared.switch2_host_pairing(node, &dev.address, now)
-                    {
-                        // Presented once that ended, one way or the other.
-                        remembering.insert(dev.dev, (dev, pairing));
-                        continue;
-                    }
-                }
-                if !computer && options.shared.wished_elsewhere(node, &dev.address) {
-                    let _ = outputs.send(Message::DevDrop {
-                        address: dev.address,
-                    });
-                    continue;
-                }
-                if !may_play(options, (node, cable), &dev, None) {
-                    debug!("node {node} dev {}: not known; held", dev.dev);
-                    waiting.insert(dev.dev, (dev, Instant::now()));
-                    continue;
-                }
-                lock_joycons(&options.joycons).connected(dev.address);
-                requests.forget(dev.dev);
-                if !computer {
-                    options.shared.bond_name(dev.address, &dev.name);
-                    options.shared.room_connected(node, dev.address);
-                }
-                options.shared.bluetooth_drop_back(&dev.address);
-                let choices = choices_for(options, &dev);
-                let right = (profile::joycon_role(&dev, &choices) == Some(Role::Right))
-                    .then_some(dev.address);
-                routing.note_right(options, dev.dev, right);
-                let target = target_for(options, node, &dev, &choices);
-                if target != Target::Here {
-                    // Kept here for its grace period: it plays elsewhere now.
-                    // Lent, it stays kept until it's back.
-                    let lent = options.shared.lent_by(&address(&dev.address)).is_some();
-                    let parked = (!lent)
-                        .then(|| lock_grace(&options.grace).take(&dev.address))
-                        .flatten();
-                    if let Some(parked) = parked {
-                        options
-                            .shared
-                            .model()
-                            .device_parked(&address(&dev.address), false);
-                        remove_device(server, attach, &parked.node, parked.dev, &parked.device.0);
-                    }
-                    routing.place(options, node, &dev, target, &outputs);
-                    continue;
-                }
-                if presenting.carry_on(server, options, node, &dev, &outputs, &choices) {
-                    if let (true, Some((_, converter))) =
-                        (can_get_reports, presenting.devices.get(&dev.dev))
-                    {
-                        for asked in reports_to_read(&dev, converter, options) {
-                            let _ = outputs.send(requests.ask(asked, Instant::now()));
-                        }
-                    }
-                    continue;
-                }
-                if !presenting.present(server, options, node, &dev, &outputs, choices) {
-                    continue;
-                }
-                let Some((_, converter)) = presenting.devices.get(&dev.dev) else {
-                    continue;
-                };
-                let wanted = reports_to_read(&dev, converter, options);
-                if can_get_reports {
-                    for asked in wanted {
-                        let _ = outputs.send(requests.ask(asked, Instant::now()));
-                    }
-                } else if !wanted.is_empty() {
-                    warn!("node {node} dev {}: can't read its reports", dev.dev);
-                }
-            }
-            Ok(Message::DevDisconnected { dev, reason }) => {
-                allowed.retain(|d| d.dev != dev);
-                if let Some((held, pairing)) = remembering.remove(&dev) {
-                    warn!(
-                        "node {node} dev {dev}: {} went (reason 0x{reason:02x}) before it \
-                         remembered the nodes (at 15/{:02x}); it does when it's back",
-                        address(&held.address),
-                        pairing.at()
-                    );
-                    options.shared.switch2_host_left(&held.address);
-                    continue;
-                }
-                if waiting.remove(&dev).is_some() {
-                    info!("node {node} dev {dev}: disconnected while held (reason 0x{reason:02x})");
-                    continue;
-                }
-                let name = options.shared.name_at(node, dev);
-                info!("node {node} dev {dev}: {name}disconnected (reason 0x{reason:02x})");
-                routing.note_right(options, dev, None);
-                if routing.take(options, dev, reason).is_some() {
-                    options.shared.model().device_disconnected(node, dev);
-                    continue;
-                }
-                presenting.disconnected(server, options, node, dev, reason);
-                options.shared.model().device_disconnected(node, dev);
-                shown_players.lights.remove(&dev);
-                latency.remove(&dev);
-                requests.forget(dev);
-                idle.forget(dev);
-                identifying.remove(&dev);
-            }
-            Ok(Message::InputReport { dev, report }) if routing.devices.contains_key(&dev) => {
-                routing.forward(options, dev, Message::InputReport { dev, report });
-                // Its delay from the node to here, though it plays elsewhere.
-                let tunnel = lock_sync(&sync)
-                    .to_host(timestamp)
-                    .map(|at| i64::try_from(received).unwrap_or(i64::MAX) - at);
-                later.report(dev, Instant::now(), tunnel, None, None);
-            }
-            Ok(Message::ConsoleStatus {
-                attached,
-                asleep,
-                asked,
-            }) if !computer => {
-                debug!("node {node}: console: attached {attached}, asleep {asleep}, asked for {asked:#x}");
-                let console = console.get_or_insert_with(|| {
-                    let consoles = options.shared.consoles();
-                    // Also of a node whose firmware has only the usual ones.
-                    let shows = options.shared.config().console_options(node);
-                    consoles.set_colours(node, shows.rgb());
-                    consoles.set_mouse(node, node_firmware >= MOUSE_FIRMWARE);
-                    consoles.connect(node, outputs.clone(), reader.road())
-                });
-                console.is_on(attached && !asleep);
-                console.asks_for(asked != 0);
-            }
-            Ok(Message::ConsoleOutput(wants)) => {
-                if let Some(console) = &console {
-                    console.wants(wants);
-                }
-            }
-            Ok(Message::ConsoleInputAck {
-                number,
-                shown,
-                shown_at,
-            }) => {
-                if let Some(console) = &console {
-                    console.acked(number, shown, lock_sync(&sync).to_host(shown_at));
-                }
-            }
-            Ok(Message::InputReport { dev, report }) => match presenting.devices.get_mut(&dev) {
-                Some((handle, converter)) => {
-                    let announced = presenting.announced.get(&dev);
-                    let cell = converter
-                        .shared_tuning()
-                        .or_else(|| announced.map(|(_, choices)| choices.tuning.clone()))
-                        .unwrap_or_default();
-                    let mut tuning = cell.get();
-                    if !again {
-                        repeats.keep(dev, &cell, &report, timestamp);
-                    }
-                    if converter.touchpad().is_some() {
-                        let at = announced.and_then(|(_, choices)| choices.console.as_deref());
-                        let mouse = at.is_some_and(|at| options.shared.consoles().has_mouse(at));
-                        tuning.touch = tuning.touch.settle(at.map(|_| tuning.console), mouse);
-                    }
-                    let mut touch = touchpad::Effects::default();
-                    let mut controls = None;
-                    let pressed = quick.watch.raw(dev, &report);
-                    let testing = testers.device(options, presenting.announced.get(&dev));
-                    if let Some((address, announced)) = &testing {
-                        testers.keys(options, address, announced, &report);
-                    }
-                    // A Test page is told where the sticks are without it.
-                    let dead_zone = tuning.deadzone;
-                    if testing.is_some() {
-                        tuning.deadzone = 0;
-                    }
-                    if let Some((endpoint, mut report)) = converter.input(report, tuning) {
-                        if let Some((address, _)) = &testing {
-                            if let Some(sticks) = converter.sticks(&report) {
-                                options.shared.test_sticks(address, sticks);
-                            }
-                            tuning.deadzone = dead_zone;
-                            converter.dead_zone(&mut report, dead_zone);
-                        }
-                        // As pressed: quick switches and idle go by those.
-                        controls = converter.controls(&report);
-                        tuning.buttons = converter.buttons_now(&report, &tuning, &cell);
-                        converter.remap(&mut report, &tuning);
-                        if let Some(pad) = converter.touchpad() {
-                            let own = !converter.presents_xbox360();
-                            let reader = presenting.touching.entry(dev).or_default();
-                            touch = reader.read(pad, &tuning.touch, own, timestamp);
-                            if !touch.leaves_controls() {
-                                if let Some(mut state) = State::parse(&report) {
-                                    touch.apply(&mut state);
-                                    report = state.report().to_vec();
-                                }
-                            }
-                        }
-                        if let Some((address, announced)) = &testing {
-                            let (motion, touches) = test_data::of_report(announced, &report);
-                            // What a console is told, for one playing there.
-                            let motion = motion
-                                .or_else(|| converter.motion().as_ref().map(test_data::of_pad));
-                            if motion.is_some() || touches.is_some() {
-                                let right = converter
-                                    .right_motion()
-                                    .and_then(|full| test_data::of_switch(&full));
-                                options.shared.test_motion(address, motion, right, touches);
-                            }
-                        }
-                        if announced.is_some_and(|(_, choices)| choices.console.is_some()) {
-                            // Nothing here is plugged in to send it to.
-                        } else {
-                            if converter.presents_xbox360() {
-                                blueteeth::xbox360::without_share(&mut report);
-                            }
-                            if let Err(e) = handle.send_input(endpoint, report) {
-                                error!("node {node} dev {dev}: {e}");
-                            }
-                        }
-                    }
-                    let pressed = pressed.or_else(|| {
-                        let mut held = controls.as_ref().map(pad_held)?;
-                        held.extend(touch.swipe.map(|way| Button::Swipe(way.name())));
-                        Some(held)
-                    });
-                    if let Some(held) = pressed {
-                        quick.held(options, dev, &held, last_frame);
-                    }
-                    let delivered = host_us();
-                    // A turbo press or a macro's comes from no report.
-                    let arrived = (!again)
-                        .then(|| lock_sync(&sync).to_host(timestamp))
-                        .flatten();
-                    let tunnel = arrived.map(|at| i64::try_from(received).unwrap_or(i64::MAX) - at);
-                    if let (Some(arrived), Some(tunnel)) = (arrived, tunnel) {
-                        let stats = latency.entry(dev).or_default();
-                        stats.tunnel.add(tunnel);
-                        stats
-                            .delivered
-                            .add(i64::try_from(delivered).unwrap_or(i64::MAX) - arrived);
-                    }
-                    let battery = converter.battery();
-                    let now = Instant::now();
-                    let controls = controls.map(|controls| {
-                        let activity = idle
-                            .activity
-                            .entry(dev)
-                            .or_insert_with(|| Activity::new(now));
-                        let changed = activity.input(&controls, now);
-                        if touch.touched {
-                            activity.used(now);
-                        }
-                        let mut held = converter.remapped(&controls, &tuning);
-                        touch.apply(&mut held);
-                        (held, changed || touch.touched)
-                    });
-                    let faces = converter.console_faces(&tuning);
-                    let serial = presenting
-                        .announced
-                        .get(&dev)
-                        .and_then(|(_, choices)| choices.console.clone());
-                    if let (Some(moved), None) = (touch.mouse, &serial) {
-                        if let Some((device, _)) = presenting.announced.get(&dev) {
-                            let plug = || plug_mouse(server, &options.attach);
-                            let owner = address(&device.address);
-                            options.attach.mouse.moved(&owner, moved, now, plug);
-                        }
-                    }
-                    if let (Some(serial), Some((held, _))) = (serial, &controls) {
-                        let moved = touch.mouse.unwrap_or_default();
-                        let mut pad = PadState {
-                            motion: converter.motion(),
-                            ..pad_state(held, faces)
-                        };
-                        pad.buttons |= mouse_buttons(moved.buttons);
-                        presenting.hold_on_console(
-                            &options.shared,
-                            dev,
-                            &serial,
-                            pad,
-                            moved,
-                            arrived,
-                        );
-                    }
-                    let buttons = controls.as_ref().map(|(held, _)| held.buttons);
-                    if buttons.is_some_and(|held| presenting.wakes_console(dev, held, now)) {
-                        if let Some((announced, choices)) = presenting.announced.get(&dev) {
-                            let owner = routing_owner(options, announced, choices);
-                            let set_to = options.shared.config().device(&address(&owner)).computer;
-                            options.shared.wake_pressed(&set_to);
-                        }
-                    }
-                    // After the report went to the PC, and never waiting for
-                    // the window's state to be built.
-                    later.report(dev, now, tunnel, battery, controls);
-                    settle(options, node, &mut later, false);
-                }
-                None => debug!("node {node}: report for unknown dev {dev}"),
-            },
-            Ok(Message::ReportReply {
-                dev,
-                request,
-                status,
-                report_type,
-                report,
-            }) if routing.devices.contains_key(&dev) => {
-                let reply = Message::ReportReply {
-                    dev,
-                    request,
-                    status,
-                    report_type,
-                    report,
-                };
-                routing.forward(options, dev, reply);
-            }
-            Ok(Message::ReportReply {
-                dev,
-                request,
-                status,
-                report_type,
-                report,
-            }) => {
-                let Some(asked) = requests.answer(dev, request) else {
-                    debug!("node {node} dev {dev}: late or unknown REPORT_REPLY {request}");
-                    continue;
-                };
-                if options.read_reports {
-                    info!(
-                        "node {node} dev {dev}: report type {report_type} ID {}: {status:?} {}",
-                        asked.report_id,
-                        hex(&report)
-                    );
-                }
-                if let Some((_, converter)) = presenting.devices.get_mut(&dev) {
-                    converter.report_reply(asked.report_type, asked.report_id, status, &report);
-                }
-            }
-            Ok(Message::Pong { cookie, .. }) => {
-                let mut sync = lock_sync(&sync);
-                sync.pong_received(cookie, timestamp, received);
-                // The session runs: a node whose entry was removed meanwhile
-                // (or shows offline) is shown online again, with its link.
-                let link = if computer {
-                    Link::Computer
-                } else if wifi {
-                    Link::Wifi
-                } else {
-                    Link::Usb
-                };
-                let mut model = options.shared.model();
-                if model.node_alive(node, link) {
-                    warn!("node {node}: its entry was missing or offline while its session runs; put right");
-                }
-                if let Some(rtt) = sync.best_round_trip() {
-                    model.node_round_trip(node, rtt);
-                }
-                if let Some(rtt) = sync.last_round_trip() {
-                    model.node_check(node, Instant::now(), rtt);
-                }
-            }
-            Ok(Message::Log { level, text }) => match level {
-                1 => error!("node {node}: {text}"),
-                2 => warn!("node {node}: {text}"),
-                3 => info!("node {node}: {text}"),
-                _ => debug!("node {node}: {text}"),
-            },
-            Ok(Message::Error {
-                code,
-                frame_type,
-                frame_seq,
-            }) => {
-                warn!(
-                    "node {node}: refused our frame type 0x{frame_type:02x} seq {frame_seq} (error {code})"
-                );
-                if frame_type == kind::BLUETOOTH_SET {
-                    options.shared.model().node_bluetooth_refused(node);
-                }
-                if (kind::SCAN_START..=kind::BOND_PUSHED).contains(&frame_type)
-                    || frame_type == kind::NODE_SETTINGS
-                    || Shared::is_identity_frame(frame_type)
-                    || (kind::ARBITRATION..=kind::HANDOFF).contains(&frame_type)
-                {
-                    options.shared.radio_refused(node, frame_type);
-                }
-            }
-            Ok(Message::DevDropped { address, status }) => {
-                options.shared.dev_dropped(node, &address, status);
-                let routed = routing
-                    .devices
-                    .iter()
-                    .find(|(_, away)| away.announced.address == address)
-                    .map(|(dev, _)| *dev);
-                if let Some(dev) = routed {
-                    routing.forward(options, dev, Message::DevDropped { address, status });
-                }
-            }
-            Ok(Message::CaptureStep {
-                ago_ms,
-                lost,
-                kind,
-                bytes,
-            }) => options
-                .shared
-                .capture_step(node, ago_ms, lost, kind, &bytes),
-            Ok(Message::Switch2Heard { call, rssi }) => {
-                options.shared.switch2_heard(node, call, rssi);
-            }
-            Ok(Message::Switch2WakeDone { status }) => {
-                options.shared.switch2_wake_done(node, status);
-            }
-            Ok(Message::RadioStats(stats)) => {
-                options
-                    .shared
-                    .model()
-                    .radio_stats(node, stats, Instant::now());
-            }
-            Ok(Message::LinkQuality { dev, rssi }) => {
-                routing.forward(options, dev, Message::LinkQuality { dev, rssi });
-                options.shared.model().link_quality(
-                    node,
-                    dev,
-                    Message::link_quality_dbm(rssi),
-                    Instant::now(),
-                );
-            }
-            Ok(
-                Message::UpdateReady { .. }
-                | Message::UpdateAck { .. }
-                | Message::UpdateDone { .. },
-            ) => {} // handled above, while an update runs
-            // Either way (§4.3): a main computer checks its link's round
-            // trip with it (protocol/tunnel.md §19).
-            Ok(Message::Ping { cookie }) => {
-                let _ = outputs.send(Message::Pong {
-                    cookie,
-                    ping_time: timestamp,
-                });
-            }
-            Ok(other) => debug!("node {node}: ignoring {other:?}"),
-            Err(e) => {
-                options.shared.model().node_dropped(node);
-                warn!("node {node}: bad message: {e}");
-            }
-        }
-    };
+        self.repeats
+            .only(|dev| self.presenting.devices.contains_key(&dev));
+        self.repeats
+            .next_at()
+            .map_or(wait, |at| wait.min(at.max(now)))
+    }
 
-    presenting.release_all(server, options, node, wifi && result.is_err());
-    presenting.leave_consoles(options.shared.grace_period());
-    routing.release_all(options);
-    result
+    /// The next message: one of ours that is due, or the node's. `None`: nothing
+    /// came in time.
+    fn next_message(
+        &mut self,
+        until: Instant,
+        now: Instant,
+    ) -> Result<Option<Arrived>, Box<dyn Error>> {
+        Ok(Some(if let Some(dev) = self.allowed.pop() {
+            Arrived {
+                message: Ok(Message::DevConnected(dev)),
+                timestamp: 0,
+                again: false,
+            }
+        } else if let Some((dev, report, timestamp)) = self.repeats.due(now) {
+            Arrived {
+                message: Ok(Message::InputReport { dev, report }),
+                timestamp,
+                again: true,
+            }
+        } else {
+            let frame = match self.reader.next(until) {
+                Ok(Some(frame)) => frame,
+                Ok(None) => return Ok(None),
+                Err(e) => return Err(e.into()),
+            };
+            self.last_frame = Instant::now();
+            self.later.frame(self.last_frame);
+            let message = Message::decode(frame.kind, &frame.payload);
+            Arrived {
+                message,
+                timestamp: frame.timestamp,
+                again: false,
+            }
+        }))
+    }
+
+    /// What the session keeps of a device that plays here, when it no longer does.
+    fn forget(&mut self, dev: u8) {
+        self.shown_players.lights.remove(&dev);
+        self.latency.remove(&dev);
+        self.requests.forget(dev);
+        self.idle.forget(dev);
+        self.identifying.remove(&dev);
+    }
 }
