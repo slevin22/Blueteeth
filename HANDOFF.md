@@ -19,7 +19,7 @@ Read this first, then `docs/plan.md`, which holds the full design.
 **Done (in the working tree):**
 - `firmware/src/fw_sign.c/.h`: `fw_sign_verify` (bool) is now `fw_sign_check`, returning `FW_SIGN_BAD`, `FW_SIGN_GOOD` or `FW_SIGN_UNCHECKED`. Only `FW_SIGN_GOOD` may be installed. Renamed so an old caller can't compile and read it backwards.
 - `firmware/src/ota.c/.h`, `firmware/esp32/main/ota_esp32.c`: new `UPDATE_READY` status 8 and `UPDATE_DONE` status 7, "couldn't check". With status 8 the chunk field holds the node's largest free memory block (ESP32; 0 on a Pico).
-- `service/core/src/ota.rs`, `service/src/bin/blueteeth-service/main.rs` (`apply_update`), `service/core/src/tunnel/message.rs` (comment): on status 8 the service sends `UPDATE_BEGIN` again, up to 5 times, 2 s apart, and logs the free block. After that it shows `NOT_CHECKED`, which is about memory, not keys.
+- `service/core/src/ota.rs`, `service/src/bin/blueteeth-service/node_setup.rs` (`apply_update`), `service/core/src/tunnel/message.rs` (comment): on status 8 the service sends `UPDATE_BEGIN` again, up to 5 times, 2 s apart, and logs the free block. After that it shows `NOT_CHECKED`, which is about memory, not keys.
 - `firmware/tests/test_fw_sign.c`, `firmware/tests/CMakeLists.txt`: a test that fails each of the check's 1,558 allocations in turn.
 - `protocol/tunnel.md` §9, `docs/ota.md`; firmware version 0.11.40 in `firmware/CMakeLists.txt`.
 

@@ -166,7 +166,8 @@ CI (§4), so:
   `SCREAMING_SNAKE_CASE` constants.
 - `#![warn(missing_docs)]`: every public item has a `///` doc comment saying what it is
   for and, for fallible functions, an `# Errors` section.
-- One responsibility per module (general §3); `main.rs` and `bin/*.rs` stay thin.
+- One responsibility per module (general §3); `main.rs` and `bin/*.rs` stay thin. Tests longer
+  than about 400 lines go in a `tests.rs` of their own.
 
 ### 2.5 Dependencies
 

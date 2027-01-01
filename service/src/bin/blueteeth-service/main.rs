@@ -1,4 +1,4 @@
-//! The Blueteeth service (plan §5, M4 step 4), run as a console program for now.
+//! The Blueteeth service (plan §5). Its modules: `session` is the place to start.
 //!
 //! Watches USB for nodes. For each node it opens the tunnel, and for each
 //! Bluetooth device the node announces it exports a passthrough USB HID

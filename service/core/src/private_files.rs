@@ -498,7 +498,7 @@ fn write_via(path: &Path, bytes: &[u8], suffix: &str) -> io::Result<()> {
         .and_then(|()| file.sync_all())
         .and_then(|()| {
             drop(file);
-            fs::rename(&temporary, path)
+            rename_over(&temporary, path)
         });
     match written {
         Ok(()) => {
@@ -510,6 +510,21 @@ fn write_via(path: &Path, bytes: &[u8], suffix: &str) -> io::Result<()> {
             Err(e)
         }
     }
+}
+
+/// Renames `from` over `to`. Windows refuses while another program, such as a
+/// virus scanner, has `to` open, which it does for a moment after each write: so
+/// there it's tried again for up to 150 ms.
+fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
+    for wait in [10, 20, 40, 80] {
+        match fs::rename(from, to) {
+            Err(e) if cfg!(windows) && e.kind() == io::ErrorKind::PermissionDenied => {
+                std::thread::sleep(std::time::Duration::from_millis(wait));
+            }
+            done => return done,
+        }
+    }
+    fs::rename(from, to)
 }
 
 /// Moves an untrusted item aside, or remembers it as untrusted. Returns

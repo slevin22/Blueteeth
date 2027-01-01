@@ -176,5 +176,5 @@ repository is public (see `docs/releases.md`).
   no file contents in the log lines.
 - `tray/src/rename.rs`: the old folder used until it moves, then renamed; both exist.
 - The old header, cookie, firmware image name and log file names are tested where they are
-  accepted (`web/http.rs`, `web/lan.rs`, `firmware.rs`, `web/logs.rs`). The tunnel, discovery and
+  accepted (`web/http/checks.rs`, `web/lan.rs`, `firmware.rs`, `web/logs.rs`). The tunnel, discovery and
   signing vectors pass unchanged, which shows the kept labels are byte-for-byte the same.
