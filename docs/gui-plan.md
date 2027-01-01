@@ -147,8 +147,8 @@ stored values don't change with them (`joycon: pair|single`, `players.pinned_awa
 | **shared Bluetooth address** | The address every node uses, so "Your controllers see all nodes as one Bluetooth adapter." A node without it shows **Own address**, and Home a notice with a link to it. | "identity" |
 | **On / Off** | Every two-way setting. | "Yes / No" |
 
-Room-choosing settings have one set of labels (`service/web/rooms.js`), used by both Signal and
-Settings: "When a device wakes near two rooms", **Listen for**, "Better by at least", "Prefer the
+Room-choosing settings have one set of labels (`service/web/rooms.js`), on the
+Settings page: "When a device wakes near two rooms", **Listen for**, "Better by at least", "Prefer the
 room it used last", "Drop a weak new Classic Bluetooth link", "Weak means below", "Then refuse it
 for", "Move devices mid-session" (and under it "Mice", "Keyboards", "Controllers", "Other
 devices"), "Keep a dropped controller for". Each control's aria-label is its

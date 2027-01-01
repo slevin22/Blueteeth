@@ -73,7 +73,10 @@ from `packaging/build-release.ps1` and `packaging/test-release.sh`. Nothing that
   Disabled); restarted by Windows on failure (after 5 s, 10 s and 60 s, the count
   reset after a day); and permissions (`sc sdset`) that let anyone signed in on the PC start, stop
   and query it. Then it starts the service, unless it was stopped when the setup began
-  (`--leave-stopped`). `--uninstall-service` stops and removes it. Windows runs
+  (`--leave-stopped`); if that fails, the last page says so. A setup that is cancelled or fails starts
+  again the service and the tray it had stopped. One older than the installed version asks before
+  it goes on, as it may not be able to read the newer settings; a silent one doesn't ask.
+  `--uninstall-service` stops and removes it. Windows runs
   the service with `--service`; without that flag the same program runs as a plain program
   (development runs).
 - **The window token** lives in `%ProgramData%\Blueteeth Window\window-token`, with `window-port`

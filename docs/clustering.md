@@ -347,8 +347,11 @@ away longer still finds the marker when it's back, and doesn't revive the item. 
 - **What is an edit:** a field that differs from when this server last looked at it, never one that
   merely differs from the table. So a change that can't be saved or used here isn't undone
   elsewhere, and a field a server doesn't know is left as it is. Applying another version's
-  settings leaves out the fields this version can't read.
-- **Files that can't be read:** a `config.toml` that isn't valid is moved to `config.toml.bad`
+  settings leaves out the fields this version can't read. At a start, `config.toml` says in its
+  first line which version wrote it: what isn't in another version's file (or one without that
+  line) is taken from the table, and what isn't in this version's own file was removed or reset.
+- **Files that can't be read:** a field of `config.toml` this version doesn't know or can't use is
+  left out and logged, and the rest is used. One that isn't valid TOML is moved to `config.toml.bad`
   (`.bad-2` and so on) and a damaged `bonds.bin` to `bonds.bin.bad`. They, and ones that are
   missing, are filled again from the table; the defaults standing in for them are never shared.
   (To go back to the default settings, use Reset, not deleting the file.)

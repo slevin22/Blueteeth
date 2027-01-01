@@ -34,7 +34,7 @@ blueteeth-setup play-devices off
 No device plays on it then, and quick switches skip it; the nodes it holds work as usual. From then on,
 manage the server from the window of any server in the cluster. Settings to look at there:
 
-- **Network → Allow nodes over Wi-Fi**: the new server has it as the cluster does. If it's off for
+- **Network → Wi-Fi → Allow nodes over Wi-Fi**: the new server has it as the cluster does. If it's off for
   the whole cluster, turn it on there.
 - **Nodes →** a Wi-Fi node **→ Home server**: choose the new server, so the node stays with it.
 - **Network → When a server is offline**: **Wait for it** keeps a keyboard from typing on another server
