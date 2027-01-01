@@ -21,7 +21,7 @@ input up now and then (`docs/esp32.md`, "What it's good for").
 | Reset report | watchdog, POWMAN, bootrom boot info | same | watchdog, power-on/RUN pin/debugger only |
 | Devices at once | 8 | 8 | 8 |
 | Image (0.11.16) | 655 KB | 655 KB | 680 KB |
-| RAM left for the heap | ~286 KB | ~286 KB | **~28 KB** |
+| RAM left for the heap (0.25.0) | ~230 KB | ~230 KB | **~15 KB**, of which about 6 KB is used |
 
 ## Building
 
