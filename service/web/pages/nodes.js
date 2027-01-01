@@ -57,7 +57,8 @@ export function updateInfo(st, n) {
     case 'verifying': return { state: u.state, percent: 100, text: 'Sent. The node is checking the firmware…', kind: 'busy' };
     case 'restarting': return { state: u.state, percent: 100, text: 'The node is restarting into ' + to + '. Its devices drop for a few seconds.', kind: 'busy' };
     case 'confirming': return { state: u.state, percent: 100, text: 'Confirming… The node is back on ' + to + ' and has about a minute to keep it, or it goes back to the old firmware.', kind: 'busy' };
-    case 'done': return n.newer_here ? { state: 'idle', percent: 0, text: null, kind: null } : { state: u.state, percent: 100, text: 'Updated to ' + to + '.', kind: 'ok' };
+    // Of an earlier update, once there is newer firmware again.
+    case 'done': return n.newer_here || isOlder(n.firmware, availFor(st, n)) ? { state: 'idle', percent: 0, text: null, kind: null } : { state: u.state, percent: 100, text: 'Updated to ' + to + '.', kind: 'ok' };
     case 'failed': return { state: u.state, percent: 0, text: 'Update failed. ' + (u.error || 'Try again.') + (u.error && !/[.!?]$/.test(u.error) ? '.' : ''), kind: 'bad' };
     default: return { state: 'idle', percent: 0, text: null, kind: null };
   }

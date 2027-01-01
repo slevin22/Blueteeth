@@ -134,11 +134,13 @@ fn keeps_nodes(status: &Value) -> bool {
     version.is_some_and(|v| v < LETS_GO)
 }
 
-fn is_newer(image: &FirmwareImage, node: &Value) -> bool {
-    node["firmware"]
-        .as_str()
-        .and_then(firmware::parse_version)
-        .is_some_and(|f| f >= OTA_FIRMWARE && f < image.version)
+/// Whether firmware `version` is newer than what `node` has, and than what
+/// the server that holds it would install: that one can update it itself
+/// otherwise.
+fn is_newer(version: [u8; 3], node: &Value) -> bool {
+    let of = |key: &str| node[key].as_str().and_then(firmware::parse_version);
+    of("firmware").is_some_and(|f| f >= OTA_FIRMWARE && f < version)
+        && of("firmware_available").is_none_or(|theirs| theirs < version)
 }
 
 // =============================================================================
@@ -147,7 +149,8 @@ fn is_newer(image: &FirmwareImage, node: &Value) -> bool {
 
 impl Shared {
     /// This server's firmware for `node` (as the state lists it, held by
-    /// another server), if it's newer than the node's and can be sent.
+    /// another server), if it can be sent and is newer than the node's and
+    /// that server's.
     fn newer_for(&self, node: &Value) -> Option<Arc<FirmwareImage>> {
         if node["plugged_in"] != true || node["board"]["updates"] == false {
             return None;
@@ -157,7 +160,7 @@ impl Shared {
             None => firmware::default_board(),
         };
         let image = self.firmware_for(board).ok().filter(|_| board.updates)?;
-        is_newer(&image, node).then_some(image)
+        is_newer(image.version, node).then_some(image)
     }
 
     /// The nodes this server is borrowing now: the others leave them be.
@@ -524,6 +527,21 @@ mod tests {
             );
         }
         assert!(!keeps_nodes(&json!({})), "not known yet");
+    }
+
+    #[test]
+    fn only_firmware_the_lender_doesnt_have_is_newer_here() {
+        let node =
+            |has: &str, theirs: Value| json!({"firmware": has, "firmware_available": theirs});
+        let newer = |node: Value| is_newer([0, 25, 0], &node);
+        assert!(newer(node("0.24.0", json!("0.24.0"))));
+        assert!(newer(node("0.24.0", Value::Null)), "it has none");
+        assert!(newer(json!({"firmware": "0.24.0"})), "it doesn't say");
+        // It was updated too: it updates the node itself.
+        assert!(!newer(node("0.24.0", json!("0.25.0"))));
+        assert!(!newer(node("0.24.0", json!("0.26.0"))));
+        assert!(!newer(node("0.25.0", json!("0.24.0"))), "nothing to do");
+        assert!(!newer(node("0.8.0", Value::Null)), "it can't update itself");
     }
 
     #[test]
