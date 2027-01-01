@@ -60,6 +60,7 @@ function told(l) {
   if (/input stuttered/i.test(t)) {
     return { kind: 'weak', advice: /cause: .*scan/i.test(t) ? 'The PC was looking for Wi-Fi networks. A network cable avoids it, or Network → Wi-Fi → “Hold off Wi-Fi scans while playing”.' : 'A busy or weak Wi-Fi link is the usual cause. Try the node on USB.' };
   }
+  if (/no word from the server/i.test(t)) return { kind: 'weak', advice: 'The console’s node heard nothing from its server for a moment, so it let go of all buttons. Its Wi-Fi is the usual cause, or a very busy server.' };
   if (/let go|weak|handed off|refus/i.test(t)) return { kind: 'weak', advice: /handed off|let go|weak/i.test(t) ? 'Its signal was weak there, so another node could take it.' : null };
   if (/disconnect|unplugged|lost|dropped|timed out|offline/i.test(t)) return { kind: 'asleep', advice: null };
   if (l.level === 'error' || l.level === 'warn') return { kind: 'weak', advice: null };
