@@ -49,6 +49,12 @@ fn connected(server: &Computer, serial: &str) {
     });
 }
 
+/// What the service does each second. Taking over a cluster's settings may
+/// drop a box, which this puts back.
+fn tick(server: &Computer) {
+    Shared::tvs_tick(&server.options.shared);
+}
+
 /// A node on `server` whose box is ready. Returns the box's id.
 fn tv_node(server: &Computer) -> (FakeNode, String) {
     let key = server.keys.key_or_new(NODE_SERIAL).unwrap();
@@ -63,6 +69,7 @@ fn tv_node(server: &Computer) -> (FakeNode, String) {
     node.give(Message::TvStatus { state, leds });
     let mut id = None;
     wait_until("the box", || {
+        tick(server);
         id = server.shared().config().tvs.keys().next().cloned();
         id.is_some()
     });
@@ -138,9 +145,7 @@ fn a_controller_reaches_a_box_through_another_servers_node() {
     hub.join(main.listener.local_addr(), &code).unwrap();
     let (tv, id) = tv_node(&desk);
     wait_until("the main server knows the box", || {
-        // As the service does each second: taking over the cluster's settings
-        // may drop the box.
-        Shared::tvs_tick(&desk.options.shared);
+        tick(&desk);
         main.shared().config().tvs.contains_key(&id)
             && main
                 .shared()
@@ -155,7 +160,10 @@ fn a_controller_reaches_a_box_through_another_servers_node() {
     plays_on(&main, &controller, &tv_choice(&id));
     node.give(Message::DevConnected(controller));
     let select = [0x41, 0, 0, 0];
-    told(&tv, tv_report::MEDIA, &select, || node.give(ds4(2, 0x20)));
+    told(&tv, tv_report::MEDIA, &select, || {
+        tick(&desk);
+        node.give(ds4(2, 0x20));
+    });
     let state = main.shared().state_now();
     assert_eq!(state["tvs"][0]["way"], "bluetooth");
     let device = &state["devices"][0];

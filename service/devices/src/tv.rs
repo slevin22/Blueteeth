@@ -600,8 +600,13 @@ mod tests {
         all.collect()
     }
 
+    /// A box that is told only what changes: nothing says again what is held,
+    /// which could come between two looks at what went.
     fn bluetooth(game: bool) -> (Tvs, mpsc::Receiver<Message>) {
-        let tvs = Tvs::default();
+        reached(Tvs(Arc::default()), game)
+    }
+
+    fn reached(tvs: Tvs, game: bool) -> (Tvs, mpsc::Receiver<Message>) {
         let (tx, rx) = mpsc::channel();
         tvs.reach(ID, Some(Way::Bluetooth(1, tx)), game);
         (tvs, rx)
@@ -683,10 +688,10 @@ mod tests {
 
     #[test]
     fn what_is_held_goes_again_until_it_is_let_go() {
-        let (tvs, node) = bluetooth(false);
+        let (tvs, node) = reached(Tvs::default(), false);
         let player = tvs.play(ID, "a");
         player.hold(pad(button::B), MouseMove::default());
-        assert_eq!(went(&node).len(), 1);
+        assert!(!went(&node).is_empty());
         let wait = Duration::from_secs(5);
         for _ in 0..2 {
             let Ok(Message::TvInput { report: 2, .. }) = node.recv_timeout(wait) else {
