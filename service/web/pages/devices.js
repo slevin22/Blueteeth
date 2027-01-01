@@ -470,7 +470,6 @@ function detail(st, d, features, weakDbm) {
           tech.map(([k, v]) => h('div', { class: 'between sm srow' }, h('span', { class: 'muted' }, k), h('span', { class: 'mono' }, v)))))),
     deviceLookBox(d),
     h('div', { class: 'actions' },
-      isLimited() ? null : h('a', { class: 'act', href: '#/test/' + d.address }, 'Test'),
       h('button', { type: 'button', class: 'act', 'data-limited': '', disabled: !canRc || rcBusy, title: canRc ? RECONNECT_HINT : rcWhy,
         onclick: () => deviceAction(d.address, 'reconnect') }, 'Replug'),
       h('button', { type: 'button', class: 'act', 'data-limited': '', disabled: !canRb || rbBusy, title: canRb ? RECONNECT_BT_HINT : rbWhy,

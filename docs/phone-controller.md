@@ -1,7 +1,7 @@
 # Play with a phone
 
 A guest's phone as a controller on a PC that runs Blueteeth: it scans a code and plays in its
-browser. Play → Players → **Play with a phone**. Built 2026-12-31; not yet tried with real games.
+browser. Play → **Phone controller** (on a client: Network → Remote access). Built 2026-12-31; not yet tried with real games.
 
 ## What it can't do
 

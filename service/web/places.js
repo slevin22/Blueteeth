@@ -132,7 +132,8 @@ function deviceCard(st, d, weakDbm, many) {
   const open = store.ui.playPick === d.address;
   const extra = [];
   // Joy-Con used together: each half's battery, left first.
-  const batts = batteries(st, d); // the last level known while it isn't connected
+  // The last level known while it isn't connected; how long it lasts only once that's soon, for the card is narrow.
+  const batts = batteries(st, d).map(([who, b]) => [who, b.left != null && b.left > 3 * 3600 ? { ...b, left: null } : b]);
   if (d.settings?.joycon === 'pair' && d.pair_with) extra.push(batts.length ? batts.map(([who, b]) => who.charAt(0) + ' ' + battSaid(b)).join(' · ') : 'together');
   else if (batts.length) extra.push('battery ' + battSaid(batts[0][1]));
   const at = choices(st).concat(members(st)).find((m) => m.id === playsAt(st, d));

@@ -1,6 +1,6 @@
 # Who may connect over the network
 
-Network → Remote access → **Who may connect**. Since 2026-12-31 a server lets in only connections from
+Network → **Who may connect**. Since 2026-12-31 a server lets in only connections from
 the subnets it is on itself, unless told otherwise. Before, any private address was let in.
 
 The rule (`service/core/src/subnets.rs`, `admitted`), in this order:
@@ -25,7 +25,7 @@ These were let in before and now need their subnet under **Also let in**:
 - a server in a container with its own network, if that shows the devices' real addresses;
 - a new server on another subnet that joins the cluster. Once joined it's known.
 
-Network → Servers and Remote access list whom a server refused, with a button to let that subnet in.
+Network → Servers and Who may connect list whom a server refused, with a button to let that subnet in.
 The log has a line for the first refusal of each address. On a server without a desktop:
 `blueteeth-setup allow-subnet 192.168.2.0/24`.
 

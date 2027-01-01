@@ -1,10 +1,16 @@
-// "Play with a phone" (docs/phone-controller.md): a panel of Play → Players, and on a client, which has no Players
-// page, of Network → Remote access. The phone's own page is play.html.
+// Play → Phone controller (docs/phone-controller.md); on a client, which has no Play pages, its panel is on
+// Network → Remote access. The phone's own page is play.html.
 import { store, emit, isAdmin, looksOnly, isLimited, inviteGuests, closeInvite, sendGuestAway } from '../api.js';
 import { h, savedBadge, notice, mmss, errorLine } from '../dom.js';
 import { copyButton } from '../tools.js';
 
-export default function playPhone(st) {
+export default function playphone({ chip }) {
+  return h('main', { class: 'main' },
+    h('header', { class: 'panel head' }, h('h1', { class: 'h1' }, 'Phone controller'), chip(), h('span', { class: 'muted' }, 'Short of a controller? Use a phone.')),
+    phonePanel(store.state) || h('section', { class: 'panel' }, notice('This server can’t take phones as controllers.', 'info')));
+}
+
+export function phonePanel(st) {
   const g = st.guests;
   if (!g) return null;
   const ui = store.ui;

@@ -209,7 +209,8 @@ export default function signal({ chip }) {
     choice('prefer_last', r?.prefer_last, (v) => P({ prefer_last: v })),
     wired,
     choice('handoff', r?.handoff, (v) => P({ handoff: v })),
-    isLimited() ? null : h('a', { class: 'link', href: '#/settings/rooms', }, 'All of these settings →'));
+    isLimited() ? null : h('a', { class: 'link', href: '#/settings/rooms', }, 'All of these settings →'),
+    isLimited() ? null : h('a', { class: 'link', href: '#/coverage' }, 'Where to put nodes: measure the coverage →'));
 
   return h('main', { class: 'main' }, h('div', { class: 'row grow' }, h('div', { class: 'col grow2' }, top, why), rules));
 }

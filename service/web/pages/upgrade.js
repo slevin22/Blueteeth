@@ -1,4 +1,4 @@
-// Upgrading Blueteeth itself (Settings → General, under "Check for new versions of Blueteeth"; docs/releases.md):
+// Upgrading Blueteeth itself (Settings → Updates, under "Check for new versions of Blueteeth"; docs/releases.md):
 // this server, or every server of the cluster one after the other. The request only says "go"; how it goes is in
 // state.update.upgrade: { why_not, one, all } (service/src/upgrade).
 import { store, emit, upgrade } from '../api.js';

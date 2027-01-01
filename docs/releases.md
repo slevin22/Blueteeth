@@ -5,9 +5,9 @@ it when asked from the window (`service/src/upgrade/`).
 
 ## What it does, and doesn't
 
-- With **Settings → General → Check for new versions of Blueteeth** On (the default) the service
+- With **Settings → Updates → Check for new versions of Blueteeth** On (the default) the service
   fetches one small JSON file (the *release manifest*) about a minute after it starts and then
-  once a day. The address is **Settings → Advanced → Update address**, or, while that's empty,
+  once a day. The address is **Settings → Updates → Update address**, or, while that's empty,
   Blueteeth's own releases on GitHub (`updates::DEFAULT_URL`).
 - **If it can't be reached** (offline, GitHub down, the repository still private, no release with
   a manifest yet), nothing else is affected: it runs on its own thread, gives up after 30 s, and
@@ -33,7 +33,7 @@ it when asked from the window (`service/src/upgrade/`).
 
 ## The dev channel
 
-Settings → General → **Channel** (`general.update_channel`, owner, 2026-12-29): **Releases** (the default)
+Settings → Updates → **Channel** (`general.update_channel`, owner, 2026-12-29): **Releases** (the default)
 or **Dev (nightly)**, test builds with the newest changes. It says where to look while the Update address
 is empty (`updates::DEV_URL`); an address of one's own goes before it. Like the rest of General it can
 be set for the whole cluster or for one server. "Upgrade all servers" has each server look at its own channel.
@@ -76,7 +76,7 @@ which sorts before the release; file names keep the hyphen.
 
 ## Upgrading from the window
 
-Settings → General, under the check (owner, 2026-12-24): **Check now and upgrade** for this server
+Settings → Updates, under the check (owner, 2026-12-24): **Check now and upgrade** for this server
 and, in a cluster, **Check now and upgrade all servers**, which includes the clients
 ([clustering.md](clustering.md), "Upgrading every server"). Both ask first, and say that controllers
 drop for a moment while a server restarts.

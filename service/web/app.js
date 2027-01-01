@@ -9,10 +9,10 @@ import { closeResetAsk } from './tools.js';
 const NAV = [
   ['home', 'Home', '#/', 'M4 11 12 4l8 7v9h-5v-6H9v6H4z', [['home', 'Home']]],
   ['devices', 'Devices', '#/devices', 'M7 8h10a4 4 0 0 1 4 4v2a3 3 0 0 1-5.4 1.8L14.5 14h-5l-1.1 1.8A3 3 0 0 1 3 14v-2a4 4 0 0 1 4-4zM8 10v4M6 12h4M15.5 11h.01M17.5 13h.01', [['devices', 'All devices'], ['pair', 'Pair']]],
-  ['play', 'Play', '#/players', 'M6 8a3 3 0 1 0 6 0a3 3 0 1 0-6 0M3 20a6 6 0 0 1 12 0M16 5.5a2.6 2.6 0 0 1 0 5M17.5 14a5 5 0 0 1 3.5 6', [['players', 'Players'], ['quick', 'Quick switches'], ['buttons', 'Buttons'], ['consoles', 'Consoles'], ['automations', 'Automations']]],
+  ['play', 'Play', '#/players', 'M6 8a3 3 0 1 0 6 0a3 3 0 1 0-6 0M3 20a6 6 0 0 1 12 0M16 5.5a2.6 2.6 0 0 1 0 5M17.5 14a5 5 0 0 1 3.5 6', [['players', 'Players'], ['playphone', 'Phone controller'], ['quick', 'Quick switches'], ['buttons', 'Buttons'], ['consoles', 'Consoles'], ['automations', 'Automations']]],
   ['nodes', 'Nodes', '#/nodes', 'M7 3h10v18H7zM10 7h4M12 17h.01M4 9v6M20 9v6', [['nodes', 'Nodes'], ['coverage', 'Coverage'], ['firmware', 'Firmware']]],
   ['diagnose', 'Diagnose', '#/diagnose', 'M3 12h4l3-8 4 16 3-8h4', [['diagnose', 'What happened'], ['test', 'Test'], ['signal', 'Signal'], ['radio', 'Radio'], ['capture', 'Capture'], ['log', 'Log']]],
-  ['network', 'Network', '#/network', 'M2 9a15 15 0 0 1 20 0M5.5 12.5a10 10 0 0 1 13 0M9 16a5 5 0 0 1 6 0M12 19.5h.01', [['network', 'Servers'], ['wifi', 'Wi-Fi'], ['phones', 'Remote access']]],
+  ['network', 'Network', '#/network', 'M2 9a15 15 0 0 1 20 0M5.5 12.5a10 10 0 0 1 13 0M9 16a5 5 0 0 1 6 0M12 19.5h.01', [['network', 'Servers'], ['wifi', 'Wi-Fi'], ['reach', 'Who may connect'], ['phones', 'Remote access']]],
   ['settings', 'Settings', '#/settings', 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4', [['settings', 'Settings']]],
   ['guide', 'Guide', '#/guide', 'M5 4h9a5 5 0 0 1 5 5v11H10a5 5 0 0 1-5-5zM9 9h6M9 13h6', [['guide', 'Guide']]],
 ];
@@ -20,9 +20,11 @@ const PAGES = NAV.flatMap((n) => n[4].map(([id]) => id));
 const partOf = (page) => NAV.find((n) => n[4].some(([id]) => id === page));
 // Each page's ? opens the guide's part about it (pages/guide.js SECTIONS).
 const HELP = { home: ['how', 'How Blueteeth works'], devices: ['add', 'Add a controller'], players: ['players', 'Players'], test: ['trouble', 'When something’s wrong'],
-  quick: ['computers', 'Other PCs and phones'], buttons: ['buttons', 'Button profiles'], consoles: ['console', 'Play on a console'], automations: ['computers', 'Other PCs and phones'], diagnose: ['trouble', 'When something’s wrong'],
+  playphone: ['computers', 'Other PCs and phones'], reach: ['computers', 'Other PCs and phones'], quick: ['computers', 'Other PCs and phones'], buttons: ['buttons', 'Button profiles'], consoles: ['console', 'Play on a console'], automations: ['computers', 'Other PCs and phones'], diagnose: ['trouble', 'When something’s wrong'],
   pair: ['add', 'Add a controller'], nodes: ['nodes', 'Nodes'], firmware: ['nodes', 'Nodes'], coverage: ['rooms', 'Moving between nodes'], signal: ['rooms', 'Moving between nodes'], radio: ['trouble', 'When something’s wrong'], capture: ['trouble', 'When something’s wrong'],
-  network: ['computers', 'Other PCs and phones'], wifi: ['nodes', 'Nodes'], phones: ['computers', 'Other PCs and phones'], settings: ['rooms', 'Moving between nodes'], log: ['trouble', 'When something’s wrong'] };
+  network: ['computers', 'Other PCs and phones'], wifi: ['nodes', 'Nodes'], phones: ['computers', 'Other PCs and phones'], settings: ['how', 'How Blueteeth works'], log: ['trouble', 'When something’s wrong'] };
+const SETTINGS_HELP = { updates: ['computers', 'Other PCs and phones'], controllers: ['add', 'Add a controller'], pairing: ['add', 'Add a controller'], rooms: ['rooms', 'Moving between nodes'],
+  mqtt: ['computers', 'Other PCs and phones'], access: ['signin', 'Signing in with accounts'], advanced: ['trouble', 'When something’s wrong'] };
 const TITLES = Object.fromEntries(NAV.flatMap((n) => n[4].map(([id, label]) => [id, id === n[0] && n[0] !== 'network' ? n[1] : label])));
 // A client (docs/clustering.md, Clients) shows these, and changes nothing but joining and leaving.
 const CLIENT_NAV = ['home', 'devices', 'diagnose', 'network', 'guide'];
@@ -30,13 +32,13 @@ const clientPage = (page) => page !== 'pair' && CLIENT_NAV.includes(partOf(page)
 const isClient = () => store.state?.service?.role === 'client';
 // What this PC's window shows to someone who isn't an administrator of the PC (service: web/limited.rs).
 const LIMITED_PAGES = ['home', 'devices', 'players', 'quick', 'nodes', 'signal', 'guide'];
-// The log is an admin's, as is a capture, which has log lines too; Radio is an operator's too.
-const HIDDEN = { operator: ['log', 'capture'], read_only: ['log', 'radio', 'capture'] };
+// The log is an admin's, as are a capture, which has log lines too, and who may connect; Radio is an operator's too.
+const HIDDEN = { operator: ['log', 'capture', 'reach'], read_only: ['log', 'radio', 'capture', 'reach'] };
 const mayOpen = (page) => (isClient() && !clientPage(page) ? false : isLimited() ? LIMITED_PAGES.includes(page) : !HIDDEN[role()]?.includes(page));
 // What a role changes (service: web/lan.rs role_allows): an admin everything, an operator these pages, and on these
 // others there's nothing an operator can't do; read-only changes nothing, and a limited window only what's marked
 // data-limited.
-const OPERATOR_PAGES = ['home', 'devices', 'pair', 'players', 'quick', 'buttons', 'coverage', 'diagnose', 'test', 'radio', 'log', 'guide'];
+const OPERATOR_PAGES = ['home', 'devices', 'pair', 'players', 'playphone', 'quick', 'buttons', 'coverage', 'diagnose', 'test', 'radio', 'log', 'guide'];
 const lookOnly = (page) => role() === 'read_only' || (isLimited() && page !== 'guide') || (role() === 'operator' && !OPERATOR_PAGES.includes(page));
 // A bar page whose own first part isn't there opens the first that is.
 const navPages = () => NAV.map(([id, label, href, d, parts]) => {
@@ -274,7 +276,7 @@ function accountButtons() {
 
 // The page's ? link, beside its heading (on Home, whose heading is hidden, beside the name).
 function helpLink(main) {
-  const to = HELP[route.page];
+  const to = route.page === 'settings' ? SETTINGS_HELP[store.ui.settingsSec] || HELP.settings : HELP[route.page];
   const h1 = to && main.querySelector('h1');
   if (!h1) return;
   const a = h('a', { class: 'help', href: '#/guide/' + to[0], 'aria-label': 'Guide: ' + to[1], title: 'Guide: ' + to[1] }, '?');

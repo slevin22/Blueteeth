@@ -108,6 +108,12 @@ the slim bar into a bottom row.
 Order on the bar follows use: Home, Devices, Players, Add (most used) first; Nodes, Firmware,
 Signal, Network next; Settings and Log last. Home is the default page.
 
+**Where things are** (audit of every page, 2026-12-31): a page holds one subject, and a setting is beside
+what it changes. So **Play → Phone controller** is its own page, not a panel between the players and their
+rules; **Network → Who may connect** is its own page, as it covers nodes and servers too, not only Remote
+access; **Settings → Updates** has the check, the channel, the upgrade and the Update address, which were in
+General and Advanced. A client, which has no Play pages, has the phone controller under Remote access.
+
 ### 3.1 Glossary: the words the window uses (approved 2026-12-16)
 
 One word per thing, in every page, hint, error and log line the window shows. Settings keys and

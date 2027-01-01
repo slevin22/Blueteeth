@@ -3,10 +3,11 @@
 // every node in reach hears it, and the service notes them all (the device's `room` in the state). Classic ones call
 // only their own node: for them just the node in use can be measured.
 import { store, emit, fetchSignal, deviceAction, looksOnly, isAdmin, saveSpot, removeSpot } from '../api.js';
-import { h, choose, notice, savedBadge, sideName, halves, visibleDevices, isPad, nodeName, nodeOf, nodeBySerial, realNodes, weakLevel, agoText, confirmBox, errorLine } from '../dom.js';
+import { h, choose, notice, savedBadge, sideName, halves, visibleDevices, isPad, nodeName, nodeOf, nodeBySerial, realNodes, weakLevel, agoText, confirmBox, errorLine, isPlayer } from '../dom.js';
 
 const LISTEN_MS = 6000;   // standing still
 const CALL_MS = 30000;    // for the device to come back
+const NOTED_MS = 5000;    // after that, for what the nodes heard
 const GOOD = -65;         // dBm: plenty for play
 
 // The measuring under way: kept here, as the page is drawn again every second.
@@ -46,6 +47,8 @@ async function measure(d, name, ask) {
     while (run === mine && Date.now() < mine.until) {
       await wait(500);
       const now = deviceOf(d.address), c = now?.room;
+      if (!now?.connected) mine.dropped = true;
+      else if (mine.dropped && !mine.back) { mine.back = true; mine.until = Date.now() + NOTED_MS; emit(); }
       // A choice made since it was asked; its age is in whole seconds.
       if (!now?.connected || !c || Date.now() - c.ago_s * 1000 < asked) continue;
       for (const x of c.readings || []) readings[x.node] = x.dbm;
@@ -67,7 +70,7 @@ function measuring() {
   const left = Math.max(0, Math.ceil((run.until - Date.now()) / 1000));
   const d = deviceOf(run.address);
   const text = run.phase === 'listen' ? 'Stand still and move a stick, or the mouse. ' + left + ' s left.'
-    : run.phase === 'call' ? (d?.connected ? 'Disconnecting it, so every node can hear it call…' : 'If it doesn’t come back by itself, press a button on it. ' + left + ' s left.')
+    : run.phase === 'call' ? (run.back ? 'It’s back. Getting what every node heard…' : d?.connected ? 'Disconnecting it, so every node can hear it call…' : 'If it doesn’t come back by itself, press a button on it. ' + left + ' s left.')
       : 'Saving…';
   return h('div', { class: 'raisedbox' }, h('h3', { class: 'h3' }, 'Measuring “' + run.name + '”'), h('p', { role: 'status' }, text),
     h('button', { type: 'button', class: 'act', onclick: () => stop() }, 'Stop'));
@@ -79,7 +82,7 @@ function start(st) {
   const ui = store.ui;
   // One that every node can measure, unless another is chosen.
   const canAsk = (x) => x.transport !== 'classic' && !!x.reconnect_bluetooth;
-  const d = list.find((x) => x.address === ui.coverageDev) || list.find(canAsk) || list[0];
+  const d = list.find((x) => x.address === ui.coverageDev) || list.find((x) => canAsk(x) && isPlayer(x)) || list.find(canAsk) || list[0];
   if (!d) return h('p', null, 'Connect a controller, then come back here.');
   const le = canAsk(d);
   const ask = le && ui.coverageAsk !== false;

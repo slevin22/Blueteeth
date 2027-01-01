@@ -109,6 +109,7 @@ pub const ASSETS: &[Asset] = &[
     asset!("pages/players.js", JS),
     asset!("pages/playphone.js", JS),
     asset!("pages/quick.js", JS),
+    asset!("pages/reach.js", JS),
     asset!("pages/radio.js", JS),
     asset!("pages/settings.js", JS),
     asset!("pages/signal.js", JS),

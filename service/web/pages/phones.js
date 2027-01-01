@@ -3,8 +3,7 @@ import { store, patchSettings, emit, isAdmin, LAN, openLanCode, cancelLanCode, r
 import { scopePicker, scoped } from '../scope.js';
 import { copyButton } from '../tools.js';
 import { h, group, savedBadge, notice, mmss, confirmBox, errorLine } from '../dom.js';
-import playPhone from './playphone.js';
-import { whoMayConnect } from '../reach.js';
+import { phonePanel } from './playphone.js';
 
 export default function phones({ chip }) {
   const st = store.state;
@@ -17,7 +16,7 @@ export default function phones({ chip }) {
     scopePicker('network'),
     h('div', null, h('p', { class: 'lbl' }, 'Open this window from other PCs, phones and tablets'), group({ label: 'Open this window from other PCs, phones and tablets', disabled: !set, value: lanWindow.value, onPick: lanWindow.onPick, options: [[false, 'Off'], [true, 'On, with sign-in']] }), lanWindow.tag,
       h('p', { class: 'note' }, 'Off by default. On: other PCs, phones and tablets on your network can open Blueteeth at an address shown here, over HTTPS, after typing a code this PC shows. Pairings files, reset, flashing boards, and adding, joining or removing servers stay on this PC.')));
-  return h('main', { class: 'main' }, head, isAdmin() ? choose : null, lanPanel(st), isAdmin() && st.reach ? whoMayConnect(st, set) : null, st.service?.role === 'client' ? playPhone(st) : null);
+  return h('main', { class: 'main' }, head, isAdmin() ? choose : null, lanPanel(st), st.service?.role === 'client' ? phonePanel(st) : null);
 }
 
 const when = (iso) => { const d = new Date(iso); return isNaN(d) ? '—' : d.toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }); };

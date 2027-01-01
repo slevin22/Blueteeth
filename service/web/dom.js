@@ -214,9 +214,9 @@ export function folderNotice(st) {
   return notice('Blueteeth couldn’t make its data folder (`' + (st.service?.system === 'Linux' ? '/var/lib/blueteeth' : '%ProgramData%\\Blueteeth') + '`) private. Other people who use this PC may be able to read its keys and settings there, or plant files in it. The Log page says what went wrong.', 'warn');
 }
 
-// Shown on Home and the Firmware page when the once-a-day check (Settings → General) found a newer Blueteeth
+// Shown on Home and the Firmware page when the once-a-day check (Settings → Updates) found a newer Blueteeth
 // in a manifest signed by the release key (state.update.available; docs/releases.md). Installing it is asked for
-// in Settings → General (pages/upgrade.js); a client's window can't.
+// in Settings → Updates (pages/upgrade.js); a client's window can't.
 // A server whose clock is off: nodes can miss their home server, and logs don't line up.
 export function clockNotice(st) {
   const off = (st?.computers?.cluster?.members || []).filter((m) => m.clock_ahead_s && m.state === 'connected');
@@ -232,7 +232,7 @@ export function updateNotice(st) {
     ? h('a', { class: 'link', href: a.notes_url, target: '_blank', rel: 'noopener noreferrer' }, 'What’s new') : null;
   return h('div', { class: 'notice info', role: 'note' },
     h('span', null, 'Blueteeth ' + a.version + ' is available (this PC has ' + (st.update.current || 'an older version') + '). ', link,
-      st.service?.role === 'client' ? null : [link ? ' · ' : null, h('a', { class: 'link', href: '#/settings/general' }, 'Upgrade in Settings')]));
+      st.service?.role === 'client' ? null : [link ? ' · ' : null, h('a', { class: 'link', href: '#/settings/updates' }, 'Upgrade in Settings')]));
 }
 
 // view: the choice only changes what the page shows (a filter, a tab), so it stays usable while offline.

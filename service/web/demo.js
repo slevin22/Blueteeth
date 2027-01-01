@@ -1076,7 +1076,7 @@ export function createBackend() {
         d.bluetooth_reconnect = 'asked';
         const node = d.node;
         setTimeout(() => { d.bluetooth_reconnect = 'dropped'; Object.assign(d, { connected: false, node: null, reports_per_s: 0, last_battery: d.battery == null ? d.last_battery : { percent: d.battery, ago_s: 0 } }); recompute(); }, 700);
-        setTimeout(() => { d.bluetooth_reconnect = 'back'; Object.assign(d, { connected: true, node, reports_per_s: 66 }); if (d.room) d.room.ago_s = 0; recompute(); }, 3500);
+        setTimeout(() => { d.bluetooth_reconnect = 'back'; Object.assign(d, { connected: true, node, reports_per_s: 66 }); d.room = d.room ? { ...d.room, ago_s: 0 } : { ...state.devices.find((x) => x.room).room, ago_s: 0 }; recompute(); }, 3500);
         setTimeout(() => { d.bluetooth_reconnect = null; }, 60000);
         return { reconnecting: true };
       }

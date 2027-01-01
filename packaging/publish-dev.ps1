@@ -186,7 +186,7 @@ if ("$said" -match 'Not the key built into Blueteeth') {
 # old ones deleted: a server that looks meanwhile finds one build or the other.
 $notes = Join-Path $OutDir 'notes.md'
 $changes = Invoke-Checked git @('-C', $Repo, 'log', '--no-merges', '--format=- %s', "$last..$commit")
-$text = @("The newest test build, **$Version**, for servers on the Dev (nightly) channel (Settings, General). It may not work as it should.", '',
+$text = @("The newest test build, **$Version**, for servers on the Dev (nightly) channel (Settings, Updates). It may not work as it should.", '',
     "Since $($last):", '') + $changes
 [IO.File]::WriteAllLines($notes, $text)
 $title = "Dev build $Version"

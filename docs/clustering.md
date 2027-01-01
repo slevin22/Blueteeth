@@ -484,7 +484,7 @@ changes it has seen; deleted markers keep items deleted; unknown items survive a
 
 ### Upgrading every server
 
-**Check now and upgrade all servers** (Settings → General, of any server; built 2026-12-24) upgrades
+**Check now and upgrade all servers** (Settings → Updates, of any server; built 2026-12-24) upgrades
 Blueteeth itself on every server **and client**, one at a time (`service/src/upgrade/fleet.rs`):
 
 - **Each does its own work.** The server whose window it is only passes on `POST /api/v1/upgrade`,

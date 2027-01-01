@@ -7,7 +7,7 @@ import { touchpadRows } from '../touchpad.js';
 import { mqttRows } from './mqtt.js';
 import { upgradeRow } from './upgrade.js';
 
-const SECTIONS = [['general', 'General'], ['controllers', 'Controller defaults'], ['pairing', 'Pairing'], ['rooms', 'Choosing a node'], ['mqtt', 'Home Assistant'], ['access', 'Sign-in'], ['advanced', 'Advanced']];
+const SECTIONS = [['general', 'General'], ['updates', 'Updates'], ['controllers', 'Controller defaults'], ['pairing', 'Pairing'], ['rooms', 'Choosing a node'], ['mqtt', 'Home Assistant'], ['access', 'Sign-in'], ['advanced', 'Advanced']];
 
 const minus = (v) => (v < 0 ? '−' + Math.abs(v) : String(v));
 
@@ -79,14 +79,19 @@ function lock(rows, said = false) {
 }
 
 // How the last look for a new version went. A failed one is no problem: it's tried again by itself.
-// Which versions are looked for. An Update address of one's own (Advanced) goes before it.
+// Which versions are looked for. An Update address of one's own goes before it.
 function channelRow(set, p) {
   const own = scoped('advanced/update_url', set.advanced?.update_url || '', () => {}).value;
   return perServer('general/update_channel', { label: 'Channel', mine: set.general.update_channel || 'release', setMine: (v) => p({ update_channel: v }),
-    hint: own ? 'Not used while there’s an Update address in Advanced.'
+    hint: own ? 'Not used while there’s an Update address below.'
       : 'Which versions to look for. Releases: finished versions. Dev (nightly): test builds with the newest changes, which may not work as they should. Back on Releases, a server keeps its dev build until a newer release is out: it never installs an older version.',
     make: ({ value, onPick }) => group({ label: 'Channel', value, onPick, options: [['release', 'Releases'], ['dev', 'Dev (nightly)']], disabled: !!own }) });
 }
+
+// Where new versions are looked for, for whoever serves Blueteeth's releases themself.
+const updateAddress = (set) => perServer('advanced/update_url', { label: 'Update address', id: 'a-upd', hint: 'Where Blueteeth looks for new versions: an https:// address. Empty: Blueteeth’s own releases on GitHub. To stop checking, turn it off above.',
+  mine: set.advanced?.update_url || '', setMine: (x) => patchSettings({ advanced: { update_url: x } }),
+  make: ({ value, onPick, id, disabled }) => h('div', null, field({ id, mono: true, value: value || '', label: 'Update address', width: 260, disabled, onCommit: (v) => { const x = v.trim(); if (!badInput(store.ui.portErr, 'update_url', x === '' || /^https:\/\/\S+$/.test(x), 'Leave it empty, or start with https://.')) onPick(x); else emit(); } }), inputNote(store.ui.portErr, 'update_url')) });
 
 function checkedText() {
   const u = store.state?.update;
@@ -226,10 +231,17 @@ function sectionBody(sec, set) {
       G('window', 'Window opens in', [['app', 'Its own app window'], ['browser', 'My browser']], 'From the tray icon. Its own app window needs Microsoft Edge on Windows, or a Chromium browser on Linux; without one, your browser.'),
       G('reuse_window', 'If a window is already open', [[true, 'Show that one'], [false, 'Open another']], 'What the tray icon does. Showing it brings it to the front on the page it’s on; if it’s in front already, it goes to its home page, unless you are typing in it. Windows only: on Linux another one opens.'),
       G('theme', 'Look', [['dark', 'Dark'], ['light', 'Light'], ['system', 'Follow the system']], 'Follow the system: light or dark as this PC, phone or tablet is set. Changes at once.'),
-      G('check_updates', 'Check for new versions of Blueteeth', ON_OFF, 'Once a day. Only a version signed by Blueteeth’s release key is shown, on Home and the Firmware page. Nothing is installed until you ask for it below.' + checkedText()),
+      ...notificationRows(g, p),
+    ];
+  }
+  if (sec === 'updates') {
+    const p = P('general'), label = 'Check for new versions of Blueteeth';
+    return [
+      perServer('general/check_updates', { label, mine: set.general.check_updates, setMine: (v) => p({ check_updates: v }),
+        make: ({ value, onPick }) => group({ label, value, onPick, options: ON_OFF }), hint: 'Once a day. Only a version signed by Blueteeth’s release key is shown, on Home and the Firmware page. Nothing is installed until you ask for it below.' + checkedText() }),
       channelRow(set, p),
       upgradeRow(store.state),
-      ...notificationRows(g, p),
+      ...(isAdmin() ? lock([updateAddress(set)]) : []),
     ];
   }
   if (sec === 'controllers') {
@@ -280,9 +292,6 @@ function sectionBody(sec, set) {
     A('log_detail', 'Log detail', [['normal', 'Normal'], ['detailed', 'Detailed']], 'Detailed adds the service’s debug lines, for a bug report. Changes at once. Never records keys, passwords or the window’s token.'),
     A('keep_logs_days', 'Keep logs for', [[0, 'No files'], [1, '1 day'], [7, '7 days'], [30, '30 days']], 'A file a day in ' + (store.state?.service?.system === 'Linux' ? '/var/lib/blueteeth/.config/blueteeth/logs' : '%ProgramData%\\Blueteeth\\logs') + '; older ones are deleted. The Log page always shows the last 500 lines.'),
     A('tray_only', 'Only open from the tray icon', ON_OFF, 'On: this window opens only from the Blueteeth tray icon. Off: http://127.0.0.1:' + a.window_port + ' opens in any browser on this PC. Other websites can’t reach it either way. Phones and tablets sign in either way.'),
-    perServer('advanced/update_url', { label: 'Update address', id: 'a-upd', hint: 'Where Blueteeth looks for new versions: an https:// address. Empty: Blueteeth’s own releases on GitHub. To stop checking, turn it off in General.',
-      mine: a.update_url || '', setMine: (x) => p({ update_url: x }),
-      make: ({ value, onPick, id, disabled }) => h('div', null, field({ id, mono: true, value: value || '', label: 'Update address', width: 260, disabled, onCommit: (v) => { const x = v.trim(); if (!badInput(store.ui.portErr, 'update_url', x === '' || /^https:\/\/\S+$/.test(x), 'Leave it empty, or start with https://.')) onPick(x); else emit(); } }), inputNote(store.ui.portErr, 'update_url')) }),
     // This PC's own, never another server's, as are the rows it shows.
     LAN ? null : other ? row({ label: 'Developer mode', control: h('span', { class: 'muted' }, 'Set in Blueteeth on ' + other), hint: 'Each server sets this for itself only.' })
       : row({ label: 'Developer mode', hint: 'For working on Blueteeth itself: shows more settings here. For this server only. Turning it off also goes back to the built-in window files.',
@@ -316,7 +325,7 @@ export default function settings({ chip, route }) {
   const body = h('section', { class: 'panel c-tr grow2', 'aria-label': title },
     h('div', { class: 'between' }, h('h2', { class: 'h2' }, title), savedBadge(store, 'settings')),
     folderNotice(store.state),
-    sec === 'general' || sec === 'advanced' ? scopePicker('settings') : null,
+    ['general', 'updates', 'advanced'].includes(sec) ? scopePicker('settings') : null,
     set ? h('div', { class: 'setlist' }, sectionBody(sec, set)) : notice('The service didn’t send its settings. Try reloading this page.'));
   return h('main', { class: 'main' }, h('div', { class: 'row grow' }, navp, body));
 }

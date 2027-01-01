@@ -1,7 +1,7 @@
-// Who on the network may connect (docs/network-access.md; service: src/web/reach.rs), for Network → Remote access, and
+// Who on the network may connect (docs/network-access.md; service: src/web/reach.rs), for pages/reach.js, and
 // whom this PC refused, which Network → Servers shows too: a node or server that can't connect is looked for there.
 import { store, patchSettings, setPerServer, emit } from './api.js';
-import { scoped, otherServer } from './scope.js';
+import { scoped, scopePicker, otherServer } from './scope.js';
 import { h, group, field, badInput, inputNote, savedBadge, agoText } from './dom.js';
 
 const reachOf = (set, field) => scoped('network/' + field, set?.network?.[field], (v) => patchSettings({ network: { [field]: v } }, 'network'));
@@ -38,9 +38,10 @@ function subnetList({ set, name, id, label, note }) {
 export function whoMayConnect(st, set) {
   const only = reachOf(set, 'only_local');
   const local = st.reach?.local || [];
-  return h('section', { class: 'panel stackg', 'aria-labelledby': 'who-h' },
-    h('div', { class: 'between' }, h('h2', { id: 'who-h', class: 'h2' }, 'Who may connect'), savedBadge(store, 'network')),
-    h('p', { class: 'sm muted nomar' }, 'For everything that reaches a server over the network: browsers, phones that play, nodes on Wi-Fi and other servers. Anyone else is refused before they can sign in.'),
+  return h('section', { class: 'panel c-tl stackg', 'aria-labelledby': 'who-h' },
+    h('div', { class: 'between' }, h('h2', { id: 'who-h', class: 'h2' }, 'Subnets'), savedBadge(store, 'network')),
+    h('p', { class: 'sm muted nomar' }, 'Anyone else is refused before they can sign in.'),
+    scopePicker('network'),
     h('div', null, h('p', { class: 'lbl' }, 'Let in'), group({ label: 'Let in', disabled: !set, value: only.value, onPick: only.onPick, options: [[true, 'The PC’s own subnets'], [false, 'Any private network']] }), only.tag,
       h('p', { class: 'note' }, (otherServer() ? '' : local.length ? 'This PC is on ' + local.join(', ') + '. ' : 'This PC is on no network now. ') + 'The servers of a cluster are let in from anywhere. Any private network also takes other subnets at home or work, and VPNs such as Tailscale, never the internet.')),
     h('div', { class: 'cols' },
