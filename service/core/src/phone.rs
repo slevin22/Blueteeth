@@ -6,6 +6,8 @@
 
 /// How every phone's address begins.
 const PREFIX: [u8; 3] = [0x0E, 0x50, 0x48];
+/// How that of its keyboard and mouse begins; the rest is the phone's.
+const KEYS: [u8; 3] = [0x0E, 0x50, 0x4B];
 
 /// The address of phone number `n` of the computer `id`
 /// ([`crate::computer_id`]). Two computers' phones differ by the end of
@@ -16,10 +18,26 @@ pub fn address(id: &str, n: u8) -> [u8; 6] {
     [PREFIX[0], PREFIX[1], PREFIX[2], a, b, n]
 }
 
-/// Whether `address` is a phone's.
+/// The address of the keyboard and mouse of the phone at `phone`.
+#[must_use]
+pub fn keys_address(phone: &[u8; 6]) -> [u8; 6] {
+    [KEYS[0], KEYS[1], KEYS[2], phone[3], phone[4], phone[5]]
+}
+
+/// The phone whose keyboard and mouse have `address`, if it's such a one.
+/// They follow its controller, and no list shows them.
+#[must_use]
+pub fn phone_of_keys(address: &[u8; 6]) -> Option<[u8; 6]> {
+    let of = [
+        PREFIX[0], PREFIX[1], PREFIX[2], address[3], address[4], address[5],
+    ];
+    address.starts_with(&KEYS).then_some(of)
+}
+
+/// Whether `address` is a phone's: its controller's or its keyboard's.
 #[must_use]
 pub fn is_phone(address: &[u8; 6]) -> bool {
-    address.starts_with(&PREFIX)
+    address.starts_with(&PREFIX) || address.starts_with(&KEYS)
 }
 
 /// [`is_phone`] for an address as text.
@@ -53,6 +71,12 @@ mod tests {
         assert_eq!(phone, [0x0E, 0x50, 0x48, 0xAB, 0xCD, 7]);
         assert_eq!(phone[0] & 3, 2, "locally administered, for one device");
         assert!(is_phone_of(&phone, "RC0000000000ABCD"));
+        let keys = keys_address(&phone);
+        assert!(keys != phone && is_phone_of(&keys, "RC0000000000ABCD"));
+        assert_eq!(
+            (phone_of_keys(&keys), phone_of_keys(&phone)),
+            (Some(phone), None)
+        );
         assert!(!is_phone_of(&phone, "RC0000000000ABCE"));
         assert!(is_phone_text("0E:50:48:00:00:00") && !is_phone_text("28:CD:C1:00:00:01"));
     }

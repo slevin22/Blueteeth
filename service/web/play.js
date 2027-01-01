@@ -18,6 +18,7 @@ const state = {
   me: null,              // {key, keyboard, choose, name}
   places: [],            // [{id, name}]: where it can play, if it may choose
   at: null,              // the one it plays on
+  typesOn: null,         // the name of the PC it types on
   mode: 'pad',
   player: null,
   lost: false,
@@ -379,7 +380,7 @@ function letGo() {
 }
 function head() { app.querySelector('.who')?.replaceWith(who()); }
 function who() {
-  return h('span', { class: 'who' + (state.lost ? ' lost' : ''), role: 'status' }, state.lost ? (state.lost === true ? 'Connecting again…' : state.lost) : state.me.name + (state.mode === 'pad' && state.player ? ', player ' + state.player : ''));
+  return h('span', { class: 'who' + (state.lost ? ' lost' : ''), role: 'status' }, state.lost ? (state.lost === true ? 'Connecting again…' : state.lost) : state.me.name + (state.mode === 'pad' ? (state.player ? ', player ' + state.player : '') : state.typesOn && state.places.length > 1 ? ', typing on ' + state.typesOn : ''));
 }
 
 // Where the controller plays, for a guest who may choose. An open list isn't drawn again under the finger.
@@ -392,13 +393,13 @@ function where() {
 }
 function drawWhere() { const el = app.querySelector('.where'); if (el && el !== document.activeElement) el.replaceWith(where()); }
 async function askPlaces(place) {
-  if (DEMO) return { places: [{ id: 'this', name: 'GAMING-PC' }, { id: 'desk', name: 'DESK-PC' }, { id: 'node:1', name: 'Switch' }], at: place || state.at || 'this' };
+  if (DEMO) return { places: [{ id: 'this', name: 'GAMING-PC' }, { id: 'desk', name: 'DESK-PC' }, { id: 'node:1', name: 'Switch' }], at: place || state.at || 'this', types_on: (place || state.at) === 'desk' ? 'DESK-PC' : 'GAMING-PC' };
   return post('place', place ? { key: state.me.key, place } : { key: state.me.key });
 }
 async function playOn(place) {
   const me = state.me;
   letGo();
-  try { const said = await askPlaces(place); if (state.me !== me) return; state.at = said.at; } catch (e) {
+  try { const said = await askPlaces(place); if (state.me !== me) return; state.at = said.at; state.typesOn = said.types_on; head(); } catch (e) {
     if (state.me !== me) return;
     state.lost = e.status ? e.message : true; head(); // until the next answer
   }
@@ -410,7 +411,7 @@ async function followPlaces() {
     try {
       const said = await askPlaces();
       if (state.me !== me) return;
-      if (JSON.stringify([said.places, said.at]) !== JSON.stringify([state.places, state.at])) { state.places = said.places; state.at = said.at; drawWhere(); }
+      if (JSON.stringify([said.places, said.at, said.types_on]) !== JSON.stringify([state.places, state.at, state.typesOn])) { state.places = said.places; state.at = said.at; state.typesOn = said.types_on; drawWhere(); head(); }
     } catch (e) { /* not connected yet, or the connection is gone: input says so */ }
     await new Promise((done) => setTimeout(done, state.places.length ? PLACES_MS : 1000));
   }
@@ -439,7 +440,7 @@ async function stayAwake() {
 }
 function begin(me) {
   state.me = me; remember(me);
-  state.places = []; state.at = null;
+  state.places = []; state.at = null; state.typesOn = null;
   letGo(); draw(); stayAwake(); pump(); followPlaces();
 }
 

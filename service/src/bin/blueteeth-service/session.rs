@@ -180,11 +180,17 @@ fn may_play(
 ) -> bool {
     let choices = choices_for(options, dev);
     let as_is = profile::passes_through(dev, &choices);
-    let trusted = if options.shared.is_phones_link(node) {
-        true // made here
-    } else if options.shared.is_computer_link(node) {
+    let shared = &options.shared;
+    if shared.is_phones_link(node) {
+        return true; // made here, as the admin's invite says
+    }
+    let trusted = if shared.is_computer_link(node) {
         // The server that holds the node asks. A client can't be relied on.
-        !options.shared.computers().is_client(node)
+        let trusted = !shared.computers().is_client(node);
+        if trusted && blueteeth::phone::is_phone(&dev.address) {
+            return true; // and nothing is kept of a guest
+        }
+        trusted
     } else {
         // Such a node could be a keyboard of this PC by itself.
         cable && as_is && target_for(options, node, dev, &choices) == Target::Here

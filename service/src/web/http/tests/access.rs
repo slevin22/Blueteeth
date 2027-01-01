@@ -287,7 +287,7 @@ impl guests::PadHost for NoPads {
     fn allowed(&self) -> bool {
         true
     }
-    fn types(&self) -> Result<(), String> {
+    fn types(&self, _every_pc: bool) -> Result<(), String> {
         Ok(())
     }
     fn places(&self) -> Vec<(String, String)> {
@@ -296,15 +296,22 @@ impl guests::PadHost for NoPads {
     fn ready(&self) -> Result<(), String> {
         Ok(())
     }
-    fn plug_pad(&self, _name: &str) -> Result<Box<dyn guests::Pad>, String> {
+    fn plug_pad(&self, _name: &str, _number: Option<u8>) -> Result<Box<dyn guests::Pad>, String> {
         Err("no controllers here".into())
     }
-    fn plug_keys(&self, _name: &str) -> Result<Box<dyn guests::KeysAndMouse>, String> {
+    fn plug_keys(
+        &self,
+        _name: &str,
+        _every_pc: bool,
+    ) -> Result<Box<dyn guests::KeysAndMouse>, String> {
         Ok(Box::new(Self))
     }
 }
 
 impl guests::KeysAndMouse for NoPads {
+    fn number(&self) -> Option<u8> {
+        None
+    }
     fn keys(&self, _held: crate::phone_keys::Keys) {}
     fn mouse(&self, _moved: crate::touchpad::MouseMove) {}
 }

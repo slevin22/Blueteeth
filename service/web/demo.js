@@ -118,7 +118,7 @@ export function createBackend() {
       { id: '0c0c0c02', name: 'Kitchen table', device: 'Xbox Wireless Controller', at: Date.now() / 1000 - 7100, all_nodes: true, readings: { [A]: -74, [B]: -81 } },
       { id: '0c0c0c03', name: 'Balcony', device: 'Xbox Wireless Controller', at: Date.now() / 1000 - 7000, all_nodes: true, readings: { [A]: -90 } },
     ],
-    guests: { on: true, can: !fresh, why: fresh ? 'This PC plays no devices, and there’s no other to play on now' : null, types: !fresh, may_add: !asked.has('operator') && !asked.has('readonly') && !asked.has('limited'), most: 4, open_s: null, playing: [] },
+    guests: { on: true, can: !fresh, why: fresh ? 'This PC plays no devices, and there’s no other to play on now' : null, types: !fresh, types_every_pc: !fresh, may_add: !asked.has('operator') && !asked.has('readonly') && !asked.has('limited'), most: 4, open_s: null, playing: [] },
     reach: { local: ['192.168.1.0/24'], refused: fresh ? [] : [{ ip: '192.168.20.31', subnet: '192.168.20.0/24', window: false, blocked: false, times: 14, ago_s: 75 }] },
     rebalance: { moving: null, checking: false, last: null, too_old: [] },
     node_wifi: { saved: { ssid: 'HomeNet', open: false }, client: false, change: null },
@@ -1247,7 +1247,7 @@ export function createBackend() {
       if (path === '/guests/invite') {
         state.guests.open_s = method === 'POST' ? 600 : null;
         if (method !== 'POST') return {};
-        setTimeout(() => { if (state.guests.open_s && !state.guests.playing.length) state.guests.playing.push({ id: 'g1', name: 'Ana', agent: 'Safari on iPhone', player: 3, keyboard: !!body.keyboard, choose: !!body.choose, device: PHONE, silent: false });
+        setTimeout(() => { if (state.guests.open_s && !state.guests.playing.length) state.guests.playing.push({ id: 'g1', name: 'Ana', agent: 'Safari on iPhone', player: 3, keyboard: !!body.keyboard, every_pc: !!body.every_pc, choose: !!body.choose, device: PHONE, silent: false });
           if (state.guests.playing.length && !state.devices.some((d) => d.address === PHONE)) state.devices.push(dev(PHONE, 'Ana’s phone', { phone: true, node: state.computers.this.id, family: 'Xbox', vendor_id: 0x045e, product_id: 0x0b13, transport: 'le', busid: '1-7', xbox360: 'native', paired: null, settings: { name: null, presentation: 'native', player: 'auto', joycon: 'pair', computer: 'default' } })); }, 4000);
         const box = (x, y) => '<path d="M' + x + ' ' + y + 'h7v7h-7zM' + (x + 1) + ' ' + (y + 1) + 'v5h5v-5zM' + (x + 2) + ' ' + (y + 2) + 'h3v3h-3z" fill-rule="evenodd"/>';
         const qr = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 25 25">' + box(0, 0) + box(18, 0) + box(0, 18) + '</svg>';

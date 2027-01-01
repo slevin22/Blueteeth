@@ -6,7 +6,8 @@
 //! ([`blueteeth::web::Shared::is_phones_link`]), and its session presents
 //! them, routes them to other computers and consoles, and numbers them. It
 //! starts with the first phone and then stays. A guest's keyboard and mouse,
-//! if the invite allows them, are plugged into this computer.
+//! if the invite allows them, are plugged into this computer, or are a second
+//! device of that node, which follows the controller ([`crate::routing`]).
 
 use std::collections::BTreeMap;
 use std::io::{Error, ErrorKind, Read, Write};
@@ -17,8 +18,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use blueteeth::computers::THIS;
+use blueteeth::console::node_of;
 use blueteeth::device::VirtualDevice;
 use blueteeth::hex::address_text;
+use blueteeth::phone;
 use blueteeth::phone_keys::{self, Keys};
 use blueteeth::phone_pad;
 use blueteeth::server::{DeviceHandle, Server};
@@ -44,6 +47,7 @@ const NODE: &str = "guests";
 const FIRMWARE: [u8; 3] = [0, 5, 0];
 /// `DEV_DISCONNECTED`: ended on purpose, so nothing waits for it to be back.
 const LEFT: u8 = 0x16;
+const FULL: &str = "There's no room for another phone";
 /// How long a read of the link waits at most.
 const READ: Duration = Duration::from_millis(50);
 /// How often what the window knows of the phones is looked up.
@@ -83,10 +87,21 @@ struct Phone {
 }
 
 struct GuestPad {
-    dev: u8,
+    device: OnNode,
     address: [u8; 6],
-    phones: Arc<Phones>,
     shared: Arc<Shared>,
+}
+
+/// A device of the phones' node, gone when it's dropped.
+struct OnNode {
+    dev: u8,
+    phones: Arc<Phones>,
+}
+
+/// A phone's keyboard and mouse that follow its controller.
+struct Following {
+    device: OnNode,
+    number: u8,
 }
 
 /// A virtual device of a guest's, removed when it's dropped.
@@ -108,18 +123,21 @@ impl Inner {
         }
     }
 
-    /// Takes a new phone in: its number on the link and its address.
-    fn add(&mut self, id: &str, guest: &str) -> Option<(u8, [u8; 6])> {
-        let dev = (0..u8::MAX).find(|dev| !self.pads.contains_key(dev))?;
-        let taken = |address: &[u8; 6]| {
-            let mut all = self.pads.values().map(|p| &p.announced.address);
-            all.any(|a| a == address) || self.left.iter().any(|(_, a)| a == address)
-        };
+    /// A number for a phone that no other has, nor one that just left.
+    fn number(&mut self) -> Option<u8> {
+        let pads = self.pads.values().map(|p| p.announced.address[5]);
+        let taken: Vec<u8> = pads.chain(self.left.iter().map(|(_, a)| a[5])).collect();
         let mut numbers = (0..=u8::MAX).map(|n| self.next.wrapping_add(n));
-        let n = numbers.find(|n| !taken(&blueteeth::phone::address(id, *n)))?;
+        let n = numbers.find(|n| !taken.contains(n))?;
         self.next = n.wrapping_add(1);
-        let address = blueteeth::phone::address(id, n);
-        let announced = phone_pad::announced(dev, address, guest);
+        Some(n)
+    }
+
+    /// Takes in the device that `announce` tells of, for its index on the
+    /// link. Returns that.
+    fn add(&mut self, announce: impl FnOnce(u8) -> DevConnected) -> Option<u8> {
+        let dev = (0..u8::MAX).find(|dev| !self.pads.contains_key(dev))?;
+        let announced = announce(dev);
         self.send(&Message::DevConnected(announced.clone()));
         let phone = Phone {
             announced,
@@ -127,7 +145,7 @@ impl Inner {
             player: None,
         };
         self.pads.insert(dev, phone);
-        Some((dev, address))
+        Some(dev)
     }
 
     fn remove(&mut self, dev: u8) {
@@ -194,6 +212,15 @@ impl Phones {
         spawned.map(drop).map_err(|e| {
             self.inner().started = false;
             format!("can't start taking phones: {e}")
+        })
+    }
+
+    /// [`Inner::add`], as what goes when it's dropped.
+    fn add(self: &Arc<Self>, announce: impl FnOnce(u8) -> DevConnected) -> Result<OnNode, String> {
+        let dev = self.inner().add(announce).ok_or(FULL)?;
+        Ok(OnNode {
+            dev,
+            phones: self.clone(),
         })
     }
 
@@ -353,13 +380,17 @@ impl PadHost for GuestPads {
     }
 
     fn ready(&self) -> Result<(), String> {
-        if self.types().is_ok() || self.places().iter().any(|(id, _)| id != THIS) {
+        if self.types(false).is_ok() || self.places().iter().any(|(id, _)| id != THIS) {
             return Ok(());
         }
         Err("This PC plays no devices, and there's no other to play on now".into())
     }
 
-    fn types(&self) -> Result<(), String> {
+    fn types(&self, every_pc: bool) -> Result<(), String> {
+        let other = |(id, _): &(String, String)| id != THIS && node_of(id).is_none();
+        if every_pc && self.places().iter().any(other) {
+            return Ok(());
+        }
         let plays = || self.options.shared.computers().plays_devices(THIS);
         if self.options.attach.usbip.is_none() || !plays() {
             return Err("This PC is set to play no devices".into());
@@ -371,21 +402,29 @@ impl PadHost for GuestPads {
         self.options.shared.phone_places()
     }
 
-    fn plug_pad(&self, name: &str) -> Result<Box<dyn Pad>, String> {
+    fn plug_pad(&self, name: &str, number: Option<u8>) -> Result<Box<dyn Pad>, String> {
         let id = self.options.shared.computers().own_id();
-        let added = self.phones.inner().add(&id, name);
-        let (dev, address) = added.ok_or("There's no room for another phone")?;
+        let number = number.or_else(|| self.phones.inner().number());
+        let address = phone::address(&id, number.ok_or(FULL)?);
+        let announce = |dev| phone_pad::announced(dev, address, name);
         let pad = GuestPad {
-            dev,
+            device: self.phones.add(announce)?,
             address,
-            phones: self.phones.clone(),
             shared: self.options.shared.clone(),
         };
         self.phones.start(&self.server, &self.options)?;
         Ok(Box::new(pad))
     }
 
-    fn plug_keys(&self, name: &str) -> Result<Box<dyn KeysAndMouse>, String> {
+    fn plug_keys(&self, name: &str, every_pc: bool) -> Result<Box<dyn KeysAndMouse>, String> {
+        if every_pc {
+            let id = self.options.shared.computers().own_id();
+            let number = self.phones.inner().number().ok_or(FULL)?;
+            let of = phone::address(&id, number);
+            let device = self.phones.add(|dev| phone_keys::announced(dev, &of))?;
+            self.phones.start(&self.server, &self.options)?;
+            return Ok(Box::new(Following { device, number }));
+        }
         let device = phone_keys::build().map_err(|e| e.to_string())?;
         Ok(Box::new(self.plugged(name, device)?))
     }
@@ -393,19 +432,24 @@ impl PadHost for GuestPads {
 
 impl Pad for GuestPad {
     fn send(&self, state: &State) {
-        self.phones.inner().send(&Message::InputReport {
-            dev: self.dev,
-            report: phone_pad::report(state),
-        });
+        self.device.send(phone_pad::report(state));
     }
 
     fn rumble(&self) -> (u8, u8) {
-        let inner = self.phones.inner();
-        inner.pads.get(&self.dev).map_or((0, 0), |p| p.rumble)
+        let inner = self.device.phones.inner();
+        inner
+            .pads
+            .get(&self.device.dev)
+            .map_or((0, 0), |p| p.rumble)
     }
 
     fn player(&self) -> Option<u8> {
-        self.phones.inner().pads.get(&self.dev)?.player
+        self.device
+            .phones
+            .inner()
+            .pads
+            .get(&self.device.dev)?
+            .player
     }
 
     fn address(&self) -> String {
@@ -424,7 +468,15 @@ impl Pad for GuestPad {
     }
 }
 
-impl Drop for GuestPad {
+impl OnNode {
+    fn send(&self, report: Vec<u8>) {
+        let dev = self.dev;
+        let report = Message::InputReport { dev, report };
+        self.phones.inner().send(&report);
+    }
+}
+
+impl Drop for OnNode {
     fn drop(&mut self) {
         self.phones.inner().remove(self.dev);
     }
@@ -438,6 +490,20 @@ impl Plugged {
     }
 }
 
+impl KeysAndMouse for Following {
+    fn keys(&self, held: Keys) {
+        self.device.send(phone_keys::keys_report(held));
+    }
+
+    fn mouse(&self, moved: MouseMove) {
+        self.device.send(phone_keys::mouse_report(moved));
+    }
+
+    fn number(&self) -> Option<u8> {
+        Some(self.number)
+    }
+}
+
 impl KeysAndMouse for Plugged {
     fn keys(&self, held: Keys) {
         self.send(phone_keys::IN_ENDPOINT, phone_keys::keys_report(held));
@@ -445,6 +511,10 @@ impl KeysAndMouse for Plugged {
 
     fn mouse(&self, moved: MouseMove) {
         self.send(phone_keys::IN_ENDPOINT, phone_keys::mouse_report(moved));
+    }
+
+    fn number(&self) -> Option<u8> {
+        None
     }
 }
 

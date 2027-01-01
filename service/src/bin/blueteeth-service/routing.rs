@@ -5,7 +5,9 @@ use std::sync::mpsc::Sender;
 use std::time::Instant;
 
 use blueteeth::computers::{Route, Target, DEFAULT, THIS};
+use blueteeth::console::node_of;
 use blueteeth::hex::address_text as address;
+use blueteeth::phone;
 use blueteeth::profile::switch::Role;
 use blueteeth::profile::{self, Choices};
 use blueteeth::tunnel::message::{DevConnected, Message};
@@ -68,8 +70,16 @@ pub(crate) fn target_for(
     if options.shared.is_computer_link(node) {
         return Target::Here;
     }
-    let owner = routing_owner(options, dev, choices);
+    let mut owner = routing_owner(options, dev, choices);
     let config = options.shared.config();
+    // A phone's keyboard goes with its controller, but for a console, which
+    // takes none: then it's where the phone began.
+    if let Some(phone) = phone::phone_of_keys(&dev.address) {
+        let at = config.device(&address(&phone)).computer;
+        if node_of(&at).is_none() {
+            owner = phone;
+        }
+    }
     // A phone plays where its code was shown, until somebody chooses otherwise.
     if options.shared.is_phones_link(node)
         && config.device(&address(&owner)).computer == DEFAULT

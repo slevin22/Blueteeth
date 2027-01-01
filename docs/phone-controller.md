@@ -35,7 +35,7 @@ Network → Remote access). Built 2026-12-31; not yet tried with real games.
   device has it.
 - **Where it plays.** On the server whose code it scanned, whatever the default for devices, until
   somebody moves it: in the window, as any device, or on the phone if its invite allowed that
-  (`POST /api/v1/guest/place`). Keyboard and mouse stay on the server it joined.
+  (`POST /api/v1/guest/place`).
 - **Invite.** `POST /api/v1/guests/invite` (admins; operators if the setting says so) answers with a link per address and
   its QR code. The code, 128 random bits, is in the link's fragment, which browsers don't send, and is
   nowhere else, the window's state included. It works for 10 minutes, for up to 4 phones.
@@ -62,7 +62,11 @@ play, or use a keyboard and mouse. Operators can close a code and send a phone a
 ## Keyboard and mouse
 
 An admin can also let a guest type and use the mouse, per invite and off by default: **it gives full
-control of the PC**. An operator can't (`403`), and input of this kind from a guest without it is
+control of the PC**. The invite says where: on the server it joined (`keyboard`), or also on every PC
+the controller is moved to (`every_pc`), whoever moves it: an admin, an operator, a quick switch, an
+automation, or the guest if it may choose. Then they're a second device of the phones' node, at
+`0E:50:4B` and the rest of the phone's address, which always follows the controller and isn't listed. A
+console takes no keyboard: while the controller plays on one, they're on the server it joined. An operator can't (`403`), and input of this kind from a guest without it is
 dropped.
 
 The page has a touchpad (one finger moves, two scroll, a tap clicks, two fingers right-click) and the

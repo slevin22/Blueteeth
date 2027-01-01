@@ -10,7 +10,8 @@
 //!   sign-in, and gets no state.
 //! - **Keyboard and mouse.** Only if the invite allows them, which only an
 //!   admin's can: a keyboard can do anything on the computer. They stay on
-//!   this computer, wherever the controller plays.
+//!   this computer, or follow the controller to others if the invite says so
+//!   ([`Allows::every_pc`]).
 //! - **Where it plays.** Chosen in the window as any controller's. A guest can
 //!   choose it on the phone only if an admin's invite says so ([`PLACE`]).
 //! - **Who invites.** Admins, and operators if `network.operators_add_phones`
@@ -36,6 +37,7 @@ use serde_json::{json, Value};
 
 use super::pairing::{refused, Refused};
 use super::token;
+use crate::computers::THIS;
 use crate::hex;
 use crate::phone_keys::Keys;
 use crate::touchpad::MouseMove;
@@ -86,27 +88,30 @@ pub trait PadHost: Send + Sync {
     /// Why not, for the window.
     fn ready(&self) -> Result<(), String>;
 
-    /// Whether this computer takes a guest's keyboard and mouse.
+    /// Whether a guest's keyboard and mouse can be used on this computer, or
+    /// with `every_pc` on any.
     ///
     /// # Errors
     /// Why not, for the window.
-    fn types(&self) -> Result<(), String>;
+    fn types(&self, every_pc: bool) -> Result<(), String>;
 
     /// Where controllers can play now: each place as the device setting
     /// `computer` has it, and its name.
     fn places(&self) -> Vec<(String, String)>;
 
-    /// A new controller for the guest called `name`.
+    /// A new controller for the guest called `name`, with the phone's `number` if
+    /// its keyboard has one.
     ///
     /// # Errors
     /// Why there can't be one.
-    fn plug_pad(&self, name: &str) -> Result<Box<dyn Pad>, String>;
+    fn plug_pad(&self, name: &str, number: Option<u8>) -> Result<Box<dyn Pad>, String>;
 
-    /// A keyboard and mouse for the guest called `name`.
+    /// A keyboard and mouse for the guest called `name`: on this computer, or
+    /// with `every_pc` where their controller plays.
     ///
     /// # Errors
     /// Why there can't be one.
-    fn plug_keys(&self, name: &str) -> Result<Box<dyn KeysAndMouse>, String>;
+    fn plug_keys(&self, name: &str, every_pc: bool) -> Result<Box<dyn KeysAndMouse>, String>;
 }
 
 /// A guest's keyboard and mouse, unplugged when it's dropped.
@@ -115,6 +120,9 @@ pub trait KeysAndMouse: Send {
     fn keys(&self, held: Keys);
     /// Sends how the mouse moved and what is held on it.
     fn mouse(&self, moved: MouseMove);
+    /// The phone's number, which its controller has to get for them to
+    /// follow it ([`PadHost::plug_pad`]).
+    fn number(&self) -> Option<u8>;
 }
 
 /// A guest's controller, disconnected when it's dropped.
@@ -142,6 +150,8 @@ pub trait Pad: Send + Sync {
 pub struct Allows {
     /// Use a keyboard and mouse on this computer.
     pub keyboard: bool,
+    /// Use them on every computer the controller is moved to.
+    pub every_pc: bool,
     /// Choose on the phone where it plays.
     pub choose: bool,
 }
@@ -263,7 +273,8 @@ impl Guests {
     pub fn invite(&self, allows: Allows, now: Instant) -> Result<(String, String), Refused> {
         let host = self.ready()?;
         if allows.keyboard {
-            host.types().map_err(|why| refused(409, why))?;
+            host.types(allows.every_pc)
+                .map_err(|why| refused(409, why))?;
         }
         let (code, id) = (random::<16>()?, random::<8>()?);
         self.inner().invite = Some(Invite {
@@ -311,7 +322,10 @@ impl Guests {
             name
         };
         let (key, id) = (random::<32>()?, random::<8>()?);
-        let keys = allows.keyboard.then(|| host.plug_keys(&name)).transpose();
+        let keys = allows
+            .keyboard
+            .then(|| host.plug_keys(&name, allows.every_pc));
+        let keys = keys.transpose();
         let keys = keys.map_err(|why| refused(409, why))?;
         info!("guests: \"{name}\" joined with {agent}");
         inner.guests.push(Guest {
@@ -364,7 +378,8 @@ impl Guests {
             let pad = match &mut guest.pad {
                 Some(pad) => pad,
                 none => {
-                    let pad = self.ready()?.plug_pad(&guest.name);
+                    let number = guest.keys.as_ref().and_then(|keys| keys.number());
+                    let pad = self.ready()?.plug_pad(&guest.name, number);
                     none.insert(Arc::from(pad.map_err(|why| refused(409, why))?))
                 }
             };
@@ -387,12 +402,12 @@ impl Guests {
     /// 403 if it's no guest or its invite doesn't let it choose; 409 if it
     /// can't play there now.
     pub fn place(&self, key: &str, place: Option<&str>) -> Result<Value, Refused> {
-        let pad = {
+        let (pad, allows) = {
             let inner = self.inner();
             let guest = inner.guests.iter().find(|g| token::matches(key, &g.key));
             let guest = guest.filter(|g| g.allows.choose);
             let guest = guest.ok_or_else(|| refused(403, "You can't choose where you play"))?;
-            guest.pad.clone()
+            (guest.pad.clone(), guest.allows)
         };
         let pad = pad.ok_or_else(|| refused(409, "Your controller isn't connected yet"))?;
         let places = self.ready()?.places();
@@ -403,10 +418,15 @@ impl Guests {
             pad.play_at(place)?;
         }
         let at = place.map(str::to_owned).or_else(|| pad.place());
+        // A console takes no keyboard: it's on this computer meanwhile.
+        let follows = |id: &&String| allows.every_pc && crate::console::node_of(id).is_none();
+        let typed = at.as_ref().filter(follows).map_or(THIS, String::as_str);
+        let typed = places.iter().find(|(id, _)| allows.keyboard && id == typed);
+        let types_on = typed.map(|(_, name)| name);
         let places = places
             .iter()
             .map(|(id, name)| json!({ "id": id, "name": name }));
-        Ok(json!({ "at": at, "places": places.collect::<Vec<_>>() }))
+        Ok(json!({ "at": at, "types_on": types_on, "places": places.collect::<Vec<_>>() }))
     }
 
     /// The guest with `key` leaves.
@@ -438,6 +458,7 @@ impl Guests {
                 "agent": g.agent,
                 "player": g.pad.as_ref().and_then(|p| p.player()),
                 "keyboard": g.keys.is_some(),
+                "every_pc": g.keys.is_some() && g.allows.every_pc,
                 "choose": g.allows.choose,
                 "device": g.pad.as_ref().map(|p| p.address()),
                 "silent": g.let_go,
@@ -447,7 +468,8 @@ impl Guests {
             "on": host.is_some_and(|h| h.allowed()),
             "can": ready.is_ok(),
             "why": ready.err().map(|why| why.text),
-            "types": host.is_some_and(|h| h.types().is_ok()),
+            "types": host.is_some_and(|h| h.types(false).is_ok()),
+            "types_every_pc": host.is_some_and(|h| h.types(true).is_ok()),
             "most": MAX_GUESTS,
             "open_s": open_s,
             "invite": open_s.and(inner.invite.as_ref()).map(|invite| &invite.id),
@@ -578,10 +600,12 @@ mod tests {
 
     const TYPES: Allows = Allows {
         keyboard: true,
+        every_pc: false,
         choose: false,
     };
     const PLAYS: Allows = Allows {
         keyboard: false,
+        every_pc: false,
         choose: false,
     };
 
@@ -589,21 +613,25 @@ mod tests {
         fn allowed(&self) -> bool {
             !self.2.load(Ordering::Relaxed)
         }
-        fn types(&self) -> Result<(), String> {
+        fn types(&self, _every_pc: bool) -> Result<(), String> {
             Ok(())
         }
         fn places(&self) -> Vec<(String, String)> {
-            [("this", "GAMING-PC"), ("node:N1", "Switch")]
-                .map(|(id, name)| (id.to_owned(), name.to_owned()))
-                .into()
+            [
+                ("this", "GAMING-PC"),
+                ("node:N1", "Switch"),
+                ("RC1", "DESK"),
+            ]
+            .map(|(id, name)| (id.to_owned(), name.to_owned()))
+            .into()
         }
         fn ready(&self) -> Result<(), String> {
             Ok(())
         }
-        fn plug_pad(&self, _name: &str) -> Result<Box<dyn Pad>, String> {
+        fn plug_pad(&self, _name: &str, _number: Option<u8>) -> Result<Box<dyn Pad>, String> {
             Ok(Box::new(Plugged(self.0.clone(), Mutex::new("this".into()))))
         }
-        fn plug_keys(&self, _name: &str) -> Result<Box<dyn KeysAndMouse>, String> {
+        fn plug_keys(&self, _name: &str, _every_pc: bool) -> Result<Box<dyn KeysAndMouse>, String> {
             Ok(Box::new(Typed(self.1.clone())))
         }
     }
@@ -613,6 +641,9 @@ mod tests {
     impl KeysAndMouse for Typed {
         fn keys(&self, held: Keys) {
             self.0.lock().unwrap().push((held.modifiers, held.keys[0]));
+        }
+        fn number(&self) -> Option<u8> {
+            None
         }
         fn mouse(&self, _moved: MouseMove) {}
     }
@@ -763,6 +794,29 @@ mod tests {
         guests.place(&key, Some("node:N1")).unwrap();
         assert_eq!(guests.place(&key, None).unwrap()["at"], "node:N1");
         assert_eq!(guests.place("", None).unwrap_err().status, 403);
+    }
+
+    #[test]
+    fn a_guest_is_told_which_computer_it_types_on() {
+        let (guests, _) = guests();
+        let now = Instant::now();
+        let typed = |keyboard, every_pc, place: &str| {
+            let allows = Allows {
+                keyboard,
+                every_pc,
+                choose: true,
+            };
+            let code = guests.invite(allows, now).unwrap().0;
+            let key = guests.join(&code, "", String::new(), now).unwrap().key;
+            guests.input(&holding(&key, 0), now).unwrap();
+            let said = guests.place(&key, Some(place)).unwrap()["types_on"].clone();
+            guests.leave(&key);
+            said
+        };
+        assert_eq!(typed(true, true, "RC1"), "DESK");
+        assert_eq!(typed(true, false, "RC1"), "GAMING-PC");
+        assert_eq!(typed(true, true, "node:N1"), "GAMING-PC", "no console");
+        assert_eq!(typed(false, false, "RC1"), Value::Null);
     }
 
     #[test]

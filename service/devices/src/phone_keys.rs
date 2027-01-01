@@ -1,5 +1,7 @@
 //! The keyboard and mouse of a guest who plays from a phone
-//! (docs/phone-controller.md): one virtual USB device that is both.
+//! (docs/phone-controller.md): one device that is both. It's plugged into the
+//! computer the phone joined ([`build`]), or is a device of the tunnel
+//! ([`announced`]) and so can play on others.
 
 // =============================================================================
 // Imports
@@ -8,6 +10,7 @@
 use crate::descriptors::{hid_device, DescriptorError, HidDeviceSpec};
 use crate::device::{DeviceHandler, VirtualDevice};
 use crate::touchpad::MouseMove;
+use crate::tunnel::message::{DevConnected, IdSource, Transport};
 
 // =============================================================================
 // Constants
@@ -17,6 +20,7 @@ use crate::touchpad::MouseMove;
 const VENDOR_ID: u16 = 0x1209;
 const PRODUCT_ID: u16 = 0x0005;
 const BCD_DEVICE: u16 = 0x0100;
+const NAME: &str = "Phone keyboard and mouse (Blueteeth)";
 /// The endpoint its reports go out on.
 pub const IN_ENDPOINT: u8 = 1;
 const OUT_ENDPOINT: u8 = 2;
@@ -80,14 +84,27 @@ pub fn build() -> Result<VirtualDevice, DescriptorError> {
         in_endpoint: IN_ENDPOINT,
         out_endpoint: OUT_ENDPOINT,
         interval_ms: INTERVAL_MS,
-        strings: [
-            "Blueteeth".into(),
-            "Phone keyboard and mouse (Blueteeth)".into(),
-            String::new(),
-        ],
+        strings: ["Blueteeth".into(), NAME.into(), String::new()],
         report_descriptor: REPORT_DESCRIPTOR,
     })?;
     Ok(VirtualDevice::new(descriptors, Box::new(Handler)))
+}
+
+/// The keyboard and mouse of the phone at `phone`, as a node's device `dev`.
+#[must_use]
+pub fn announced(dev: u8, phone: &[u8; 6]) -> DevConnected {
+    DevConnected {
+        dev,
+        transport: Transport::Le,
+        address_type: 1,
+        address: crate::phone::keys_address(phone),
+        id_source: IdSource::UsbIf,
+        vendor_id: VENDOR_ID,
+        product_id: PRODUCT_ID,
+        version: BCD_DEVICE,
+        name: NAME.into(),
+        descriptor: REPORT_DESCRIPTOR.to_vec(),
+    }
 }
 
 /// The report of the keys held.
