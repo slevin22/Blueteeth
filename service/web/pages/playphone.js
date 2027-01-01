@@ -1,7 +1,7 @@
 // Play → Phone controller (docs/phone-controller.md); on a client, which has no Play pages, its panel is on
 // Network → Remote access. The phone's own page is play.html.
 import { store, emit, isAdmin, looksOnly, isLimited, inviteGuests, closeInvite, sendGuestAway } from '../api.js';
-import { h, savedBadge, notice, mmss, errorLine, playsElsewhere, consoles } from '../dom.js';
+import { h, savedBadge, notice, mmss, errorLine, playsElsewhere, places } from '../dom.js';
 import { copyButton } from '../tools.js';
 
 export default function playphone({ chip }) {
@@ -16,7 +16,7 @@ export function phonePanel(st) {
   const ui = store.ui;
   const client = st.service?.role === 'client';
   const may = !isLimited() && (!looksOnly() || client);
-  const others = !client && ((st.computers?.joined || []).length > 0 || consoles(st).length > 0);
+  const others = !client && ((st.computers?.joined || []).length > 0 || places(st).length > 0);
   const running = !!st.lan?.running;
   // Expired, closed, or another window made a new one. A state from just before it was made doesn't count.
   if (ui.invite && Date.now() - ui.invite.at > 2000 && (!g.open_s || (g.invite && g.invite !== ui.invite.id))) ui.invite = null;

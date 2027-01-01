@@ -453,6 +453,7 @@ export function playsElsewhere(st, d) {
   const id = playsAt(st, d);
   if (!id || id === st.computers?.this?.id) return null;
   if (isConsole(id)) return (d.plays_on_name || 'a removed node') + ' (console)';
+  if (isTv(id)) return (d.plays_on_name || 'a removed TV box') + ' (TV box)';
   return d.plays_on ? d.plays_on_name || 'another PC' : d.held_by.name || 'another PC';
 }
 // ---------- game consoles (docs/console-usb-plan.md) ----------
@@ -465,16 +466,30 @@ export function consoles(st) {
     id: 'node:' + n.serial, name: nodeLabel(n), console: true, state: n.console?.connected ? 'connected' : 'away',
     room_name: n.room_name, server: n.held_by?.id || null }));
 }
-// Why a device can't be sent to a PC or a console now, in a word or two; null: it can.
+// ---------- TV boxes (docs/tv-plan.md) ----------
+// Settings call one 'tv:<id>'.
+export const isTv = (id) => String(id || '').startsWith('tv:');
+export const tvs = (st) => (st.tvs || []).map((t) => ({ id: 'tv:' + t.id, name: t.name, tv: true, state: t.ready ? 'connected' : 'away' }));
+// Where a device can play besides the PCs, and what one that is no longer there was.
+export const places = (st) => consoles(st).concat(tvs(st));
+export const isPlace = (id) => isConsole(id) || isTv(id);
+export const removedPlace = (id) => (isTv(id) ? 'A removed TV box' : 'A removed node (console)');
+// Why a device can't be sent to a PC, a console or a TV box now, in a word or two; null: it can. A TV box may be asleep:
+// it's chosen all the same.
 export function cantPlayOn(st, d, m) {
   if (m.console && !isPlayer(d)) return 'controllers only';
+  if (m.tv) {
+    if (isSound(d)) return 'no sound';
+    const by = d.connected ? nodeBySerial(st, nodeOf(d)) : null;
+    return by && !('tv' in by) ? 'update ' + (by.held_by?.name || 'this PC') + ' first' : null;
+  }
   if (m.state !== 'this' && m.state !== 'connected') return 'offline';
   // Its node's server passes it on to the console's: an older one can't.
   const node = m.console && d.connected ? nodeBySerial(st, nodeOf(d)) : null;
   const elsewhere = !!node && (node.held_by?.id || null) !== m.server;
   return elsewhere && !node.any_console ? 'update ' + (node.held_by?.name || 'this PC') + ' first' : null;
 }
-export const placeName = (m) => (m.this ? 'This PC' : m.console ? m.name + ' (console)' : m.name);
+export const placeName = (m) => (m.this ? 'This PC' : m.console ? m.name + ' (console)' : m.tv ? m.name + ' (TV box)' : m.name);
 // It waits for one of the console's places, or null.
 export const seatWait = (d) => (d.connected && d.console_full ? 'Waiting: ' + (d.plays_on_name || 'its console') + ' has all the players it can take' : null);
 export const isSound = (d) => d.kind === 'audio'; // headphones and speakers

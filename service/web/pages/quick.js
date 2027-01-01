@@ -1,7 +1,7 @@
 // Quick switching (docs/quick-switching.md): buttons or keys that move a device, or a group, to the next computer.
 // The Play page's Quick switches tab.
 import { store, emit, patchSettings, saveQuick, removeQuick, runQuick, listenQuick, stopQuick, isAdmin, ONLY_ADMIN } from '../api.js';
-import { roomsAround, roomWithin, roomChoices, spent, h, group, choose, notice, savedBadge, saveFailed, devLabel, visibleDevices, isPlayer, idleServers, confirmBox, errorLine, consoles, placeName, isConsole } from '../dom.js';
+import { roomsAround, roomWithin, roomChoices, spent, h, group, choose, notice, savedBadge, saveFailed, devLabel, visibleDevices, isPlayer, idleServers, confirmBox, errorLine, places, placeName, isPlace, removedPlace } from '../dom.js';
 
 const MAX = 16;
 export const HOLDS = [[0, 'At once'], [500, '½ s'], [1000, '1 s'], [2000, '2 s']];
@@ -55,10 +55,10 @@ function ordinary(list) {
 const list = (st) => st.quick_switches || [];
 const members = (st) => st.computers?.cluster?.members || [];
 const nameOf = (st, address) => { const d = st.devices.find((x) => x.address === address); return d ? devLabel(d) : 'A forgotten device (' + address.slice(-5) + ')'; };
-const pcName = (st, id) => { if (isConsole(id)) { const c = consoles(st).find((x) => x.id === id); return c ? placeName(c) : 'A removed node (console)'; } const m = members(st).find((x) => x.id === id); return m ? m.name + (m.this ? ' (this PC)' : '') : 'A removed PC'; };
+const pcName = (st, id) => { if (isPlace(id)) { const c = places(st).find((x) => x.id === id); return c ? placeName(c) : removedPlace(id); } const m = members(st).find((x) => x.id === id); return m ? m.name + (m.this ? ' (this PC)' : '') : 'A removed PC'; };
 // Whether a device or a PC a quick switch names is still there.
 const isDevice = (st, address) => st.devices.some((d) => d.address === address);
-const isPc = (st, id) => members(st).concat(consoles(st)).some((m) => m.id === id && m.state !== 'removed');
+const isPc = (st, id) => members(st).concat(places(st)).some((m) => m.id === id && m.state !== 'removed');
 const isMouse = (st, address) => st.devices.find((x) => x.address === address)?.kind === 'mouse';
 
 // ---------- devices of a kind ----------
@@ -275,9 +275,9 @@ function form(st, f) {
         f.to === 'room' ? [choose({ id: 'qs-room', label: 'Which room', value: f.room, onPick: (v) => { f.room = v; emit(); },
           options: [['here', 'The room the device is in']].concat(roomChoices(st), f.room !== 'here' && !roomOf(st, f.room) ? [[f.room, 'A room that was removed']] : []) }),
         h('p', { class: 'note' }, f.room === 'here' ? 'The room of the node it’s connected through.' : !roomOf(st, f.room) ? null : roomPcs(st, f.room).length ? 'Now: ' + roomPcs(st, f.room).map((m) => m.name).join(', ') + '.' : 'No PC is in that room or around it yet. Put one there on Home.')] : null,
-        f.to === 'list' ? pcs.filter((m) => !isIdle(m)).concat(consoles(st)).map((m) => m.id).concat(f.computers.filter((id) => !isPc(st, id) || pcs.some((m) => m.id === id && isIdle(m)))).map((id) => check(pcName(st, id), f.computers.includes(id), () => { f.computers = toggled(f.computers, id); emit(); },
+        f.to === 'list' ? pcs.filter((m) => !isIdle(m)).concat(places(st)).map((m) => m.id).concat(f.computers.filter((id) => !isPc(st, id) || pcs.some((m) => m.id === id && isIdle(m)))).map((id) => check(pcName(st, id), f.computers.includes(id), () => { f.computers = toggled(f.computers, id); emit(); },
           f.computers.includes(id) ? h('span', { class: 'sm muted' }, String(f.computers.indexOf(id) + 1)) : null)) : null,
-        h('p', { class: 'note' }, 'PCs that are offline' + (idle.length ? ' or play no devices' : '') + ' are skipped, and after the last comes the first again.' + (f.to === 'list' ? ' The order is the one you tick them in.' : consoles(st).length ? ' For a console, choose “These, in order”.' : '')))),
+        h('p', { class: 'note' }, 'PCs that are offline' + (idle.length ? ' or play no devices' : '') + ' are skipped, and after the last comes the first again.' + (f.to === 'list' ? ' The order is the one you tick them in.' : places(st).length ? ' For a console or a TV box, choose “These, in order”.' : '')))),
     h('div', null,
       h('label', { for: 'qs-name', class: 'lbl block' }, 'Name'),
       h('input', { id: 'qs-name', class: 'fld', value: f.name, maxlength: 64, autocomplete: 'off', placeholder: f.buttons.length ? combo(f.buttons, formMouse(st, f)) : 'Such as Desk to sofa', oninput: (e) => { f.name = e.target.value; } })),

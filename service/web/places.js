@@ -5,7 +5,7 @@ import { store, emit, patchDevice, connectThrough, addRoom, patchRoom, removeRoo
 import { offlineText, linkName, recentStutter, stutterShort } from './wifi.js';
 import { nodeIcon, deviceIcon } from './icons.js';
 import { openPopup, closePopup } from './popup.js';
-import { roomById, roomsAround, roomWithin, roomChoices, h, icon, triIcon, mark, signalText, signalBar, devLabel, slotOf, nodeName, nodeLabel, realNodes, visibleDevices, batteries, battSaid, weakest, savedBadge, saveFailed, spent, refusal, confirmBox, notice, nodeOf, playsAt, consoles, cantPlayOn, placeName, seatWait, isSound } from './dom.js';
+import { roomById, roomsAround, roomWithin, roomChoices, h, icon, triIcon, mark, signalText, signalBar, devLabel, slotOf, nodeName, nodeLabel, realNodes, visibleDevices, batteries, battSaid, weakest, savedBadge, saveFailed, spent, refusal, confirmBox, notice, nodeOf, playsAt, consoles, places as otherPlaces, cantPlayOn, placeName, seatWait, isSound } from './dom.js';
 
 const PC = 'M3 5h18v11H3zM9 20h6M12 16v4';
 const STATE = { this: 'This PC', connected: 'Connected', connecting: 'Connecting', away: 'Offline', refused: 'Refused', not_linked: 'Not linked' };
@@ -58,8 +58,8 @@ function playSaved(st, d) {
   return saved?.state === 'saved' && Date.now() - saved.at < 8000 ? h('p', { class: 'sm muted nomar' + spent(saved.at), role: 'status' }, 'Saved') : null;
 }
 
-// The PCs a device can play on: those that play devices, and are there to play them. Then the consoles.
-export const choices = (st) => members(st).filter((m) => m.plays_devices !== false).concat(consoles(st));
+// The PCs a device can play on: those that play devices, and are there to play them. Then the consoles and TV boxes.
+export const choices = (st) => members(st).filter((m) => m.plays_devices !== false).concat(otherPlaces(st));
 
 // Where a device plays and connects, over the page.
 const pickWhere = (address) => {
@@ -77,7 +77,7 @@ function playPicker(st, d) {
         const why = cantPlayOn(st, d, m);
         return h('button', { type: 'button', class: 'pickrow', 'aria-pressed': chosen, disabled: !!why,
           onclick: () => { playOn(st, d, m); closePopup(); } },
-        h('span', { class: 'ell', title: m.name }, m.name), h('span', { class: 'sm muted' }, [m.this ? 'this PC' : m.console ? 'console' : null, why || (m.this ? null : m.room_name)].filter(Boolean).join(' · ')));
+        h('span', { class: 'ell', title: m.name }, m.name), h('span', { class: 'sm muted' }, [m.this ? 'this PC' : m.console ? 'console' : m.tv ? 'TV box' : null, why || (m.tv && m.state !== 'connected' ? 'not ready' : null) || (m.this ? null : m.room_name)].filter(Boolean).join(' · ')));
       }))] : isLimited() ? h('p', { class: 'sm muted nomar' }, 'It plays on this PC.')
       : h('p', { class: 'sm muted nomar' }, 'It plays on this PC. To choose between PCs, add one under ', h('a', { class: 'link nomar', href: '#/network' }, 'Network → Servers'), '.'),
     throughPick(st, d, closePopup),
@@ -144,7 +144,7 @@ function deviceCard(st, d, weakDbm, many) {
   else if (batts.length) extra.push('battery ' + battSaid(batts[0][1]));
   const at = choices(st).concat(members(st)).find((m) => m.id === playsAt(st, d));
   const where = !d.connected ? 'Asleep' : seatWait(d) ? seatWait(d) : d.waiting ? 'Waiting for ' + (d.plays_on_name || 'its PC')
-    : members(st).length > 1 || d.plays_on || consoles(st).length ? 'Plays on ' + (at ? (at.this ? 'this PC' : placeName(at)) : d.plays_on_name || 'another PC') : 'Connected';
+    : members(st).length > 1 || d.plays_on || otherPlaces(st).length ? 'Plays on ' + (at ? (at.this ? 'this PC' : placeName(at)) : d.plays_on_name || 'another PC') : 'Connected';
   const via = many && d.connected && !d.phone ? nodeName(st, nodeOf(d)) : null;
   const inside = [
     // A player's number; anything that has none shows what it is.

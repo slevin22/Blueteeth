@@ -123,12 +123,14 @@ export function createBackend() {
     rebalance: { moving: null, checking: false, last: null, too_old: [] },
     node_wifi: { saved: { ssid: 'HomeNet', open: false }, client: false, change: null },
     pairing: { scan: null, pair: null },
+    tvs: fresh ? [] : [{ id: '5b0e77a1', name: 'Living room TV', game: false, node: A, bluetooth: 'ready', network: null, way: 'bluetooth', ready: true },
+      { id: '91c3d20f', name: 'Bedroom TV', game: false, node: null, bluetooth: null, network: { host: '192.168.1.63', server: 'RC5D0E7A21C49B3F', server_name: 'GAMING-PC', ready: false, problem: 'it doesn’t answer' }, way: null, ready: false }],
     nodes: [
-      { serial: A, board: { sdk: 'pimoroni_pico_plus2_w_rp2350', name: 'Pimoroni Pico Plus 2 W', updates: true, sound: true, why: null }, any_console: true, name: 'TV shelf', radio: true, room_wanted: '0a0a0a01', plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: '0.11.18', identity: ident(SHARED, SHARED, 6), bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2, 14, 15, 16, 17], rest_after_s: 30, max_devices: 5, status_light: 'quiet', quiet_light: true, tx_power_dbm: null, light_fitted: { kind: 'ws2812', pins: [16], inverted: false, rgb_order: false }, light_level: 60 }, signal_offset_db: 0, protocol: 1, devices: 4, max_devices: 5, frames_per_s: 212, dropped: 0, round_trip_ms: 1.2, delay: { typical_ms: 1.4, worst_ms: 4.2, from: 'input' }, stutter: null },
-      { serial: B, any_console: true, name: 'Bedroom', room_wanted: '0a0a0a02', newer_here: { version: '0.11.18', why_not: null }, firmware_available: '0.9.2', held_by: { id: DESK, name: 'DESK-PC' }, plugged_in: true, link: 'wifi', wifi: { configured: true, state: 'connected', ssid: 'HomeNet', ip: '192.168.1.40', rssi: -52, channel: 11, net: 'connected' }, firmware: '0.9.2', bluetooth: { enabled: true, wanted: true, supported: true }, pairing: false, settings: { supported: false, keys: [] }, signal_offset_db: 0, protocol: 1, devices: 2, max_devices: 5, frames_per_s: 139, dropped: 2, round_trip_ms: 6.2, delay: { typical_ms: 8.7, worst_ms: 41.3, from: 'input' }, stutter: { ago_s: 180, length_s: 9.8, stalls: 41, worst_ms: 155.2, cause: 'wifi_scan', ongoing: false } },
-      { serial: CONSOLE, any_console: true, name: 'Switch', radio: true, room_wanted: '0a0a0a01', plugged_in: true, link: 'wifi', wifi: { configured: true, state: 'connected', ssid: 'HomeNet', ip: '192.168.1.41', rssi: -49, channel: 11, net: 'connected' }, wifi_scan: null, firmware: '0.21.1', identity: ident(SHARED, SHARED, 6), bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2, 3, 17, 18, 19], max_devices: 5, status_light: 'on', quiet_light: true, tx_power_dbm: 3, rest_after_s: 30, usb_port: 'console' }, console_preset: 'switch2', console: { connected: true, on: true, playing: 0, waiting: 0, most: 4 }, signal_offset_db: 0, protocol: 1, devices: 0, max_devices: 5, frames_per_s: 0, dropped: 0, round_trip_ms: 5.1 },
-      { serial: C, any_console: true, name: 'Office', room_wanted: '0a0a0a03', plugged_in: false, link: 'wifi', last_seen: { at: new Date(Date.now() - 26 * 3600 * 1000).toISOString(), server: 'DESK-PC', this: false, link: 'wifi', where: '192.168.1.60:51234' }, wifi: null, firmware: '0.7.1', bluetooth: { enabled: null, wanted: true, supported: false }, pairing: false, settings: { supported: false, keys: [] }, signal_offset_db: 3, protocol: 1, devices: 0, max_devices: 5, frames_per_s: 0, dropped: 0, round_trip_ms: null, delay: null, stutter: null },
-      { serial: E, any_console: true, name: 'Garage', switch2_heard: { controller: '98:E2:55:00:00:21', product: 0x2066, model: 'Joy-Con 2 (R)', console: '98:E2:55:00:00:97', rssi: -52 }, radio: true, plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: '0.22.0', identity: ident('2C:CF:67:04:B1:3D', '2C:CF:67:04:B1:3D', 2), bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2], max_devices: 8, status_light: 'on', quiet_light: false, tx_power_dbm: null }, signal_offset_db: 0, protocol: 1, devices: 0, max_devices: 8, frames_per_s: 40, dropped: 0, round_trip_ms: 1.1, delay: { typical_ms: 1.3, worst_ms: 3.6, from: 'checks' }, stutter: null },
+      { serial: A, tv: fresh ? { state: 'none' } : { state: 'ready' }, board: { sdk: 'pimoroni_pico_plus2_w_rp2350', name: 'Pimoroni Pico Plus 2 W', updates: true, sound: true, why: null }, any_console: true, name: 'TV shelf', radio: true, room_wanted: '0a0a0a01', plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: '0.11.18', identity: ident(SHARED, SHARED, 6), bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2, 14, 15, 16, 17], rest_after_s: 30, max_devices: 5, status_light: 'quiet', quiet_light: true, tx_power_dbm: null, light_fitted: { kind: 'ws2812', pins: [16], inverted: false, rgb_order: false }, light_level: 60 }, signal_offset_db: 0, protocol: 1, devices: 4, max_devices: 5, frames_per_s: 212, dropped: 0, round_trip_ms: 1.2, delay: { typical_ms: 1.4, worst_ms: 4.2, from: 'input' }, stutter: null },
+      { serial: B, tv: null, any_console: true, name: 'Bedroom', room_wanted: '0a0a0a02', newer_here: { version: '0.11.18', why_not: null }, firmware_available: '0.9.2', held_by: { id: DESK, name: 'DESK-PC' }, plugged_in: true, link: 'wifi', wifi: { configured: true, state: 'connected', ssid: 'HomeNet', ip: '192.168.1.40', rssi: -52, channel: 11, net: 'connected' }, firmware: '0.9.2', bluetooth: { enabled: true, wanted: true, supported: true }, pairing: false, settings: { supported: false, keys: [] }, signal_offset_db: 0, protocol: 1, devices: 2, max_devices: 5, frames_per_s: 139, dropped: 2, round_trip_ms: 6.2, delay: { typical_ms: 8.7, worst_ms: 41.3, from: 'input' }, stutter: { ago_s: 180, length_s: 9.8, stalls: 41, worst_ms: 155.2, cause: 'wifi_scan', ongoing: false } },
+      { serial: CONSOLE, tv: { state: 'none' }, any_console: true, name: 'Switch', radio: true, room_wanted: '0a0a0a01', plugged_in: true, link: 'wifi', wifi: { configured: true, state: 'connected', ssid: 'HomeNet', ip: '192.168.1.41', rssi: -49, channel: 11, net: 'connected' }, wifi_scan: null, firmware: '0.21.1', identity: ident(SHARED, SHARED, 6), bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2, 3, 17, 18, 19], max_devices: 5, status_light: 'on', quiet_light: true, tx_power_dbm: 3, rest_after_s: 30, usb_port: 'console' }, console_preset: 'switch2', console: { connected: true, on: true, playing: 0, waiting: 0, most: 4 }, signal_offset_db: 0, protocol: 1, devices: 0, max_devices: 5, frames_per_s: 0, dropped: 0, round_trip_ms: 5.1 },
+      { serial: C, tv: null, any_console: true, name: 'Office', room_wanted: '0a0a0a03', plugged_in: false, link: 'wifi', last_seen: { at: new Date(Date.now() - 26 * 3600 * 1000).toISOString(), server: 'DESK-PC', this: false, link: 'wifi', where: '192.168.1.60:51234' }, wifi: null, firmware: '0.7.1', bluetooth: { enabled: null, wanted: true, supported: false }, pairing: false, settings: { supported: false, keys: [] }, signal_offset_db: 3, protocol: 1, devices: 0, max_devices: 5, frames_per_s: 0, dropped: 0, round_trip_ms: null, delay: null, stutter: null },
+      { serial: E, tv: { state: 'none' }, any_console: true, name: 'Garage', switch2_heard: { controller: '98:E2:55:00:00:21', product: 0x2066, model: 'Joy-Con 2 (R)', console: '98:E2:55:00:00:97', rssi: -52 }, radio: true, plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: '0.22.0', identity: ident('2C:CF:67:04:B1:3D', '2C:CF:67:04:B1:3D', 2), bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2], max_devices: 8, status_light: 'on', quiet_light: false, tx_power_dbm: null }, signal_offset_db: 0, protocol: 1, devices: 0, max_devices: 8, frames_per_s: 40, dropped: 0, round_trip_ms: 1.1, delay: { typical_ms: 1.3, worst_ms: 3.6, from: 'checks' }, stutter: null },
     ],
     devices: [
       dev('4C:B9:9B:11:2A:01', 'DualSense', { family: 'DualSense Wireless Controller', vendor_id: 0x054c, product_id: 0x0ce6, busid: '1-2', rssi: -52, battery: 80, last_battery: { percent: 80, ago_s: 4, left_s: 29000 }, reports_per_s: 250, latency_ms: 0.8, settings: { name: null, presentation: 'native', player: '1', joycon: 'pair', color: '#3b82f6' } }),
@@ -304,6 +306,7 @@ export function createBackend() {
     for (const d of state.devices) if ((d.plays_on || null) === pc) d.player_slot = players.find((p) => p.members.includes(d.address))?.slot || null;
     return pl;
   }
+  let demoTv = null; // the box being paired over the network
   // Where each connected device plays (service/cluster/src/computers): its own `computer` setting, else the default;
   // a computer that's away has its devices play here (fallback) or nowhere (wait).
   function routeDevices() {
@@ -314,6 +317,8 @@ export function createBackend() {
       const peer = want !== 'this' && c.joined.find((x) => x.id === want);
       d.plays_on = null; d.waiting = false; d.plays_on_name = null;
       const box = state.nodes.find((n) => want === 'node:' + n.serial && n.console?.connected && !d.held_by);
+      const tv = state.tvs.find((t) => want === 'tv:' + t.id);
+      if (d.connected && tv) { d.plays_on = want; d.plays_on_name = tv.name; d.waiting = !tv.ready; d.busid = null; }
       if (d.connected && box) { d.plays_on = want; d.plays_on_name = box.name; }
       if (!d.connected || !peer) continue;
       if (peer.state === 'connected') d.plays_on = peer.id;
@@ -962,6 +967,46 @@ export function createBackend() {
           for (const d of state.devices) { if (d.settings.buttons === p.id) d.settings.buttons = ''; for (const k of Object.keys(d.settings.buttons_on || {})) if (d.settings.buttons_on[k] === p.id) delete d.settings.buttons_on[k]; }
         } else Object.assign(p, body);
         return {};
+      }
+      const tvNode = path.match(/^\/nodes\/([^/]+)\/tv$/);
+      if (tvNode) {
+        const nd = nodeOf(decodeURIComponent(tvNode[1]));
+        if (!nd?.tv) throw err(409, 'This node can’t be a TV box’s remote');
+        if (body.action !== 'pair') { if (nd.tv.state === 'pairing') nd.tv.state = 'none'; return {}; }
+        nd.tv.state = 'pairing';
+        setTimeout(() => {
+          if (nd.tv.state !== 'pairing') return;
+          nd.tv.state = 'ready';
+          let t = state.tvs.find((x) => x.id === body.tv);
+          if (!t) state.tvs.push(t = { id: 'c0ffee01', name: 'Google TV', game: false, network: null });
+          Object.assign(t, { node: nd.serial, bluetooth: 'ready', way: 'bluetooth', ready: true });
+          recompute();
+        }, 5000);
+        return {};
+      }
+      if (path === '/tvs/search') { await new Promise((r) => setTimeout(r, 1200)); return { tvs: [{ host: '192.168.1.63', name: 'Bedroom TV', tv: state.tvs.some((t) => t.id === '91c3d20f') ? '91c3d20f' : null }, { host: '192.168.1.71', name: 'Google TV Streamer', tv: null }] }; }
+      if (path === '/tvs/pair') {
+        if (body.stop) return {};
+        if (body.host !== undefined) { if (!/^\d+\.\d+\.\d+\.\d+$/.test(body.host)) throw err(400, 'host: an IP address, as 192.168.1.20'); demoTv = body.host; return { code: true }; }
+        if (!/^[0-9a-f]{6}$/i.test(body.code || '')) throw err(409, 'That code isn’t right: look at the TV again');
+        const network = { host: demoTv, server: 'RC5D0E7A21C49B3F', server_name: 'GAMING-PC', ready: true, problem: null };
+        let t = state.tvs.find((x) => x.id === body.tv);
+        if (!t) state.tvs.push(t = { id: 'c0ffee02', name: body.name || 'Google TV', game: false, node: null, bluetooth: null });
+        Object.assign(t, { network, way: t.way || 'network', ready: true });
+        recompute();
+        return { id: t.id };
+      }
+      const tvOne = path.match(/^\/tvs\/([0-9a-f]{8})$/);
+      if (tvOne) {
+        const t = state.tvs.find((x) => x.id === tvOne[1]);
+        if (!t) throw err(404, 'There’s no such TV box');
+        if (method !== 'DELETE') { Object.assign(t, body); return {}; }
+        state.tvs = state.tvs.filter((x) => x !== t);
+        const nd = state.nodes.find((n) => n.serial === t.node);
+        if (nd?.tv) nd.tv.state = 'none';
+        for (const d of state.devices) if (d.settings.computer === 'tv:' + t.id) d.settings.computer = 'default';
+        recompute();
+        return { told: !nd || nd.plugged_in };
       }
       if (path === '/switch2-wake') { if (!nodeOf(body.node)?.console_wake) throw err(409, 'Waking this Switch isn’t set up'); return { nodes: 2, servers: 0 }; }
       const cp = path.match(/^\/console-presets(?:\/(\w+)(\/reset)?)?$/);

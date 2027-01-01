@@ -1,6 +1,12 @@
 # TV boxes: plan
 
-Status: **proposed 2027-01-01, nothing built.** Asked for by the owner: control a Chromecast with Google TV or a Google
+Status: **both ways built 2027-01-01 (node firmware 0.25.0), nothing tried on a real TV box.** The owner chose
+Bluetooth first, through a normal node that keeps its controllers, and both in the end. Steps 1 to 4 of §6 are
+written; what they say about when each is done is still to be seen on the owner's Google TV Streamer. Step 5, voice, is
+not started. Where it is: `firmware/src/tv_node.c`, `protocol/tunnel.md` §26, `service/src/tv_net/`,
+`service/src/web/tvs.rs`, and **Play → TV boxes** in the window. ESP32 nodes can't do it.
+
+Asked for by the owner: control a Chromecast with Google TV or a Google
 TV Streamer, without USB, from remotes, controllers, keyboards and mice that connect through any node.
 
 ## 1. Goal
@@ -25,7 +31,7 @@ can be sent there, from any room, with what already moves devices: Home, quick s
 | Waking the box | Only if it stays on the network asleep: to be tried | Likely, as its own remote does: to be tried |
 | Work | Service and window only | Firmware, tunnel, service, window |
 
-**Recommended: A first, then B as an addition.** A gives remotes, controllers as remotes and simple typing, with no
+**First recommended: A, then B as an addition; the owner chose B first.** A gives remotes, controllers as remotes and simple typing, with no
 change to a node. B adds the mouse, real keyboards and games. The window shows one box; once both are set up, each
 input goes the way that can carry it, and keys go by Bluetooth if the network doesn't answer.
 
@@ -72,7 +78,7 @@ BTstack has the service for it (`hids_device`) and examples.
 remote runs volume and power over infrared if it's set up so; those reach no node. A remote belongs to one host at a
 time: paired with Blueteeth, it no longer talks to the box directly.
 
-**Controllers as a remote**, a button profile the owner can change:
+**Controllers as a remote:**
 
 | Controller | Box |
 |---|---|
@@ -84,6 +90,8 @@ time: paired with Blueteeth, it no longer talks to the box directly.
 | Left and right shoulder | Back and forward in the video |
 | Left and right trigger | Volume down and up |
 | Top button (Y, △) | Mute |
+| Left button (X, □) | Search |
+| View, Share | Menu |
 
 Nintendo controllers go by label or position, as set. With B, a switch on the box's page chooses **Remote** or **Game
 controller**, and a quick switch can change it.
@@ -116,6 +124,9 @@ Steps 1 and 2 touch no firmware. Step 3 decides if step 4 is built.
 service's other secrets. The box's own certificate is remembered when it's paired, and another one is refused.
 
 ## 7. Questions for the owner
+
+Answered 2027-01-01: a Google TV Streamer, and the remote of a Chromecast with Google TV; both ways, Bluetooth first. Open:
+the third.
 
 1. Which box, and which remotes: the one that came with it, or others?
 2. Is a mouse, or playing games on the box, wanted enough for a node beside the TV? If not, the plan ends at step 2.

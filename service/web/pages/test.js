@@ -1,5 +1,5 @@
 import { store, emit, LAN, readControls, deviceAction, role, lend } from '../api.js';
-import { h, s, mark, choose, signalText, signalBar, num, batteryText, devLabel, visibleDevices, nodeBySerial, nodeName, nodeOf, isPlayer, weakLevel, errorLine, isConsole } from '../dom.js';
+import { h, s, mark, choose, signalText, signalBar, num, batteryText, devLabel, visibleDevices, nodeBySerial, nodeName, nodeOf, isPlayer, weakLevel, errorLine, isPlace } from '../dom.js';
 import { controller, familyOf, familyInfo, paintKnobs, paintTouch, motionView, paintMotion, keyboard, mouse, paintHeld } from '../testviews.js';
 import { buttonName } from './quick.js';
 import { checkup, measuring, sample } from './checkup.js';
@@ -178,7 +178,7 @@ function elsewhere(d, where) {
   if (d.waiting) return h('p', { class: 'raisedbox nomar' }, 'It waits for ' + where + ', which is offline.');
   const can = !LAN && store.state.service?.role !== 'client';
   return h('div', { class: 'raisedbox between wrap gap12' },
-    h('span', null, 'It plays on ' + where + ', so this shows what ' + (isConsole(d.plays_on) ? 'its server' : 'that PC') + ' reads, a little later.' + (can ? ' Borrow it to test it on this PC: ' + where + ' does without it until you leave this page.' : ''),
+    h('span', null, 'It plays on ' + where + ', so this shows what ' + (isPlace(d.plays_on) ? 'its server' : 'that PC') + ' reads, a little later.' + (can ? ' Borrow it to test it on this PC: ' + where + ' does without it until you leave this page.' : ''),
       it?.state === 'over' ? h('span', { class: 'block sm muted', role: 'status' }, 'It went back because this page was hidden, or because it was moved.') : null,
       it?.state === 'failed' ? errorLine('Couldn’t borrow it', it.msg, '') : null),
     can ? h('button', { type: 'button', class: 'act', disabled: it?.state === 'asking', onclick: () => borrow(d, where) }, it?.state === 'asking' ? 'Borrowing…' : 'Borrow for this test') : null);

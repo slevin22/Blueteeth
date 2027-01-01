@@ -12,6 +12,7 @@ export const SECTIONS = [
   ['buttons', 'Button profiles'],
   ['nodes', 'Nodes'],
   ['console', 'Play on a console'],
+  ['tv', 'Control a TV box'],
   ['computers', 'Other PCs and phones'],
   ['signin', 'Signing in with accounts'],
   ['trouble', 'When something’s wrong'],
@@ -196,6 +197,20 @@ function body(id) {
         [b('Its own page'), ': a node on Wi-Fi can show a small read-only page at its address, to anyone on your network. It is off until you turn on ', b('Status page'), ' on its Nodes page, where the link then is. With no working Wi-Fi, hold its BOOTSEL button 5 seconds: it opens the network ', b('Blueteeth-setup-<last 4 of its serial>'), ' for 10 minutes, where a phone can enter your Wi-Fi. Its password is on the node’s page, under ', b('Set up from a phone instead'), ' (nodes with firmware up to 0.15.0 open it without one). Setting up over USB is safer.'],
         [b('Updates'), ': the Firmware page shows each node’s version and an ', b('Update'), ' button. Updates are signed by this PC, and nodes take no others. Updating over USB is safest. A node on another server is offered that server’s firmware; if this PC has newer, it can take a node on Wi-Fi for the update and give it back.'],
         [b('Offline: <reason>'), ' means Blueteeth can’t reach a node. ', b('Offline: not plugged in'), ': check its cable. ', b('Offline: can’t reach it over Wi-Fi'), ': check it has power and your Wi-Fi works. On the Nodes page, an offline node also says when, by which server and where (its Wi-Fi address, or its USB port) it was last connected.']),
+    ];
+    case 'tv': return [
+      flow('Control a Google TV box: put a node near the TV. In Play, TV boxes, start pairing. On the TV, open Pair accessory and choose the node. Then choose the TV box under Plays on.',
+        ['Put a node within a few metres of the TV', 'Play → TV boxes: Add a TV box, Start pairing', 'On the TV: Pair accessory, and choose the node', 'Choose the TV box under Plays on']),
+      p('Devices connected to Blueteeth can control a Google TV or Android TV box: controllers, keyboards, mice and Bluetooth remotes, through any node. Nothing is plugged into the box. This is new, and not tried on a real box yet.'),
+      ul(
+        [b('Bluetooth, through a node'), ': the better way. The box sees the node as a Bluetooth remote, keyboard, mouse and game controller. It stays a normal node, so controllers can connect through it as before. It takes a Pico node or a software node with firmware 0.25, one box each; an ESP32 node can’t. On the TV, the pairing is under ', b('Settings → Remotes & Accessories → Pair accessory'), '.'],
+        [b('Home network'), ': no node near the TV needed. It pairs with a code the TV shows. Only keys work this way, no mouse and no game controller, and some apps ignore them: Netflix is said to. In deep sleep the box may leave the network, and then can’t be reached. With both set up, Bluetooth is used while it’s ready.'],
+        [b('Play there'), ': choose the TV box under ', b('Plays on'), ', on ', go('#/', 'Home'), ' or in ', go('#/devices', 'Devices'), '. A ', go('#/quick', 'quick switch'), ' can move a controller between a PC and the TV.'],
+        [b('A controller as a remote'), ': the D-pad or left stick moves, A selects, B goes back, Guide is Home, Start plays and pauses, View is the menu, X searches, Y mutes, LB and RB rewind and go forward, and LT and RT turn the volume down and up. These are an Xbox controller’s buttons; others go by position.'],
+        [b('A controller for games'), ': set ', b('Controllers are'), ' to ', b('A game controller'), ' in ', go('#/tvs', 'Play → TV boxes'), '. This works only through a node, for one controller at a time, and it has no rumble.'],
+        [b('A keyboard'), ': types as usual. Esc goes back, and the Windows key is Home.'],
+        [b('A Bluetooth remote'), ': pair it with Blueteeth as any device, in ', go('#/pair', 'Pair'), '. It belongs to one host at a time, so it then no longer controls its own box directly. Its voice button doesn’t work here, and buttons it sends by infrared, often volume and power, don’t pass through Blueteeth.'],
+        [b('Waking the box'), ': a press may not wake it. That isn’t known yet, and may differ by box.']),
     ];
     case 'console': return [
       flow('Play on a Nintendo Switch: put a node on Wi-Fi. On its page set USB port to Console. On the Switch, turn on Pro Controller Wired Communication. Unplug the node and plug it into the Switch. Then choose the console under Plays on.',

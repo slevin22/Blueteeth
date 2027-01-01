@@ -608,11 +608,16 @@ export function nodePage(st, n, chip) {
       note('Added to what this node hears when Blueteeth picks the node for a device. Raise it for a node tucked behind a TV; lower it for one that hears the next room too.')) : null,
     sets && has(REST_AFTER_KEY) ? restAfter(n, ns, save) : null,
     f.identity ? identitySection(st, n) : null);
+  const remoteOf = (st.tvs || []).find((t) => t.node === n.serial);
+  // Being a TV box's remote (pages/tvs.js).
+  const tv = part('np-tv', 'TV box', null, remoteOf ? h('p', { class: 'nomar' }, 'This node is the Bluetooth remote of ' + remoteOf.name + '. Controllers still connect through it.')
+    : n.tv ? h('p', { class: 'sm muted nomar' }, 'This node can be the Bluetooth remote of a Google TV box near it, beside its controllers.') : null,
+  remoteOf || n.tv ? h('a', { class: 'link', href: '#/tvs' }, 'TV boxes →') : null);
   const usb = sets ? part('np-usb', 'USB port and console', null, has(USB_PORT_KEY) ? usbPort(st, n, ns, save) : wakesWhileOff(st, n) ? wakeBox(st, n) : null) : null;
   const light = sets ? part('np-light', 'Light', null, has(2) ? statusLight(ns, save) : null, has(LIGHT_FITTED_KEY) ? fittedLight(n, ns, save) : null) : null;
   const wifi = part('np-wifi', 'Wi-Fi', null, f.wifi_setup && !isSoftware(n) ? wifiSection(st, n) : null, sets && !isSoftware(n) ? statusPage(n, ns, on, save) : null);
   const firmware = part('np-fw', 'Firmware', null, f.ota ? updateSection(st, n) : null);
   const more = part('np-more', 'More', null, technical(n), f.node_forget ? removeSection(st, n) : null);
   return h('main', { class: 'main nodepage' }, head,
-    h('div', { class: 'row loose' }, h('div', { class: 'col col2' }, place, bluetooth, light), h('div', { class: 'col col2' }, wifi, usb, firmware, more)));
+    h('div', { class: 'row loose' }, h('div', { class: 'col col2' }, place, bluetooth, light), h('div', { class: 'col col2' }, wifi, usb, tv, firmware, more)));
 }

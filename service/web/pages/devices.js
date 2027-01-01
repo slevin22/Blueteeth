@@ -7,7 +7,7 @@ import { profiles, mapText } from './buttons.js';
 import { KIND, ROOM } from '../rooms.js';
 import { throughPick, wishLine } from '../places.js';
 import { deviceTable, closeButton } from './devtable.js';
-import { roomChoices, spent, batteryText, ownChoicePcs, playerOn, nodeOf, playsAt, playsElsewhere, h, s, group, choose, notice, savedBadge, note, icon, dbm, signalText, pct, num, devLabel, nodeName, visibleDevices, slotOf, isJoyCon, isSound, weakPct, idleServers, weakLevel, realNodes, confirmBox, errorLine, consoles, cantPlayOn, placeName, seatWait, isConsole } from '../dom.js';
+import { roomChoices, spent, batteryText, ownChoicePcs, playerOn, nodeOf, playsAt, playsElsewhere, h, s, group, choose, notice, savedBadge, note, icon, dbm, signalText, pct, num, devLabel, nodeName, visibleDevices, slotOf, isJoyCon, isSound, weakPct, idleServers, weakLevel, realNodes, confirmBox, errorLine, places as otherPlaces, isPlace, removedPlace, cantPlayOn, placeName, seatWait, isConsole } from '../dom.js';
 
 // In a cluster: which server the device connects through (its node's), when it isn't this one.
 function viaServer(st, d) {
@@ -33,11 +33,12 @@ function computerBox(st, d, set) {
   const nameOf = (id) => (id === 'this' ? 'This PC' : (c.joined.find((x) => x.id === id) || {}).name || 'a removed PC');
   // A server that plays no devices is no choice, but shows if an older server chose it.
   const idle = idleServers(st).filter((id) => id !== value);
-  const places = consoles(st);
+  const places = otherPlaces(st);
   const chosen = places.find((m) => m.id === value);
   const now = !d.connected ? null
     : seatWait(d) ? seatWait(d) + '. It plays there once one leaves.'
-    : chosen && !isConsole(playsAt(st, d)) ? 'Plays on ' + (playsElsewhere(st, d) || 'this PC') + ' now: the console is ' + (cantPlayOn(st, d, chosen) || 'offline') + '.'
+    : chosen?.console && !isConsole(playsAt(st, d)) ? 'Plays on ' + (playsElsewhere(st, d) || 'this PC') + ' now: the console is ' + (cantPlayOn(st, d, chosen) || 'offline') + '.'
+    : d.waiting && chosen?.tv ? 'Plays on ' + chosen.name + ', which isn’t ready: it may be asleep, or out of reach.'
     : d.waiting ? 'Waiting for ' + (d.plays_on_name || 'its PC') + ', which is offline: connected, but playing nowhere.'
       : 'Plays on ' + (playsElsewhere(st, d) || 'this PC') + ' now.';
   return h('div', { class: 'colc' },
@@ -47,7 +48,7 @@ function computerBox(st, d, set) {
       idle.includes('this') ? null : h('option', { value: 'this', selected: value === 'this' }, 'This PC (' + c.this.name + ')'),
       c.joined.filter((x) => !idle.includes(x.id)).map((x) => h('option', { value: x.id, selected: value === x.id }, x.name)),
       places.map((m) => { const why = cantPlayOn(st, d, m); return h('option', { value: m.id, selected: value === m.id, disabled: !!why && value !== m.id }, placeName(m) + (why ? ', ' + why : '')); }),
-      isConsole(value) && !chosen ? h('option', { value, selected: true }, 'A removed node (console)') : null),
+      isPlace(value) && !chosen ? h('option', { value, selected: true }, removedPlace(value)) : null),
     note((now ? now + ' ' : '') + (isJoyCon(d) && set.joycon !== 'single' ? 'Joy-Cons used together play where the right half’s setting says. ' : '') + 'Changes apply at once.' + (isLimited() ? '' : ' Add PCs under Network → Servers.')));
 }
 
@@ -466,7 +467,7 @@ function detail(st, d, features, weakDbm) {
     // Where it plays and connects, then what it is to games, then the fine adjustments.
     h('h3', { class: 'h3 part' }, 'Where it plays'),
     h('div', { class: 'cols' },
-      features.computers && st.computers && (st.computers.joined.length || consoles(st).length) ? computerBox(st, d, set) : null,
+      features.computers && st.computers && (st.computers.joined.length || otherPlaces(st).length) ? computerBox(st, d, set) : null,
       isSound(d) ? null : h('div', { class: 'colc' },
         h('label', { for: 'plno', class: 'lbl block' }, 'Player'),
         choose({ id: 'plno', label: 'Player', value: set.player, onPick: (v) => patchDevice(d.address, { player: v }), disabled: pres.kind === 'none', options: [['auto', 'Auto'], ...numbers] }),

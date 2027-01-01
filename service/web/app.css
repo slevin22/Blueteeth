@@ -326,6 +326,8 @@ button.dev{width:100%}
 .qslist{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
 .qscard{display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:12px;border-radius:10px;background:var(--raised)}
 .qscard>.grow{flex:1 1 260px;min-width:0;overflow-wrap:anywhere;display:flex;flex-direction:column;gap:2px}
+/* TV boxes: the same columns on every card */
+@media (min-width:1000px){.tvcard{display:grid;grid-template-columns:minmax(0,1fr) 280px 300px}.tvcard>:last-child{justify-content:flex-end}.tvcard>.confirm{grid-column:1/-1}}
 .qsform{display:flex;flex-direction:column;gap:20px;padding-top:20px;border-top:1px solid var(--line)}
 .qsform select,.qsform input.fld{width:100%;max-width:360px}
 .qsset{border:0;padding:0;margin:0;display:flex;flex-direction:column;gap:6px}

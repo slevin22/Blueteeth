@@ -684,6 +684,12 @@ export const wakeSwitch = (serial) => act('wake:' + serial, 'POST', '/switch2-wa
 export const saveConsolePreset = (id, body) => act('consoles', id ? 'PATCH' : 'POST', '/console-presets' + (id ? '/' + id : ''), body);
 export const resetConsolePreset = (id) => act('consoles', 'POST', '/console-presets/' + id + '/reset', {});
 export const removeConsolePreset = (id) => act('consoles', 'DELETE', '/console-presets/' + id);
+// ---------- TV boxes (docs/tv-plan.md) ----------
+export const pairTvNode = (serial, body) => act('tvs', 'POST', '/nodes/' + encodeURIComponent(serial) + '/tv', body, { applies: false });
+export const findTvs = () => act('tvs', 'POST', '/tvs/search', {}, { applies: false });
+export const pairTvNet = (body) => act('tvs', 'POST', '/tvs/pair', body, { applies: false });
+export const saveTv = (id, body) => act('tvs', 'PATCH', '/tvs/' + id, body);
+export const removeTv = (id) => act('tvs', 'DELETE', '/tvs/' + id);
 // ---------- automations (docs/automations.md) ----------
 export const saveAutomation = (id, body) => act('automation', id ? 'PATCH' : 'POST', '/automations' + (id ? '/' + id : ''), body);
 export const removeAutomation = (id) => act('automation', 'DELETE', '/automations/' + id);
