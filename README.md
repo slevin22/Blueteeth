@@ -244,7 +244,7 @@ themselves: see [docs/rename.md](docs/rename.md).
 | To | Read |
 |---|---|
 | Learn the window, step by step | The **Guide** page in the window (each page's **?** opens its part) |
-| Set up phones, tablets and account sign-in | [Phone access](docs/lan-window.md) · [Sign-in, roles, Authentik](docs/sign-in.md) |
+| Set up phones, tablets and account sign-in | [Phone access](docs/lan-window.md) · [Who may connect](docs/network-access.md) · [Play with a phone](docs/phone-controller.md) · [Sign-in, roles, Authentik](docs/sign-in.md) |
 | Run a server without a desktop | [Headless server](docs/headless.md) |
 | Connect Home Assistant | [MQTT](docs/mqtt.md) |
 | Use several PCs | [Quick switching](docs/quick-switching.md) · [Clusters](docs/clustering.md) · [Several computers](docs/multi-computer.md) |

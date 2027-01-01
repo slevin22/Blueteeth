@@ -57,6 +57,7 @@ use super::boards;
 use super::caller::Caller;
 use super::computers;
 use super::front::{self, Conn, Limits, Side};
+use super::guests;
 use super::lan::{self, CodeCheck, Lan, SignInError};
 use super::ldap;
 use super::limited;
@@ -547,6 +548,28 @@ pub fn client_may_ask(method: &str, path: &str) -> bool {
                     | "/api/v1/programs"
             ))
         || (method == "POST" && (is_identify_device(path) || is_answer(path)))
+        // Guests play on the PC whose window invites them.
+        || path.starts_with("/api/v1/guests/")
+}
+
+/// The `network` settings of this computer that a request changes, if any.
+fn network_change(path: &str, body: &[u8], own_id: &str) -> Option<Value> {
+    let body = || serde_json::from_slice::<Value>(body).ok();
+    match path {
+        "/api/v1/settings" => Some(body()?.get_mut("network")?.take()),
+        "/api/v1/computers/settings" => {
+            let change = body()?;
+            let here = ["this", "default", own_id].contains(&change["server"].as_str()?);
+            let field = change["path"].as_str()?.strip_prefix("network/")?;
+            here.then(|| json!({ field: change["value"] }))
+        }
+        _ => None,
+    }
+}
+
+/// What a guest's phone asks, without being signed in.
+fn is_guests(path: &str) -> bool {
+    matches!(path, guests::INPUT | guests::JOIN | guests::LEAVE)
 }
 
 /// `/api/v1/automations/asks/<id>`.
@@ -1080,7 +1103,11 @@ impl Window {
         if lan::local_only(path) {
             return Err(error(403, lan::ONLY_HERE));
         }
-        if path == SIGN_IN || path == oidc::START || path == oidc::BACK || path == accounts::SIGN_IN
+        if path == SIGN_IN
+            || path == oidc::START
+            || path == oidc::BACK
+            || path == accounts::SIGN_IN
+            || is_guests(path)
         {
             return Ok(None);
         }
@@ -1485,8 +1512,17 @@ impl Window {
         if path == accounts::SIGN_IN {
             return Reply::Answer(self.password_sign_in(request, peer));
         }
+        if is_guests(path) {
+            return Reply::Answer(self.guest(request));
+        }
         if crate::role::is_client() && !client_may_ask(&request.method, path) {
             return Reply::Answer(error(403, CLIENT_ONLY_SHOWS));
+        }
+        if let Some(fields) = network_change(path, &request.body, &self.shared.computers().own_id())
+        {
+            if let Err(why) = self.shared.keeps_in(peer, &fields) {
+                return Reply::Answer(error(why.status, &why.text));
+            }
         }
         match session {
             Some(id) => self.dispatch(request, &Asker::Lan(id)),
@@ -1659,6 +1695,9 @@ impl Window {
             return Reply::Answer(error(403, lan::role_refusal(lan::Role::Limited)));
         }
         if let Some(answer) = self.lan_answer(&request.method, &request.url, asker) {
+            return Reply::Answer(answer);
+        }
+        if let Some(answer) = self.guests_answer(request, asker) {
             return Reply::Answer(answer);
         }
         if path == accounts::API && request.method == "POST" && matches!(asker, Asker::Pc) {
@@ -2031,11 +2070,13 @@ impl Window {
             Asker::Pc | Asker::PcLimited => None,
             Asker::Lan(id) => Some(id.as_str()),
         };
+        state["guests"] = self.shared.guests().json(Instant::now());
         let admin = role == lan::Role::Admin;
         if !admin {
             limited::without_networks(&mut state);
         } else {
             state["node_wifi"] = self.shared.node_wifi_json(&state["nodes"]);
+            state["reach"] = self.shared.reach_json();
             state["rebalance"] = self.shared.rebalance_json();
         }
         state["lan"] = self.lan.json(
@@ -2056,6 +2097,86 @@ impl Window {
             Asker::PcLimited => lan::Role::Limited,
             Asker::Lan(id) => self.lan.role_of(id, SystemTime::now()),
         }
+    }
+
+    /// What a guest's phone asks ([`super::guests`]): its code or key is in
+    /// the body, and it's nobody signed in.
+    fn guest(&self, request: &Incoming) -> Answer {
+        #[derive(serde::Deserialize)]
+        struct Join {
+            code: String,
+            #[serde(default)]
+            name: String,
+        }
+        #[derive(serde::Deserialize)]
+        struct Leave {
+            key: String,
+        }
+        if request.method != "POST" {
+            return error(405, "method not allowed");
+        }
+        let (guests, now) = (self.shared.guests(), Instant::now());
+        let body = request.body.as_slice();
+        let answer = match path_of(&request.url) {
+            guests::INPUT => serde_json::from_slice(body)
+                .map(|input: guests::Input| refusable(guests.input(&input, now), 200)),
+            guests::JOIN => serde_json::from_slice(body).map(|join: Join| {
+                let agent = header(&request.headers, "User-Agent").unwrap_or_default();
+                let agent = lan::agent_summary(agent);
+                let joined = guests.join(&join.code, &join.name, agent, now);
+                self.shared.state_changed();
+                let said = joined.map(|j| json!({ "key": j.key, "keyboard": j.keyboard }));
+                refusable(said, 200)
+            }),
+            _ => serde_json::from_slice(body).map(|leave: Leave| {
+                guests.leave(&leave.key);
+                self.shared.state_changed();
+                ok(&json!({}))
+            }),
+        };
+        answer.unwrap_or_else(|_| error(400, "not understood"))
+    }
+
+    /// `/api/v1/guests/…`: inviting guests and sending them away. Who may is
+    /// checked before ([`lan::role_allows`]).
+    fn guests_answer(&self, request: &Incoming, asker: &Asker) -> Option<Answer> {
+        #[derive(serde::Deserialize, Default)]
+        #[serde(default)]
+        struct Invite {
+            /// Guests may type and use the mouse.
+            keyboard: bool,
+        }
+        let rest = path_of(&request.url).strip_prefix("/api/v1/guests/")?;
+        let guests = self.shared.guests();
+        Some(match (request.method.as_str(), rest) {
+            ("POST", "invite") => {
+                let Ok(Invite { keyboard }) = optional_body(&request.body) else {
+                    return Some(error(400, "not understood"));
+                };
+                if keyboard && self.role(asker) != lan::Role::Admin {
+                    return Some(error(403, "Only an admin can let guests type"));
+                }
+                if !self.lan.status().running {
+                    return Some(error(
+                        409,
+                        "This window isn't open to phones. Turn it on under Network, Remote access.",
+                    ));
+                }
+                let invite = guests.invite(keyboard, Instant::now()).map(|code: String| {
+                    let links = self.lan.guest_links(&code).into_iter();
+                    let links = links.map(|(url, qr)| json!({ "url": url, "qr": qr }));
+                    json!({ "links": links.collect::<Vec<_>>() })
+                });
+                refusable(invite, 200)
+            }
+            ("DELETE", "invite") => {
+                guests.close_invite();
+                ok(&json!({}))
+            }
+            ("DELETE", id) if guests.remove(id) => ok(&json!({})),
+            ("DELETE", _) => error(404, "not found"),
+            _ => error(405, "method not allowed"),
+        })
     }
 
     /// `/api/v1/lan/…` other than signing in: the code, the signed-in
@@ -3899,6 +4020,88 @@ mod tests {
         let wrong = post(pw);
         assert_eq!(wrong.status, 403);
         assert!(!wrong.headers.iter().any(|(n, _)| *n == "Set-Cookie"));
+    }
+
+    /// Takes controllers and keyboards, and does nothing with them.
+    struct NoPads;
+
+    impl guests::PadHost for NoPads {
+        fn ready(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn plug_pad(&self, _name: &str) -> Result<Box<dyn guests::Pad>, String> {
+            Err("no controllers here".into())
+        }
+        fn plug_keys(&self, _name: &str) -> Result<Box<dyn guests::KeysAndMouse>, String> {
+            Ok(Box::new(Self))
+        }
+    }
+
+    impl guests::KeysAndMouse for NoPads {
+        fn keys(&self, _held: crate::phone_keys::Keys) {}
+        fn mouse(&self, _moved: crate::touchpad::MouseMove) {}
+    }
+
+    #[test]
+    fn a_guest_only_plays_and_only_an_admin_lets_it_type() {
+        const INVITE: &str = "/api/v1/guests/invite";
+        let w = lan_window();
+        guests::Guests::start(w.shared().guests(), Box::new(NoPads));
+        let peer: IpAddr = PHONE.parse().unwrap();
+        let ask = |cookie: &str, method: &str, url: &str, body: &str| {
+            let headers = [LAN_ORIGIN, ("Cookie", cookie)];
+            answer(w.handle_lan(&lan_request(method, url, &headers, body), peer))
+        };
+        let typing = r#"{"keyboard": true}"#;
+        let reader = signed_in_as(&w, lan::Role::ReadOnly);
+        assert_eq!(ask(&reader, "POST", INVITE, "").status, 403);
+        let operator = signed_in_as(&w, lan::Role::Operator);
+        assert_eq!(ask(&operator, "POST", INVITE, typing).status, 403);
+        let invite = ask(&operator, "POST", INVITE, "");
+        assert_eq!(invite.status, 200);
+        let link = body(&invite)["links"][0]["url"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let code = link.split_once("/play.html#").unwrap().1.to_owned();
+        let state = body(&ask(&operator, "GET", "/api/v1/state", "")).to_string();
+        assert!(state.contains("open_s") && !state.contains(&code));
+
+        let join = json!({ "code": code, "name": "Ana" }).to_string();
+        let joined = body(&ask("", "POST", guests::JOIN, &join));
+        assert_eq!(joined["keyboard"], false);
+        let key = joined["key"].as_str().unwrap();
+        let input = json!({ "key": key }).to_string();
+        assert_eq!(ask("", "POST", guests::INPUT, &input).status, 200);
+        // Its key signs in to nothing.
+        for cookie in [String::new(), format!("blueteeth_session={key}")] {
+            assert_eq!(ask(&cookie, "GET", "/api/v1/state", "").status, 401);
+            assert_eq!(ask(&cookie, "POST", INVITE, "").status, 401);
+        }
+        let admin = signed_in(&w);
+        let invite = ask(&admin, "POST", INVITE, typing);
+        assert_eq!(invite.status, 200);
+    }
+
+    #[test]
+    fn a_device_cant_shut_itself_out() {
+        let w = lan_window();
+        let peer: IpAddr = PHONE.parse().unwrap();
+        let admin = signed_in(&w);
+        let block = |subnet: &str| {
+            let change = json!({ "network": { "block_subnets": [subnet] } }).to_string();
+            let headers = [LAN_ORIGIN, ("Cookie", admin.as_str())];
+            let asked = lan_request("PATCH", "/api/v1/settings", &headers, &change);
+            answer(w.handle_lan(&asked, peer)).status
+        };
+        // Whatever network this runs on, the phone's is let in.
+        let allow = json!({ "network": { "allow_subnets": ["192.168.1.0/24"] } });
+        w.shared().config().patch_settings(&allow).unwrap();
+        assert_eq!(block("192.168.1.0/24"), 409);
+        assert_eq!(block("10.0.0.0/8"), 200);
+        assert_eq!(block("nowhere"), 400);
+        let odd = network_change("/api/v1/settings", b"[1]", "RC00");
+        assert_eq!(odd, None);
     }
 
     #[test]

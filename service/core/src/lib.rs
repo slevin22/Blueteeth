@@ -39,6 +39,7 @@ pub mod private_files;
 pub mod report_requests;
 pub mod signing;
 pub mod stall;
+pub mod subnets;
 pub mod sync;
 pub mod test_data;
 pub mod tls_client;

@@ -270,6 +270,9 @@ pub struct Incoming {
 /// [`JOIN_MAGIC`]: the stream (those four bytes read) and where it's from.
 pub type JoinHandler = Arc<dyn Fn(TcpStream, SocketAddr) + Send + Sync>;
 
+/// Whether connections from an address are read at all.
+pub type Admits = Arc<dyn Fn(IpAddr) -> bool + Send + Sync>;
+
 /// Listens for nodes on a TCP port, each connection on its own thread.
 /// Dropping it stops listening (connections already let in carry on).
 pub struct Listener {
@@ -1340,12 +1343,13 @@ impl Listener {
         keys: Arc<KeyStore>,
         handler: Arc<dyn Fn(Incoming) + Send + Sync>,
     ) -> io::Result<Self> {
-        Self::start_with_join(address, keys, handler, None)
+        Self::start_with_join(address, keys, handler, None, Arc::new(|_| true))
     }
 
     /// [`start`](Self::start), with connections that start with
     /// [`JOIN_MAGIC`] given to `join` (if any) on their own thread, counted
-    /// with the handshakes until it returns.
+    /// with the handshakes until it returns. One from an address `admits`
+    /// refuses is closed unread.
     ///
     /// # Errors
     /// If the address can't be bound (in use, or not allowed).
@@ -1354,6 +1358,7 @@ impl Listener {
         keys: Arc<KeyStore>,
         handler: Arc<dyn Fn(Incoming) + Send + Sync>,
         join: Option<JoinHandler>,
+        admits: Admits,
     ) -> io::Result<Self> {
         let listener = TcpListener::bind(address)?;
         listener.set_nonblocking(true)?;
@@ -1382,6 +1387,9 @@ impl Listener {
                         continue;
                     }
                 };
+                if !admits(peer.ip()) {
+                    continue;
+                }
                 if !lock_greeting(&greeting).start(peer.ip()) {
                     warn_refused(
                         peer.ip(),

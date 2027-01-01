@@ -30,7 +30,7 @@
 pub use blueteeth_core::computer_id::{is_computer_id, DEFAULT, THIS};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::net::{SocketAddr, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -805,6 +805,13 @@ impl Computers {
         self.save(list);
         self.spawn_peer(id);
         self.bump();
+    }
+
+    /// Where the other servers were last reached.
+    #[must_use]
+    pub fn server_ips(&self) -> Vec<IpAddr> {
+        let inner = self.inner();
+        inner.joined.values().map(|p| p.address.ip()).collect()
     }
 
     fn new_peer(name: String, address: SocketAddr) -> Peer {

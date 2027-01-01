@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+use crate::subnets::Subnet;
 use crate::web::http::DEFAULT_PORT;
 use crate::web::lan::{role_refusal, Role};
 use crate::web::token;
@@ -39,6 +40,9 @@ usage: blueteeth-setup COMMAND
                             CODE is from its window: Network, Add a server
   add-server                show a code for another server to join this one
   phone-access on|off       open this server's window to your network (HTTPS)
+  allow-subnet SUBNET       also let devices from another subnet connect, such
+                            as 192.168.2.0/24 (only this server's own are
+                            let in without)
   sign-in-code              show a code to sign in from a browser
   play-devices on|off       in a cluster: whether devices can play on this
                             server; off for one that nobody plays on
@@ -92,6 +96,8 @@ pub enum Command {
     AddServer,
     /// `phone-access`.
     PhoneAccess(bool),
+    /// `allow-subnet`.
+    AllowSubnet(Subnet),
     /// `sign-in-code`.
     SignInCode,
     /// `play-devices`.
@@ -159,6 +165,7 @@ pub fn parse(args: &[String]) -> Option<Command> {
         ["phone-access", "off"] => Some(Command::PhoneAccess(false)),
         ["play-devices", "on"] => Some(Command::PlayDevices(true)),
         ["play-devices", "off"] => Some(Command::PlayDevices(false)),
+        ["allow-subnet", subnet] => subnet.parse().ok().map(Command::AllowSubnet),
         ["sign-in-code"] => Some(Command::SignInCode),
         ["window"] => Some(Command::Window),
         _ => None,
@@ -180,6 +187,7 @@ pub fn run(command: &Command, api: &dyn Api) -> Result<String, String> {
         } => join(api, code, server, *replace),
         Command::AddServer => add_server(api),
         Command::PhoneAccess(on) => phone_access(api, *on),
+        Command::AllowSubnet(subnet) => allow_subnet(api, *subnet),
         Command::SignInCode => sign_in_code(api),
         Command::PlayDevices(on) => play_devices(api, *on),
         Command::Window => api
@@ -428,15 +436,33 @@ fn add_server(api: &dyn Api) -> Result<String, String> {
     ))
 }
 
-fn phone_access(api: &dyn Api, on: bool) -> Result<String, String> {
+/// Sets this server's own `network` setting: others of a cluster keep theirs.
+fn set_network(api: &dyn Api, field: &str, value: &Value) -> Result<(), String> {
     if in_cluster(&state(api)?) {
-        // This server's own value: the others keep theirs.
-        let own = json!({ "server": "this", "path": "network/lan_window", "value": on });
+        let path = format!("network/{field}");
+        let own = json!({ "server": "this", "path": path, "value": value });
         api.ask("POST", "/api/v1/computers/settings", Some(&own))?;
     } else {
-        let patch = json!({ "network": { "lan_window": on } });
+        let patch = json!({ "network": { field: value } });
         api.ask("PATCH", "/api/v1/settings", Some(&patch))?;
     }
+    Ok(())
+}
+
+fn allow_subnet(api: &dyn Api, subnet: Subnet) -> Result<String, String> {
+    let settings = api.ask("GET", "/api/v1/settings", None)?;
+    let mut allowed = items(&settings["network"]["allow_subnets"]).to_vec();
+    if !allowed.contains(&json!(subnet)) {
+        allowed.push(json!(subnet));
+        set_network(api, "allow_subnets", &json!(allowed))?;
+    }
+    Ok(format!(
+        "Devices from {subnet} can connect to this server.\n"
+    ))
+}
+
+fn phone_access(api: &dyn Api, on: bool) -> Result<String, String> {
+    set_network(api, "lan_window", &json!(on))?;
     if !on {
         return Ok("Phone access is off.\n".to_owned());
     }
@@ -661,6 +687,21 @@ mod tests {
                 json!({"server": "this", "path": "network/lan_window", "value": false})
             )]
         );
+    }
+
+    #[test]
+    fn a_subnet_is_added_to_those_allowed() {
+        let mut settings = alone();
+        settings["network"]["allow_subnets"] = json!(["10.0.0.0/8"]);
+        let fake = Fake::new(settings);
+        let words = ["allow-subnet", "192.168.2.7/24"].map(str::to_owned);
+        run(&parse(&words).unwrap(), &fake).unwrap();
+        let both = json!(["10.0.0.0/8", "192.168.2.0/24"]);
+        assert_eq!(
+            fake.asked()[0].1,
+            json!({"network": {"allow_subnets": both}})
+        );
+        assert_eq!(parse(&["allow-subnet", "office"].map(str::to_owned)), None);
     }
 
     #[test]

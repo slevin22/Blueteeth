@@ -1,6 +1,7 @@
 // Network → Servers: the cluster (docs/clustering.md).
 import { store, patchSettings, emit, addComputer, removeComputer, openJoinCode, cancelJoinCode, pauseServer, setServerPlays, bringBack, leaveCluster, lostServer, newKeys, setServerAddress, setServerName, isAdmin, LAN, ONLY_HERE } from '../api.js';
 import { scopePicker, scoped } from '../scope.js';
+import { refused } from '../reach.js';
 import { h, mark, group, badInput, inputNote, numberField, savedBadge, notice, num, mmss, confirmBox, errorLine, realNodes, clockNotice } from '../dom.js';
 
 // A server's ⋯ menu closes when something else is clicked or tabbed to.
@@ -38,6 +39,7 @@ function netSettings(st, set) {
   const dis = !n;
   const S = (key) => scoped('network/' + key, n?.[key], (v) => patchSettings({ network: { [key]: v } }, 'network'));
   const wifiNodes = S('wifi_nodes'), discovery = S('discovery'), port = S('port'), quietWifi = S('quiet_wifi');
+  const shutOut = refused(st);
   return h('section', { class: 'panel', 'aria-labelledby': 'net-h' },
     h('div', { class: 'between' }, h('h2', { id: 'net-h', class: 'h2' }, 'Network settings'), savedBadge(store, 'network')),
     h('p', { class: 'sm' }, 'How a server listens for nodes and for the other servers.'),
@@ -50,7 +52,8 @@ function netSettings(st, set) {
         h('div', null, h('p', { class: 'lbl' }, 'Find nodes by'), group({ label: 'Find nodes by', disabled: dis, value: discovery.value, onPick: discovery.onPick, options: [['mdns', 'Automatically'], ['manual', 'Fixed addresses']] }), discovery.tag, h('p', { class: 'note' }, 'Automatically: this PC sends a signed beacon on the network, so nodes on firmware 0.11.11 or later find it again if its address changes. A node only follows it while it can’t reach this PC. Fixed addresses: nodes keep the address they were given by USB.')),
         st.features?.quiet_wifi ? h('div', null, h('p', { class: 'lbl' }, 'Hold off Wi-Fi scans while playing'), group({ label: 'Hold off Wi-Fi scans while playing', disabled: dis, value: quietWifi.value, onPick: quietWifi.onPick, options: [[false, 'Off'], [true, 'On']] }), quietWifi.tag,
           h('p', { class: 'note' }, 'For a PC on Wi-Fi. Every few minutes it looks for a better access point, and input stutters for about ten seconds. On: it leaves that out while a controller, mouse or keyboard is used over the network, and goes back to normal after. It stays connected, but won’t change access points by itself meanwhile. Opening this PC’s list of Wi-Fi networks still scans.'),
-          quietNote(st.wifi_quiet)) : null)));
+          quietNote(st.wifi_quiet)) : null)),
+    shutOut, h('p', { class: 'note' }, 'Which subnets may connect is set under ', h('a', { href: '#/phones' }, 'Remote access'), '.'));
 }
 
 // What holding off this PC's Wi-Fi scans is doing now (service: wifi_quiet.rs); nothing while it's off.

@@ -1,0 +1,63 @@
+/* The page a guest's phone plays on (play.js). Apart from the window's app.css: a guest gets none of the window. */
+:root{--page:#04050c;--panel:#131627;--edge:#666d8c;--text:#f0f1f9;--muted:#abb0c5;--on:#fca76c;--live:#60ecf3}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:var(--page);color:var(--text);font:16px/1.4 system-ui,sans-serif;overscroll-behavior:none}
+button,input{font:inherit;color:inherit}
+#app{height:100dvh;display:flex;flex-direction:column;padding:env(safe-area-inset-top) max(8px,env(safe-area-inset-right)) max(8px,env(safe-area-inset-bottom)) max(8px,env(safe-area-inset-left))}
+.say{margin:auto;max-width:22em;padding:24px;text-align:center}
+form{margin:auto;width:min(22em,100%);padding:16px;display:grid;gap:14px}
+h1{font-size:22px;margin:0}
+p{margin:0}.muted{color:var(--muted);font-size:14px}
+label{display:grid;gap:6px}
+input{padding:12px;border-radius:10px;border:1px solid var(--edge);background:var(--panel)}
+.go{padding:14px;border:0;border-radius:10px;background:var(--on);color:#04050c;font-weight:600}
+:focus-visible{outline:2px solid var(--live);outline-offset:2px}
+
+.top{flex:none;display:flex;align-items:center;gap:8px;min-height:44px;padding:4px 0}
+.top button{min-height:36px;padding:0 12px;border:1px solid var(--edge);border-radius:9px;background:none}
+.top [aria-pressed=true]{background:var(--text);color:var(--page)}
+.who{margin-right:auto;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lost{color:var(--on)}
+
+/* What is played on: no scrolling, zooming or selecting under the fingers. */
+.play{flex:1;min-height:0;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.play [data-b],.play [data-k]{display:grid;place-items:center;border:1px solid var(--edge);border-radius:10px;background:var(--panel);font-weight:600}
+.play .on{background:var(--on);color:#04050c;border-color:var(--on)}
+
+.pad{display:grid;gap:10px;grid-template:"row row row row" auto "ls dp rs abxy" minmax(0,1fr)/1.15fr 1fr 1fr 1.15fr}
+.row{grid-area:row;display:grid;grid-template-columns:repeat(9,minmax(0,1fr));gap:8px}
+.row [data-b]{min-height:52px}
+.stick,.dpad,.abxy{position:relative;align-self:center;justify-self:center;width:min(100%,62dvh,220px);aspect-ratio:1;border-radius:50%}
+.stick{border:2px solid var(--edge);background:var(--panel)}
+.knob{position:absolute;left:28%;top:28%;width:44%;height:44%;border-radius:50%;background:var(--muted);pointer-events:none}
+.stick.held .knob{background:var(--on)}
+.abxy [data-b]{position:absolute;width:37%;height:37%;border-radius:50%;font-size:20px}
+.b-y{left:31.5%;top:0}.b-x{left:0;top:31.5%}.b-b{right:0;top:31.5%}.b-a{left:31.5%;bottom:0}
+.dpad i{position:absolute;display:grid;place-items:center;width:34%;height:34%;background:var(--panel);border:1px solid var(--edge);border-radius:10px;font-style:normal;pointer-events:none}
+.d-u{left:33%;top:0}.d-d{left:33%;bottom:0}.d-l{left:0;top:33%}.d-r{right:0;top:33%}
+@media (orientation:portrait){
+  .pad{grid-template:"row row" auto "dp abxy" minmax(0,1fr) "ls rs" minmax(0,1fr)/1fr 1fr}
+  .row{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .stick,.dpad,.abxy{width:min(100%,30dvh,220px)}
+}
+
+.desk{display:flex;flex-direction:column;gap:6px}
+.touch{flex:1;min-height:60px;display:grid;place-items:center;border:1px solid var(--edge);border-radius:12px;background:var(--panel);color:var(--muted);font-size:13px;text-align:center;padding:4px}
+.touch.held{border-color:var(--live)}
+.keys{flex:none;display:grid;gap:4px;position:relative}
+.krow{display:flex;gap:4px}
+.krow>*{flex:1 1 0;min-width:0;display:grid;place-items:center;height:40px;padding:0;border:1px solid var(--edge);border-radius:8px;background:none;font-size:13px;font-weight:500;white-space:nowrap}
+.krow>[data-k]{background:var(--panel)}
+.krow>.write{flex-grow:2;border-color:var(--on);color:var(--on)}
+.krow>[data-k="44"]{flex-grow:2}
+.krow>[aria-pressed=true]{background:var(--text);color:var(--page);border-color:var(--text)}
+.krow>.latched{background:var(--live);color:#04050c;border-color:var(--live)}
+.tell{position:absolute;bottom:100%;left:0;right:0;text-align:center;font-size:13px;color:var(--on);pointer-events:none}
+/* Where the phone's keyboard writes: there, but not seen. 16px, or an iPhone zooms in. */
+.writing{position:fixed;top:0;left:0;width:1px;height:1px;padding:0;border:0;opacity:0;font-size:16px;resize:none}
+.tight .touch,.tight .touch+.krow{display:none}
+.tight .keys>.krow:last-child{display:none}
+.tight .krow>*{height:30px}
+@media (orientation:portrait){.krow>*{height:46px}}
+@media (max-width:480px){.top{flex-wrap:wrap}.who{flex:1 0 100%;margin:0}}
+@media (max-width:340px){.krow>*{font-size:11px}}

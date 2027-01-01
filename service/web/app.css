@@ -900,3 +900,12 @@ button.dev{width:100%}
   .devtbl .dc-status{grid-column:1/-1;grid-row:2;padding-left:32px;font-size:12px;display:flex;align-items:center;white-space:pre-wrap}
   .dphone{display:inline}
 }
+
+/* Lists of subnets (reach.js) and the phones that play (pages/playphone.js). */
+.subnets,.guestlist{list-style:none;margin:0 0 10px;padding:0;display:grid;gap:6px;max-width:340px}
+.subnets.wide,.guestlist{max-width:none;margin-top:8px}
+.subnets li,.guestlist li{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 12px;min-height:32px}
+.guestcode{margin-top:0;display:flex;flex-wrap:wrap;gap:20px;align-items:flex-start}
+.guestcode>img{background:#fff;border-radius:6px;padding:4px;flex:none}
+.guestcode>div{flex:1 1 280px;min-width:0}
+.guestcode p{margin:0}

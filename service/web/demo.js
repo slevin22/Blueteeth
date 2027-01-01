@@ -111,6 +111,8 @@ export function createBackend() {
     serial_flash: null,
     esp32_boards: [{ sdk: 'esp32_atom_u', name: 'M5Stack ATOM U (ESP32)', version: '0.11.26' }],
     firmware_available: '0.11.18',
+    guests: { can: !fresh, most: 4, open_s: null, playing: [] },
+    reach: { local: ['192.168.1.0/24'], refused: fresh ? [] : [{ ip: '192.168.20.31', subnet: '192.168.20.0/24', window: false, blocked: false, times: 14, ago_s: 75 }] },
     rebalance: { moving: null, checking: false, last: null, too_old: [] },
     node_wifi: { saved: { ssid: 'HomeNet', open: false }, client: false, change: null },
     pairing: { scan: null, pair: null },
@@ -158,7 +160,7 @@ export function createBackend() {
     pairing: { scan_seconds: 20, bootsel_pairing: true, unknown: 'refuse', search_node: '' },
     roaming: { by_signal: true, window_ms: 150, weak_wait_ms: 1500, weak_wait_dbm: -75, margin_db: 6, prefer_last: true, weak_dbm: -85, check_ms: 1500, deny_s: 10, handoff: false, handoff_dbm: -80, handoff_s: 3, handoff_cooldown_s: 30, handoff_mice: true, handoff_keyboards: true, handoff_controllers: true, handoff_other: true, grace_s: 5, wired_controllers: false, wired_controllers_dbm: -75, wired_mice: false, wired_mice_dbm: -75, wired_keyboards: false, wired_keyboards_dbm: -75, wired_other: false, wired_other_dbm: -75 },
     computers: { default: 'this', when_away: 'fallback' },
-    network: { wifi_nodes: false, discovery: 'mdns', port: 47130, keep_devices_s: 5, latency_warn_ms: 15, lan_window: false, quiet_wifi: false, rebalance: false },
+    network: { wifi_nodes: false, discovery: 'mdns', port: 47130, keep_devices_s: 5, latency_warn_ms: 15, lan_window: false, only_local: true, allow_subnets: [], block_subnets: [], quiet_wifi: false, rebalance: false },
     advanced: { usbip_port: 3240, window_port: 47800, passthrough: ['054C:0CE6'], read_reports: true, log_detail: 'normal', keep_logs_days: 7, firmware_file: '', update_url: '', tray_only: true, window_files: '', developer: false, progress_url: '' },
     mqtt: { enabled: true, host: 'homeassistant.local', port: 1883, tls: false, ca_file: '', username: 'blueteeth', base_topic: 'blueteeth', discovery: true, discovery_prefix: 'homeassistant' },
     access: { local: { on: false }, oidc: { on: false, name: '', issuer: '', client_id: '', allowed: [] }, ldap: { on: false, name: '', url: '', user_dn: '', search_base: '', ca_file: '', allowed: [] }, roles: { admins: [], operators: [] } },
@@ -357,7 +359,7 @@ export function createBackend() {
   }
   // Clusters: settings that can differ per server (sharing.rs LOCAL): a cluster default, and each server's own.
   const PER_SERVER = ['general/autostart', 'general/open_on_start', 'general/window', 'general/reuse_window', 'general/theme', 'general/notifications/on', 'general/notifications/connections', 'general/notifications/battery', 'general/notifications/update_failed', 'general/notifications/service_stopped', 'general/notifications/sign_ins', 'general/notifications/new_version', 'general/check_updates', 'general/update_channel',
-    'network/wifi_nodes', 'network/discovery', 'network/port', 'network/lan_window', 'network/quiet_wifi', 'advanced/usbip_port', 'advanced/window_port',
+    'network/wifi_nodes', 'network/discovery', 'network/port', 'network/lan_window', 'network/only_local', 'network/allow_subnets', 'network/block_subnets', 'network/quiet_wifi', 'advanced/usbip_port', 'advanced/window_port',
     'advanced/log_detail', 'advanced/keep_logs_days', 'advanced/update_url', 'advanced/tray_only'];
   const perServer = { defaults: {}, servers: { [DESK]: { 'general/theme': 'light', 'advanced/keep_logs_days': 30 } } };
   const at = (path) => path.split('/').reduce((o, k) => o?.[k], settings);
@@ -466,6 +468,7 @@ export function createBackend() {
     for (const n of state.nodes) if (n.plugged_in) n.frames_per_s = Math.round((n.frames_per_s + (Math.random() - 0.5) * 8) * 10) / 10;
     const join = state.computers.join;
     if (join.open_s) join.open_s -= 1;
+    if (state.guests.open_s) state.guests.open_s -= 1;
     if (join.open_s === 0) join.open_s = null;
     if (join.locked_s) join.locked_s = join.locked_s > 1 ? join.locked_s - 1 : null;
     state.computers.cluster = clusterView();
@@ -645,7 +648,7 @@ export function createBackend() {
     players: { slots: 4, on_leave: 'keep', pinned_away: 'hold' },
     pairing: { scan_seconds: 20, bootsel_pairing: true, unknown: 'refuse', search_node: '' },
     roaming: { by_signal: true, window_ms: 150, weak_wait_ms: 1500, weak_wait_dbm: -75, margin_db: 6, prefer_last: true, weak_dbm: -85, check_ms: 1500, deny_s: 10, handoff: false, handoff_dbm: -80, handoff_s: 3, handoff_cooldown_s: 30, handoff_mice: true, handoff_keyboards: true, handoff_controllers: true, handoff_other: true, grace_s: 5, wired_controllers: false, wired_controllers_dbm: -75, wired_mice: false, wired_mice_dbm: -75, wired_keyboards: false, wired_keyboards_dbm: -75, wired_other: false, wired_other_dbm: -75 },
-    network: { wifi_nodes: false, discovery: 'mdns', port: 47130, keep_devices_s: 5, latency_warn_ms: 15, lan_window: false, quiet_wifi: false, rebalance: false },
+    network: { wifi_nodes: false, discovery: 'mdns', port: 47130, keep_devices_s: 5, latency_warn_ms: 15, lan_window: false, only_local: true, allow_subnets: [], block_subnets: [], quiet_wifi: false, rebalance: false },
     advanced: { usbip_port: 3240, window_port: 47800, passthrough: [], read_reports: false, log_detail: 'normal', keep_logs_days: 7, firmware_file: '', update_url: '', tray_only: true, window_files: '', developer: false, progress_url: '' },
     mqtt: { enabled: false, host: '', port: 1883, tls: false, ca_file: '', username: '', base_topic: 'blueteeth', discovery: true, discovery_prefix: 'homeassistant' },
   });
@@ -1223,6 +1226,16 @@ export function createBackend() {
         state.node_wifi.saved = method === 'DELETE' ? null : { ssid: body.ssid, open: !body.password };
         return {};
       }
+      // Phones that play: one joins a few seconds after the code is shown.
+      if (path === '/guests/invite') {
+        state.guests.open_s = method === 'POST' ? 600 : null;
+        if (method !== 'POST') return {};
+        setTimeout(() => { if (state.guests.open_s && !state.guests.playing.length) state.guests.playing.push({ id: 'g1', name: 'Ana', agent: 'Safari on iPhone', player: 2, keyboard: !!body.keyboard, silent: false }); }, 4000);
+        const box = (x, y) => '<path d="M' + x + ' ' + y + 'h7v7h-7zM' + (x + 1) + ' ' + (y + 1) + 'v5h5v-5zM' + (x + 2) + ' ' + (y + 2) + 'h3v3h-3z" fill-rule="evenodd"/>';
+        const qr = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 25 25">' + box(0, 0) + box(18, 0) + box(0, 18) + '</svg>';
+        return { links: (state.lan?.urls || []).map((u) => ({ url: u + '/play.html#demo', qr })) };
+      }
+      if (path.startsWith('/guests/') && method === 'DELETE') { state.guests.playing = state.guests.playing.filter((g) => g.id !== path.slice(8)); return {}; }
       if (path === '/rebalance' && method === 'POST') {
         const nd = state.nodes.find((x) => x.plugged_in && x.link === 'wifi' && !x.home && x.settings.usb_port !== 'console');
         const r = state.rebalance;

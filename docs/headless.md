@@ -64,6 +64,7 @@ name.
 | `status` | Shows this server, its cluster and phone access |
 | `join CODE SERVER` | Joins the cluster of that server (name or address) |
 | `add-server` | Shows a code for another server to join this one |
+| `allow-subnet SUBNET` | Also lets in devices from another subnet, such as `192.168.2.0/24` ([who may connect](network-access.md)) |
 | `phone-access on\|off` | Opens this server's window to your network, or closes it; other servers keep their own setting |
 | `sign-in-code` | Shows a code to sign in from a browser |
 | `play-devices on\|off` | In a cluster: whether devices can play on this server |

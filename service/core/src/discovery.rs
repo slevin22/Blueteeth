@@ -25,7 +25,7 @@
 //!
 //! # Wiring it (not done here)
 //!
-//! In `src/bin/blueteeth-service.rs`, where the Wi-Fi listener is started with
+//! In `src/bin/blueteeth-service/main.rs`, where the Wi-Fi listener is started with
 //! `Listener::start(address, keys, handler)` (`options.keys` is the
 //! `Arc<KeyStore>`), and only while `network.wifi_nodes` is on and
 //! `network.discovery` asks for it (today's values are `"mdns"` | `"manual"`:

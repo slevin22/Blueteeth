@@ -11,8 +11,8 @@
 //!   off (open connections and event streams end too). Every 30 s it looks
 //!   at this PC's addresses and makes a new certificate if one is new, or
 //!   the one in use is near its end.
-//! - Only private, link-local, CGNAT (100.64/10, such as Tailscale) and
-//!   loopback addresses are answered; any other is closed unread.
+//! - Only addresses that may connect ([`crate::subnets`]) are answered; any
+//!   other is closed unread.
 //! - At most [`MAX_CONNECTIONS`], [`MAX_PER_ADDRESS`] from one address (so
 //!   one device can't take them all) and [`MAX_STRANGERS`] from addresses
 //!   no signed-in device has; the TLS handshake and a request's head must
@@ -36,6 +36,7 @@ use super::front::{self, write_answer, Conn, Limits, Side, Timed, LIMITS, TICK};
 use super::http::{error, stream_events, Asker, Place, Places, Slot, Window};
 use super::lan::Status;
 use super::lan_cert;
+use crate::subnets::Door;
 
 // =============================================================================
 // Constants
@@ -161,24 +162,6 @@ pub fn serve(window: Arc<Window>, listener: TcpListener, stop: Arc<AtomicBool>) 
     Ok(())
 }
 
-/// Whether a connection from `ip` is answered: private, link-local, CGNAT
-/// or loopback addresses.
-#[must_use]
-pub fn peer_ok(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => {
-            let [a, b, ..] = ip.octets();
-            ip.is_private()
-                || ip.is_link_local()
-                || ip.is_loopback()
-                || (a == 100 && (64..128).contains(&b))
-        }
-        IpAddr::V6(ip) => ip
-            .to_ipv4_mapped()
-            .is_some_and(|v4| peer_ok(IpAddr::V4(v4))),
-    }
-}
-
 // =============================================================================
 // Helpers: the listener
 // =============================================================================
@@ -290,7 +273,7 @@ fn accept_loop(window: &Arc<Window>, listener: &TcpListener, stop: &Arc<AtomicBo
                 continue;
             }
         };
-        if !peer_ok(peer.ip()) {
+        if !window.shared().admits(peer.ip(), Door::Window) {
             continue; // dropped: closed unread
         }
         let known = window.lan().known(peer.ip(), SystemTime::now());
@@ -462,24 +445,6 @@ mod tests {
         refresh(&window, &names, inside, &mut not_after);
         assert_eq!(lan.status().fingerprint, Some(renewed));
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn only_local_peers_are_answered() {
-        for ok in [
-            "192.168.1.5",
-            "10.1.2.3",
-            "172.16.0.1",
-            "169.254.1.1",
-            "127.0.0.1",
-            "100.100.1.1",
-        ] {
-            assert!(peer_ok(ok.parse().unwrap()), "{ok}");
-        }
-        for bad in ["8.8.8.8", "100.128.0.1", "172.32.0.1", "2001:db8::1"] {
-            assert!(!peer_ok(bad.parse().unwrap()), "{bad}");
-        }
-        assert!(peer_ok("::ffff:192.168.1.5".parse().unwrap()));
     }
 
     /// One request over a new TLS connection that trusts only `cert`;

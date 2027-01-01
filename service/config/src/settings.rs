@@ -24,6 +24,7 @@ use crate::looks::{Gradient, NodeLook};
 use crate::profile::actions::{self, Actions, Step};
 use crate::profile::remap::{self, ButtonMap};
 use crate::profile::tuning::Tuning;
+use crate::subnets::Subnet;
 use crate::touchpad::{self, Target, TouchTuning, Use};
 use crate::traits::{Rule, Traits};
 
@@ -358,6 +359,14 @@ pub struct Network {
     /// Open the window to other devices on the network, over HTTPS with
     /// a sign-in (`super::lan_tls`; docs/lan-window.md).
     pub lan_window: bool,
+    /// Let in only connections from the subnets this PC is on
+    /// (`crate::subnets`; docs/network-access.md), else from any private
+    /// address.
+    pub only_local: bool,
+    /// Subnets also let in.
+    pub allow_subnets: Vec<Subnet>,
+    /// Subnets never let in, whatever else says so.
+    pub block_subnets: Vec<Subnet>,
     /// While someone plays over the network, keep this PC's Wi-Fi from
     /// looking for other access points by itself (`crate::wifi_quiet`;
     /// docs/wifi-quiet.md).
@@ -1262,6 +1271,9 @@ impl Default for Network {
             keep_devices_s: 5,
             latency_warn_ms: 15,
             lan_window: false,
+            only_local: true,
+            allow_subnets: Vec::new(),
+            block_subnets: Vec::new(),
             quiet_wifi: false,
             rebalance: false,
         }
@@ -2816,7 +2828,7 @@ fn settings_applies(patch: &Value) -> Applies {
                     | (
                         "network",
                         "wifi_nodes" | "port" | "discovery" | "lan_window" | "quiet_wifi"
-                        | "rebalance",
+                        | "only_local" | "allow_subnets" | "block_subnets" | "rebalance",
                     )
                     | (
                         "roaming",

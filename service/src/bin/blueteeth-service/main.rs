@@ -76,6 +76,8 @@
 // Imports
 // =============================================================================
 
+mod guest_pads;
+
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::error::Error;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener};
@@ -109,6 +111,7 @@ use blueteeth::report_requests::{Asked, ReportRequests};
 use blueteeth::server::{DeviceHandle, Server};
 use blueteeth::signing::{self, SLOTS_FIRMWARE};
 use blueteeth::stall::{self, Cause};
+use blueteeth::subnets::Door;
 use blueteeth::test_data::{self, Mover};
 use blueteeth::touch_mouse::{self, TouchMouse};
 use blueteeth::touchpad::{self, MouseMove};
@@ -124,6 +127,7 @@ use blueteeth::tunnel::message::{
 };
 use blueteeth::tunnel::net::{self, Incoming, Listener, NodeKey};
 use blueteeth::web::devtools::IDENTIFY_FOR;
+use blueteeth::web::guests::Guests;
 use blueteeth::web::logs::{Capture, LogRing};
 use blueteeth::web::model::{Link, Presented, UpdateEvent, UpdatePhase};
 use blueteeth::web::node_wifi::Said;
@@ -3939,7 +3943,9 @@ fn update_wifi_listener(
     let keys_for_beacon = keys.clone();
     let hub = options.shared.computers().clone();
     let join: net::JoinHandler = Arc::new(move |stream, peer| hub.serve_join(stream, peer));
-    match Listener::start_with_join(address, keys, handler, Some(join)) {
+    let shared = options.shared.clone();
+    let admits: net::Admits = Arc::new(move |ip| shared.admits(ip, Door::Link));
+    match Listener::start_with_join(address, keys, handler, Some(join), admits) {
         Ok(listener) => {
             info!(
                 "{}: listening on {} (keys in {})",
@@ -4429,6 +4435,15 @@ fn serve(logs: Arc<LogRing>) -> Result<(), Box<dyn Error>> {
     shared.start_window_files();
     Shared::start_automations(&shared);
     Shared::start_batteries(&shared);
+
+    Guests::start(
+        shared.guests(),
+        Box::new(guest_pads::GuestPads {
+            server: server.clone(),
+            attach: options.attach.clone(),
+            shared: shared.clone(),
+        }),
+    );
 
     options.attach.clear_leftovers();
     info!("Blueteeth service running; waiting for nodes");
@@ -5322,6 +5337,7 @@ mod tests {
                 keys.clone(),
                 handler,
                 Some(join),
+                Arc::new(|_| true),
             )
             .unwrap();
             // Dialled back here, never on the default port (a real

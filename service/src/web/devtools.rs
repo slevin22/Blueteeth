@@ -63,6 +63,12 @@ impl Shared {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Who plays from a phone.
+    #[must_use]
+    pub fn guests(&self) -> &std::sync::Arc<super::guests::Guests> {
+        &self.guests
+    }
+
     /// The device at `address`'s tuning cell, set from `config`: the same
     /// cell every time, so a converter keeps following the settings.
     #[must_use]

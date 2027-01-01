@@ -137,8 +137,14 @@ pub fn requests<S: Read + Write + Timed>(
     stop: &AtomicBool,
     limits: Limits,
 ) -> io::Result<Option<Asker>> {
-    for n in 0..MAX_REQUESTS {
-        let wait = if n == 0 { limits.head } else { limits.idle };
+    let mut answered = 0;
+    let mut first = true;
+    while answered < MAX_REQUESTS {
+        let wait = if std::mem::take(&mut first) {
+            limits.head
+        } else {
+            limits.idle
+        };
         let mut incoming = match conn.read_head(wait, limits.head, stop) {
             Ok(Some(incoming)) => incoming,
             Ok(None) | Err(ReadError::Gone) => return Ok(None),
@@ -180,6 +186,11 @@ pub fn requests<S: Read + Write + Timed>(
         };
         incoming.body.fill(0); // it may have held a Wi-Fi password
         std::hint::black_box(&mut incoming.body);
+        // A guest's presses go on for as long as they play: a new connection
+        // now and then would be a hiccup.
+        let plays = matches!(&reply, Reply::Answer(a) if a.status == 200)
+            && incoming.url == super::guests::INPUT;
+        answered += usize::from(!plays);
         match reply {
             Reply::Answer(answer) => write_answer(&mut conn.stream, answer, keep)?,
             Reply::Events => return Ok(asker),

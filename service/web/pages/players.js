@@ -2,6 +2,7 @@ import { store, patchDevice, patchSettings, emit, isAdmin, ONLY_ADMIN } from '..
 import { h, group, choose, savedBadge, devLabel, nodeName, nodeOf, visibleDevices, isPlayer, liveSlots, playPcs, playersAt, notice, consoles } from '../dom.js';
 import { deviceIcon } from '../icons.js';
 import { swatches } from '../looks.js';
+import playPhone from './playphone.js';
 
 // The service's player slots (service/devices/src/players.rs): pinned devices own their slot, Auto ones
 // take the lowest free one when they connect. Choosing a slot then a device pins it there.
@@ -103,5 +104,5 @@ export default function players({ chip }) {
       h('span', { class: 'muted' }, 'Xbox 360 mode'), h('span', null, 'Xbox, Wii U Pro, Steam and other controllers, and anything set to Xbox 360: Blueteeth attaches the virtual controllers in slot order when several start together, so the player numbers games see usually match. The PC has the last word, so this is best effort. Switch and Wii U player lights follow the number the PC gives; PlayStation lights show the number here.'),
       h('span', { class: 'muted' }, 'Keyboards, mice'), h('span', null, 'No player number.')));
 
-  return h('main', { class: 'main' }, top, h('div', { class: 'row grow' }, rules, what));
+  return h('main', { class: 'main' }, top, playPhone(store.state), h('div', { class: 'row grow' }, rules, what));
 }

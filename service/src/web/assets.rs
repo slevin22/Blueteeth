@@ -67,6 +67,10 @@ macro_rules! asset {
 pub const ASSETS: &[Asset] = &[
     asset!("index.html", HTML),
     asset!("icon.svg", SVG),
+    asset!("play.html", HTML),
+    asset!("play.css", CSS),
+    asset!("play.js", JS),
+    asset!("reach.js", JS),
     asset!("app.css", CSS),
     asset!("app.js", JS),
     asset!("api.js", JS),
@@ -102,6 +106,7 @@ pub const ASSETS: &[Asset] = &[
     asset!("pages/nodes.js", JS),
     asset!("pages/pair.js", JS),
     asset!("pages/players.js", JS),
+    asset!("pages/playphone.js", JS),
     asset!("pages/quick.js", JS),
     asset!("pages/radio.js", JS),
     asset!("pages/settings.js", JS),

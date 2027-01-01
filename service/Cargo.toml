@@ -19,7 +19,7 @@ test = false
 
 [[bin]]
 name = "blueteeth-service"
-path = "src/bin/blueteeth-service.rs"
+path = "src/bin/blueteeth-service/main.rs"
 
 # Setup commands for a server without a desktop (docs/headless.md); in the
 # Linux packages.

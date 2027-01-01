@@ -1304,6 +1304,39 @@ export async function cancelLanCode() {
   await refreshState();
 }
 
+// Phones that play as a controller (pages/playphone.js). The invite is held only in this page's memory, as a code is.
+export async function inviteGuests(keyboard) {
+  store.ui.guestError = null;
+  try {
+    store.ui.invite = { ...await backend.send('POST', '/guests/invite', { keyboard }), keyboard };
+    store.ui.inviteAt = 0;
+    await refreshState();
+  } catch (e) {
+    store.ui.invite = null;
+    store.ui.guestError = failed(e);
+    emit();
+  }
+}
+
+export async function closeInvite() {
+  store.ui.invite = null;
+  store.ui.guestError = null;
+  try { await backend.send('DELETE', '/guests/invite'); } catch (e) { store.ui.guestError = failed(e); }
+  await refreshState();
+}
+
+export async function sendGuestAway(id) {
+  const key = 'guest:' + id;
+  setSaved(key, { state: 'saving' });
+  try {
+    await backend.send('DELETE', '/guests/' + encodeURIComponent(id));
+    store.saved[key] = undefined;
+    await refreshState();
+  } catch (e) {
+    setSaved(key, { state: 'error', msg: failed(e) });
+  }
+}
+
 // Blueteeth's own sign-in accounts (Settings → Sign-in, this PC only).
 export async function loadAccounts() {
   try { store.signInAccounts = (await backend.get('/accounts')).accounts || []; } catch (e) { store.signInAccounts = null; store.ui.accountsErr = failed(e); }

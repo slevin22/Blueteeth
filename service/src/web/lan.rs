@@ -215,6 +215,7 @@ pub fn role_allows(role: Role, method: &str, path: &str) -> bool {
                 "/api/v1/quick-switches",
                 "/api/v1/rooms",
                 "/api/v1/button-profiles",
+                "/api/v1/guests/",
             ]
             .iter()
             .any(|p| lower.starts_with(p))
@@ -811,19 +812,20 @@ impl Lan {
     /// for other text).
     #[must_use]
     pub fn qr_svg(&self, url: &str) -> Option<String> {
-        if !self.urls().iter().any(|u| u == url) {
-            return None;
-        }
-        let code =
-            qrcode::QrCode::with_error_correction_level(url.as_bytes(), qrcode::EcLevel::M).ok()?;
-        Some(
-            code.render::<qrcode::render::svg::Color<'_>>()
-                .min_dimensions(160, 160)
-                .quiet_zone(true)
-                .dark_color(qrcode::render::svg::Color("#000000"))
-                .light_color(qrcode::render::svg::Color("#ffffff"))
-                .build(),
-        )
+        let listed = self.urls().iter().any(|u| u == url);
+        listed.then(|| qr_code(url)).flatten()
+    }
+
+    /// The addresses a guest opens to play from a phone with the invite
+    /// `code` ([`super::guests`]), each with its QR code as SVG.
+    #[must_use]
+    pub fn guest_links(&self, code: &str) -> Vec<(String, String)> {
+        let links = self.urls().into_iter().filter_map(|url| {
+            let link = format!("{url}/play.html#{code}");
+            let svg = qr_code(&link)?;
+            Some((link, svg))
+        });
+        links.collect()
     }
 
     // ---------- helpers ----------
@@ -950,7 +952,10 @@ pub fn lan_allowed(method: &str, path: &str) -> bool {
     if local_only(path) {
         return false;
     }
-    if matches!(path, "/api/v1/diagnostics" | "/api/v1/lan/sign-out") || signs_others_in(path) {
+    if matches!(path, "/api/v1/diagnostics" | "/api/v1/lan/sign-out")
+        || signs_others_in(path)
+        || path.starts_with("/api/v1/guests/")
+    {
         return true;
     }
     !matches!(route(method, path), Route::NotFound)
@@ -1004,6 +1009,20 @@ pub fn agent_summary(agent: &str) -> String {
 // =============================================================================
 // Helpers
 // =============================================================================
+
+/// A QR code for `text`, as SVG.
+fn qr_code(text: &str) -> Option<String> {
+    let code =
+        qrcode::QrCode::with_error_correction_level(text.as_bytes(), qrcode::EcLevel::M).ok()?;
+    Some(
+        code.render::<qrcode::render::svg::Color<'_>>()
+            .min_dimensions(160, 160)
+            .quiet_zone(true)
+            .dark_color(qrcode::render::svg::Color("#000000"))
+            .light_color(qrcode::render::svg::Color("#ffffff"))
+            .build(),
+    )
+}
 
 /// Whether one of `sessions` was last seen at `ip`.
 fn known(sessions: &[Session], ip: IpAddr) -> bool {

@@ -73,6 +73,7 @@ pub mod edit;
 pub mod fitted_light;
 mod forecast;
 pub mod front;
+pub mod guests;
 pub mod http;
 pub mod identity;
 pub mod lan;
@@ -95,6 +96,7 @@ pub mod plays;
 pub mod popup;
 pub mod quick;
 pub mod radio;
+pub mod reach;
 pub mod rebalance;
 pub mod reconnect;
 pub mod reset;
@@ -281,6 +283,10 @@ pub struct Shared {
     quick: quick::QuickTools,
     /// The battery level each device last said.
     batteries: batteries::Batteries,
+    /// Who on the network may connect.
+    gate: crate::subnets::Gate,
+    /// Who plays from a phone.
+    guests: Arc<guests::Guests>,
     /// The devices on a Test page now.
     testing: testing::Testing,
     /// Running the automations, and the programs this PC's tray sees.
@@ -415,6 +421,8 @@ impl Shared {
             woken: console_wake::Woken::default(),
             quick: quick::QuickTools::default(),
             batteries: batteries::Batteries::default(),
+            gate: crate::subnets::Gate::default(),
+            guests: Arc::default(),
             testing: testing::Testing::default(),
             automation: automations::AutomationTools::default(),
             stolen: Mutex::default(),

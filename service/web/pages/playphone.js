@@ -1,0 +1,58 @@
+// "Play with a phone" (docs/phone-controller.md): a panel of Play → Players, and on a client, which has no Players
+// page, of Network → Remote access. The phone's own page is play.html.
+import { store, emit, isAdmin, looksOnly, isLimited, inviteGuests, closeInvite, sendGuestAway } from '../api.js';
+import { h, savedBadge, notice, mmss, errorLine } from '../dom.js';
+import { copyButton } from '../tools.js';
+
+export default function playPhone(st) {
+  const g = st.guests;
+  if (!g) return null;
+  const ui = store.ui;
+  const may = !isLimited() && (!looksOnly() || st.service?.role === 'client');
+  const running = !!st.lan?.running;
+  if (ui.invite && !g.open_s) ui.invite = null; // expired or closed
+  const title = h('div', { class: 'between wrap gap12' }, h('h2', { id: 'pp-h', class: 'h2' }, 'Play with a phone'), savedBadge(store, 'guests'));
+  const about = h('p', { class: 'sm muted nomar' }, 'A guest’s phone becomes an Xbox 360 controller on this PC. Nothing to install: it scans a code and plays in its browser. Up to ' + g.most + ' at once.');
+  const limits = h('p', { class: 'note' }, 'A phone reacts later than a real controller, and has no buttons to feel: fine for party games, not for fast ones. The games see it, but it has no player slot of its own here. It can’t play on a console or another PC, and an iPhone can’t vibrate.');
+  return h('section', { class: 'panel stackg', 'aria-labelledby': 'pp-h' }, title, about,
+    !g.can ? notice('This PC can’t plug in controllers now: it plays no devices, or USB/IP isn’t installed.', 'info')
+      : !running ? h('p', { class: 'sm' }, 'Phones reach this PC through the network window, which is off. ', isAdmin() ? h('a', { href: '#/phones' }, 'Turn it on under Remote access') : 'An admin can turn it on under Network, Remote access', '. Guests still can’t open Blueteeth itself.')
+        : !may ? null : ui.invite ? invite(ui, g) : ask(ui),
+    ui.guestError ? h('p', { class: 'bad sm', role: 'alert' }, ui.guestError) : null,
+    g.playing.length ? playing(g, may) : null, limits);
+}
+
+// What an invite allows is chosen before it's shown.
+function ask(ui) {
+  return h('div', { class: 'stack6' },
+    isAdmin() ? h('label', { class: 'inl' }, h('input', { type: 'checkbox', checked: !!ui.inviteKeys, onchange: (e) => { ui.inviteKeys = e.target.checked; emit(); } }), h('span', null, 'Also let them use a keyboard and mouse')) : null,
+    isAdmin() && ui.inviteKeys ? notice('Whoever scans this code can do anything on this PC that you can: open programs, read files, type passwords. Only for people you trust with it.', 'warn') : null,
+    h('button', { type: 'button', class: 'pri self', onclick: () => inviteGuests(isAdmin() && !!ui.inviteKeys) }, 'Show a code to scan'));
+}
+
+function invite(ui, g) {
+  const links = ui.invite.links || [];
+  const at = Math.min(ui.inviteAt || 0, links.length - 1);
+  const link = links[at];
+  if (!link) return notice('This PC has no address that phones can reach.', 'warn');
+  const host = (u) => u.replace(/^https:\/\//, '').replace(/\/.*$/, '');
+  return h('div', { class: 'raisedbox guestcode' },
+    h('img', { src: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(link.qr), width: 176, height: 176, alt: 'QR code that opens the controller on a phone' }),
+    h('div', { class: 'stack6' },
+      h('p', null, 'Scan it with the phone’s camera, on the same network as this PC.'),
+      h('p', { class: 'sm muted' }, 'The first time, the browser warns that the connection isn’t private, because this PC made its own certificate. Choose to go on.'),
+      links.length > 1 ? h('div', { class: 'wrap gap8' }, h('span', { class: 'sm muted' }, 'Doesn’t open? Try another address:'),
+        links.map((l, i) => h('button', { type: 'button', class: 'act', 'aria-pressed': String(i === at), onclick: () => { ui.inviteAt = i; emit(); } }, host(l.url)))) : null,
+      h('div', { class: 'wrap gap8' }, copyButton(link.url, 'guestlink'), h('button', { type: 'button', class: 'act', onclick: () => closeInvite() }, 'Close the code')),
+      h('p', { class: 'sm muted', role: 'timer' }, (ui.invite.keyboard ? 'With keyboard and mouse. ' : '') + 'Works for everyone who scans it, for ' + mmss(g.open_s) + ' more. Who plays already stays.')));
+}
+
+function playing(g, may) {
+  return h('ul', { class: 'guestlist', 'aria-label': 'Phones that play' }, g.playing.map((x) => {
+    const saved = store.saved['guest:' + x.id];
+    return h('li', null,
+      h('span', null, h('span', { class: 'strong' }, x.name), h('span', { class: 'sm muted' }, ' ' + [x.agent, x.player ? 'player ' + x.player + ' for the PC' : null, x.keyboard ? 'keyboard and mouse' : null, x.silent ? 'not answering' : null].filter(Boolean).join(' · '))),
+      saved?.state === 'error' ? errorLine('Couldn’t send it away', saved.msg, 'Try again.') : null,
+      may ? h('button', { type: 'button', class: 'act', disabled: saved?.state === 'saving', 'aria-label': 'Send ' + x.name + ' away', onclick: () => sendGuestAway(x.id) }, 'Send away') : null);
+  }));
+}
