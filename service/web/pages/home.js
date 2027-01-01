@@ -1,7 +1,7 @@
 import { store, looksOnly, isAdmin, isLimited } from '../api.js';
 import { roomsPanel } from '../places.js';
 import { bluetoothInfo, ownAddressNotice, updatable } from './nodes.js';
-import { h, s, checkIcon, triIcon, updateNotice, clockNotice, hhmm, devLabel, visibleDevices, liveSlots, realNodes, weakLevel } from '../dom.js';
+import { h, s, checkIcon, triIcon, updateNotice, clockNotice, hhmm, devLabel, visibleDevices, liveSlots, realNodes, weakLevel, aboutTime } from '../dom.js';
 
 function ring(taken, total) {
   const f = total ? Math.min(1, taken / total) : 0;
@@ -15,6 +15,8 @@ function ring(taken, total) {
 }
 
 const driverName = (st) => (st.service.system === 'Linux' ? 'USB/IP driver' : 'usbip-win2 driver');
+
+const DAYS = ['Mondays', 'Tuesdays', 'Wednesdays', 'Thursdays', 'Fridays', 'Saturdays', 'Sundays'];
 
 // What a new installation still needs, in order (docs/gui-plan.md §4.1); null once every step is done.
 function setupPanel(st, boards, devs) {
@@ -84,6 +86,12 @@ export default function home({ chip }) {
   const firmware = behind ? h('div', { class: 'notice info', role: 'note' }, h('span', null, behind === 1 ? '1 node can be updated. ' : behind + ' nodes can be updated. ',
     h('a', { class: 'link', href: '#/firmware' }, 'Open the Firmware page'))) : null;
 
+  // Usually played tomorrow, and likely to run out (service: web/forecast.rs).
+  const empty = visibleDevices(st).filter((d) => d.charge);
+  const charge = empty.length ? h('div', { class: 'notice info', role: 'note' }, h('span', null, 'Charge tonight: ',
+    empty.map((d, i) => [i ? ', ' : '', h('a', { class: 'link', href: '#/devices/' + d.address }, devLabel(d)), d.last_battery?.left_s != null ? ' (' + aboutTime(d.last_battery.left_s) + ' left)' : '']),
+    '. You usually play on ' + DAYS[empty[0].charge.weekday] + '.')) : null;
+
   const setup = setupPanel(st, boards, devs);
 
   const players = h('section', { class: 'panel c-br players', 'aria-labelledby': 'pl-h' },
@@ -112,6 +120,6 @@ export default function home({ chip }) {
     lines.length ? lines.map((l) => h('div', { class: 'ev' }, h('span', { class: 'mono muted' }, hhmm(l.time)), h('span', null, l.text))) : h('p', { class: 'sm muted' }, 'Nothing yet.'),
     h('a', { class: 'link', href: '#/diagnose' }, 'What happened →'));
 
-  return h('main', { class: 'main' }, header, updateNotice(st), clockNotice(st), ownAddressNotice(st), firmware,
+  return h('main', { class: 'main' }, header, updateNotice(st), clockNotice(st), ownAddressNotice(st), charge, firmware,
     h('div', { class: 'row grow' + (setup ? ' insetup' : '') }, h('div', { class: 'col grow2 homemain' }, setup, setup && !boards.length ? null : rooms), h('aside', { class: 'col side homeside' }, players, recent)));
 }

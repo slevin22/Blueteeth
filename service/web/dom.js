@@ -140,19 +140,25 @@ export function triIcon(size = 12) {
   return s('svg', { width: size, height: size, viewBox: '0 0 12 12', 'aria-hidden': 'true' }, s('path', { d: 'M6 1l5 10H1z', fill: 'currentColor' }));
 }
 // A device's battery: what it says now, else the last level any PC read (service: web/batteries.rs).
-// { percent, old }: old says how long ago, null while it's current. null: never read.
+// { percent, old, left }: left is how many seconds that lasts, null until it's learned (web/forecast.rs); old says how long ago, null while it's current. null: never read.
 export function batteryOf(d) {
-  if (d.connected && d.battery != null) return { percent: Math.round(d.battery), old: null };
+  if (d.connected && d.battery != null) return { percent: Math.round(d.battery), old: null, left: d.last_battery?.left_s ?? null };
   const last = d.last_battery;
   if (!last) return null;
   const m = Math.round(last.ago_s / 60);
   // Read by the PC it plays on, which says so every few minutes.
+  const left = last.left_s ?? null;
   const old = d.connected && m <= 11 ? null
     : m < 1 ? 'just now' : m < 60 ? m + ' min ago' : m < 48 * 60 ? Math.round(m / 60) + ' h ago' : Math.round(m / 1440) + ' days ago';
-  return { percent: last.percent, old };
+  return { percent: last.percent, old, left };
 }
 
-export const battSaid = (b) => b.percent + ' %' + (b.old ? ', ' + b.old : '');
+// "about 3 h"
+export function aboutTime(s) {
+  const m = s / 60, hours = Math.round(m / 60);
+  return 'about ' + (m < 55 ? Math.max(5, Math.round(m / 5) * 5) + ' min' : hours < 36 ? hours + ' h' : Math.round(hours / 24) + ' days');
+}
+export const battSaid = (b) => b.percent + ' %' + (b.left != null ? ', ' + aboutTime(b.left) + ' left' : '') + (b.old ? ', ' + b.old : '');
 
 // Joy-Cons used together are two devices behind one row: both halves, left first. Any other device is just itself.
 export const sideOf = (d) => d.joycon?.side || (/\(L\)/.test(d.name || '') ? 'left' : 'right');

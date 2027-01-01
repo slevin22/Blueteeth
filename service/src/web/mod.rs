@@ -71,6 +71,7 @@ pub mod devtools;
 pub mod diagnostics;
 pub mod edit;
 pub mod fitted_light;
+mod forecast;
 pub mod front;
 pub mod http;
 pub mod identity;

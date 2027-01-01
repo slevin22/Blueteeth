@@ -64,6 +64,9 @@ pub struct Level {
     pub connections: bool,
     /// A device's battery runs low.
     pub battery: bool,
+    /// A device should be charged tonight.
+    #[serde(default)]
+    pub charge: bool,
     /// A node's firmware update fails.
     pub update_failed: bool,
     /// The service stops answering.
@@ -197,6 +200,12 @@ impl Level {
         self.on && self.service_stopped
     }
 
+    /// Whether a device to charge tonight is said.
+    #[must_use]
+    pub fn charge(self) -> bool {
+        self.on && self.charge
+    }
+
     /// Whether a failed node update is said.
     #[must_use]
     pub fn update_failed(self) -> bool {
@@ -221,6 +230,7 @@ impl Level {
         self.on
             && (self.connections
                 || self.battery
+                || self.charge
                 || self.update_failed
                 || self.service_stopped
                 || self.sign_ins
@@ -247,6 +257,7 @@ impl Level {
             on: true,
             connections: true,
             battery: true,
+            charge: true,
             update_failed: true,
             service_stopped: true,
             sign_ins: true,

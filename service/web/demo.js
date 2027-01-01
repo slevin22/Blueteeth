@@ -122,7 +122,7 @@ export function createBackend() {
       { serial: E, any_console: true, name: 'Garage', switch2_heard: { controller: '98:E2:55:00:00:21', product: 0x2066, model: 'Joy-Con 2 (R)', console: '98:E2:55:00:00:97', rssi: -52 }, radio: true, plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: '0.22.0', identity: ident('2C:CF:67:04:B1:3D', '2C:CF:67:04:B1:3D', 2), bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2], max_devices: 8, status_light: 'on', quiet_light: false, tx_power_dbm: null }, signal_offset_db: 0, protocol: 1, devices: 0, max_devices: 8, frames_per_s: 40, dropped: 0, round_trip_ms: 1.1, delay: { typical_ms: 1.3, worst_ms: 3.6, from: 'checks' }, stutter: null },
     ],
     devices: [
-      dev('4C:B9:9B:11:2A:01', 'DualSense', { family: 'DualSense Wireless Controller', vendor_id: 0x054c, product_id: 0x0ce6, busid: '1-2', rssi: -52, battery: 80, reports_per_s: 250, latency_ms: 0.8, settings: { name: null, presentation: 'native', player: '1', joycon: 'pair', color: '#3b82f6' } }),
+      dev('4C:B9:9B:11:2A:01', 'DualSense', { family: 'DualSense Wireless Controller', vendor_id: 0x054c, product_id: 0x0ce6, busid: '1-2', rssi: -52, battery: 80, last_battery: { percent: 80, ago_s: 4, left_s: 29000 }, reports_per_s: 250, latency_ms: 0.8, settings: { name: null, presentation: 'native', player: '1', joycon: 'pair', color: '#3b82f6' } }),
       dev('04:03:D6:00:00:EC', 'Joy-Con (L)', { label: 'Joy-Con (L) + (R)', family: 'Switch Pro Controller, from Joy-Con', pair_with: '58:2F:40:00:00:D3', rssi: -63, battery: 55, settings: { name: null, presentation: 'native', player: 'auto', joycon: 'pair', joycon_partner: '', handoff: 'default', color: '#0ea5e9' } }),
       // The right half dropped and came back through the Bedroom node: still one pair.
       dev('58:2F:40:00:00:D3', 'Joy-Con (R)', { node: B, label: 'Joy-Con (L) + (R)', family: 'Switch Pro Controller, from Joy-Con', busid: '1-1', pair_with: '04:03:D6:00:00:EC', rssi: -66, battery: 60, settings: { name: null, presentation: 'native', player: 'auto', joycon: 'pair', joycon_partner: '', handoff: 'default', color: '#ef4444' } }),
@@ -137,9 +137,9 @@ export function createBackend() {
           readings: [{ node: A, node_name: 'TV shelf', dbm: -71, corrected: -71, skipped: null }, { node: B, node_name: 'Bedroom', dbm: -58, corrected: -58, skipped: null }] },
         room_events: [{ kind: 'handoff', node: A, node_name: 'TV shelf', rssi: -82, seconds: 30, status: null, ago_s: 125 }] }),
       // Pinned to 4 and asleep: its slot is held for it.
-      dev('B8:78:26:5F:11:90', 'Switch 2 Pro Controller', { connected: false, last_battery: { percent: 65, ago_s: 7800 }, node: null, family: 'Switch Pro Controller', latency_ms: null, reports_per_s: 0, settings: { name: null, presentation: 'native', player: '4', joycon: 'pair', joycon_partner: '' } }),
+      dev('B8:78:26:5F:11:90', 'Switch 2 Pro Controller', { connected: false, last_battery: { percent: 65, ago_s: 7800, left_s: 93600 }, node: null, family: 'Switch Pro Controller', latency_ms: null, reports_per_s: 0, settings: { name: null, presentation: 'native', player: '4', joycon: 'pair', joycon_partner: '' } }),
       dev('00:22:D7:7E:41:AA', 'Wii U Pro Controller', { connected: false, node: null, family: 'Wii U Pro Controller', reports_per_s: 0, latency_ms: null, settings: { name: null, presentation: 'xbox360', player: 'auto', joycon: 'pair' } }),
-      dev('A4:11:62:09:3C:5D', 'DualShock 4', { connected: false, last_battery: { percent: 10, ago_s: 260000 }, node: null, family: 'DualShock 4', reports_per_s: 0, latency_ms: null }),
+      dev('A4:11:62:09:3C:5D', 'DualShock 4', { connected: false, last_battery: { percent: 10, ago_s: 260000, left_s: 2700 }, charge: { day: 20819, weekday: new Date(Date.now() + 864e5).getDay() === 0 ? 6 : new Date(Date.now() + 864e5).getDay() - 1, usual_s: 7200 }, node: null, family: 'DualShock 4', reports_per_s: 0, latency_ms: null }),
       dev('98:B6:E9:3C:11:0F', 'Joy-Con (R)', { connected: false, node: null, family: 'Switch Pro Controller, from Joy-Con', reports_per_s: 0, latency_ms: null }),
     ],
     players: { slots: 4, on_leave: 'keep', pinned_away: 'hold', assigned: {}, names: {}, live: {}, unnumbered: [] },
@@ -151,7 +151,7 @@ export function createBackend() {
   // The other server's (GET /computers/<id>/adapters): one it runs as a node.
   const otherAdapters = { supported: true, system: 'Linux', adapters: [{ key: 'b1c2d3e4f5a6', description: 'TP-Link UB500 Adapter', ready: true, driver: 'btusb', used: true, stopped: false, node: null, status: 'running', plugged_in: true }], job: null };
   const settings = {
-    general: { autostart: true, open_on_start: 'first_run', window: 'app', reuse_window: true, theme: 'dark', notifications: { on: false, connections: false, battery: false, update_failed: false, service_stopped: false, sign_ins: false, new_version: false }, check_updates: true, update_channel: 'release' },
+    general: { autostart: true, open_on_start: 'first_run', window: 'app', reuse_window: true, theme: 'dark', notifications: { on: false, connections: false, battery: false, charge: false, update_failed: false, service_stopped: false, sign_ins: false, new_version: false }, check_updates: true, update_channel: 'release' },
     controllers: { presentation: 'native', nintendo_layout: 'label', joycon: 'pair', deadzone: 0, rumble: 100, battery_warning: 20, idle_minutes: 15, player_colours: {}, touchpad: { computer: 'mouse', console: 'stick', sensitivity: { mouse: 50, stick: 50, swipes: 50 }, glide: 0, corners: { top_left: 'Back', top_right: 'Share', bottom_left: 'Back', bottom_right: 'Share' }, swipes: { up: 'Up', down: 'Down', left: 'Left', right: 'Right' } } },
     players: { slots: 4, on_leave: 'keep', pinned_away: 'hold' },
     quick_popup: { show_on: 'all', computers: [], corner: 'top' },
@@ -640,7 +640,7 @@ export function createBackend() {
 
   // The service's defaults (settings.rs), for Reset settings to defaults.
   const defaults = () => ({
-    general: { autostart: true, open_on_start: 'first_run', window: 'app', reuse_window: true, theme: 'dark', notifications: { on: false, connections: false, battery: false, update_failed: false, service_stopped: false, sign_ins: false, new_version: false }, check_updates: true, update_channel: 'release' },
+    general: { autostart: true, open_on_start: 'first_run', window: 'app', reuse_window: true, theme: 'dark', notifications: { on: false, connections: false, battery: false, charge: false, update_failed: false, service_stopped: false, sign_ins: false, new_version: false }, check_updates: true, update_channel: 'release' },
     controllers: { presentation: 'native', nintendo_layout: 'label', joycon: 'pair', deadzone: 0, rumble: 100, battery_warning: 20, idle_minutes: 15, player_colours: {}, touchpad: { computer: 'mouse', console: 'stick', sensitivity: { mouse: 50, stick: 50, swipes: 50 }, glide: 0, corners: { top_left: 'Back', top_right: 'Share', bottom_left: 'Back', bottom_right: 'Share' }, swipes: { up: 'Up', down: 'Down', left: 'Left', right: 'Right' } } },
     players: { slots: 4, on_leave: 'keep', pinned_away: 'hold' },
     pairing: { scan_seconds: 20, bootsel_pairing: true, unknown: 'refuse', search_node: '' },

@@ -106,6 +106,29 @@ pub struct StateDevice {
     /// What the owner set for it.
     #[serde(default)]
     pub settings: OwnSettings,
+    /// Its battery's last level, and how long that lasts.
+    #[serde(default)]
+    pub last_battery: Option<LastBattery>,
+    /// To be charged tonight (an older service: none).
+    #[serde(default)]
+    pub charge: Option<Charge>,
+}
+
+/// The service's forecast of a battery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct LastBattery {
+    /// How long it lasts, in seconds, where known.
+    #[serde(default)]
+    pub left_s: Option<u32>,
+}
+
+/// A device that's usually played tomorrow and likely won't last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct Charge {
+    /// That day's number: said once for each.
+    pub day: i64,
+    /// Its weekday, Monday 0.
+    pub weekday: usize,
 }
 
 /// A device's own settings, as far as notifications need them.
@@ -208,6 +231,8 @@ pub struct Notifier {
     misses: u32,
     /// Devices already warned about a low battery.
     warned_low: BTreeSet<String>,
+    /// Devices said to need charging, and for which day.
+    charge: BTreeMap<String, i64>,
     /// When each source last had a notification.
     shown: BTreeMap<String, Instant>,
 }
@@ -499,8 +524,58 @@ impl Notifier {
                 }
             }
         }
+        if rules.level.charge() {
+            self.charge_notices(next, now, &mut out);
+        }
         self.last = Some(next.clone());
         tidy(out, &mut self.shown, now)
+    }
+}
+
+const WEEKDAYS: [&str; 7] = [
+    "Mondays",
+    "Tuesdays",
+    "Wednesdays",
+    "Thursdays",
+    "Fridays",
+    "Saturdays",
+    "Sundays",
+];
+
+/// "about 3 hours": how long a battery lasts.
+fn about(seconds: u32) -> String {
+    let minutes = seconds / 60;
+    match (minutes + 30) / 60 {
+        0 => format!("about {} minutes", (minutes / 5 * 5).max(5)),
+        1 => "about an hour".to_owned(),
+        hours => format!("about {hours} hours"),
+    }
+}
+
+impl Notifier {
+    /// Devices to charge tonight, each once for the day it's needed on.
+    fn charge_notices(&mut self, next: &Detail, now: Instant, out: &mut Vec<Notice>) {
+        for device in &next.devices {
+            let Some(charge) = device.charge else {
+                continue;
+            };
+            let free = due(&self.shown, &device.address, now)
+                && !out.iter().any(|n| n.source == device.address);
+            if !free || self.charge.get(&device.address) == Some(&charge.day) {
+                continue;
+            }
+            self.charge.insert(device.address.clone(), charge.day);
+            let left = device.last_battery.and_then(|b| b.left_s);
+            let left = left.map_or("Its battery is low.".to_owned(), |s| {
+                format!("Its battery lasts {} more.", about(s))
+            });
+            let day = WEEKDAYS.get(charge.weekday).unwrap_or(&"that day");
+            out.push(notice(
+                &device.address,
+                format!("Charge {} tonight", device.display_name()),
+                format!("{left} You usually play on {day}."),
+            ));
+        }
     }
 }
 
@@ -560,6 +635,8 @@ mod tests {
             node: node.map(str::to_owned),
             battery,
             settings: OwnSettings::default(),
+            last_battery: None,
+            charge: None,
         }
     }
 
@@ -654,6 +731,31 @@ mod tests {
             };
             assert!(diff(&base(), &after, rules).is_empty(), "{level:?}");
         }
+    }
+
+    #[test]
+    fn charging_is_said_once_for_each_day_it_is_needed_on() {
+        let rules = Rules {
+            level: Level::all(),
+            battery_warning: 20,
+        };
+        let mut n = Notifier::new();
+        let t = Instant::now();
+        let mut on = |day, after| {
+            let mut d = base();
+            d.devices[0].last_battery = Some(LastBattery { left_s: Some(3700) });
+            d.devices[0].charge = Some(Charge { day, weekday: 4 });
+            let at = t + Duration::from_secs(after);
+            n.observe(Poll::Answered(Some(&d)), rules, at)
+        };
+        let said = on(7, 0);
+        assert_eq!(titles(&said), ["Charge Pad A tonight"]);
+        assert_eq!(
+            said[0].body,
+            "Its battery lasts about an hour more. You usually play on Fridays."
+        );
+        assert!(on(7, 4000).is_empty());
+        assert_eq!(on(14, 8000).len(), 1);
     }
 
     #[test]

@@ -141,7 +141,7 @@ function body(id) {
         ['Without the window: briefly press the ', b('BOOTSEL'), ' button on a running node. It pairs the first controller, keyboard or mouse in pairing mode, and its light blinks fast meanwhile. Turn this on in ', b('Settings → Pairing'), '.'],
         ['Joy-Con: the two halves play ', b('together'), ' as one controller. To use each ', b('on its own'), ', change it on the device’s page in ', go('#/devices', 'Devices'), '.'],
         [b('Find a device'), ': in ', go('#/devices', 'Devices'), ', click a row to open its settings, or a column heading to sort. With eight devices or more you can also search and filter.'],
-        [b('Battery'), ': the table in Devices shows each device’s battery. A dim one is the last level known.'],
+        [b('Battery'), ': the table in Devices shows each device’s battery. A dim one is the last level known. Once Blueteeth has seen it fall by 10 %, the device’s page also says about how long it lasts. ', b('A device should be charged tonight'), ' in Settings → General → Notifications reminds you the evening before a day you usually play.'],
         ['To remove a device, open it in Devices and choose ', b('Forget device…'), ' It then needs pairing mode to connect again.'],
         ['Paired, but it won’t connect? Put it in pairing mode and pair it again: the new pairing replaces the old one, and its name, icon and settings stay.']),
     ];

@@ -69,6 +69,9 @@ pub struct Notifications {
     pub connections: bool,
     /// A device's battery runs low (below `controllers.battery_warning`).
     pub battery: bool,
+    /// The evening before a device is usually played, if its battery won't
+    /// last.
+    pub charge: bool,
     /// A node's firmware update fails.
     pub update_failed: bool,
     /// The service stops answering.
@@ -87,6 +90,7 @@ impl<'de> Deserialize<'de> for Notifications {
             on: bool,
             connections: bool,
             battery: bool,
+            charge: bool,
             update_failed: bool,
             service_stopped: bool,
             sign_ins: bool,
@@ -104,6 +108,7 @@ impl<'de> Deserialize<'de> for Notifications {
                 on: k.on,
                 connections: k.connections,
                 battery: k.battery,
+                charge: k.charge,
                 update_failed: k.update_failed,
                 service_stopped: k.service_stopped,
                 sign_ins: k.sign_ins,

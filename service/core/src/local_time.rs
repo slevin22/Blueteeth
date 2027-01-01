@@ -32,13 +32,18 @@ impl LocalClock {
     /// Minutes since midnight and the weekday (Monday 1); `None` if the
     /// system doesn't say.
     pub fn now(&mut self) -> Option<(u16, u8)> {
+        self.minutes().map(day_time)
+    }
+
+    /// Minutes since 1970 in local time; `None` if the system doesn't say.
+    pub fn minutes(&mut self) -> Option<i64> {
         if self.asked.is_none_or(|at| at.elapsed() >= ASK_EVERY) {
             self.asked = Some(Instant::now());
             self.ahead_min = ahead().or(self.ahead_min);
         }
         let utc = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
         let utc_min = i64::try_from(utc.as_secs() / 60).ok()?;
-        Some(day_time(utc_min + self.ahead_min?))
+        Some(utc_min + self.ahead_min?)
     }
 }
 

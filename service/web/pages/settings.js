@@ -54,6 +54,7 @@ function perServer(path, { label, hint, mine, setMine, make, id }) {
 const KINDS = [
   ['connections', 'A device connects or disconnects'],
   ['battery', 'A device’s battery is low', 'Below “Warn when battery is below” in Controller defaults, or 15 % if that’s off.'],
+  ['charge', 'A device should be charged tonight', 'From 17:00, if its battery likely won’t last and you usually play with it on the next day. It takes about two weeks to learn that.'],
   ['update_failed', 'A node’s firmware update fails'],
   ['service_stopped', 'The Blueteeth service stops answering'],
   ['sign_ins', 'A phone or tablet signs in to this window'],

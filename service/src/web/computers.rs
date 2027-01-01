@@ -592,6 +592,7 @@ impl Shared {
             "automations": automations,
             "players": state["players"],
             "batteries": self.batteries_status(),
+            "charge": self.charge_status(),
             "rebalance": self.rebalance_status(),
         })
     }

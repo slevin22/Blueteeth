@@ -4,29 +4,40 @@
 //! Only the PC a device plays on reads its battery. Every server tells the
 //! others the levels it knows in its status, and each keeps the newest, in
 //! `device-batteries.toml` beside the settings. The state's devices have
-//! `last_battery`: `{"percent", "ago_s"}`, or null.
+//! `last_battery`: `{"percent", "ago_s", "left_s"}`, or null; `left_s` is how
+//! long that lasts, once [`super::forecast`] has learned it. `charge` says to
+//! charge it tonight, or is null.
 
 // =============================================================================
 // Imports
 // =============================================================================
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use log::warn;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use super::forecast::{self, Charge, Habit};
 use super::Shared;
+use crate::local_time::LocalClock;
 
 // =============================================================================
 // Constants
 // =============================================================================
 
 const FILE: &str = "device-batteries.toml";
+const HABITS_FILE: &str = "device-habits.toml";
+
+/// How often the habits are saved, if only time has passed.
+const SAVE_HABITS: Duration = Duration::from_secs(5 * 60);
+
+/// A device with input in the last while is being played.
+const PLAYING: Duration = Duration::from_secs(5 * 60);
 
 /// How often the connected devices are looked at.
 const EVERY: Duration = Duration::from_secs(5);
@@ -56,17 +67,37 @@ struct Level {
     percent: u8,
     /// Seconds since 1970.
     at: u64,
+    /// How long each percent lasts, in seconds, if the server that read it
+    /// knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    per_percent: Option<u32>,
+}
+
+/// What this server learned of the devices that play on it.
+#[derive(Debug, Default)]
+struct Habits {
+    of: BTreeMap<String, Habit>,
+    clock: LocalClock,
+    looked: Option<Instant>,
+    saved: Option<Instant>,
+    /// Which to charge tonight.
+    charge: BTreeMap<String, Charge>,
 }
 
 /// The levels known, by address.
 #[derive(Debug, Default)]
 pub struct Batteries {
     levels: Mutex<BTreeMap<String, Level>>,
+    habits: Mutex<Habits>,
 }
 
 impl Batteries {
     fn levels(&self) -> MutexGuard<'_, BTreeMap<String, Level>> {
         self.levels.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn habits(&self) -> MutexGuard<'_, Habits> {
+        self.habits.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -76,6 +107,10 @@ fn note(levels: &mut BTreeMap<String, Level>, address: &str, level: Level) -> bo
     let news = known.is_none_or(|k| {
         level.at >= k.at + NOTE_AGAIN_S || (level.at > k.at && level.percent != k.percent)
     });
+    let level = Level {
+        per_percent: level.per_percent.or(known.and_then(|k| k.per_percent)),
+        ..level
+    };
     if news {
         levels.insert(address.to_owned(), level);
     }
@@ -93,8 +128,14 @@ fn note(levels: &mut BTreeMap<String, Level>, address: &str, level: Level) -> bo
 fn theirs(level: Level, now: u64) -> Option<Level> {
     (level.at <= now + AHEAD_S).then(|| Level {
         percent: level.percent.min(100),
+        per_percent: level.per_percent,
         at: level.at.min(now),
     })
+}
+
+/// To the nearest second.
+fn whole_seconds(passed: Duration) -> u32 {
+    u32::try_from((passed + Duration::from_millis(500)).as_secs()).unwrap_or(u32::MAX)
 }
 
 fn seconds(time: SystemTime) -> u64 {
@@ -137,6 +178,63 @@ impl Shared {
             Ok(levels) => *self.batteries.levels() = levels,
             Err(e) => warn!("ignoring {}: {e}", path.display()),
         }
+        let path = path.with_file_name(HABITS_FILE);
+        if let Ok(text) = crate::private_files::read_to_string(&path) {
+            match toml::from_str(&text) {
+                Ok(habits) => self.batteries.habits().of = habits,
+                Err(e) => warn!("ignoring {}: {e}", path.display()),
+            }
+        }
+    }
+
+    /// Learns from the devices that play here, `read` with their levels and
+    /// whether they're being played; forgets those not in `known`, if given.
+    /// Gives each level how long a percent lasts.
+    fn learn_habits(
+        &self,
+        read: &mut [(String, Level)],
+        playing: &BTreeSet<String>,
+        known: Option<&BTreeSet<&str>>,
+    ) {
+        let now = Instant::now();
+        let mut habits = self.batteries.habits();
+        let habits = &mut *habits;
+        let passed = habits.looked.map_or(0, |at| whole_seconds(now - at));
+        // The computer slept in between: that's no time played.
+        let passed = if passed > 30 { 0 } else { passed };
+        habits.looked = Some(now);
+        let minutes = habits.clock.minutes();
+        let mut save = habits.saved.is_none_or(|at| now - at >= SAVE_HABITS);
+        for (address, level) in read {
+            let habit = habits.of.entry(address.clone()).or_default();
+            save |= habit.level(level.percent, passed);
+            level.per_percent = habit.per_percent();
+            if let (Some(minutes), true) = (minutes, playing.contains(address)) {
+                habit.played(forecast::day_of(minutes), passed);
+            }
+        }
+        if let Some(known) = known {
+            habits
+                .of
+                .retain(|address, _| known.contains(address.as_str()));
+        }
+        if let Some(minutes) = minutes {
+            for habit in habits.of.values_mut() {
+                habit.played(forecast::day_of(minutes), 0);
+            }
+            let levels = self.batteries.levels();
+            let charge = habits.of.iter().filter_map(|(address, habit)| {
+                let level = levels.get(address)?;
+                let charge = habit.charge(minutes, level.percent, level.per_percent)?;
+                Some((address.clone(), charge))
+            });
+            habits.charge = charge.collect();
+        }
+        let Some(path) = self.batteries_path().filter(|_| save) else {
+            return;
+        };
+        habits.saved = Some(now);
+        save_private(&path.with_file_name(HABITS_FILE), &habits.of);
     }
 
     /// Notes the levels of the devices connected here, and what the other
@@ -156,11 +254,19 @@ impl Shared {
             connected
                 .filter_map(|d| {
                     let percent = d.battery?.min(100);
-                    Some((d.address.clone(), Level { percent, at }))
+                    let per_percent = None;
+                    let level = Level {
+                        percent,
+                        at,
+                        per_percent,
+                    };
+                    Some((d.address.clone(), level))
                 })
                 .collect()
         };
         // What is read here is newer than anything they say of it.
+        let playing = self.devices_with_input(PLAYING);
+        self.learn_habits(&mut read, &playing, all_known.then_some(&known));
         let here: BTreeSet<String> = read.iter().map(|(address, _)| address.clone()).collect();
         for (_, _, status) in self.computers().remote_status() {
             let said = status["batteries"].as_object().into_iter().flatten();
@@ -187,15 +293,22 @@ impl Shared {
         let (Some(levels), Some(path)) = (news, self.batteries_path()) else {
             return;
         };
-        let saved = toml::to_string(&levels)
-            .map_err(|e| e.to_string())
-            .and_then(|text| {
-                crate::private_files::write_private(&path, text.as_bytes())
-                    .map_err(|e| e.to_string())
-            });
-        if let Err(e) = saved {
-            warn!("can't save {}: {e}", path.display());
-        }
+        save_private(&path, &levels);
+    }
+
+    /// The devices that play here and had input in the last `within`.
+    fn devices_with_input(&self, within: Duration) -> BTreeSet<String> {
+        let model = self.model();
+        let connected = model.devices.iter().filter(|d| d.connected);
+        connected
+            .filter(|d| d.last_input.is_some_and(|at| at.elapsed() < within))
+            .map(|d| d.address.clone())
+            .collect()
+    }
+
+    /// The devices to charge tonight, for this server's status to the others.
+    pub(super) fn charge_status(&self) -> Value {
+        json!(self.batteries.habits().charge)
     }
 
     /// The levels known, for this server's status to the others.
@@ -203,15 +316,39 @@ impl Shared {
         json!(*self.batteries.levels())
     }
 
-    /// Gives each of the state's devices its `last_battery`.
+    /// Gives each of the state's devices its `last_battery` and `charge`.
     pub(super) fn add_batteries(&self, state: &mut Value, now: SystemTime) {
+        let mut charge = BTreeMap::new();
+        for (_, _, status) in self.computers().remote_status() {
+            if let Ok(theirs) = BTreeMap::<String, Charge>::deserialize(&status["charge"]) {
+                charge.extend(theirs);
+            }
+        }
+        charge.extend(self.batteries.habits().charge.clone());
         let levels = self.batteries.levels();
         let now = seconds(now);
         for device in state["devices"].as_array_mut().into_iter().flatten() {
             let level = device["address"].as_str().and_then(|a| levels.get(a));
-            device["last_battery"] = json!(level
-                .map(|l| { json!({ "percent": l.percent, "ago_s": now.saturating_sub(l.at) }) }));
+            device["last_battery"] = json!(level.map(|l| json!({
+                "percent": l.percent,
+                "ago_s": now.saturating_sub(l.at),
+                "left_s": l.per_percent.map(|each| each.saturating_mul(l.percent.into())),
+            })));
+            let address = device["address"].as_str();
+            device["charge"] = json!(address.and_then(|a| charge.get(a)));
         }
+    }
+}
+
+/// Saves `what` in the file at `path`, for the service alone.
+fn save_private(path: &Path, what: &impl Serialize) {
+    let saved = toml::to_string(what)
+        .map_err(|e| e.to_string())
+        .and_then(|text| {
+            crate::private_files::write_private(path, text.as_bytes()).map_err(|e| e.to_string())
+        });
+    if let Err(e) = saved {
+        warn!("can't save {}: {e}", path.display());
     }
 }
 
@@ -231,7 +368,11 @@ mod tests {
     #[test]
     fn the_newest_level_is_kept_and_a_steady_one_noted_now_and_then() {
         let mut levels = BTreeMap::new();
-        let level = |percent, at| Level { percent, at };
+        let level = |percent, at| Level {
+            percent,
+            at,
+            per_percent: None,
+        };
         assert!(note(&mut levels, PAD, level(80, 1000)));
         assert!(!note(&mut levels, PAD, level(80, 1005)), "the same");
         assert!(note(&mut levels, PAD, level(79, 1010)));
@@ -246,7 +387,11 @@ mod tests {
 
     #[test]
     fn a_level_from_a_clock_far_ahead_is_left_out() {
-        let level = |percent, at| Level { percent, at };
+        let level = |percent, at| Level {
+            percent,
+            at,
+            per_percent: None,
+        };
         assert_eq!(theirs(level(80, 900), 1000), Some(level(80, 900)));
         assert_eq!(theirs(level(120, 1005), 1000), Some(level(100, 1000)));
         assert_eq!(theirs(level(80, 1600), 1000), None);
@@ -270,6 +415,7 @@ mod tests {
             Level {
                 percent: 45,
                 at: 1000,
+                per_percent: Some(300),
             },
         );
         std::fs::write(dir.join(FILE), toml::to_string(&levels).unwrap()).unwrap();
@@ -281,7 +427,7 @@ mod tests {
         shared.add_batteries(&mut state, UNIX_EPOCH + Duration::from_secs(1060));
         assert_eq!(
             state["devices"][0]["last_battery"],
-            json!({"percent": 45, "ago_s": 60})
+            json!({"percent": 45, "ago_s": 60, "left_s": 45 * 300})
         );
         assert_eq!(state["devices"][1]["last_battery"], Value::Null);
         std::fs::remove_dir_all(&dir).unwrap();
