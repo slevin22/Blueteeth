@@ -1,4 +1,5 @@
-import { store, emit, patchSettings, startScan, stopScan, clearScan, pairDevice, pairInput, dismissPair, isAdmin, looksOnly, isLimited } from '../api.js';
+import { store, emit, patchSettings, startScan, stopScan, clearScan, pairDevice, pairInput, dismissPair, isAdmin, looksOnly, isLimited, LAN } from '../api.js';
+import { addTvBox } from './tvs.js';
 import { h, group, choose, notice, note, savedBadge, nodeName, nodeLabel, andList, refusal, weakPct, realNodes } from '../dom.js';
 
 const HINTS = [
@@ -122,8 +123,7 @@ function findPanel(st, scan, able, which, old) {
     ui.pairError ? notice(refusal(ui.pairError)) : null,
     nodes, skipped, list,
     hidden ? h('p', { class: 'sm muted' }, hidden + ' other ' + (hidden === 1 ? 'device' : 'devices') + ' hidden. Tick “Show keyboards, mice and other devices” to see ' + (hidden === 1 ? 'it' : 'them') + '.') : null,
-    h('p', { class: 'note topgap' }, 'Most devices remember only one host, so once paired with Blueteeth a device forgets its pairing with this PC’s own Bluetooth.'),
-    phoneLink(st));
+    h('p', { class: 'note topgap' }, 'Most devices remember only one host, so once paired with Blueteeth a device forgets its pairing with this PC’s own Bluetooth.'));
 }
 
 function promptBox(job) {
@@ -212,12 +212,23 @@ function pairPanel(st, job) {
     job.prompt ? null : h('div', { class: 'wrap gap8 topgap' }, h('button', { type: 'button', class: 'act', onclick: () => { pairInput('reject'); } }, 'Cancel')));
 }
 
-// A phone isn't paired over Bluetooth: it scans a code on its own page, which also says why it can't now.
-function phoneLink(st) {
-  if (!st.guests || looksOnly() || isLimited()) return null;
-  return h('div', { class: 'stack6 topgap' },
-    h('a', { class: 'act self', href: '#/playphone' }, 'Use a phone as a controller →'),
-    h('p', { class: 'note nomar' }, 'A phone needs no pairing mode: it scans a code and plays in its browser.'));
+// What is added in another way, each on its own page, which also says why it can't be now.
+function otherWays(st) {
+  if (looksOnly() || isLimited()) return null;
+  const admin = isAdmin();
+  const ways = [
+    st.guests ? ['A phone as a controller', 'It scans a code and plays in its browser.', '#/playphone', 'Add a phone'] : null,
+    admin && Array.isArray(st.tvs) ? ['A TV box', 'Google TV or Android TV, to control with your devices.', '#/tvs', 'Add a TV box', addTvBox] : null,
+    admin ? ['A game console', 'A node plugged into it passes your controllers on.', '#/guide/console', 'How to connect one'] : null,
+    admin ? ['A node', 'Set up a Pico or ESP32 board.', '#/firmware', 'Set up a node'] : null,
+    admin && !LAN && st.features?.computers ? ['Another PC', 'It shares your nodes and controllers.', '#/network', 'Add a server'] : null,
+  ].filter(Boolean);
+  if (!ways.length) return null;
+  return h('section', { class: 'panel c-br', 'aria-labelledby': 'ways-h' },
+    h('h2', { id: 'ways-h', class: 'h2' }, 'Add something else'),
+    h('ul', { class: 'ways' }, ways.map(([what, how, href, label, onclick]) => h('li', { 'data-key': href },
+      h('span', { class: 'strong' }, what), h('span', { class: 'sm muted' }, how),
+      h('a', { class: 'act', href, onclick }, label + ' →')))));
 }
 
 export default function pair({ chip }) {
@@ -268,5 +279,6 @@ export default function pair({ chip }) {
 
   return h('main', { class: 'main' },
     h('header', { class: 'panel head' }, h('h1', { class: 'h1' }, 'Pair a device'), chip(), steps),
-    h('div', { class: 'row grow pairrow' }, ready, job ? pairPanel(st, job) : findPanel(st, scan, able, which, old)));
+    h('div', { class: 'row grow pairrow' }, ready, job ? pairPanel(st, job) : findPanel(st, scan, able, which, old)),
+    job ? null : otherWays(st));
 }

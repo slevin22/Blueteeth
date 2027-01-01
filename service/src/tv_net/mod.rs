@@ -9,13 +9,14 @@
 //! - [`search`]: the boxes there are.
 //!
 //! The box's certificate is its own, so it is pinned: the code proves it when
-//! pairing, and only the one seen then is taken later.
+//! pairing, and only the one seen then is taken later. That also tells a box
+//! whose address has changed from the others that [`search`] finds.
 
 // =============================================================================
 // Imports
 // =============================================================================
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpStream};
 use std::path::Path;
@@ -165,6 +166,17 @@ struct LinkState {
     problem: Mutex<Option<String>>,
     /// To end a read that waits.
     socket: Mutex<Option<TcpStream>>,
+}
+
+/// What a link tells its owner, and how it looks for a box that is gone from
+/// its address.
+struct Around<C, M, F> {
+    /// It's ready, or no longer.
+    changed: C,
+    /// The box has another address now.
+    moved: M,
+    /// Where there are boxes.
+    find: F,
 }
 
 /// Takes the one certificate, or when pairing any.
@@ -436,6 +448,8 @@ impl Pairing {
 impl Link {
     /// Connects to the box at `host` with certificate `pinned`, and again
     /// whenever that ends. `changed` is called as it's ready or no longer.
+    /// If the box isn't there, it's looked for on the home network; `moved` is
+    /// called with the address it was found at.
     ///
     /// # Errors
     /// No thread could be started.
@@ -444,22 +458,42 @@ impl Link {
         me: Identity,
         pinned: String,
         changed: impl Fn() + Send + 'static,
+        moved: impl Fn(IpAddr) + Send + 'static,
     ) -> io::Result<Self> {
-        Self::open_at(SocketAddr::new(host, REMOTE_PORT), me, pinned, changed)
+        let find = || {
+            let found = search().unwrap_or_else(|e| {
+                debug!("TV boxes can't be looked for: {e}");
+                BTreeMap::new()
+            });
+            let hosts = found.into_keys();
+            hosts
+                .map(|host| SocketAddr::new(host, REMOTE_PORT))
+                .collect()
+        };
+        let around = Around {
+            changed,
+            moved: move |to: SocketAddr| moved(to.ip()),
+            find,
+        };
+        Self::open_at(SocketAddr::new(host, REMOTE_PORT), me, pinned, around)
     }
 
     fn open_at(
         to: SocketAddr,
         me: Identity,
         pinned: String,
-        changed: impl Fn() + Send + 'static,
+        around: Around<
+            impl Fn() + Send + 'static,
+            impl Fn(SocketAddr) + Send + 'static,
+            impl Fn() -> Vec<SocketAddr> + Send + 'static,
+        >,
     ) -> io::Result<Self> {
         let (tx, rx) = mpsc::channel();
         let state = Arc::new(LinkState::default());
         let keeping = state.clone();
         thread::Builder::new()
             .name("tv box".into())
-            .spawn(move || keep_up(to, &me, &pinned, &rx, &keeping, &changed))?;
+            .spawn(move || keep_up(to, &me, &pinned, &rx, &keeping, &around))?;
         Ok(Self { to: tx, state })
     }
 
@@ -497,18 +531,49 @@ impl LinkState {
     }
 }
 
+/// Connects to the box at `to`, or wherever it is now: `to` is that then.
+fn reach(
+    to: &mut SocketAddr,
+    me: &Identity,
+    pinned: &str,
+    state: &LinkState,
+    around: &Around<impl Fn(), impl Fn(SocketAddr), impl Fn() -> Vec<SocketAddr>>,
+) -> Result<Stream, TvError> {
+    let why = match connect(*to, me, Some(pinned)) {
+        Ok(stream) => return Ok(stream),
+        Err(why) => why,
+    };
+    for other in (around.find)() {
+        if state.is_over() {
+            break;
+        }
+        if other == *to {
+            continue;
+        }
+        // Only the one that was paired has the certificate.
+        if let Ok(stream) = connect(other, me, Some(pinned)) {
+            info!("TV box: it has another address now");
+            *to = other;
+            (around.moved)(other);
+            return Ok(stream);
+        }
+    }
+    Err(why)
+}
+
 /// Connects, and again, until the link is over.
 fn keep_up(
-    to: SocketAddr,
+    mut to: SocketAddr,
     me: &Identity,
     pinned: &str,
     keys: &mpsc::Receiver<Held>,
     state: &LinkState,
-    changed: &dyn Fn(),
+    around: &Around<impl Fn(), impl Fn(SocketAddr), impl Fn() -> Vec<SocketAddr>>,
 ) {
+    let changed = &around.changed;
     let mut tries = 0;
     while !state.is_over() {
-        let ended = match connect(to, me, Some(pinned)) {
+        let ended = match reach(&mut to, me, pinned, state, around) {
             Ok(stream) => match stream.sock.try_clone() {
                 Ok(socket) => {
                     *lock(&state.socket) = Some(socket);

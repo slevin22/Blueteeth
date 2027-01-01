@@ -85,7 +85,7 @@ function byNetwork(st, f) {
     h('form', { onsubmit: (e) => { e.preventDefault(); ask(f.host); } }, h('label', { for: 'tv-host', class: 'lbl block' }, 'Or its address'),
       h('div', { class: 'wrap gap8' }, h('input', { id: 'tv-host', class: 'fld mono', value: f.host, placeholder: '192.168.1.20', autocomplete: 'off', oninput: (e) => { f.host = e.target.value; } }),
         h('button', { type: 'submit', class: 'act', disabled: !!f.busy }, f.busy === 'pair' ? 'Asking the TV…' : 'Pair')),
-      h('p', { class: 'note' }, 'On the TV: Settings → Network & Internet, your network. Give it a fixed address in your router, or it’s lost when that changes.')),
+      h('p', { class: 'note' }, 'On the TV: Settings → Network & Internet, your network. If the address changes later, Blueteeth finds the box again by itself, unless a router separates them.')),
     h('div', null, h('button', { type: 'button', class: 'act', onclick: close }, 'Cancel'))];
 }
 
@@ -99,8 +99,43 @@ function addForm(st, f) {
     saveFailed(store, 'tvs'));
 }
 
+// ---------- changing one ----------
+export function addTvBox() { if (!store.ui.tvAdd) open({}); }
+
+// Reached both ways: one of them goes first.
+const both = (t) => !!t.node && !!t.network;
+
+function editForm(t) {
+  const f = store.ui.tvEdit;
+  const shut = () => { store.ui.tvEdit = null; store.saved.tvs = undefined; emit(); };
+  const save = async (e) => {
+    e.preventDefault();
+    const name = f.name.trim(), host = (f.host ?? t.network?.host ?? '').trim();
+    const next = { ...(both(t) && f.first !== !!t.network_first ? { network_first: f.first } : {}), ...(name !== t.name ? { name } : {}), ...(t.network && host !== t.network.host ? { host } : {}) };
+    if (!Object.keys(next).length) return shut();
+    f.busy = true; emit();
+    const r = await saveTv(t.id, next);
+    f.busy = false;
+    if (r && store.ui.tvEdit === f) store.ui.tvEdit = null;
+    emit();
+  };
+  return h('li', { class: 'qscard tvedit', 'data-key': t.id }, h('form', { class: 'stackg', 'aria-label': 'Edit ' + t.name, onsubmit: save },
+    h('div', { class: 'cols' },
+      h('div', { class: 'colc' }, h('label', { for: 'tve-name', class: 'lbl block' }, 'Name'),
+        h('input', { id: 'tve-name', class: 'fld', 'data-focus': '', value: f.name, maxlength: 40, required: true, autocomplete: 'off', oninput: (e) => { f.name = e.target.value; } })),
+      t.network ? h('div', { class: 'colc' }, h('label', { for: 'tve-host', class: 'lbl block' }, 'Address on the home network'),
+        h('input', { id: 'tve-host', class: 'fld mono', value: f.host ?? t.network.host, required: true, autocomplete: 'off', spellcheck: 'false', oninput: (e) => { f.host = e.target.value; } }),
+        h('p', { class: 'note' }, 'You rarely need to: a box that gets another address is found again by itself. It has to be the same box, as another one needs its own pairing.')) : null),
+    both(t) ? h('div', null, h('p', { class: 'lbl' }, 'Use first'),
+      group({ label: 'Which way to use first', value: f.first, onPick: (first) => { f.first = first; emit(); }, options: [[false, 'Bluetooth'], [true, 'Home network']] }),
+      h('p', { class: 'note' }, f.first ? 'Bluetooth is used only while the home network doesn’t work. Over the home network a mouse does nothing, and controllers are only remotes.' : 'The home network is used only while Bluetooth doesn’t work.')) : null,
+    saveFailed(store, 'tvs'),
+    h('div', { class: 'wrap gap8' }, h('button', { type: 'submit', class: 'pri', disabled: !!f.busy }, 'Save'), h('button', { type: 'button', class: 'act', onclick: shut }, 'Cancel'))));
+}
+
 // ---------- the list ----------
 function card(st, t) {
+  if (isAdmin() && store.ui.tvEdit?.id === t.id) return editForm(t);
   const asking = store.ui.tvRemove === t.id;
   const ask = (on) => { store.ui.tvRemove = on ? t.id : null; emit(); };
   const there = st.devices.filter((d) => d.settings?.computer === 'tv:' + t.id).length;
@@ -108,16 +143,18 @@ function card(st, t) {
   const may = isAdmin();
   return h('li', { class: 'qscard tvcard', 'data-key': t.id },
     h('div', { class: 'grow' },
-      may ? h('input', { class: 'fld', 'aria-label': 'Name of the TV box', value: t.name, maxlength: 40, onchange: (e) => { const name = e.target.value.trim(); if (name && name !== t.name) saveTv(t.id, { name }); else e.target.value = t.name; } }) : h('p', { class: 'strong nomar' }, t.name),
+      h('p', { class: 'strong nomar wrapany' }, t.name),
       [bluetoothText(st, t), networkText(st, t)].filter(Boolean).map((x) => h('p', { class: 'sm nomar' }, x)),
+      both(t) ? h('p', { class: 'sm muted nomar' }, (t.network_first ? 'Home network' : 'Bluetooth') + ' first' + (t.way ? '; using ' + (t.way === 'network' ? 'the home network' : 'Bluetooth') + ' now' : '')) : null,
       h('p', { class: 'sm muted nomar' }, there === 0 ? 'No device plays here yet: choose it under Plays on.' : there === 1 ? '1 device set to play here' : there + ' devices set to play here')),
     h('div', null, h('p', { class: 'lbl nomar' }, 'Controllers are'),
       group({ label: 'What controllers are on ' + t.name, disabled: !may, value: t.game, onPick: (game) => saveTv(t.id, { game }), options: [[false, 'A remote'], [true, 'A game controller']] }),
       t.game && !t.node ? h('p', { class: 'note' }, 'Only through a node. Over the home network they stay a remote.') : t.game ? h('p', { class: 'note' }, 'One at a time: the one used last.') : null),
     !may ? null : asking ? confirmBox({ id: 'rmtv-' + t.id, title: 'Remove ' + t.name + '?', why: (there ? 'Devices that play there go by the default again. ' : '') + 'To use it again you pair it again. Remove Blueteeth from the TV’s own list of accessories too.', yes: 'Remove', onYes: remove, onNo: () => ask(false) })
       : h('div', { class: 'wrap gap8' },
+        h('button', { type: 'button', class: 'act', 'aria-label': 'Edit ' + t.name, onclick: () => { store.ui.tvEdit = { id: t.id, name: t.name, host: null, first: !!t.network_first }; store.saved.tvs = undefined; emit(); } }, 'Edit…'),
         t.node && t.bluetooth !== 'none' ? null : h('button', { type: 'button', class: 'act', onclick: () => open({ way: 'node', tv: t.id, node: t.node || null }) }, t.node ? 'Pair the node again…' : 'Add Bluetooth…'),
-        t.network ? null : h('button', { type: 'button', class: 'act', onclick: () => open({ way: 'network', tv: t.id }) }, 'Add home network…'),
+        t.network?.ready ? null : h('button', { type: 'button', class: 'act', onclick: () => open({ way: 'network', tv: t.id }) }, t.network ? 'Pair over the network again…' : 'Add home network…'),
         h('button', { type: 'button', class: 'act danger', 'aria-label': 'Remove ' + t.name, onclick: () => ask(true) }, 'Remove…')));
 }
 
@@ -128,9 +165,8 @@ export default function tvsPage({ chip }) {
   return h('main', { class: 'main' }, h('section', { class: 'panel c-tl grow2 detail', 'aria-labelledby': 'tv-h' },
     h('div', { class: 'phead wrap nomar' }, h('h1', { id: 'tv-h', class: 'h1' }, 'TV boxes'), chip(), h('span', { class: 'push' }, f || store.saved.tvs?.state === 'error' ? null : savedBadge(store, 'tvs'))),
     h('p', { class: 'nomar' }, 'Use controllers, keyboards, mice and Bluetooth remotes with a Google TV or Android TV box, without plugging anything into it. ', h('a', { class: 'link', href: '#/guide/tv' }, 'How it works')),
-    notice('New, and not tried on a real TV box yet.', 'info'),
     store.ui.tvBack ? notice(store.ui.tvBack + '’s node wasn’t connected, so it still has the box, which comes back to this list with it. Remove it again then.') : null,
     list.length ? h('ul', { class: 'qslist' }, list.map((t) => card(st, t))) : null,
-    f ? addForm(st, f) : saveFailed(store, 'tvs'),
+    f ? addForm(st, f) : store.ui.tvEdit ? null : saveFailed(store, 'tvs'),
     f || !isAdmin() ? null : h('div', null, h('button', { type: 'button', class: 'pri', disabled: list.length >= MAX_TVS, onclick: () => open({}) }, 'Add a TV box'))));
 }

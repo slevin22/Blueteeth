@@ -1,6 +1,7 @@
 # TV boxes: plan
 
-Status: **both ways built 2027-01-01 (node firmware 0.25.0), nothing tried on a real TV box.** The owner chose
+Status: **both ways built 2027-01-01 (node firmware 0.25.0), the owner has it working on a real
+TV box since the same day; which of the details below hold isn't written down yet.** The owner chose
 Bluetooth first, through a normal node that keeps its controllers, and both in the end. Steps 1 to 4 of §6 are
 written; what they say about when each is done is still to be seen on the owner's Google TV Streamer. Step 5, voice, is
 not started. Where it is: `firmware/src/tv_node.c`, `protocol/tunnel.md` §26, `service/src/tv_net/`,
@@ -49,7 +50,8 @@ comes with the box, and needs no developer mode. What is known is from
 [androidtvremote2](https://github.com/tronikos/androidtvremote2), which Home Assistant uses; Google documents only the
 pairing. Read 2027-01-01, not tried here:
 
-- Found by mDNS as `_androidtvremote2._tcp`. Typing the address works too.
+- Found by mDNS as `_androidtvremote2._tcp`. Typing the address works too. A paired box that isn't at its address is
+  looked for the same way, and known by its certificate: its new address is saved. mDNS doesn't cross routers.
 - Pairing: the TV shows a code, and both sides prove they know it with a hash of it and the two RSA keys.
 - A key press is a key code with *press*, *hold* or *let go*. The codes are Android's: arrows, select, back, home,
   media, volume, letters, gamepad buttons, wake, sleep.

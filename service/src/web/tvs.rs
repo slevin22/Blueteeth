@@ -4,7 +4,8 @@
 //! A box is reached through a node that is its Bluetooth remote
 //! (`protocol/tunnel.md` §26), by the server holding that node, or over the
 //! home network ([`crate::tv_net`]), by the server that was paired with it.
-//! Bluetooth goes first: it has a mouse and a game controller too.
+//! Bluetooth goes first, as it has a mouse and a game controller too, unless
+//! the box's settings say otherwise.
 
 // =============================================================================
 // Imports
@@ -48,7 +49,10 @@ const USUAL_NAME: &str = "Google TV";
 
 /// A box this server is connected to over the home network.
 struct NetLink {
+    /// Its address in the settings when this was opened.
     host: String,
+    /// The one it was found at since, if it has another now.
+    moved: Option<String>,
     cert: String,
     number: u64,
     /// `None`: its address or this server's certificate can't be used.
@@ -103,6 +107,11 @@ fn word(state: TvState) -> &'static str {
         TvState::Connected => "connected",
         TvState::Ready => "ready",
     }
+}
+
+/// Whether a node whose box is `state` has one.
+fn in_use(state: TvState) -> bool {
+    matches!(state, TvState::Away | TvState::Connected | TvState::Ready)
 }
 
 /// The id of the box that pairs with node `serial`: always the same, so two
@@ -226,8 +235,7 @@ impl Shared {
         let paired: Vec<String> = {
             let model = self.model();
             let nodes = model.nodes.iter().filter(|n| n.plugged_in);
-            let has = |state| matches!(state, TvState::Away | TvState::Connected | TvState::Ready);
-            let nodes = nodes.filter(|n| n.tv.is_some_and(has));
+            let nodes = nodes.filter(|n| n.tv.is_some_and(in_use));
             nodes.map(|n| n.serial.clone()).collect()
         };
         for serial in paired {
@@ -280,7 +288,10 @@ impl Shared {
         let mut links = lock(&self.tv_tools.links);
         links.retain(|id, link| {
             let tv = all.get(id).filter(|tv| ours(tv));
-            tv.is_some_and(|tv| tv.host == link.host && tv.cert == link.cert)
+            tv.is_some_and(|tv| {
+                let there = tv.host == link.host || link.moved.as_ref() == Some(&tv.host);
+                there && tv.cert == link.cert
+            })
         });
         for (id, tv) in all.iter().filter(|(_, tv)| ours(tv)) {
             if links.contains_key(id) {
@@ -293,10 +304,17 @@ impl Shared {
                     shared.state_changed();
                 }
             };
+            let weak = Arc::downgrade(self);
+            let (moved_id, cert) = (id.clone(), tv.cert.clone());
+            let moved = move |to: IpAddr| {
+                if let Some(shared) = weak.upgrade() {
+                    shared.tv_moved(&moved_id, &cert, &to.to_string());
+                }
+            };
             let opened = tv.host.parse().map_err(|_| "its address isn't one".into());
             let opened = opened.and_then(|host| {
                 let me = self.tv_tools.identity()?;
-                Ok(Link::open(host, me, tv.cert.clone(), changed)?)
+                Ok(Link::open(host, me, tv.cert.clone(), changed, moved)?)
             });
             let opened: Result<Link, Box<dyn std::error::Error>> = opened;
             if let Err(e) = &opened {
@@ -304,12 +322,30 @@ impl Shared {
             }
             let link = NetLink {
                 host: tv.host.clone(),
+                moved: None,
                 cert: tv.cert.clone(),
                 number: self.tv_tools.numbers.fetch_add(1, Ordering::Relaxed),
                 link: opened.ok(),
             };
             links.insert(id.clone(), link);
         }
+    }
+
+    /// The box `id` with certificate `cert` was found at address `host`: the
+    /// settings say so from now on, and its connection stays.
+    fn tv_moved(&self, id: &str, cert: &str, host: &str) {
+        // Before the settings: a look at both keeps the connection.
+        if let Some(link) = lock(&self.tv_tools.links).get_mut(id) {
+            if link.cert == cert {
+                link.moved = Some(host.to_owned());
+            }
+        }
+        self.edit_settings_anyway(|c| {
+            if let Some(tv) = c.tvs.get_mut(id).filter(|tv| tv.cert == cert) {
+                host.clone_into(&mut tv.host);
+            }
+        });
+        info!("TV box {id}: its new address is saved");
     }
 
     /// How box `id` is reached from here now. One that isn't ready still gets
@@ -321,7 +357,7 @@ impl Shared {
             let to: mpsc::Sender<Message> = self.outputs().get(&tv.node)?.clone();
             Some(Way::Bluetooth(number, to))
         };
-        if node == Some(TvState::Ready) {
+        if node == Some(TvState::Ready) && !tv.network_first {
             return bluetooth();
         }
         let network = {
@@ -331,8 +367,7 @@ impl Shared {
                 Some(Way::Network(kept.number, link.sender()))
             })
         };
-        network
-            .or_else(|| matches!(node, Some(TvState::Away | TvState::Connected)).then(bluetooth)?)
+        network.or_else(|| matches!(node, Some(state) if in_use(state)).then(bluetooth)?)
     }
 
     /// How node `serial`, if it's connected here, is with its box.
@@ -429,13 +464,16 @@ impl Shared {
                     "ready": link["ready"] == true, "problem": link["problem"],
                 })
             });
-            let way = if bluetooth.as_ref().is_some_and(|state| state == "ready") {
+            let by_node = bluetooth.as_ref().is_some_and(|state| state == "ready");
+            let by_network = link["ready"] == true;
+            let way = if by_node && !(tv.network_first && by_network) {
                 Some("bluetooth")
             } else {
-                (link["ready"] == true).then_some("network")
+                by_network.then_some("network")
             };
             json!({
                 "id": id, "name": tv.name, "game": tv.game, "node": tv.node,
+                "network_first": tv.network_first,
                 // Null: no node, or it isn't connected.
                 "bluetooth": bluetooth, "network": network,
                 "way": way, "ready": way.is_some(),
@@ -642,7 +680,8 @@ impl Shared {
         Ok(id)
     }
 
-    /// `PATCH /api/v1/tvs/<id>`: `{"name", "game"}`.
+    /// `PATCH /api/v1/tvs/<id>`: `{"name", "game", "host",
+    /// "network_first"}`.
     ///
     /// # Errors
     /// [`Refused`]: 404, or 400 for a value that isn't one.
@@ -762,6 +801,15 @@ mod tests {
         let tv = shared.config().tvs[&id].clone();
         assert_eq!((tv.name.as_str(), tv.node.as_str()), ("Den", NODE));
         assert_eq!(tv.host, "192.0.2.2");
+        // Whichever is to go first does, while it works.
+        let way = || shared.state_now()["tvs"][0]["way"].clone();
+        let patch = json!({ "network_first": true });
+        shared.patch_tv(&id, &patch).unwrap();
+        assert_eq!(way(), "bluetooth", "the network has no connection");
+        assert!(matches!(
+            shared.way_to(&id, &shared.config().tvs[&id].clone()),
+            Some(Way::Bluetooth(..))
+        ));
         // It keeps the other way when the node forgets it.
         shared
             .node_tv(NODE, &json!({ "action": "forget" }))
@@ -769,6 +817,33 @@ mod tests {
         assert_eq!(shared.config().tvs[&id].node, "");
         let nowhere = json!({ "action": "pair", "tv": "ffffffff" });
         assert_eq!(shared.node_tv(NODE, &nowhere).unwrap_err().status, 404);
+    }
+
+    #[test]
+    fn a_box_that_moved_keeps_its_connection() {
+        let (shared, _node) = server();
+        // Nothing answers there, so no thread is needed.
+        let id = shared.add_net_tv("192.0.2.1", "aa", &json!({})).unwrap();
+        let link = NetLink {
+            host: "192.0.2.1".into(),
+            moved: None,
+            cert: "aa".into(),
+            number: 77,
+            link: None,
+        };
+        lock(&shared.tv_tools.links).insert(id.clone(), link);
+        let number = || {
+            shared.link_tvs(&shared.config().tvs.clone());
+            lock(&shared.tv_tools.links)[&id].number
+        };
+        shared.tv_moved(&id, "bb", "192.0.2.8");
+        assert_eq!(shared.config().tvs[&id].host, "192.0.2.1", "another box");
+        shared.tv_moved(&id, "aa", "192.0.2.9");
+        assert_eq!(shared.config().tvs[&id].host, "192.0.2.9");
+        assert_eq!(number(), 77);
+        // Paired again at yet another: a new connection.
+        shared.add_net_tv("192.0.2.3", "aa", &json!({})).unwrap();
+        assert_ne!(number(), 77);
     }
 
     #[test]

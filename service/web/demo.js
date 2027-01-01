@@ -1000,7 +1000,13 @@ export function createBackend() {
       if (tvOne) {
         const t = state.tvs.find((x) => x.id === tvOne[1]);
         if (!t) throw err(404, 'There’s no such TV box');
-        if (method !== 'DELETE') { Object.assign(t, body); return {}; }
+        if (method !== 'DELETE') {
+          const { host, ...rest } = body;
+          if (host !== undefined && !/^\d+\.\d+\.\d+\.\d+$/.test(host)) throw err(400, 'host: must be an IP address');
+          Object.assign(t, rest, host ? { network: { ...t.network, host } } : {});
+          if (t.ready) t.way = t.bluetooth === 'ready' && !(t.network_first && t.network?.ready) ? 'bluetooth' : t.network?.ready ? 'network' : t.way;
+          return {};
+        }
         state.tvs = state.tvs.filter((x) => x !== t);
         const nd = state.nodes.find((n) => n.serial === t.node);
         if (nd?.tv) nd.tv.state = 'none';

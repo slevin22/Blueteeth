@@ -71,14 +71,29 @@ fn listen_here() -> (TcpListener, SocketAddr) {
     (listener, at)
 }
 
+type Staying<C> = Around<C, fn(SocketAddr), fn() -> Vec<SocketAddr>>;
+
+/// Around a link whose box stays where it is.
+fn staying<C: Fn()>(changed: C) -> Staying<C> {
+    Around {
+        changed,
+        moved: |_| (),
+        find: Vec::new,
+    }
+}
+
 fn accept(listener: &TcpListener) -> Box {
+    accept_as(listener, &TV)
+}
+
+fn accept_as(listener: &TcpListener, tv: &Identity) -> Box {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let key = PrivatePkcs8KeyDer::from(TV.key.clone());
+    let key = PrivatePkcs8KeyDer::from(tv.key.clone());
     let config = ServerConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
         .unwrap()
         .with_client_cert_verifier(Arc::new(Anyone(provider)))
-        .with_single_cert(vec![CertificateDer::from(TV.cert.clone())], key.into())
+        .with_single_cert(vec![CertificateDer::from(tv.cert.clone())], key.into())
         .unwrap();
     let connection = ServerConnection::new(Arc::new(config)).unwrap();
     let (socket, _) = listener.accept().unwrap();
@@ -142,7 +157,7 @@ fn keys_reach_a_paired_box_and_another_is_refused() {
     let changed = move || {
         let _ = ready.send(());
     };
-    let link = Link::open_at(at, ME.clone(), pinned, changed).unwrap();
+    let link = Link::open_at(at, ME.clone(), pinned, staying(changed)).unwrap();
     let mut tv = accept(&listener);
     let hello = Fields::default().number(1, 622);
     say(
@@ -192,9 +207,41 @@ fn keys_reach_a_paired_box_and_another_is_refused() {
 }
 
 #[test]
+fn a_box_that_moved_is_found_by_its_certificate() {
+    let (gone, before) = listen_here();
+    let (stranger, strangers) = listen_here();
+    let (listener, now) = listen_here();
+    drop(gone);
+    let other = thread::spawn(move || {
+        let mut stream = accept_as(&stranger, &ME);
+        let _ = Fields::read(&mut stream); // refused
+    });
+    let (tell, moved) = mpsc::channel();
+    let around = Around {
+        changed: || (),
+        moved: move |to| {
+            let _ = tell.send(to);
+        },
+        find: move || vec![before, strangers, now],
+    };
+    let link = Link::open_at(before, ME.clone(), fingerprint(&TV.cert), around).unwrap();
+    let mut tv = accept(&listener);
+    say(&mut tv, &Fields::default());
+    other.join().unwrap();
+    assert_eq!(moved.recv_timeout(ANSWER_WITHIN).unwrap(), now);
+
+    // It's asked there first from now on.
+    drop(tv);
+    let mut tv = accept(&listener);
+    say(&mut tv, &Fields::default());
+    assert!(moved.try_recv().is_err());
+    drop(link);
+}
+
+#[test]
 fn a_link_ends_at_once_when_it_is_dropped() {
     let (listener, at) = listen_here();
-    let link = Link::open_at(at, ME.clone(), fingerprint(&TV.cert), || ()).unwrap();
+    let link = Link::open_at(at, ME.clone(), fingerprint(&TV.cert), staying(|| ())).unwrap();
     let mut tv = accept(&listener);
     say(&mut tv, &Fields::default());
     let started = Instant::now();

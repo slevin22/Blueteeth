@@ -1,5 +1,7 @@
 //! TV boxes devices can play on, in the settings (`docs/tv-plan.md`).
 
+use std::net::IpAddr;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -27,6 +29,8 @@ pub struct TvBox {
     pub server: String,
     /// Controllers are game controllers there, not remotes.
     pub game: bool,
+    /// Over the home network while that works, rather than by Bluetooth.
+    pub network_first: bool,
 }
 
 /// The id of the TV box the `computer` setting `choice` names, if it does.
@@ -57,7 +61,8 @@ impl Config {
             .map(|(id, _)| id.as_str())
     }
 
-    /// Changes box `id`: `{"name", "game"}`, each if it's there.
+    /// Changes box `id`: `{"name", "game", "host", "network_first"}`, each if it's there.
+    /// `host` only if it's paired over the home network.
     ///
     /// # Errors
     /// No such box, or a value that isn't one.
@@ -79,6 +84,15 @@ impl Config {
                     next.name = name.to_owned();
                 }
                 ("game", Value::Bool(game)) => next.game = *game,
+                ("network_first", Value::Bool(first)) => next.network_first = *first,
+                ("host", Value::String(host)) => {
+                    if next.cert.is_empty() {
+                        return Err(problem("host", "isn't used: pair it over the network"));
+                    }
+                    let host: Result<IpAddr, _> = host.trim().parse();
+                    let host = host.map_err(|_| problem("host", "must be an IP address"))?;
+                    next.host = host.to_string();
+                }
                 _ => return Err(problem(field, "isn't a TV box's setting")),
             }
         }
@@ -143,6 +157,12 @@ mod tests {
         assert!(config.patch_tv(ID, &json!({"name": " "})).is_err());
         assert!(config.patch_tv("ffffffff", &json!({})).is_err());
         assert_eq!(config.tvs[ID].name, "Den");
+        let host = json!({"host": " 192.0.2.7 "});
+        assert!(config.patch_tv(ID, &host).is_err(), "not paired that way");
+        config.tvs.get_mut(ID).unwrap().cert = "aa".into();
+        config.patch_tv(ID, &host).unwrap();
+        assert_eq!(config.tvs[ID].host, "192.0.2.7");
+        assert!(config.patch_tv(ID, &json!({"host": ""})).is_err());
         let good = json!({"name": " Lounge ", "game": true});
         config.patch_tv(ID, &good).unwrap();
         assert_eq!(
