@@ -969,7 +969,7 @@ impl Shared {
         if !enabled && self.model().bluetooth_supported(serial) == Some(false) {
             return Err(Refused {
                 status: 409,
-                text: "Needs node firmware 0.9.2 — update it from the Firmware page".into(),
+                text: "Needs node firmware 0.9.2 — update it under Nodes".into(),
             });
         }
         self.edit_settings(|c| {

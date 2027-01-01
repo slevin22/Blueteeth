@@ -25,7 +25,7 @@ fn not_let_in(account: &str, allowed: &[String]) -> String {
     } else {
         "Its owner can let this account in"
     };
-    format!("{account} can't open Blueteeth. {why} under Settings → Sign-in on the PC.")
+    format!("{account} can't open Blueteeth. {why} under Network → Access on the PC.")
 }
 
 /// A small page for the end of an account sign-in (the browser arrives
@@ -176,7 +176,7 @@ impl Window {
                 };
             let bind = settings.bind_name(&user);
             if !ldap::allowed(&settings.allowed, &user, &bind, &groups) {
-                warn!("window: {user} signed in with {name} but isn't let in (Settings → Sign-in)");
+                warn!("window: {user} signed in with {name} but isn't let in (Network → Access)");
                 self.lan.account_not_let_in("ldap", &user, now);
                 return error(403, &not_let_in(&user, &settings.allowed));
             }
@@ -411,7 +411,7 @@ impl Window {
         } = signed;
         if !oidc::allowed(&settings.allowed, &account, &groups) {
             warn!(
-                "window: {account} signed in with {} but isn't let in (Settings → Sign-in)",
+                "window: {account} signed in with {} but isn't let in (Network → Access)",
                 settings.name
             );
             self.lan.account_not_let_in("oidc", &account, now);
@@ -562,7 +562,7 @@ impl Window {
             }
             Err(SignInError::NoCode) => error(
                 403,
-                "No code is open. On this PC or another server of its cluster, open Blueteeth, then Network \u{2192} \u{201c}Sign in another device\u{201d}.",
+                "No code is open. On this PC or another server of its cluster, open Blueteeth, then Network \u{2192} Access \u{2192} \u{201c}Sign in another device\u{201d}.",
             ),
             Err(SignInError::Wrong(0)) => error(
                 403,

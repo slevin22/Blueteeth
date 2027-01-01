@@ -1,9 +1,10 @@
 // Network → Servers: the cluster (docs/clustering.md).
-import { store, patchSettings, emit, addComputer, removeComputer, openJoinCode, cancelJoinCode, pauseServer, setServerPlays, bringBack, leaveCluster, lostServer, newKeys, setServerAddress, setServerName, LAN, ONLY_HERE } from '../api.js';
+import { store, emit, addComputer, removeComputer, openJoinCode, cancelJoinCode, pauseServer, setServerPlays, bringBack, leaveCluster, lostServer, newKeys, setServerAddress, setServerName, placeServer, LAN, ONLY_HERE } from '../api.js';
 import { openPopup, closePopup } from '../popup.js';
-import { h, mark, group, badInput, inputNote, savedBadge, notice, num, mmss, confirmBox, errorLine, realNodes, clockNotice, note } from '../dom.js';
-import { ON_OFF } from '../rooms.js';
-import { scopePicker, scoped } from '../scope.js';
+import { playsAt, roomById, devLabel, visibleDevices, nodeLabel, h, mark, badInput, inputNote, savedBadge, notice, num, mmss, confirmBox, errorLine, realNodes, clockNotice } from '../dom.js';
+import { linkTo } from '../links.js';
+import { listing } from '../listing.js';
+import { roomPicker, editsRooms } from '../places.js';
 
 // A server's ⋯ menu closes when something else is clicked or tabbed to.
 const closeMenu = (e) => { if (store.ui.serverMenu && !e.target.closest?.('.srvmenu')) { store.ui.serverMenu = null; emit(); } };
@@ -29,29 +30,12 @@ function menuKeys(e, x) {
 // #/network/join opens its pop-up: the guide and the first steps on Home link there.
 export default function network({ chip, route }) {
   const st = store.state;
+  const one = route.arg && st.computers?.cluster?.members?.find((m) => m.id === route.arg);
+  if (one) return h('main', { class: 'main' }, computers(st, one, chip));
   if (route.arg === 'join' && store.ui.popup?.id !== 'join' && !st.computers?.cluster?.in_cluster) openJoin();
   const head = h('header', { class: 'panel head' }, h('h1', { class: 'h1' }, 'Servers'), chip(),
     h('span', { class: 'muted' }, 'The PCs that share your nodes and controllers.'));
-  return h('main', { class: 'main' }, head, st.features?.computers && st.computers ? computers(st, store.settings) : null, phones(st, store.settings));
-}
-
-// ---------- phones that play as controllers (docs/phone-controller.md) ----------
-function phones(st, set) {
-  const n = set?.network;
-  if (!st.guests || n?.phone_controllers === undefined) return null;
-  const S = (key) => scoped('network/' + key, n[key], (v) => patchSettings({ network: { [key]: v } }, 'network'));
-  const on = S('phone_controllers'), operators = S('operators_add_phones');
-  return h('section', { class: 'panel c-br stackg', 'aria-labelledby': 'phc-h' },
-    h('div', { class: 'between wrap gap12' }, h('h2', { id: 'phc-h', class: 'h2' }, 'Phones as controllers'), savedBadge(store, 'network')),
-    scopePicker('phones'),
-    h('div', { class: 'cols' },
-      h('div', { class: 'colc' }, h('p', { class: 'lbl' }, 'Phones can play'),
-        group({ label: 'Phones can play', value: on.value, onPick: on.onPick, options: ON_OFF }), on.tag,
-        note('A guest’s phone plays in its browser after scanning a code. Off: no code can be shown, and phones that play are disconnected at once.')),
-      h('div', { class: 'colc' }, h('p', { class: 'lbl' }, 'Who can add phones'),
-        group({ label: 'Who can add phones', value: operators.value, onPick: operators.onPick, disabled: on.value === false, options: [[false, 'Admins'], [true, 'Admins and operators']] }), operators.tag,
-        note('Only an admin’s code can also let them choose where to play.'))),
-    h('a', { class: 'link self', href: st.service?.role === 'client' ? '#/phones' : '#/playphone' }, 'Add a phone →'));
+  return h('main', { class: 'main' }, head, st.features?.computers && st.computers ? computers(st) : null);
 }
 
 // ---------- servers in a cluster (docs/clustering.md) ----------
@@ -148,18 +132,22 @@ function joinCluster() {
       h('button', { type: 'submit', class: 'pri', disabled: LAN || ui.joinAsk || added?.state === 'adding' }, added?.state === 'adding' ? 'Joining…' : 'Join')),
       ui.joinAsk ? confirmBox({ id: 'join', title: 'Join and replace this PC’s settings and pairings?', yes: 'Join and replace',
         why: ['This PC has ' + paired + ' paired device' + (paired === 1 ? '' : 's') + ' and ' + nodes + ' node' + (nodes === 1 ? '' : 's') + '. It takes the cluster’s settings and pairings in place of its own. To keep a copy of its pairings, ',
-          h('a', { class: 'link', href: '#/settings/pairing' }, 'export them first under Settings → Pairing'), '.'],
+          h('a', { class: 'link', href: '#/pair/settings' }, 'export them first under Devices → Pair'), '.'],
         onYes: () => { join_(); emit(); }, onNo: () => { ui.joinAsk = false; emit(); } }) : null,
       h('p', { class: 'note' }, 'This PC then takes the cluster’s settings and pairings in place of its own.')],
     added?.state === 'error' ? errorLine('Couldn’t join', added.msg, 'Check the code and the server’s name or address, then try again.') : null,
     added?.state === 'added' && Date.now() - added.at < 10000 ? h('p', { class: 'sm', role: 'status' }, 'Joined the cluster through ' + added.name + '.') : null);
 }
 
-function computers(st, set) {
+// What a server is connected to the network by; null where nobody knows yet (an older one, or one that's offline).
+const networkBy = (x) => (x.wifi === true ? 'Wi-Fi' : x.wifi === false ? 'Network cable' : null);
+const whoThis = (x) => (x.this ? 'This PC' : x.role === 'client' ? 'Client' : 'Server');
+
+// The list of them, or the page of `one`.
+function computers(st, one = null, chip = null) {
   const c = st.computers;
   const cl = c.cluster || { members: [], slots: [], in_cluster: false, removed: false };
   const ui = store.ui;
-  const comp = set?.computers;
   const members = cl.members || [];
   const others = members.filter((x) => !x.this);
   const join = c.join || {}; // also this PC's address
@@ -182,12 +170,12 @@ function computers(st, set) {
   const addressRow = (x) => {
     if (ui.editAddress?.id !== x.id) return null;
     const save = async (text) => { if (await setServerAddress(x.id, text)) { ui.editAddress = null; emit(); } };
-    return h('tr', null, h('td', { colspan: 5 }, h('form', { class: 'confirm addrform', 'aria-label': 'Address of ' + x.name, onsubmit: (e) => { e.preventDefault(); save(ui.editAddress.text); } },
+    return h('form', { class: 'confirm addrform', 'aria-label': 'Address of ' + x.name, onsubmit: (e) => { e.preventDefault(); save(ui.editAddress.text); } },
       h('label', { class: 'grow' }, h('b', null, 'How this PC reaches ' + x.name + ' '),
         h('span', { class: 'sm muted' }, 'An IP address or host name, with :port or not. Leave it empty for automatic: where it was last reached, then its name by DNS, then ' + (x.host_name || x.name) + '.local.'),
         h('input', { type: 'text', class: 'mono', value: ui.editAddress.text, placeholder: 'Automatic', spellcheck: 'false', autocomplete: 'off', 'aria-label': 'Address', oninput: (e) => { ui.editAddress.text = e.target.value; } })),
       h('button', { type: 'submit', class: 'act', disabled: busy(x) }, 'Save'),
-      h('button', { type: 'button', class: 'act', onclick: () => { ui.editAddress = null; emit(); } }, 'Cancel'))));
+      h('button', { type: 'button', class: 'act', onclick: () => { ui.editAddress = null; emit(); } }, 'Cancel'));
   };
   // "Rename…": the name shown for a server, here and on every server. Its host name stays what the other servers find
   // it by. Empty goes back to the host name.
@@ -195,29 +183,48 @@ function computers(st, set) {
     if (ui.editName?.id !== x.id) return null;
     const host = x.host_name || x.name;
     const save = async (text) => { if (await setServerName(x.id, text)) { ui.editName = null; emit(); } };
-    return h('tr', null, h('td', { colspan: 5 }, h('form', { class: 'confirm addrform', 'aria-label': 'Name of ' + x.name, onsubmit: (e) => { e.preventDefault(); save(ui.editName.text); } },
+    return h('form', { class: 'confirm addrform', 'aria-label': 'Name of ' + x.name, onsubmit: (e) => { e.preventDefault(); save(ui.editName.text); } },
       h('label', { class: 'grow' }, h('b', null, 'Name for ' + (x.this ? 'this PC' : host) + ' '),
         h('span', { class: 'sm muted' }, 'Shown on every server, up to 64 characters. The other servers still find it by its host name, ' + host + '. Leave it empty to show the host name.'),
         h('input', { type: 'text', class: 'fld', value: ui.editName.text, placeholder: host, maxlength: 64, spellcheck: 'false', autocomplete: 'off', 'aria-label': 'Name', oninput: (e) => { ui.editName.text = e.target.value; } })),
       h('button', { type: 'submit', class: 'act', disabled: busy(x) }, 'Save'),
-      h('button', { type: 'button', class: 'act', onclick: () => { ui.editName = null; emit(); } }, 'Cancel'))));
+      h('button', { type: 'button', class: 'act', onclick: () => { ui.editName = null; emit(); } }, 'Cancel'));
   };
   const question = (kind, x) => {
     const [title, why, yes, go] = CONFIRM[kind](x);
     return confirmBox({ id: 'srv-' + kind + '-' + x.id, title, why, yes, onYes: () => { ui.confirmComputer = null; go(); }, onNo: () => { ui.confirmComputer = null; emit(); } });
   };
-  const confirmRow = (x) => {
+  // What is asked about it, or its name or address being changed.
+  const asked = (x) => {
     const kind = asking(x);
     // What was just asked for comes before a question that waits.
     const form = kind ? null : addressRow(x) || nameRow(x);
     if (form) return form;
     if (!kind && x.moved_away && !LAN) {
-      return h('tr', null, h('td', { colspan: 5 }, h('div', { class: 'confirm', role: 'group', 'aria-label': 'Bring devices back to ' + x.name },
+      return h('div', { class: 'confirm', role: 'group', 'aria-label': 'Bring devices back to ' + x.name },
         h('span', null, h('b', null, 'Play these on ' + x.name + ' again? '), x.moved_away.join(', ') + ' played there before it was set to play no devices.'),
         h('button', { type: 'button', class: 'act', disabled: busy(x), onclick: () => bringBack(x.id, true) }, 'Bring them back'),
-        h('button', { type: 'button', class: 'act', disabled: busy(x), onclick: () => bringBack(x.id, false) }, 'Leave them'))));
+        h('button', { type: 'button', class: 'act', disabled: busy(x), onclick: () => bringBack(x.id, false) }, 'Leave them'));
     }
-    return kind ? h('tr', null, h('td', { colspan: 5 }, question(kind, x))) : null;
+    return kind ? question(kind, x) : null;
+  };
+  // What can be done with it, each as `item(text, run, { danger, disabled, why, title })` draws it.
+  const doable = (x, item) => {
+    const cantKeys = !x.this && x.state !== 'connected';
+    const given = x.host_name && x.name !== x.host_name ? x.name : '';
+    return [
+      cl.in_cluster ? item(x.paused ? 'Resume' : 'Pause', () => pauseServer(x.id, !x.paused), { title: x.paused ? 'Takes part again; what changed meanwhile is shared' : 'For an update: no shared settings, devices or nodes until you resume it' }) : null,
+      !cl.in_cluster || x.plays_devices === undefined ? null
+        : x.plays_devices
+          ? item('Play no devices', () => setServerPlays(x.id, false), { title: 'For a server nobody sits at: devices never play on it, and quick switches skip it. Its nodes keep working' })
+          : item('Play devices', () => setServerPlays(x.id, true), { title: 'Devices can play on it again' }),
+      st.service?.role === 'client' ? null : item('Rename…', () => { ui.editName = { id: x.id, text: given }; ui.editAddress = null; emit(); }),
+      item('New keys…', () => ask(x, 'keys'), { disabled: cantKeys, why: 'It has to be connected', title: cantKeys ? 'It has to be connected' : 'A new signing key and key slot; the nodes are given them as they report' }),
+      x.this
+        ? (cl.in_cluster ? item('Leave the cluster…', () => ask(x, 'leave'), { danger: true }) : null)
+        : [item('Change address…', () => { ui.editAddress = { id: x.id, text: x.host || '' }; ui.editName = null; emit(); }),
+          item('Remove…', () => ask(x, 'remove'), { danger: true }), item('Lost or compromised…', () => ask(x, 'lost'), { danger: true })],
+    ];
   };
   const actions = (x) => {
     if (asking(x)) return null;
@@ -227,25 +234,9 @@ function computers(st, set) {
     // this PC). Choosing one closes it; the confirming ones ask in the row below, as before.
     const open = ui.serverMenu === x.id;
     const pick = (fn) => () => { ui.serverMenu = null; fn(); };
-    const cantKeys = !x.this && x.state !== 'connected';
-    const client = st.service?.role === 'client';
     const item = (label, fn, opts = {}) => h('button', { type: 'button', role: 'menuitem', class: 'srvitem' + (opts.danger ? ' danger' : ''), disabled: off || opts.disabled, title: title || opts.title || null, onclick: pick(fn) }, label,
       // Why it's greyed out, in words: a phone shows no title.
       LAN || (opts.disabled && opts.why) ? h('span', { class: 'sm muted block' }, LAN ? ONLY_HERE : opts.why) : null);
-    const given = x.host_name && x.name !== x.host_name ? x.name : '';
-    const items = [
-      cl.in_cluster ? item(x.paused ? 'Resume' : 'Pause', () => pauseServer(x.id, !x.paused), { title: x.paused ? 'Takes part again; what changed meanwhile is shared' : 'For an update: no shared settings, devices or nodes until you resume it' }) : null,
-      !cl.in_cluster || x.plays_devices === undefined ? null
-        : x.plays_devices
-          ? item('Play no devices', () => setServerPlays(x.id, false), { title: 'For a server nobody sits at: devices never play on it, and quick switches skip it. Its nodes keep working' })
-          : item('Play devices', () => setServerPlays(x.id, true), { title: 'Devices can play on it again' }),
-      client ? null : item('Rename…', () => { ui.editName = { id: x.id, text: given }; ui.editAddress = null; emit(); }),
-      item('New keys…', () => ask(x, 'keys'), { disabled: cantKeys, why: 'It has to be connected', title: cantKeys ? 'It has to be connected' : 'A new signing key and key slot; the nodes are given them as they report' }),
-      x.this
-        ? (cl.in_cluster ? item('Leave the cluster…', () => ask(x, 'leave'), { danger: true }) : null)
-        : [item('Change address…', () => { ui.editAddress = { id: x.id, text: x.host || '' }; ui.editName = null; emit(); }),
-          item('Remove…', () => ask(x, 'remove'), { danger: true }), item('Lost or compromised…', () => ask(x, 'lost'), { danger: true })],
-    ];
     return h('span', { class: 'srvacts' }, err(x),
       h('span', { class: 'srvmenu' },
         h('button', { type: 'button', id: moreId(x), class: 'act srvmore', 'aria-haspopup': 'menu', 'aria-expanded': open ? 'true' : 'false', 'aria-label': 'Actions for ' + (x.this ? 'this PC' : x.name), title: 'Actions', onclick: () => {
@@ -254,42 +245,63 @@ function computers(st, set) {
           // Once it's drawn, the arrow keys start at its first choice.
           if (!open) requestAnimationFrame(() => { const m = document.querySelector('.srvpop'); (m?.querySelector('button:not(:disabled)') || m)?.focus(); });
         } }, '⋯'),
-        open ? h('span', { class: 'srvpop', role: 'menu', tabindex: '-1', 'aria-label': 'Actions for ' + (x.this ? 'this PC' : x.name), onkeydown: (e) => menuKeys(e, x) }, items) : null));
+        open ? h('span', { class: 'srvpop', role: 'menu', tabindex: '-1', 'aria-label': 'Actions for ' + (x.this ? 'this PC' : x.name), onkeydown: (e) => menuKeys(e, x) }, doable(x, item)) : null));
   };
 
-  const list = h('div', { class: 'tablewrap srvwrap' }, h('table', { class: 'tbl srvtbl' },
-    h('thead', null, h('tr', null, ['Server', 'Address', 'State', 'Round trip', h('span', { class: 'sr' }, 'Actions')].map((t) => h('th', { scope: 'col' }, t)))),
-    h('tbody', null, members.map((x) => {
-      const [m, text] = serverState(x);
-      const good = (x.this || x.state === 'connected') && !x.paused && !x.unfit;
-      return [h('tr', null,
-        h('td', null, h('span', { class: 'inl srvname' }, mark(m), h('span', { class: 'strong' }, x.name), x.role === 'client' ? h('span', { class: 'pill quiet' }, 'Client') : null, x.paused || x.unfit ? h('span', { class: 'pill btbadge' }, 'Paused') : null, x.plays_devices === false ? h('span', { class: 'pill btbadge' }, 'Plays no devices') : null), x.version ? h('span', { class: 'block sm muted' }, 'Version ' + x.version) : null,
-          x.host_name && x.host_name !== x.name ? h('span', { class: 'sm muted block' }, 'Host name ' + x.host_name) : null),
-        h('td', { class: 'mono', 'data-l': 'Address' }, x.this ? (join.address || '—') : x.host ? h('span', { title: x.address ? 'Reached at ' + x.address : null }, x.host) : (x.address || '—')),
-        h('td', { class: good ? 'muted' : 'bad' }, text),
-        h('td', { class: 'mono', 'data-l': 'Round trip' }, !x.this && x.state === 'connected' ? num(x.round_trip_ms, 'ms') : '—'),
-        h('td', null, actions(x))),
-      confirmRow(x)];
-    }))));
+  const pills = (x) => [x.role === 'client' ? h('span', { class: 'pill quiet' }, 'Client') : null, x.paused || x.unfit ? h('span', { class: 'pill btbadge' }, 'Paused') : null, x.plays_devices === false ? h('span', { class: 'pill btbadge' }, 'Plays no devices') : null];
+  const good = (x) => (x.this || x.state === 'connected') && !x.paused && !x.unfit;
+  const address = (x) => (x.this ? join.address : x.host || x.address) || null;
+  const playing = (x) => visibleDevices(st).filter((d) => d.connected && playsAt(st, d) === x.id);
+  const holds = (x) => realNodes(st).filter((n) => n.plugged_in && (n.held_by?.id || c.this?.id) === x.id);
+  if (one) return serverPage();
+  const dash = () => h('span', { class: 'muted' }, '—');
+  const list = listing({ id: 'servers', rows: members, key: (x) => x.id, name: (x) => x.name, noun: 'servers', find: 'Search by name or address', sort: 'name', cls: 'lt srvtbl',
+    words: (x) => [x.name, x.host_name, x.address, x.host, x.version, x.room_id && roomById(st, x.room_id)?.name].filter(Boolean).join(' '), below: asked,
+    columns: [
+      { id: 'name', label: 'Server', fixed: true, of: (x) => x.name, cell: (x) => [h('span', { class: 'inl srvname' }, mark(serverState(x)[0]), h('a', { class: 'dlink strong500 wrapany', href: '#/network/' + encodeURIComponent(x.id) }, x.name), pills(x)),
+        x.host_name && x.host_name !== x.name ? h('span', { class: 'sm muted block' }, 'Host name ' + x.host_name) : null] },
+      { id: 'state', label: 'State', of: (x) => serverState(x)[1], cell: (x) => h('span', { class: good(x) ? 'muted' : 'bad' }, serverState(x)[1]) },
+      { id: 'net', label: 'Network', of: (x) => networkBy(x), cell: (x) => networkBy(x) || dash() },
+      { id: 'devices', label: 'Playing there', of: (x) => -playing(x).length, cell: (x) => { const all = playing(x); return all.length ? all.map(devLabel).join(', ') : h('span', { class: 'muted' }, 'Nothing'); } },
+      { id: 'nodes', label: 'Nodes', of: (x) => -holds(x).length, cell: (x) => String(holds(x).length) },
+      { id: 'address', label: 'Address', of: address, cell: (x) => h('span', { class: 'mono' }, address(x) || '—') },
+      { id: 'trip', label: 'Round trip', of: (x) => x.round_trip_ms, cell: (x) => (!x.this && x.state === 'connected' ? num(x.round_trip_ms, 'ms') : dash()) },
+      { id: 'version', label: 'Version', of: (x) => x.version, cell: (x) => x.version || dash() },
+      { id: 'acts', label: 'Actions', fixed: true, cell: (x) => actions(x) },
+    ],
+    filters: [{ id: 'role', label: 'Kind', all: 'Servers and clients', options: [['server', 'Servers'], ['client', 'Clients']], test: (x, v) => (x.role === 'client') === (v === 'client') }],
+    groups: [['room', 'room', (x) => x.room_id && roomById(st, x.room_id)?.name], ['role', 'kind', (x) => (x.role === 'client' ? 'Clients' : 'Servers')], ['net', 'network', networkBy]] });
+
+  // One server's own page (#/network/<id>).
+  function serverPage() {
+    const x = one, [m, text] = serverState(x), its = playing(x), nodes = holds(x);
+    const off = LAN || busy(x);
+    const box = (label, value, more) => h('div', null, h('span', { class: 'lbl' }, label), h('span', { class: 'strong500 wrapany' }, value || '—'), more ? h('span', { class: 'sm muted wrapany' }, more) : null);
+    const item = (label, fn, o = {}) => h('button', { type: 'button', class: 'act' + (o.danger ? ' danger' : ''), disabled: off || o.disabled, title: LAN ? ONLY_HERE : o.why && o.disabled ? o.why : o.title || null, onclick: fn }, label);
+    const links = (all, none) => (all.length ? h('ul', { class: 'plain' }, all.map(([href, name, more]) => h('li', { 'data-key': href }, linkTo(href, name, x.name), more ? h('span', { class: 'sm muted' }, ' ' + more) : null))) : h('p', { class: 'muted nomar' }, none));
+    const question = asked(x);
+    return h('section', { class: 'panel c-tl stackg', 'aria-labelledby': 'srv-h', 'data-key': x.id },
+      h('a', { class: 'backlink', href: '#/network' }, '← All servers'),
+      h('div', { class: 'between wrap gap12' },
+        h('div', null, h('div', { class: 'phead wrap' }, h('h1', { id: 'srv-h', class: 'h1 wrapany', 'data-focus': '' }, x.name), chip(), mark(m), pills(x)),
+          h('p', { class: 'muted nomar' }, whoThis(x) + (x.this ? '' : ', ' + text[0].toLowerCase() + text.slice(1)) + (x.host_name && x.host_name !== x.name ? ', host name ' + x.host_name : '') + '.')),
+        savedBadge(store, 'computers')),
+      h('div', { class: 'readouts' }, box('Version', x.version), box('Address', address(x), x.address && x.host && x.address !== x.host ? 'reached at ' + x.address : null), box('Network', networkBy(x) || 'Not known'), x.this ? null : box('Round trip', x.state === 'connected' ? num(x.round_trip_ms, 'ms') : null)),
+      h('div', { class: 'two' },
+        h('div', null, h('p', { class: 'lbl' }, 'Devices playing here'), links(its.map((d) => ['#/devices/' + d.address, devLabel(d)]), x.plays_devices === false ? 'None: it’s set to play no devices.' : 'None now.')),
+        h('div', null, h('p', { class: 'lbl' }, 'Nodes it holds'), links(nodes.map((n) => ['#/nodes/' + encodeURIComponent(n.serial), nodeLabel(n), n.link === 'wifi' ? 'Wi-Fi' : n.link === 'usb' ? 'USB' : '']), x.role === 'client' ? 'None. A client only plays.' : 'None now.'))),
+      editsRooms() ? h('div', null, h('label', { for: 'srv-room', class: 'lbl block' }, 'Room'), roomPicker(st, { id: 'srv-room', value: x.room_id, onPick: (r) => placeServer(x.id, r) })) : x.room_id ? h('p', { class: 'nomar' }, 'Room: ' + (roomById(st, x.room_id)?.name || '')) : null,
+      h('div', { class: 'wrap gap8' }, linkTo('#/map', 'Show it on the map', x.name, { cls: 'act', before: () => { ui.mapPick = 's:' + x.id; } }), linkTo('#/players', 'Players', x.name, { cls: 'act' }), linkTo('#/access', 'Who may use it', x.name, { cls: 'act' })),
+      err(x), question,
+      h('div', { class: 'wrap gap8 actions' }, doable(x, item)),
+      LAN ? h('p', { class: 'note nomar' }, ONLY_HERE + ': pausing, renaming, new keys and removing.') : null);
+  }
 
   const slots = h('div', { class: 'keyslots', role: 'list', 'aria-label': 'Key slots' }, (cl.slots || []).map((s) => h('div', {
     class: 'slotcell ' + s.state, role: 'listitem',
     title: s.fingerprint ? 'Signing key ' + s.fingerprint : null,
   }, h('span', { class: 'mono strong' }, String(s.slot)),
     h('span', { class: 'sm' }, s.slot === cl.shared_slot ? 'Every server' : s.state === 'in_use' ? (s.servers.join(', ') || 'In use') : s.state === 'disabled' ? 'Disabled' : 'Empty'))));
-
-  const pick = h('div', { class: 'wrap gap12' },
-    h('div', { class: 'gapabove' }, h('label', { for: 'cdef', class: 'lbl block' }, 'Devices play on by default'),
-      h('select', { id: 'cdef', class: 'fld', disabled: !comp, onchange: (e) => patchSettings({ computers: { default: e.target.value } }, 'computers') },
-        h('option', { value: 'this', selected: comp?.default === 'this' }, 'This PC (' + c.this.name + ')'),
-        // One that plays no devices is no choice, but shows while it's the one chosen.
-        others.filter((x) => x.plays_devices !== false || comp?.default === x.id).map((x) => h('option', { value: x.id, selected: comp?.default === x.id }, x.name + (x.plays_devices === false ? ' (plays no devices)' : ''))),
-        comp?.default && comp.default !== 'this' && !others.some((x) => x.id === comp.default) ? h('option', { value: comp.default, selected: true }, 'A PC that was removed') : null),
-      h('p', { class: 'note' }, 'Unless a device picks its own on the Devices page. Changes apply at once.')),
-    h('div', null, h('p', { class: 'lbl' }, 'When a server is offline'),
-      group({ label: 'When a server is offline', disabled: !comp, value: comp?.when_away, onPick: (v) => patchSettings({ computers: { when_away: v } }, 'computers'),
-        options: [['fallback', 'Play here'], ['wait', 'Wait for it']] }),
-      h('p', { class: 'note' }, 'Offline: its link has been down longer than “Keep a dropped controller for”. Play here: its devices play on this PC until it’s back. Wait: they stay connected but play nowhere.')));
 
   return h('section', { class: 'panel c-br', 'aria-labelledby': 'pc-h' },
     h('div', { class: 'between wrap gap12' },
@@ -307,8 +319,8 @@ function computers(st, set) {
     h('div', { class: 'wrap gap8 topgap12' },
       h('button', { type: 'button', class: cl.in_cluster ? 'act' : 'pri', 'aria-haspopup': 'dialog', onclick: openAdd }, 'Add a server…'),
       cl.in_cluster ? null : h('button', { type: 'button', class: 'act', 'aria-haspopup': 'dialog', onclick: openJoin }, 'Join a cluster…')),
-    st.reach?.refused?.length ? h('p', { class: 'sm nomar' }, 'This PC refused ' + (st.reach.refused.length === 1 ? 'a connection' : st.reach.refused.length + ' connections') + ' from networks that aren’t let in. ', h('a', { class: 'link', href: '#/reach' }, 'See who, under Who may connect')) : null,
-    others.length ? pick : null,
+    st.reach?.refused?.length ? h('p', { class: 'sm nomar' }, 'This PC refused ' + (st.reach.refused.length === 1 ? 'a connection' : st.reach.refused.length + ' connections') + ' from networks that aren’t let in. ', linkTo('#/access/who', 'See who, under Access', 'Servers')) : null,
+    others.length ? h('p', { class: 'sm nomar' }, 'Where devices play by default, and what they do while a server is offline, is under ', linkTo('#/players/rules', 'Play → Players', 'Servers'), '.') : null,
     h('details', { class: 'techbox topgap12', 'data-key': 'keyslots' }, h('summary', null, 'Key slots'),
       h('p', { class: 'note nomar' }, 'Each node trusts up to 8 key slots: one for each server, and one every server shares, so a node that has been online once can reach any of them. A disabled slot is refused by every node until it gets new keys.'),
       slots));

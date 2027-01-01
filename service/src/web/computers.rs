@@ -883,6 +883,7 @@ impl Shared {
             self.computers
                 .json(&|id| connected.iter().any(|c| c == id), port, now);
         state["computers"]["cluster"] = self.computers.cluster_json(now);
+        self.say_on_wifi(&mut state["computers"]["cluster"]["members"]);
         self.merge_remote(state);
         let remote: Vec<(String, String, Value)> = self
             .computers

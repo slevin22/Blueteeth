@@ -53,6 +53,8 @@ export function morph(old, neu) {
   // another row's, or another choice was saved: then it would show a choice nobody made.
   const stale = old.nodeName === 'SELECT' && neu.nodeName === 'SELECT' && offered(old) !== offered(neu);
   syncAttrs(old, neu);
+  // What is in it is drawn by its own code (graph.js), not here.
+  if (neu.nodeType === 1 && neu.hasAttribute('data-own') && old.firstChild) return;
   const nk = Array.from(neu.childNodes);
   if (nk.some((n) => keyOf(n) !== null)) morphKeyed(old, nk); else morphInPlace(old, nk);
   const tag = old.nodeName;
@@ -214,7 +216,7 @@ export function folderNotice(st) {
   return notice('Blueteeth couldn’t make its data folder (`' + (st.service?.system === 'Linux' ? '/var/lib/blueteeth' : '%ProgramData%\\Blueteeth') + '`) private. Other people who use this PC may be able to read its keys and settings there, or plant files in it. The Log page says what went wrong.', 'warn');
 }
 
-// Shown on Home and the Firmware page when the once-a-day check (Settings → Updates) found a newer Blueteeth
+// Shown on Home and under Nodes when the once-a-day check (Settings → Updates) found a newer Blueteeth
 // in a manifest signed by the release key (state.update.available; docs/releases.md). Installing it is asked for
 // in Settings → Updates (pages/upgrade.js); a client's window can't.
 // A server whose clock is off: nodes can miss their home server, and logs don't line up.
@@ -462,10 +464,16 @@ export const isConsole = (id) => String(id || '').startsWith('node:');
 // A node that is a Bluetooth controller to a console (pads.js) is such a place too. `only`: the one device it passes on.
 export const isPadNode = (n) => n?.settings?.usb_port === 'bluetooth';
 // The consoles there are, listed as the cluster's PCs are: those a node is plugged into now, and those a device is set to.
+// The owner's name for the console at a node's other end (service/config/src/console_names.rs), or null.
+export const consoleOf = (st, serial) => (st.console_names || []).find((c) => c.nodes.includes(serial)) || null;
+function consoleName(st, n) {
+  const c = consoleOf(st, n.serial);
+  return !c ? nodeLabel(n) : c.nodes.length > 1 ? c.name + ', player ' + (c.nodes.indexOf(n.serial) + 1) : c.name;
+}
 export function consoles(st) {
   const set = new Set(st.devices.map((d) => d.settings?.computer).filter(isConsole));
-  return realNodes(st).filter((n) => n.console || (!n.plugged_in && n.settings?.usb_port === 'console') || isPadNode(n) || set.has('node:' + n.serial)).map((n) => ({
-    id: 'node:' + n.serial, name: nodeLabel(n), console: true, pad: isPadNode(n), only: (isPadNode(n) && n.pad?.device) || null, state: n.console?.connected ? 'connected' : 'away',
+  return realNodes(st).filter((n) => n.console || consoleOf(st, n.serial) || (!n.plugged_in && n.settings?.usb_port === 'console') || isPadNode(n) || set.has('node:' + n.serial)).map((n) => ({
+    id: 'node:' + n.serial, name: consoleName(st, n), named: !!consoleOf(st, n.serial), console: true, pad: isPadNode(n), only: (isPadNode(n) && n.pad?.device) || null, state: n.console?.connected ? 'connected' : 'away',
     room_name: n.room_name, server: n.held_by?.id || null }));
 }
 // ---------- TV boxes (docs/tv-plan.md) ----------
@@ -491,7 +499,7 @@ export function cantPlayOn(st, d, m) {
   const elsewhere = !!node && (node.held_by?.id || null) !== m.server;
   return elsewhere && !node.any_console ? 'update ' + (node.held_by?.name || 'this PC') + ' first' : null;
 }
-export const placeName = (m) => (m.this ? 'This PC' : m.pad ? m.name + ' (Bluetooth)' : m.console ? m.name + ' (console)' : m.tv ? m.name + ' (TV box)' : m.name);
+export const placeName = (m) => (m.this ? 'This PC' : m.named ? m.name : m.pad ? m.name + ' (Bluetooth)' : m.console ? m.name + ' (console)' : m.tv ? m.name + ' (TV box)' : m.name);
 // It waits for one of the console's places, or null.
 export const seatWait = (d) => (d.connected && d.console_full ? 'Waiting: ' + (d.plays_on_name || 'its console') + ' has all the players it can take' : null);
 export const isSound = (d) => d.kind === 'audio'; // headphones and speakers

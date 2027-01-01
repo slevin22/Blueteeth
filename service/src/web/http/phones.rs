@@ -93,7 +93,7 @@ impl Window {
                 if !self.lan.status().running {
                     return Some(error(
                         409,
-                        "This window isn't open to phones. Turn it on under Network, Remote access.",
+                        "This window isn't open to phones. Turn it on under Network, Access.",
                     ));
                 }
                 let invite = guests.invite(allows, Instant::now()).map(|(code, id)| {

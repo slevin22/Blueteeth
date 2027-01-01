@@ -9,7 +9,7 @@ const STEPS = [
   ['Hold BOOTSEL and plug it into this PC', 'Plug it straight in for now. It can move to its room or to Wi-Fi afterwards.'],
   ['Flash it', 'Blueteeth notices a board in boot mode and offers to flash it. Nothing is written until you say so.'],
   ['Wait for it to restart', 'About 20 seconds. It comes back as a Blueteeth node with its own, temporary Bluetooth address.'],
-  ['It joins automatically', 'When the new node connects, Blueteeth copies the shared Bluetooth address and every pairing to it. Then name it and choose its room on the Nodes page.'],
+  ['It joins automatically', 'When the new node connects, Blueteeth copies the shared Bluetooth address and every pairing to it. Then name it and choose its room on its page under Nodes.'],
 ];
 
 function board() {
@@ -94,7 +94,7 @@ const ESP_STEPS = [
   ['Check the board', 'An original ESP32 (not an S2, S3, C3 or C6) with 4 MB of flash. Blueteeth has firmware for the M5Stack ATOM U so far.'],
   ['Plug it into this PC', 'Most ESP32 boards start their loader by themselves: no button to hold.'],
   ['Flash it', 'Blueteeth lists boards on USB-serial ports. Nothing is written until you say so.'],
-  ['It joins automatically', 'About 3 minutes in all. Then name it and choose its room on the Nodes page.'],
+  ['It joins automatically', 'About 3 minutes in all. Then name it and choose its room on its page under Nodes.'],
 ];
 const SERIAL_STEPS = [
   ['connecting', 'Reaching the board’s loader', 'The board restarts into it.'],
@@ -182,7 +182,7 @@ function picoGuide(st, flashing) {
         i === 1 ? h('span', { class: 'inl topgap12' }, board(), h('span', { class: 'sm muted' }, 'Hold it, plug in, then let go.', h('br'), 'The board’s light stays off: that’s normal.')) : null,
         i === 2 && !flashing ? h('span', { class: 'block sm muted topgap12' }, 'This Blueteeth service can’t flash boards itself: copy the files by hand, as described below.') : null,
         i === 2 && flashing ? flashArea(st) : null,
-        i === 4 ? h('a', { class: 'pri inlineb topgap12', href: '#/nodes' }, 'Open the Nodes page') : null)))),
+        i === 4 ? h('a', { class: 'pri inlineb topgap12', href: '#/nodes' }, 'See your nodes') : null)))),
     h('details', { class: 'by-hand' },
       h('summary', null, 'Doing it by hand, or Blueteeth doesn’t see the board'),
       h('ol', { class: 'sm muted handlist' },
@@ -201,7 +201,7 @@ function esp32Guide(st, flashing) {
       h('span', { class: 'gbody' }, h('span', { class: 'strong block' }, t), h('span', { class: 'block muted g13' }, b),
         i === 2 && flashing ? serialArea(st) : null,
         i === 2 && !flashing ? h('span', { class: 'block sm muted topgap12' }, 'This Blueteeth service can’t flash ESP32 boards itself.') : null,
-        i === 3 ? h('a', { class: 'pri inlineb topgap12', href: '#/nodes' }, 'Open the Nodes page') : null))))];
+        i === 3 ? h('a', { class: 'pri inlineb topgap12', href: '#/nodes' }, 'See your nodes') : null))))];
 }
 
 // What the tab that isn't open has to say: a board waiting there, or one being flashed.
@@ -263,7 +263,7 @@ async function updateAll(serials) {
   run.done = true;
   emit();
 }
-function updateAllRow(st) {
+export function updateAllRow(st) {
   const run = store.ui.updateAll;
   if (run && !run.done) return h('p', { class: 'sm muted nomar', role: 'status' }, 'Updating all: node ' + run.at + ' of ' + run.of + '. Keep this window open until the last one is done.');
   const due = updatable(st).map((n) => n.serial);
@@ -276,13 +276,14 @@ function updateAllRow(st) {
     : h('button', { type: 'button', class: 'act solid', onclick: () => { store.ui.updateAllAsk = true; emit(); } }, 'Update all…'));
 }
 
-export default function firmware({ chip }) {
+// Nodes → Set up a node: a new board, and the firmware of those there are.
+export function setUpPage({ chip }) {
   const st = { ...store.state, nodes: realNodes(store.state) }; // no main computers' links
   const flashing = !!st.features?.flashing;
   const ota = !!st.features?.ota;
   const newest = newestFirmware(st);
 
-  const head = h('header', { class: 'panel head' }, h('h1', { class: 'h1' }, 'Firmware'), chip(),
+  const head = h('header', { class: 'panel head' }, h('a', { class: 'link', href: '#/nodes' }, '← All nodes'), h('h1', { class: 'h1' }, 'Set up and update'), chip(),
     h('span', { class: 'muted' }, newest ? ['Newest node firmware seen: ', h('b', { class: 'mono text' }, newest), '.'] : 'Node firmware for the Pimoroni Pico Plus 2 W, the Pico 2 W, the Pico W and ESP32 boards.'));
 
   // With nodes, they come first and the setup guide after.

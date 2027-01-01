@@ -142,8 +142,8 @@ export default function signal({ chip }) {
   const oldFw = !!(nd && nd.firmware && isOlder(nd.firmware, SIGNAL_FIRMWARE));
   let fwNote = null;
   if (f.signal && oldFw) {
-    fwNote = notice(nodeTitle(st, nd.serial) + ' needs firmware ' + SIGNAL_FIRMWARE + ' for signal readings — update it from the Firmware page.', 'info');
-    fwNote.lastChild.append(' ', h('a', { class: 'link', href: '#/firmware' }, 'Open Firmware'));
+    fwNote = notice(nodeTitle(st, nd.serial) + ' needs firmware ' + SIGNAL_FIRMWARE + ' for signal readings — update it under Nodes → Set up and update.', 'info');
+    fwNote.lastChild.append(' ', h('a', { class: 'link', href: '#/nodes/firmware' }, 'Open Firmware'));
   }
   const hist = d ? (store.history[d.address] || []) : [];
   const waiting = f.signal && d && !oldFw && !hist.some((p) => Date.now() - p.t <= WINDOW)
@@ -167,7 +167,7 @@ export default function signal({ chip }) {
     d ? decisions(st, d) : null);
 
   const more = h('section', { class: 'panel c-br', 'aria-label': 'Related pages' }, h('div', { class: 'wrap gap12' },
-    isLimited() ? null : h('a', { class: 'act', href: '#/settings/rooms' }, 'How a node is chosen'),
+    isLimited() ? null : h('a', { class: 'act', href: '#/choosing' }, 'How a node is chosen'),
     isLimited() ? null : h('a', { class: 'act', href: '#/coverage' }, 'Measure the coverage'),
     isAdmin() ? h('a', { class: 'act', href: '#/log' }, 'Open the log') : null));
 

@@ -1,6 +1,12 @@
-import { store, emit, patchSettings, startScan, stopScan, clearScan, pairDevice, pairInput, dismissPair, isAdmin, looksOnly, isLimited, LAN } from '../api.js';
-import { addTvBox } from './tvs.js';
-import { h, group, choose, notice, note, savedBadge, nodeName, nodeLabel, andList, refusal, weakPct, realNodes } from '../dom.js';
+// Devices → Pair: the four things that can be paired, each with its own part (docs/gui-plan.md §3.2): a Bluetooth
+// device (here), a phone (playphone.js), a TV box (tvs.js) and a console (conpair.js).
+import { store, emit, patchSettings, startScan, stopScan, clearScan, pairDevice, pairInput, dismissPair, isAdmin, LAN } from '../api.js';
+import { addTv } from './tvs.js';
+import { phonePanel, phoneRules } from './playphone.js';
+import { conPair } from './conpair.js';
+import { sectionBody } from './settings.js';
+import { linkTo } from '../links.js';
+import { h, group, choose, notice, note, savedBadge, nodeName, nodeLabel, andList, refusal, weakPct, realNodes, icon } from '../dom.js';
 
 const HINTS = [
   ['PlayStation', 'Hold Create (Share) and PS until the light flashes'],
@@ -23,7 +29,7 @@ const RESULT = {
   timed_out: 'It didn’t answer in time. Put it in pairing mode again and try once more.',
   refused: 'The device said no, or the passkey was wrong. Try again.',
   busy: 'That node is busy pairing something else. Wait a moment and try again.',
-  bluetooth_off: 'That node has Bluetooth off. Turn it on from the Nodes page.',
+  bluetooth_off: 'That node has Bluetooth off. Turn it on under Nodes.',
   cancelled: 'Pairing was cancelled.',
   table_full: 'That node can’t hold another device. Forget one you no longer use from Devices, then try again.',
   node_gone: 'The node went offline while pairing. Check it is connected and try again.',
@@ -212,26 +218,30 @@ function pairPanel(st, job) {
     job.prompt ? null : h('div', { class: 'wrap gap8 topgap' }, h('button', { type: 'button', class: 'act', onclick: () => { pairInput('reject'); } }, 'Cancel')));
 }
 
-// What is added in another way, each on its own page, which also says why it can't be now.
-function otherWays(st) {
-  if (looksOnly() || isLimited()) return null;
-  const admin = isAdmin();
-  const ways = [
-    st.guests ? ['A phone as a controller', 'It scans a code and plays in its browser.', '#/playphone', 'Add a phone'] : null,
-    admin && Array.isArray(st.tvs) ? ['A TV box', 'Google TV or Android TV, to control with your devices.', '#/tvs', 'Add a TV box', addTvBox] : null,
-    admin ? ['A game console', 'A node plugged into it, or connected to it by Bluetooth, passes your controllers on.', '#/guide/console', 'How to connect one'] : null,
-    admin ? ['A node', 'Set up a Pico or ESP32 board.', '#/firmware', 'Set up a node'] : null,
-    admin && !LAN && st.features?.computers ? ['Another PC', 'It shares your nodes and controllers.', '#/network', 'Add a server'] : null,
-  ].filter(Boolean);
-  if (!ways.length) return null;
-  return h('section', { class: 'panel c-br', 'aria-labelledby': 'ways-h' },
-    h('h2', { id: 'ways-h', class: 'h2' }, 'Add something else'),
-    h('ul', { class: 'ways' }, ways.map(([what, how, href, label, onclick]) => h('li', { 'data-key': href },
-      h('span', { class: 'strong' }, what), h('span', { class: 'sm muted' }, how),
-      h('a', { class: 'act', href, onclick }, label + ' →')))));
+// ---------- what can be paired ----------
+const PAD = 'M7 8h10a4 4 0 0 1 4 4v2a3 3 0 0 1-5.4 1.8L14.5 14h-5l-1.1 1.8A3 3 0 0 1 3 14v-2a4 4 0 0 1 4-4zM8 10v4M6 12h4M15.5 11h.01M17.5 13h.01';
+const KINDS = [
+  ['', 'Bluetooth device', 'Controller, keyboard, mouse, remote or headphones', PAD, () => true],
+  ['phone', 'Phone as a controller', 'A guest scans a code and plays in the browser', 'M8 2.5h8a1.5 1.5 0 0 1 1.5 1.5v16a1.5 1.5 0 0 1-1.5 1.5H8A1.5 1.5 0 0 1 6.5 20V4A1.5 1.5 0 0 1 8 2.5zM10.5 18.5h3', (st) => !!st.guests],
+  ['tv', 'TV box', 'Google TV or Android TV', 'M3 6h18v12H3zM8 21h8M10 3l2 3 2-3', (st) => isAdmin() && Array.isArray(st.tvs)],
+  ['console', 'Console', 'Nintendo Switch and others, by Bluetooth or USB', 'M10 3H7.5A3.5 3.5 0 0 0 4 6.5v11A3.5 3.5 0 0 0 7.5 21H10zM14 3h2.5A3.5 3.5 0 0 1 20 6.5v11a3.5 3.5 0 0 1-3.5 3.5H14zM7 8.5h.01M17 14.5h.01', () => isAdmin()],
+];
+
+export default function pair({ chip, route }) {
+  const st = store.state;
+  const kinds = KINDS.filter((k) => k[4](st));
+  const cur = kinds.find(([id]) => id && id === route.arg) ? route.arg : '';
+  const pick = h('nav', { class: 'kinds', 'aria-label': 'What to pair' }, kinds.map(([id, title, text, d]) =>
+    h('a', { class: 'kind', href: '#/pair' + (id ? '/' + id : ''), 'aria-current': id === cur ? 'true' : null }, icon(d, 26), h('span', null, h('b', null, title), h('span', { class: 'block sm' }, text)))));
+  const body = cur === 'phone' ? [phonePanel(st), isAdmin() ? phoneRules(st, store.settings) : null]
+    : cur === 'tv' ? h('section', { class: 'panel stackg', 'aria-label': 'Pair a TV box' }, addTv(st))
+      : cur === 'console' ? conPair(st) : bluetooth(route);
+  return h('main', { class: 'main pairmain' },
+    h('header', { class: 'panel head stackg' }, h('div', { class: 'phead wrap nomar' }, h('h1', { class: 'h1' }, 'Pair'), chip()), kinds.length > 1 ? pick : null), body,
+    isAdmin() ? h('p', { class: 'sm muted pad8 otherway' }, 'Looking for something else? ', linkTo('#/nodes/firmware', 'Set up a node', 'Pair'), !LAN && st.features?.computers ? [' or ', linkTo('#/network', 'add another PC', 'Pair')] : null, '.') : null);
 }
 
-export default function pair({ chip }) {
+function bluetooth(route) {
   const st = { ...store.state, nodes: realNodes(store.state) }; // no main computers' links
   const f = st.features || {};
   const ui = store.ui;
@@ -260,13 +270,13 @@ export default function pair({ chip }) {
   const names = (ns) => andList(ns.map((n) => nodeName(st, n.serial)));
   if (!why && !able.length) {
     if (old.length) {
-      why = notice(names(old) + (old.length === 1 ? ' needs' : ' need') + ' node firmware 0.10 or later to pair — update ' + (old.length === 1 ? 'it' : 'them') + ' from the Firmware page.', 'info');
+      why = notice(names(old) + (old.length === 1 ? ' needs' : ' need') + ' node firmware 0.10 or later to pair — update ' + (old.length === 1 ? 'it' : 'them') + ' under Nodes → Firmware updates.', 'info');
     } else {
       why = notice('Waiting for ' + names(live) + ' to say whether ' + (live.length === 1 ? 'it pairs' : 'they pair') + '…', 'info');
     }
   }
 
-  const ready = h('section', { class: 'panel col3', 'aria-labelledby': 'ready-h' },
+  const ready = h('section', { class: 'panel col3', 'aria-labelledby': 'ready-h' }, steps,
     h('h2', { id: 'ready-h', class: 'h2' }, 'Put it in pairing mode'),
     h('div', { class: 'kv hints' }, HINTS.map(([a, b]) => [h('span', { class: 'muted' }, a), h('span', null, b)])),
     h('div', null, h('div', { class: 'between' }, h('p', { class: 'lbl' }, 'Where to look'), savedBadge(store, 'pairnode')),
@@ -277,8 +287,8 @@ export default function pair({ chip }) {
     h('label', { class: 'check', 'data-view': '' }, h('input', { type: 'checkbox', checked: ui.pairOthers !== false, onchange: (e) => { ui.pairOthers = e.target.checked; emit(); } }), 'Show keyboards, mice and other devices'),
     why);
 
-  return h('main', { class: 'main' },
-    h('header', { class: 'panel head' }, h('h1', { class: 'h1' }, 'Pair a device'), chip(), steps),
-    h('div', { class: 'row grow pairrow' }, ready, job ? pairPanel(st, job) : findPanel(st, scan, able, which, old)),
-    job ? null : otherWays(st));
+  const open = route.arg === 'settings';
+  return [h('div', { class: 'row grow pairrow' }, ready, job ? pairPanel(st, job) : findPanel(st, scan, able, which, old)),
+    store.settings?.pairing && isAdmin() ? h('details', { class: 'panel setpage', id: 'sec-settings', 'data-key': 'pairset', open: open ? '' : null },
+      h('summary', null, h('h2', { class: 'h3 inl' }, 'Pairing settings')), h('div', { class: 'between' }, h('span', null), savedBadge(store, 'settings')), h('div', { class: 'setlist' }, sectionBody('pairing', store.settings))) : null];
 }

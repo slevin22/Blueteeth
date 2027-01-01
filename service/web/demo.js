@@ -116,10 +116,17 @@ export function createBackend() {
     esp32_boards: [{ sdk: 'esp32_atom_u', name: 'M5Stack ATOM U (ESP32)', version: '0.11.26' }],
     firmware_available: '0.11.18',
     coverage: fresh ? [] : [
-      { id: '0c0c0c01', name: 'Sofa', device: 'Xbox Wireless Controller', at: Date.now() / 1000 - 7200, all_nodes: true, readings: { [A]: -52, [B]: -71 } },
-      { id: '0c0c0c02', name: 'Kitchen table', device: 'Xbox Wireless Controller', at: Date.now() / 1000 - 7100, all_nodes: true, readings: { [A]: -74, [B]: -81 } },
+      { id: '0c0c0c01', name: 'Sofa', device: 'Xbox Wireless Controller', at: Date.now() / 1000 - 7200, all_nodes: true, readings: { [A]: -52, [B]: -71 }, place: { floor: '0f0f0f01', x: 240, y: 240 } },
+      { id: '0c0c0c02', name: 'Kitchen table', device: 'Xbox Wireless Controller', at: Date.now() / 1000 - 7100, all_nodes: true, readings: { [A]: -74, [B]: -81 }, place: { floor: '0f0f0f01', x: 640, y: -40 } },
       { id: '0c0c0c03', name: 'Balcony', device: 'Xbox Wireless Controller', at: Date.now() / 1000 - 7000, all_nodes: true, readings: { [A]: -90 } },
     ],
+    console_names: fresh ? [] : [{ id: '0e0e0e01', name: 'Living room Switch', kind: 'switch2', nodes: [CONSOLE] }],
+    // Half metres are 40 (service/config/src/floor_plan.rs).
+    floor_plan: fresh ? [] : [
+      ['0f0f0f01', { name: 'Ground floor', parts: [{ room: '0a0a0a01', x: 0, y: 0, w: 480, h: 360 }, { room: '0a0a0a01', x: 480, y: 120, w: 160, h: 240 }, { room: '', x: 480, y: -120, w: 320, h: 240 }],
+        at: { ['n:' + A]: [80, 60], ['n:' + CONSOLE]: [300, 40], 's:RC5D0E7A21C49B3F': [60, 300], 'p:tv:5b0e77a1': [220, 40], 'p:con:0e0e0e01': [380, 60], 'h:net': [600, 320], 'd:4C:B9:9B:11:2A:01': [240, 220] } }],
+      ['0f0f0f02', { name: 'First floor', parts: [{ room: '0a0a0a02', x: 0, y: 0, w: 320, h: 280 }, { room: '0a0a0a03', x: 320, y: 0, w: 320, h: 280 }],
+        at: { ['n:' + B]: [60, 60], ['n:' + C]: [560, 60], ['s:' + DESK]: [420, 200], ['s:' + COUCH]: [200, 220] } }]],
     guests: { on: true, can: !fresh, why: fresh ? 'This PC plays no devices, and there’s no other to play on now' : null, types: !fresh, may_add: !asked.has('operator') && !asked.has('readonly') && !asked.has('limited'), most: 4, open_s: null, playing: [] },
     reach: { local: ['192.168.1.0/24'], refused: fresh ? [] : [{ ip: '192.168.20.31', subnet: '192.168.20.0/24', window: false, blocked: false, times: 14, ago_s: 75 }] },
     rebalance: { moving: null, checking: false, last: null, too_old: [], on_wifi: fresh ? [] : ['COUCH-PC'] },
@@ -132,7 +139,7 @@ export function createBackend() {
       { serial: B, tv: null, any_console: true, name: 'Bedroom', room_wanted: '0a0a0a02', newer_here: { version: '0.11.18', why_not: null }, firmware_available: '0.9.2', held_by: { id: DESK, name: 'DESK-PC' }, plugged_in: true, link: 'wifi', wifi: { configured: true, state: 'connected', ssid: 'HomeNet', ip: '192.168.1.40', rssi: -52, channel: 11, net: 'connected' }, firmware: '0.9.2', bluetooth: { enabled: true, wanted: true, supported: true }, pairing: false, settings: { supported: false, keys: [] }, signal_offset_db: 0, protocol: 1, devices: 2, max_devices: 5, frames_per_s: 139, dropped: 2, round_trip_ms: 6.2, delay: { typical_ms: 8.7, worst_ms: 41.3, from: 'input' }, stutter: { ago_s: 180, length_s: 9.8, stalls: 41, worst_ms: 155.2, cause: 'wifi_scan', ongoing: false } },
       { serial: CONSOLE, tv: { state: 'none' }, pad: { link: null, device: null, known: null }, any_console: true, name: 'Switch', radio: true, room_wanted: '0a0a0a01', plugged_in: true, link: 'wifi', wifi: { configured: true, state: 'connected', ssid: 'HomeNet', ip: '192.168.1.41', rssi: -49, channel: 11, net: 'connected' }, wifi_scan: null, firmware: '0.21.1', identity: ident(SHARED, SHARED, 6), bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2, 3, 17, 18, 19], max_devices: 5, status_light: 'on', quiet_light: true, tx_power_dbm: 3, rest_after_s: 30, usb_port: 'console' }, console_preset: 'switch2', console: { connected: true, on: true, playing: 0, waiting: 0, most: 4 }, signal_offset_db: 0, protocol: 1, devices: 0, max_devices: 5, frames_per_s: 0, dropped: 0, round_trip_ms: 5.1 },
       { serial: C, tv: null, any_console: true, name: 'Office', room_wanted: '0a0a0a03', plugged_in: false, link: 'wifi', last_seen: { at: new Date(Date.now() - 26 * 3600 * 1000).toISOString(), server: 'DESK-PC', this: false, link: 'wifi', where: '192.168.1.60:51234' }, wifi: null, firmware: '0.7.1', bluetooth: { enabled: null, wanted: true, supported: false }, pairing: false, settings: { supported: false, keys: [] }, signal_offset_db: 3, protocol: 1, devices: 0, max_devices: 5, frames_per_s: 0, dropped: 0, round_trip_ms: null, delay: null, stutter: null },
-      { serial: E, tv: { state: 'none' }, pad: { link: null, device: null, known: null }, any_console: true, name: 'Garage', switch2_heard: { controller: '98:E2:55:00:00:21', product: 0x2066, model: 'Joy-Con 2 (R)', console: '98:E2:55:00:00:97', rssi: -52 }, radio: true, plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: '0.22.0', identity: ident('2C:CF:67:04:B1:3D', '2C:CF:67:04:B1:3D', 2), bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2, 18], max_devices: 8, status_light: 'on', quiet_light: false, tx_power_dbm: null }, signal_offset_db: 0, protocol: 1, devices: 0, max_devices: 8, frames_per_s: 40, dropped: 0, round_trip_ms: 1.1, delay: { typical_ms: 1.3, worst_ms: 3.6, from: 'checks' }, stutter: null },
+      { serial: E, tv: { state: 'none' }, pad: { link: null, device: null, known: null }, any_console: true, name: 'Garage', switch2_heard: { controller: '98:E2:55:00:00:21', product: 0x2066, model: 'Joy-Con 2 (R)', console: '98:E2:55:00:00:97', rssi: -52 }, radio: true, plugged_in: true, held_by: { id: DESK, name: 'DESK-PC' }, link: 'wifi', wifi: { configured: true, state: 'connected', ssid: 'HomeNet', ip: '192.168.1.43', rssi: -66, net: 'connected' }, wifi_scan: null, firmware: '0.22.0', identity: ident('2C:CF:67:04:B1:3D', '2C:CF:67:04:B1:3D', 2), bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2, 18], max_devices: 8, status_light: 'on', quiet_light: false, tx_power_dbm: null }, signal_offset_db: 0, protocol: 1, devices: 0, max_devices: 8, frames_per_s: 40, dropped: 0, round_trip_ms: 1.1, delay: { typical_ms: 1.3, worst_ms: 3.6, from: 'checks' }, stutter: null },
     ],
     devices: [
       dev('4C:B9:9B:11:2A:01', 'DualSense', { family: 'DualSense Wireless Controller', vendor_id: 0x054c, product_id: 0x0ce6, busid: '1-2', rssi: -52, battery: 80, last_battery: { percent: 80, ago_s: 4, left_s: 29000 }, reports_per_s: 250, latency_ms: 0.8, settings: { name: null, presentation: 'native', player: '1', joycon: 'pair', color: '#3b82f6' } }),
@@ -171,9 +178,9 @@ export function createBackend() {
     players: { slots: 4, on_leave: 'keep', pinned_away: 'hold' },
     quick_popup: { show_on: 'all', computers: [], corner: 'top' },
     pairing: { scan_seconds: 20, bootsel_pairing: true, unknown: 'refuse', search_node: '' },
-    roaming: { by_signal: true, window_ms: 150, weak_wait_ms: 1500, weak_wait_dbm: -75, margin_db: 6, prefer_last: true, weak_dbm: -85, check_ms: 1500, deny_s: 10, handoff: false, handoff_dbm: -80, handoff_s: 3, handoff_cooldown_s: 30, handoff_mice: true, handoff_keyboards: true, handoff_controllers: true, handoff_other: true, grace_s: 5, wired_controllers: false, wired_controllers_dbm: -75, wired_mice: false, wired_mice_dbm: -75, wired_keyboards: false, wired_keyboards_dbm: -75, wired_other: false, wired_other_dbm: -75 },
+    roaming: { by_signal: true, window_ms: 150, weak_wait_ms: 1500, weak_wait_dbm: -75, margin_db: 6, prefer_last: true, weak_dbm: -85, check_ms: 1500, deny_s: 10, handoff: false, handoff_dbm: -80, handoff_s: 3, handoff_cooldown_s: 30, handoff_mice: true, handoff_keyboards: true, handoff_controllers: true, handoff_other: true, less_busy: true, crowded_percent: 50, grace_s: 5, wired_controllers: false, wired_controllers_dbm: -75, wired_mice: false, wired_mice_dbm: -75, wired_keyboards: false, wired_keyboards_dbm: -75, wired_other: false, wired_other_dbm: -75 },
     computers: { default: 'this', when_away: 'fallback' },
-    network: { wifi_nodes: false, discovery: 'mdns', port: 47130, keep_devices_s: 5, latency_warn_ms: 15, lan_window: false, only_local: true, allow_subnets: [], block_subnets: [], quiet_wifi: false, rebalance: false, phone_controllers: true, operators_add_phones: false },
+    network: { wifi_nodes: false, discovery: 'mdns', port: 47130, keep_devices_s: 5, latency_warn_ms: 15, lan_window: false, only_local: true, allow_subnets: [], block_subnets: [], quiet_wifi: false, rebalance: false, rebalance_by: ['path', 'cable', 'play', 'online', 'even'], phone_controllers: true, operators_add_phones: false },
     advanced: { usbip_port: 3240, window_port: 47800, passthrough: ['054C:0CE6'], read_reports: true, log_detail: 'normal', keep_logs_days: 7, firmware_file: '', update_url: '', tray_only: true, window_files: '', developer: false, progress_url: '' },
     mqtt: { enabled: true, host: 'homeassistant.local', port: 1883, tls: false, ca_file: '', username: 'blueteeth', base_topic: 'blueteeth', discovery: true, discovery_prefix: 'homeassistant' },
     access: { local: { on: false }, oidc: { on: false, name: '', issuer: '', client_id: '', allowed: [] }, ldap: { on: false, name: '', url: '', user_dn: '', search_base: '', ca_file: '', allowed: [] }, roles: { admins: [], operators: [] } },
@@ -344,7 +351,7 @@ export function createBackend() {
   function inRooms() {
     const real = (id) => state.rooms.find((r) => r.id === id) || null;
     const put = (x, id) => { const r = real(id); x.room_id = r ? r.id : null; x.room_name = r ? r.name : null; };
-    for (const m of state.computers.cluster?.members || []) { put(m, serverRooms[m.id]); m.can_wake = true; m.sees_programs = m.id !== COUCH; }
+    for (const m of state.computers.cluster?.members || []) { put(m, serverRooms[m.id]); m.can_wake = true; m.wifi = m.id === COUCH; m.sees_programs = m.id !== COUCH; }
     for (const n of state.nodes) put(n, n.room_wanted);
     for (const d of state.devices) put(d, d.connected ? state.nodes.find((n) => n.serial === d.node)?.room_id : d.settings.room);
     // Each before those in it, as rooms_in_order.
@@ -397,6 +404,11 @@ export function createBackend() {
     routeDevices();
     settlePlayers();
     for (const n of state.nodes) n.devices = state.devices.filter((d) => d.connected && d.node === n.serial).length;
+    // As busy.rs works it out.
+    for (const n of state.nodes) {
+      const on = n.plugged_in ? state.devices.filter((d) => d.connected && d.node === n.serial) : [];
+      n.busy = Math.min(100, Math.round(on.reduce((ms, d) => ms + 20 + d.reports_per_s * (d.transport === 'le' ? 0.7 : 1.25) + (d.sound?.state === 'playing' ? 300 : 0), n.pad?.link === 'connected' ? 150 : 0) / 10));
+    }
     // "Reconnect Bluetooth" needs the device's node on firmware 0.11.1 (DEV_DROP, tunnel §16).
     for (const d of state.devices) {
       const n = d.connected && state.nodes.find((x) => x.serial === d.node && x.plugged_in);
@@ -421,7 +433,7 @@ export function createBackend() {
 
   // Signal readings (LINK_QUALITY): once a second for each connected device, only from nodes on 0.9.5 or later.
   // The Xbox controller was in the Living room until 5 minutes ago; it's now on the Bedroom node, which is
-  // still on 0.9.2 and so sends none until it's updated from the Firmware page.
+  // still on 0.9.2 and so sends none until it's updated under Nodes → Set up and update.
   const WINDOW = 10 * 60 * 1000;
   const sig = {}; // address -> [{ t, v, node }]
   const base = {}; // address -> the dBm its readings wander around
@@ -456,6 +468,21 @@ export function createBackend() {
   readSignal();
 
   const clone = (x) => JSON.parse(JSON.stringify(x));
+  const inputs = {};
+  // What Rebalance would do (rebalance.rs planned).
+  function rebalancePlan() {
+    const plan = { moves: [], later: [], stays: [] }, me = state.computers.this.id;
+    for (const n of state.nodes.filter((x) => x.plugged_in)) {
+      const from = n.held_by?.id || me, to = from === DESK ? me : DESK;
+      if (n.link !== 'wifi') plan.stays.push({ serial: n.serial, why: 'usb' });
+      else if (n.home) plan.stays.push({ serial: n.serial, why: 'home' });
+      else if (n.serial === E && from === DESK) plan.moves.push({ serial: n.serial, from, to, why: 'its devices play there most' });
+      else if (n.serial === B && from === DESK) plan.later.push({ serial: n.serial, from, to, why: 'the way through there is more direct and stable' });
+      else if (n.console?.playing) plan.later.push({ serial: n.serial, from, to, why: 'it has fewer nodes' });
+      else plan.stays.push({ serial: n.serial, why: 'best' });
+    }
+    return plan;
+  }
   // The state as the service gives it: a device playing here through another server's node has the link to that server
   // as its node, and `via` says which node it is (service/src/web/computers.rs merge_remote).
   function shownState() {
@@ -558,8 +585,8 @@ export function createBackend() {
     const able = state.nodes.filter((n) => n.plugged_in && n.pairing);
     const wanted = body && body.nodes ? body.nodes : state.nodes.filter((n) => n.plugged_in).map((n) => n.serial);
     const sent = wanted.filter((s) => able.some((n) => n.serial === s));
-    const skipped = wanted.filter((s) => !sent.includes(s)).map((s) => ({ node: s, why: nodeOf(s)?.plugged_in ? 'Needs node firmware 0.10 — update it from the Firmware page' : "The node isn't connected" }));
-    if (!sent.length) throw err(409, 'Needs node firmware 0.10 — update it from the Firmware page');
+    const skipped = wanted.filter((s) => !sent.includes(s)).map((s) => ({ node: s, why: nodeOf(s)?.plugged_in ? 'Needs node firmware 0.10 — update it under Nodes → Set up and update' : "The node isn't connected" }));
+    if (!sent.length) throw err(409, 'Needs node firmware 0.10 — update it under Nodes → Set up and update');
     const seconds = Math.min(60, settings.pairing.scan_seconds);
     scanAt = Date.now();
     state.pairing.scan = { running: true, seconds, elapsed_s: 0, nodes: sent.map((s) => ({ node: s, state: 'scanning' })), results: [] };
@@ -648,9 +675,9 @@ export function createBackend() {
     const toNode = keys.filter((k) => k in own);
     if (toNode.length) {
       if (!nd.plugged_in) throw err(409, "The node isn't connected");
-      if (!nd.settings || !nd.settings.supported) throw err(409, 'Needs node firmware 0.10 — update it from the Firmware page');
+      if (!nd.settings || !nd.settings.supported) throw err(409, 'Needs node firmware 0.10 — update it under Nodes → Set up and update');
       if (toNode.some((k) => !nd.settings.keys.includes(own[k]))) throw err(409, "This node doesn't have that setting");
-      if (body.status_light === 'quiet' && !nd.settings.quiet_light) throw err(409, 'Quiet needs node firmware 0.11.18 — update it from the Firmware page');
+      if (body.status_light === 'quiet' && !nd.settings.quiet_light) throw err(409, 'Quiet needs node firmware 0.11.18 — update it under Nodes → Set up and update');
     }
     if ('name' in body) nd.name = body.name && body.name.trim() ? body.name.trim() : 'Node ' + nd.serial.slice(-4);
     if ('signal_offset_db' in body) nd.signal_offset_db = body.signal_offset_db;
@@ -666,8 +693,8 @@ export function createBackend() {
     controllers: { presentation: 'native', nintendo_layout: 'label', joycon: 'pair', deadzone: 0, rumble: 100, battery_warning: 20, idle_minutes: 15, player_colours: {}, touchpad: { computer: 'mouse', console: 'stick', sensitivity: { mouse: 50, stick: 50, swipes: 50 }, glide: 0, corners: { top_left: 'Back', top_right: 'Share', bottom_left: 'Back', bottom_right: 'Share' }, swipes: { up: 'Up', down: 'Down', left: 'Left', right: 'Right' } } },
     players: { slots: 4, on_leave: 'keep', pinned_away: 'hold' },
     pairing: { scan_seconds: 20, bootsel_pairing: true, unknown: 'refuse', search_node: '' },
-    roaming: { by_signal: true, window_ms: 150, weak_wait_ms: 1500, weak_wait_dbm: -75, margin_db: 6, prefer_last: true, weak_dbm: -85, check_ms: 1500, deny_s: 10, handoff: false, handoff_dbm: -80, handoff_s: 3, handoff_cooldown_s: 30, handoff_mice: true, handoff_keyboards: true, handoff_controllers: true, handoff_other: true, grace_s: 5, wired_controllers: false, wired_controllers_dbm: -75, wired_mice: false, wired_mice_dbm: -75, wired_keyboards: false, wired_keyboards_dbm: -75, wired_other: false, wired_other_dbm: -75 },
-    network: { wifi_nodes: false, discovery: 'mdns', port: 47130, keep_devices_s: 5, latency_warn_ms: 15, lan_window: false, only_local: true, allow_subnets: [], block_subnets: [], quiet_wifi: false, rebalance: false, phone_controllers: true, operators_add_phones: false },
+    roaming: { by_signal: true, window_ms: 150, weak_wait_ms: 1500, weak_wait_dbm: -75, margin_db: 6, prefer_last: true, weak_dbm: -85, check_ms: 1500, deny_s: 10, handoff: false, handoff_dbm: -80, handoff_s: 3, handoff_cooldown_s: 30, handoff_mice: true, handoff_keyboards: true, handoff_controllers: true, handoff_other: true, less_busy: true, crowded_percent: 50, grace_s: 5, wired_controllers: false, wired_controllers_dbm: -75, wired_mice: false, wired_mice_dbm: -75, wired_keyboards: false, wired_keyboards_dbm: -75, wired_other: false, wired_other_dbm: -75 },
+    network: { wifi_nodes: false, discovery: 'mdns', port: 47130, keep_devices_s: 5, latency_warn_ms: 15, lan_window: false, only_local: true, allow_subnets: [], block_subnets: [], quiet_wifi: false, rebalance: false, rebalance_by: ['path', 'cable', 'play', 'online', 'even'], phone_controllers: true, operators_add_phones: false },
     advanced: { usbip_port: 3240, window_port: 47800, passthrough: [], read_reports: false, log_detail: 'normal', keep_logs_days: 7, firmware_file: '', update_url: '', tray_only: true, window_files: '', developer: false, progress_url: '' },
     mqtt: { enabled: false, host: '', port: 1883, tls: false, ca_file: '', username: '', base_topic: 'blueteeth', discovery: true, discovery_prefix: 'homeassistant' },
   });
@@ -746,6 +773,12 @@ export function createBackend() {
       const { p, q } = route(path);
       if (p === '/state') { inRooms(); return shownState(); }
       if (p === '/accounts') return { accounts: clone(accounts) };
+      // Somebody plays: controllers mostly, in bursts.
+      if (p === '/inputs') {
+        for (const d of state.devices) if (d.connected && d.kind !== 'audio') inputs[d.address] = (inputs[d.address] || 0) + (Math.random() < (d.kind === 'controller' ? 0.5 : 0.2) ? 1 + Math.floor(Math.random() * 6) : 0);
+        return { inputs: { ...inputs } };
+      }
+      if (p === '/rebalance') return rebalancePlan();
       const role = state.lan?.role || 'admin';
       if (p === '/settings') { const s = clone(settings); if (role !== 'admin') for (const k of ['access', 'mqtt', 'network', 'advanced']) delete s[k]; return s; }
       if (role !== 'admin' && /^\/logs?(\/|$)/.test(p)) throw err(403, 'Only an admin can see the log.');
@@ -829,7 +862,7 @@ export function createBackend() {
         && !/^\/(pair|pair\/input|scan|scan\/results|lan\/sign-out|diagnostics)$/.test(path)) throw err(403, 'Your account changes devices and pairing only. An admin can change the rest.');
       // What a limited window may (role_allows, limited.rs allows).
       if (state.lan?.role === 'limited' && !(method === 'PATCH' ? /^\/devices\/[^/]+$/.test(path) && Object.keys(body).join() === 'computer'
-        : /^\/(devices\/[^/]+\/(reconnect|reconnect-bluetooth|identify|node|play-here|give-back)|quick-switches\/[^/]+\/run)$/.test(path))) throw err(403, 'Your account on this PC sees and moves devices only. Ask an administrator of this PC.');
+        : /^\/(devices\/[^/]+\/(reconnect|reconnect-bluetooth|identify|node|play-here|give-back)|(quick-switches|sent-keys)\/[^/]+\/run)$/.test(path))) throw err(403, 'Your account on this PC sees and moves devices only. Ask an administrator of this PC.');
       const ad = path.match(/^(?:\/computers\/[^/]+)?\/adapters\/([0-9a-f]{12})\/(use|remove|start|stop|restart)$/);
       if (ad && method === 'POST') {
         const its = path.startsWith('/computers/') ? otherAdapters : adapters;
@@ -1056,6 +1089,17 @@ export function createBackend() {
         inRooms();
         return {};
       }
+      const cnm = path.match(/^\/console-names(?:\/([0-9a-f]{8}))?$/);
+      if (cnm) {
+        const all = state.console_names, one = all.find((x) => x.id === cnm[1]);
+        if (cnm[1] && !one) throw err(404, 'There’s no such console');
+        if (method === 'DELETE') { all.splice(all.indexOf(one), 1); return {}; }
+        if (one) { Object.assign(one, body); return { id: one.id }; }
+        const id = Math.floor(Math.random() * 2 ** 32).toString(16).padStart(8, '0');
+        all.push({ id, kind: 'other', nodes: [], ...body });
+        return { id };
+      }
+      if (path === '/floor-plan' && method === 'POST') { state.floor_plan = clone(body.floors); return {}; }
       const sk = path.match(/^\/sent-keys(?:\/([0-9a-f]{8})(\/run)?)?$/);
       if (sk) {
         const q = state.sent_keys.find((x) => x.id === sk[1]);
@@ -1259,7 +1303,7 @@ export function createBackend() {
         const nd = state.nodes.find((x) => x.serial === decodeURIComponent(bt[1]));
         if (!nd) throw Object.assign(new Error('No such node'), { status: 404 });
         if (typeof body.enabled !== 'boolean') throw Object.assign(new Error('send {"enabled": true} or {"enabled": false}'), { status: 400 });
-        if (!body.enabled && !nd.bluetooth.supported) throw Object.assign(new Error('Needs node firmware 0.9.2 — update it from the Firmware page'), { status: 409 });
+        if (!body.enabled && !nd.bluetooth.supported) throw Object.assign(new Error('Needs node firmware 0.9.2 — update it under Nodes → Set up and update'), { status: 409 });
         const was = state.nodes.find((x) => x.solo);
         nd.bluetooth_set = body.enabled;
         if (was) soloDemo(null); else nd.bluetooth.wanted = body.enabled;
@@ -1308,6 +1352,7 @@ export function createBackend() {
         if (old < 0) state.coverage.push(spot); else state.coverage[old] = spot;
         return { id: spot.id };
       }
+      if (path.startsWith('/coverage/') && method === 'PATCH') { const s = state.coverage.find((x) => x.id === path.slice(10)); if (!s) throw err(404, 'No such spot'); s.place = body.place; return {}; }
       if (path.startsWith('/coverage') && method === 'DELETE') { state.coverage = path === '/coverage' ? [] : state.coverage.filter((x) => x.id !== path.slice(10)); return {}; }
       // Phones that play: one joins a few seconds after the code is shown.
       if (path === '/guests/invite') {
@@ -1321,15 +1366,20 @@ export function createBackend() {
       }
       if (path.startsWith('/guests/') && method === 'DELETE') { state.guests.playing = state.guests.playing.filter((g) => g.id !== path.slice(8)); state.devices = state.devices.filter((d) => !d.phone); return {}; }
       if (path === '/rebalance' && method === 'POST') {
-        const nd = state.nodes.find((x) => x.plugged_in && x.link === 'wifi' && !x.home && x.settings.usb_port !== 'console');
-        const r = state.rebalance;
+        const r = state.rebalance, moved = [];
         r.checking = true;
-        if (nd) r.moving = { serial: nd.serial, to: nd.held_by ? state.computers.this.id : DESK };
-        setTimeout(() => {
-          const moved = r.moving ? [{ ...r.moving, ok: true }] : [];
-          if (r.moving) nd.held_by = nd.held_by ? undefined : { id: DESK, name: 'DESK-PC' };
-          Object.assign(r, { moving: null, checking: false, last: { at: new Date().toISOString(), by_hand: true, moved } });
-        }, 3000);
+        const next = () => {
+          const m = rebalancePlan().moves[0];
+          if (!m) { Object.assign(r, { moving: null, checking: false, last: { at: new Date().toISOString(), by_hand: true, moved } }); return; }
+          r.moving = { serial: m.serial, to: m.to };
+          setTimeout(() => {
+            const pc = state.computers.cluster.members.find((x) => x.id === m.to);
+            state.nodes.find((x) => x.serial === m.serial).held_by = pc.this ? undefined : { id: pc.id, name: pc.name };
+            moved.push({ serial: m.serial, to: m.to, ok: true });
+            next();
+          }, 2500);
+        };
+        setTimeout(next, 400);
         return { asked: true };
       }
       if (path === '/wifi/change' && method === 'POST') {
@@ -1422,7 +1472,7 @@ export function createBackend() {
         const nd = nodeOf(decodeURIComponent(idm[1]));
         if (!nd) throw err(404, 'No such node');
         if (!nd.plugged_in) throw err(409, "The node isn't connected");
-        if (!nd.identity) throw err(409, 'Needs node firmware 0.10.1 — update it from the Firmware page');
+        if (!nd.identity) throw err(409, 'Needs node firmware 0.10.1 — update it under Nodes → Set up and update');
         if (nd.identity.shared) throw err(409, 'This node already uses the shared Bluetooth address');
         nd.identity.pushing = true;
         setTimeout(() => { Object.assign(nd.identity, { address: SHARED, shared: true, own_address: false, imported: true, pushing: false, push: { status: 'applied', text: 'now uses the shared Bluetooth address' } }); }, 2500);
@@ -1439,7 +1489,7 @@ export function createBackend() {
           if (body.device && !d) throw err(404, 'There is no such device');
           if (d) d.settings.computer = 'node:' + nd.serial;
           Object.assign(nd.pad, { device: body.device, known: d ? !!d.connected : null });
-          link(d && !d.connected ? 'starting' : 'none');
+          link('none');
         } else if (body.action === 'pair') {
           link('pairing');
           setTimeout(() => { if (nd.pad?.link === 'pairing') link('connected'); }, 5000);
@@ -1453,11 +1503,12 @@ export function createBackend() {
         // On a console from the next time it's plugged in; back to a PC at once.
         if (nsm[2] === 'settings' && body?.usb_port === 'computer') nd.console = null;
         if (nsm[2] === 'settings' && body?.usb_port === 'bluetooth') {
-          Object.assign(nd, { pad: { link: 'none', device: null, known: null }, console: { connected: false, on: false, playing: 0, waiting: 0, most: 1 } });
+          Object.assign(nd, { pad: { link: 'starting', device: null, known: null }, console: { connected: false, on: false, playing: 0, waiting: 0, most: 1 } });
+          setTimeout(() => { if (nd.pad.link === 'starting') nd.pad.link = 'none'; }, 2500);
         }
         if (nsm[2] === 'settings') { const said = nodeSettings(nd, body || {}); recompute(); return said; }
         if (!nd.plugged_in) throw err(409, "The node isn't connected");
-        if (!nd.settings || !nd.settings.supported) throw err(409, 'Needs node firmware 0.10 — update it from the Firmware page');
+        if (!nd.settings || !nd.settings.supported) throw err(409, 'Needs node firmware 0.10 — update it under Nodes → Set up and update');
         if (nsm[2] === 'restart') {
           const on = state.devices.filter((x) => x.connected && x.node === nd.serial);
           nd.plugged_in = false;

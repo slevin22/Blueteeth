@@ -6,8 +6,9 @@ import { ROOM, ON_OFF } from '../rooms.js';
 import { touchpadRows } from '../touchpad.js';
 import { mqttRows } from './mqtt.js';
 import { upgradeRow } from './upgrade.js';
+import { linkTo } from '../links.js';
 
-const SECTIONS = [['general', 'General'], ['updates', 'Updates'], ['controllers', 'Controller defaults'], ['pairing', 'Pairing'], ['rooms', 'Choosing a node'], ['mqtt', 'Home Assistant'], ['access', 'Sign-in'], ['advanced', 'Advanced']];
+const SECTIONS = [['general', 'General'], ['updates', 'Updates'], ['mqtt', 'Home Assistant'], ['advanced', 'Advanced']];
 
 const minus = (v) => (v < 0 ? '−' + Math.abs(v) : String(v));
 
@@ -28,6 +29,8 @@ function roomRows(r, p) {
     r.weak_wait_ms === 0 ? null : knob('weak_wait_dbm', 'r-weaklevel', -100, -40, r.weak_wait_dbm ?? -75, (v) => minus(v) + ' dBm'),
     knob('margin_db', 'r-mar', 0, 20, r.margin_db, (v) => v + ' dB'),
     choice('prefer_last', r.prefer_last, (v) => p({ prefer_last: v })),
+    r.less_busy === undefined ? null : h('div', { id: 'sec-crowded' }, choice('less_busy', r.less_busy, (v) => p({ less_busy: v }), ROOM.less_busy.options),
+      r.less_busy ? knob('crowded_percent', 'r-crowd', 20, 95, r.crowded_percent, (v) => v + ' % busy', 5) : null),
     ['controllers', 'mice', 'keyboards', 'other'].map((k) => wiredRow(r, p, k))],
     sub('Classic Bluetooth devices: they pick the node themselves'),
     choice('weak_on', weakOn, (v) => p({ weak_dbm: v ? -85 : 0 })),
@@ -69,7 +72,7 @@ function perServer(path, { label, hint, mine, setMine, make, id }) {
 // Each is a per-server setting (general/notifications/<kind>), so it follows "Change settings for".
 const KINDS = [
   ['connections', 'A device connects or disconnects'],
-  ['battery', 'A device’s battery is low', 'Below “Warn when battery is below” in Controller defaults, or 15 % if that’s off.'],
+  ['battery', 'A device’s battery is low', 'Below “Warn when battery is below” in Devices → Defaults for every device, or 15 % if that’s off.'],
   ['charge', 'A device should be charged tonight', 'From 17:00, if its battery likely won’t last and you usually play with it on the next day. It takes about two weeks to learn that.'],
   ['update_failed', 'A node’s firmware update fails'],
   ['service_stopped', 'The Blueteeth service stops answering'],
@@ -237,7 +240,9 @@ function roleRows(o, p) {
   ];
 }
 
-function sectionBody(sec, set) {
+// One section's rows, here or on the page its settings belong to (docs/gui-plan.md §3.2): 'controllers' on Defaults for
+// every device, 'pairing' on Pair, 'rooms' on Choosing a node, 'access' on Access.
+export function sectionBody(sec, set) {
   const P = (grp) => (o) => patchSettings({ [grp]: o });
   if (sec === 'general') {
     const g = set.general, p = P('general');
@@ -256,7 +261,7 @@ function sectionBody(sec, set) {
     const p = P('general'), label = 'Check for new versions of Blueteeth';
     return [
       perServer('general/check_updates', { label, mine: set.general.check_updates, setMine: (v) => p({ check_updates: v }),
-        make: ({ value, onPick }) => group({ label, value, onPick, options: ON_OFF }), hint: 'Once a day. Only a version signed by Blueteeth’s release key is shown, on Home and the Firmware page. Nothing is installed until you ask for it below.' + checkedText() }),
+        make: ({ value, onPick }) => group({ label, value, onPick, options: ON_OFF }), hint: 'Once a day. Only a version signed by Blueteeth’s release key is shown, on Home and under Nodes. Nothing is installed until you ask for it below.' + checkedText() }),
       channelRow(set, p),
       upgradeRow(store.state),
       ...(isAdmin() ? lock([updateAddress(set)]) : []),
@@ -267,7 +272,7 @@ function sectionBody(sec, set) {
     return [
       sub('How they appear'),
       row({ label: 'New controllers appear as', control: group({ label: 'New controllers appear as', value: c.presentation, onPick: (v) => p({ presentation: v }), options: [['native', 'Their own kind'], ['xbox360', 'Xbox 360']] }), hint: 'Xbox 360 changes PlayStation and Switch controllers. Xbox, Steam and Wii U controllers and other controllers already appear as one; keyboards and mice never change. Connected controllers it changes are replugged at once.' }),
-      row({ label: 'Nintendo buttons on an Xbox layout', control: group({ label: 'Nintendo buttons on an Xbox layout', value: c.nintendo_layout, onPick: (v) => p({ nintendo_layout: v }), options: [['label', 'By label'], ['position', 'By position']] }), hint: 'For Switch and Wii U controllers shown as Xbox 360. By label: A stays A. By position: the right button is always Xbox B. On a console it’s the preset’s, under Play → Consoles. Changes at once.' }),
+      row({ label: 'Nintendo buttons on an Xbox layout', control: group({ label: 'Nintendo buttons on an Xbox layout', value: c.nintendo_layout, onPick: (v) => p({ nintendo_layout: v }), options: [['label', 'By label'], ['position', 'By position']] }), hint: 'For Switch and Wii U controllers shown as Xbox 360. By label: A stays A. By position: the right button is always Xbox B. On a console it’s the preset’s, on the console’s page. Changes at once.' }),
       row({ label: 'Joy-Con halves', control: group({ label: 'Joy-Con halves', value: c.joycon, onPick: (v) => p({ joycon: v }), options: [['pair', 'Together'], ['single', 'On their own']] }), hint: 'For Joy-Cons connecting for the first time. Together: two halves act as one controller. Connected Joy-Cons it changes are replugged at once.' }),
       sub('Sticks and rumble'),
       row({ label: 'Stick dead zone', forId: 's-dz', control: slider({ id: 's-dz', label: 'Stick dead zone', min: 0, max: 30, value: c.deadzone, fmt: (v) => v + ' %', onCommit: (v) => p({ deadzone: v }) }), hint: 'A stick near the centre reads as centred; pushed all the way, it still reaches the edge. 0 leaves it to the game. Not for devices passed through unchanged.' }),
@@ -277,12 +282,15 @@ function sectionBody(sec, set) {
       sub('Battery and idle'),
       row({ label: 'Warn when battery is below', control: group({ label: 'Warn when battery is below', value: c.battery_warning, onPick: (v) => p({ battery_warning: v }), options: [[0, 'Off'], [10, '10 %'], [20, '20 %']] }), hint: 'Where the tray icon’s low-battery notification starts, when Notifications and “A device’s battery is low” are on in General. Off still warns below 15 %.' }),
       row({ label: 'Disconnect idle controllers after', control: choose({ label: 'Disconnect idle controllers after', value: c.idle_minutes, onPick: (v) => p({ idle_minutes: v }), options: [[0, 'Never'], [5, '5 min'], [15, '15 min'], [30, '30 min']] }), hint: 'With no button, stick or trigger moved for that long, the node disconnects it, to save its battery. Keyboards, mice and devices passed through are never disconnected. Nodes on firmware 0.11.1.' }),
+      // The service tells it to an admin only.
+      ...(set.advanced ? [sub('Passed through unchanged'), ...lock([row({ label: 'Pass these through unchanged', forId: 'a-pass', hint: 'VID:PID, comma separated, for devices the PC should see as they are. For one device, choose Passthrough on its own page.',
+        control: field({ id: 'a-pass', mono: true, value: (set.advanced.passthrough || []).join(', '), label: 'Pass-through list', width: 260, onCommit: (v) => P('advanced')({ passthrough: v.split(/[,\s]+/).map((x) => x.trim().toUpperCase()).filter(Boolean) }) }) })])] : []),
     ];
   }
   if (sec === 'pairing') {
     const c = set.pairing, p = P('pairing');
     return [
-      row({ label: 'Look for devices for', control: choose({ label: 'Look for devices for', value: c.scan_seconds, onPick: (v) => p({ scan_seconds: v }), options: [[10, '10 s'], [20, '20 s'], [40, '40 s'], [60, '60 s']] }), hint: 'How long the Pair page looks each time you press Start looking.' }),
+      row({ label: 'Look for devices for', control: choose({ label: 'Look for devices for', value: c.scan_seconds, onPick: (v) => p({ scan_seconds: v }), options: [[10, '10 s'], [20, '20 s'], [40, '40 s'], [60, '60 s']] }), hint: 'How long it looks each time you press Start looking.' }),
       row({ label: 'Pair from a node’s BOOTSEL button', control: group({ label: 'Pair from a node’s BOOTSEL button', value: c.bootsel_pairing, onPick: (v) => p({ bootsel_pairing: v }), options: ON_OFF }), hint: 'A short press while the node runs pairs the first controller, keyboard or mouse in pairing mode, without this window; its light blinks fast meanwhile. Hold it 2 s to stop. Nodes on firmware 0.11.10.' }),
       row({ label: 'Unknown devices that try to connect', control: group({ label: 'Unknown devices that try to connect', value: c.unknown, onPick: (v) => p({ unknown: v }), options: [['refuse', 'Refuse'], ['ask', 'Ask me']] }), hint: 'A device that isn’t paired is refused. With Ask me, every page shows it for 20 s with Allow and Refuse. Nodes on firmware 0.11.10.' }),
       pairingsRow(),
@@ -307,9 +315,7 @@ function sectionBody(sec, set) {
   const dev = !LAN && !other && !!a.developer, filesOn = !LAN && !other && !!a.window_files;
   const top = [
     port('usbip_port', 'a-usbip', 'USB/IP port', 65535, 'Default 3240. Applies when Blueteeth restarts. usbip-win2 attaches devices from this port, on this PC only. 1024 to 65535.'),
-    port('window_port', 'a-win', 'Window port', 65534, 'Default 47800. Applies when Blueteeth restarts; the tray icon finds the new port by itself. Reachable only from this PC. With “Open this window from other PCs, phones and tablets” on (Network → Remote access), those use the next port (' + (a.window_port + 1) + '), over HTTPS.'),
-    row({ label: 'Pass these through unchanged', forId: 'a-pass', hint: 'VID:PID, comma separated.',
-      control: field({ id: 'a-pass', mono: true, value: (a.passthrough || []).join(', '), label: 'Pass-through list', width: 260, onCommit: (v) => p({ passthrough: v.split(/[,\s]+/).map((x) => x.trim().toUpperCase()).filter(Boolean) }) }) }),
+    port('window_port', 'a-win', 'Window port', 65534, 'Default 47800. Applies when Blueteeth restarts; the tray icon finds the new port by itself. Reachable only from this PC. With “Open this window from other PCs, phones and tablets” on (Network → Access), those use the next port (' + (a.window_port + 1) + '), over HTTPS.'),
     row({ label: 'Read reports when a device connects', control: group({ label: 'Read reports when a device connects', value: a.read_reports, onPick: (v) => p({ read_reports: v }), options: ON_OFF }) }),
     A('log_detail', 'Log detail', [['normal', 'Normal'], ['detailed', 'Detailed']], 'Detailed adds the service’s debug lines, for a bug report. Changes at once. Never records keys, passwords or the window’s token.'),
     A('keep_logs_days', 'Keep logs for', [[0, 'No files'], [1, '1 day'], [7, '7 days'], [30, '30 days']], 'A file a day in ' + (store.state?.service?.system === 'Linux' ? '/var/lib/blueteeth/.config/blueteeth/logs' : '%ProgramData%\\Blueteeth\\logs') + '; older ones are deleted. The Log page always shows the last 500 lines.'),
@@ -333,8 +339,8 @@ function sectionBody(sec, set) {
 
 export default function settings({ chip, route }) {
   const set = store.settings;
-  // The service gives the last three to an admin only.
-  const sections = SECTIONS.filter(([id]) => isAdmin() || !['mqtt', 'access', 'advanced'].includes(id));
+  // The service gives the last two to an admin only.
+  const sections = SECTIONS.filter(([id]) => isAdmin() || !['mqtt', 'advanced'].includes(id));
   // Each section has its own address (#/settings/general); plain #/settings stays on the last one.
   if (sections.some(([id]) => id === route.arg)) store.ui.settingsSec = route.arg;
   const sec = sections.some(([id]) => id === store.ui.settingsSec) ? store.ui.settingsSec : 'general';
@@ -342,8 +348,10 @@ export default function settings({ chip, route }) {
   const navp = h('nav', { class: 'panel snav', 'aria-label': 'Settings sections', 'data-view': '' },
     h('div', { class: 'between' }, h('h1', { class: 'h1 tight2' }, 'Settings'), chip()),
     h('div', { class: 'stabs' }, sections.map(([id, l]) => h('a', { class: 'sbtn', href: '#/settings/' + id, 'aria-current': id === sec ? 'true' : null }, l))),
-    isAdmin() ? null : h('p', { class: 'sm muted pad10' }, 'Only an admin sees Home Assistant, Sign-in and Advanced.'),
-    h('p', { class: 'sm muted pad10' }, 'Each device can override the controller defaults on its own page. Players live on the Players page; each node’s signal correction on the Nodes page.'));
+    isAdmin() ? null : h('p', { class: 'sm muted pad10' }, 'Only an admin sees Home Assistant and Advanced.'),
+    h('div', { class: 'sm muted pad10 stack6' }, h('p', { class: 'nomar' }, 'Kept with what they’re about:'),
+      [['#/defaults', 'Defaults for every device'], ['#/pair/settings', 'Pairing'], ['#/players/rules', 'Playing and players'], ['#/choosing', 'Choosing a node'], isAdmin() ? ['#/access/accounts', 'Accounts'] : null].filter(Boolean)
+        .map(([href, text]) => linkTo(href, text + ' →', 'Settings'))));
   const body = h('section', { class: 'panel c-tr grow2 setpage', 'aria-label': title },
     h('div', { class: 'between' }, h('h2', { class: 'h2' }, title), savedBadge(store, 'settings')),
     folderNotice(store.state),

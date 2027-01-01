@@ -1,33 +1,29 @@
-// Network → Remote access: the window over the network (docs/lan-window.md), and the devices signed in to it.
-import { store, patchSettings, emit, isAdmin, LAN, openLanCode, cancelLanCode, removeLanSession, lanQrImage } from '../api.js';
+// Network → Access (access.js): the window over the network (docs/lan-window.md), and the devices signed in to it.
+import { store, patchSettings, emit, LAN, openLanCode, cancelLanCode, removeLanSession, lanQrImage } from '../api.js';
 import { scopePicker, scoped } from '../scope.js';
 import { copyButton } from '../tools.js';
 import { h, group, savedBadge, notice, mmss, confirmBox, errorLine } from '../dom.js';
-import { phonePanel } from './playphone.js';
 
-export default function phones({ chip }) {
-  const st = store.state;
-  const set = store.settings;
+// The switch for it.
+export function networkWindow(set) {
   const lanWindow = scoped('network/lan_window', set?.network?.lan_window, (v) => patchSettings({ network: { lan_window: v } }, 'network'));
-  const head = h('header', { class: 'panel head' }, h('h1', { class: 'h1' }, 'Remote access'), chip(),
-    h('span', { class: 'muted' }, 'Use this window from a phone, tablet or another PC on your network, after signing in.'));
-  const choose = h('section', { class: 'panel c-tl stackg', 'aria-labelledby': 'pset-h' },
+  return h('section', { class: 'panel c-tl stackg', 'aria-labelledby': 'pset-h' },
     h('div', { class: 'between' }, h('h2', { id: 'pset-h', class: 'h2' }, 'Network window'), savedBadge(store, 'network')),
     scopePicker('network'),
     h('div', null, h('p', { class: 'lbl' }, 'Open this window from other PCs, phones and tablets'), group({ label: 'Open this window from other PCs, phones and tablets', disabled: !set, value: lanWindow.value, onPick: lanWindow.onPick, options: [[false, 'Off'], [true, 'On, with sign-in']] }), lanWindow.tag,
       h('p', { class: 'note' }, 'Off by default. On: other PCs, phones and tablets on your network can open Blueteeth at an address shown here, over HTTPS, after typing a code this PC shows. Pairings files, reset, flashing boards, and adding, joining or removing servers stay on this PC.')));
-  return h('main', { class: 'main' }, head, isAdmin() ? choose : null, lanPanel(st), st.service?.role === 'client' ? phonePanel(st) : null);
 }
 
 const when = (iso) => { const d = new Date(iso); return isNaN(d) ? '—' : d.toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }); };
 
-function lanPanel(st) {
+// Signing in, and who is.
+export function lanPanel(st) {
   const l = st.lan;
   if (!l || (!l.on && !l.running && LAN)) return null;
   const ui = store.ui;
   const title = h('h2', { id: 'lan-h', class: 'h2' }, 'Sign in and devices');
   if (!l.on) {
-    return h('section', { class: 'panel c-br', 'aria-labelledby': 'lan-h' }, title,
+    return h('section', { class: 'panel', 'aria-labelledby': 'lan-h' }, title,
       h('p', { class: 'sm muted' }, 'Turn on \u201cOpen this window from other PCs, phones and tablets\u201d under Network window on this page to use Blueteeth from another PC, a phone or a tablet on your network.'));
   }
   const where = l.running
@@ -46,7 +42,7 @@ function lanPanel(st) {
   // Another device's browser: an admin's shows codes and the signed-in devices as this PC's window does.
   const away = l.here === 'lan';
   if (away && !l.sessions) {
-    return h('section', { class: 'panel c-br', 'aria-labelledby': 'lan-h' }, title,
+    return h('section', { class: 'panel', 'aria-labelledby': 'lan-h' }, title,
       h('p', { class: 'sm' }, 'This browser is signed in. Only an admin can sign others in and see which are.'));
   }
 
@@ -88,7 +84,7 @@ function lanPanel(st) {
       h('td', { class: ui.confirmLan === x.id ? 'asking' : null }, remove(x)))))))
     : h('p', { class: 'sm muted' }, 'No devices are signed in.');
 
-  return h('section', { class: 'panel c-br', 'aria-labelledby': 'lan-h' },
+  return h('section', { class: 'panel', 'aria-labelledby': 'lan-h' },
     h('div', { class: 'between wrap gap12' }, title, savedBadge(store, 'lan')),
     where,
     l.running ? signin : null,

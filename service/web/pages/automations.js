@@ -1,7 +1,7 @@
 // Play → Automations (docs/automations.md): when something happens, only if conditions hold, do things. The parts and
 // what they need are the service's (service/config/src/automation.rs); it checks them again.
 import { store, emit, saveAutomation, removeAutomation, tryAutomation, listPrograms, listenQuick, stopQuick, LAN, ONLY_HERE } from '../api.js';
-import { roomWithin, roomChoices, h, group, choose, notice, savedBadge, saveFailed, devLabel, visibleDevices, realNodes, hhmm, nodeLabel, confirmBox } from '../dom.js';
+import { roomWithin, roomChoices, h, choose, notice, savedBadge, saveFailed, devLabel, visibleDevices, realNodes, hhmm, nodeLabel, confirmBox } from '../dom.js';
 import { combo, ruleChoices, ruleName, inRule, HOLDS } from './quick.js';
 import { profiles } from './buttons.js';
 
@@ -51,6 +51,8 @@ const pcName = (st, id) => { const m = members(st).find((x) => x.id === id); ret
 const roomName = (st, id) => (st.rooms || []).find((r) => r.id === id)?.name || 'a removed room';
 const roomPc = (r) => 'The PC in ' + r.name;
 const list = (st) => st.automations || [];
+// Those that name the device `d`, or a kind it is, in any of their parts (for its own page).
+export const automationsOf = (st, d) => list(st).filter((a) => [...a.when, ...a.only_if, ...a.do].some((p) => (p.devices || []).some((s) => s === d.address || (!!d.pair_with && s === d.pair_with) || inRule(d, s))));
 const lasting = (f) => f.when.some((p) => LASTING.includes(p.kind));
 
 // ---------- in words ----------
@@ -375,11 +377,15 @@ function form(st, f) {
 
 // ---------- the list ----------
 export const OUTCOME = { done: 'Done', undone: 'Put back', refused: 'Refused', unanswered: 'Nobody answered', conditions: 'Not done', nothing: 'Nothing to do', over: 'Over', failed: 'Failed' };
+// On or off, with the state in words.
+const onSwitch = (a) => h('button', { type: 'button', class: 'switch', role: 'switch', 'aria-checked': String(!!a.on), 'aria-label': a.name + ' is ' + (a.on ? 'on' : 'off'), onclick: () => saveAutomation(a.id, { on: !a.on }) },
+  h('span', { class: 'knob', 'aria-hidden': 'true' }), h('span', { class: 'swword' }, a.on ? 'On' : 'Off'));
+
 function card(st, a) {
   const asking = store.ui.confirmAutomation === a.id;
   const run = (st.automation_runs || []).find((r) => r.automation === a.id);
   const line = (word, text) => h('p', { class: 'sm nomar' }, h('span', { class: 'autoword muted' }, word), h('span', null, text));
-  return h('li', { class: 'qscard autocard', 'data-key': a.id },
+  return h('li', { class: 'qscard autocard' + (a.on ? '' : ' isoff'), id: 'sec-' + a.id, 'data-key': a.id },
     h('div', { class: 'grow' },
       h('p', { class: 'strong nomar wrapany' }, a.name),
       line('When', capital(a.when.map((p) => partText(st, 'when', p)).join(', or ')) || 'Its trigger is gone'),
@@ -391,7 +397,7 @@ function card(st, a) {
       ? confirmBox({ id: 'rmauto-' + a.id, title: 'Remove ' + a.name + '?', yes: 'Remove',
         onYes: () => { store.ui.confirmAutomation = null; removeAutomation(a.id); }, onNo: () => { store.ui.confirmAutomation = null; emit(); } })
       : h('div', { class: 'wrap gap8' },
-        group({ label: a.name, value: a.on, options: [[true, 'On'], [false, 'Off']], onPick: (v) => saveAutomation(a.id, { on: v }) }),
+        onSwitch(a),
         h('button', { type: 'button', class: 'act', 'aria-label': 'Change ' + a.name, onclick: () => edit(a) }, 'Change'),
         h('button', { type: 'button', class: 'act danger', 'aria-label': 'Remove ' + a.name, onclick: () => { store.ui.confirmAutomation = a.id; emit(); } }, 'Remove…')));
 }

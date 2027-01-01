@@ -17,11 +17,11 @@ function setupPanel(st, boards, devs) {
       linux ? 'It hands controllers to this PC. Install the usbip package (linux-tools-generic on Ubuntu); this page notices by itself.'
         : 'It hands controllers to Windows. Install usbip-win2, then restart the PC.'],
     [boards.some((n) => n.plugged_in), 'Connect a node',
-      ['Plug a new board into this PC: the ', link('#/firmware', 'Firmware page'), ' sets it up. Or run a spare USB Bluetooth adapter as one, on the ', link('#/nodes', 'Nodes page'), '.']],
+      ['Plug a new board into this PC: the ', link('#/nodes/firmware', 'Nodes'), ' sets it up. Or run a spare USB Bluetooth adapter as one, under ', link('#/nodes', 'Nodes'), '.']],
     [!!st.shared_identity || st.features?.identity === false, 'Get the shared Bluetooth address',
       ['Taken from the first node by itself, a few seconds after it connects. Every node then uses it. To add this PC to a cluster, ', link('#/network/join', 'join it'), ' before pairing anything here.']],
     [devs.length > 0, 'Pair your first device',
-      ['Put a controller in pairing mode, then look for it on the ', link('#/pair', 'Pair page'), '.']],
+      ['Put a controller in pairing mode, then look for it under ', link('#/pair', 'Devices → Pair'), '.']],
   ];
   if (steps.every(([done]) => done)) return null;
   if (st.rooms) steps.push([st.rooms.length > 0, 'Put your nodes and PCs in rooms (optional)', 'Once a node is connected, press Edit rooms here. Automations and Home then know what is where.']);
@@ -72,7 +72,7 @@ export default function home({ chip }) {
   // Node firmware behind what this PC has: said once, with the way there.
   const behind = st.service.role === 'client' || isLimited() ? 0 : updatable(st).length;
   const firmware = behind ? h('div', { class: 'notice info', role: 'note' }, h('span', null, behind === 1 ? '1 node can be updated. ' : behind + ' nodes can be updated. ',
-    h('a', { class: 'link', href: '#/firmware' }, 'Open the Firmware page'))) : null;
+    h('a', { class: 'link', href: '#/nodes/firmware' }, 'See them under Nodes'))) : null;
 
   // Usually played tomorrow, and likely to run out (service: web/forecast.rs).
   // Of a pair, the half that runs out first.

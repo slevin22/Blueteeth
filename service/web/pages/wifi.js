@@ -1,8 +1,10 @@
-// Network → Wi-Fi: how each node reaches its server, the Wi-Fi they use, and how servers listen for them.
+// Nodes → Wi-Fi: how each node reaches its server, the Wi-Fi they use, and how servers listen for them.
 import { store, patchSettings, emit, isAdmin } from '../api.js';
 import { h, mark, group, savedBadge, notice, note, folderNotice, num, signalText, WIFI_WEAK_DBM, numberField, realNodes, nodeLabel } from '../dom.js';
 import { nodeIcon } from '../icons.js';
-import { savedWifi, changeNodes, rebalance } from '../node-wifi.js';
+import { linkTo } from '../links.js';
+import { savedWifi, changeNodes } from '../node-wifi.js';
+import { rebalanceSection } from '../rebalance.js';
 import { ON_OFF } from '../rooms.js';
 import { scopePicker, scoped } from '../scope.js';
 import { wifiInfo, offlineText, isSoftware, typicalMs, delayTitle } from '../wifi.js';
@@ -26,7 +28,7 @@ function netSettings(st, set) {
         st.features?.quiet_wifi ? h('div', null, h('p', { class: 'lbl' }, 'Hold off Wi-Fi scans while playing'), group({ label: 'Hold off Wi-Fi scans while playing', disabled: dis, value: quietWifi.value, onPick: quietWifi.onPick, options: ON_OFF }), quietWifi.tag,
           note('For a PC on Wi-Fi. Every few minutes it looks for a better access point, and input stutters for about ten seconds. On: it leaves that out while a controller, mouse or keyboard is used over the network, and goes back to normal after. It stays connected, but won’t change access points by itself meanwhile. Opening this PC’s list of Wi-Fi networks still scans.'),
           quietNote(st.wifi_quiet)) : null)),
-    note('If a node’s Wi-Fi drops, its devices are kept for the time set under ', h('a', { class: 'link', href: '#/settings/rooms' }, 'Settings → Choosing a node → “Keep a dropped controller for”'), '. Which subnets may connect is set under ', h('a', { class: 'link', href: '#/reach' }, 'Who may connect'), '.'));
+    note('If a node’s Wi-Fi drops, its devices are kept for the time set under ', linkTo('#/choosing', 'Choosing a node → “Keep a dropped controller for”', 'Wi-Fi'), '. Which subnets may connect is set under ', linkTo('#/access/who', 'Access → Who may connect', 'Wi-Fi'), '.'));
 }
 
 // What holding off this PC's Wi-Fi scans is doing now (service: wifi_quiet.rs); nothing while it's off.
@@ -62,7 +64,7 @@ export default function wifi({ chip }) {
 
   const head = h('header', { class: 'panel head' }, h('h1', { class: 'h1' }, 'Wi-Fi'), chip(),
     h('span', { class: 'muted' }, 'Nodes can join Wi-Fi instead of a USB cable to this PC. They still need power from any USB charger.'));
-  const map = h('section', { class: 'panel c-tl', 'aria-labelledby': 'map-h' },
+  const map = h('section', { class: 'panel', 'aria-labelledby': 'map-h' },
     h('h2', { id: 'map-h', class: 'h2' }, store.state?.computers?.cluster?.in_cluster ? 'How each node reaches its server' : 'How each node reaches this PC'),
     folderNotice(store.state),
     n && !n.wifi_nodes ? h('div', { class: 'notice info', role: 'note' },
@@ -70,6 +72,6 @@ export default function wifi({ chip }) {
       h('button', { type: 'button', class: 'act solid', onclick: () => patchSettings({ network: { wifi_nodes: true } }, 'network') }, 'Allow nodes over Wi-Fi')) : null,
     h('div', { class: 'links' }, st.nodes.map((nd) => link(nd, n?.latency_warn_ms ?? '—'))),
     h('p', { class: 'note' }, 'To move a node to Wi-Fi, open it here while it’s still plugged in by USB: the network’s name and password go over the cable. Unplugged, it connects over Wi-Fi.'));
-  const own = st.node_wifi && !st.node_wifi.client ? h('section', { class: 'panel', 'aria-label': 'The Wi-Fi your nodes use' }, savedWifi(st), changeNodes(st), rebalance(st)) : null;
-  return h('main', { class: 'main' }, head, map, own, isAdmin() ? netSettings(st, set) : null);
+  const own = st.node_wifi && !st.node_wifi.client ? h('section', { class: 'panel', 'aria-label': 'The Wi-Fi your nodes use' }, savedWifi(st), changeNodes(st)) : null;
+  return h('main', { class: 'main' }, head, rebalanceSection(st), map, own, isAdmin() ? netSettings(st, set) : null);
 }

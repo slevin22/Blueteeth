@@ -684,6 +684,15 @@ export const wakeSwitch = (serial) => act('wake:' + serial, 'POST', '/switch2-wa
 export const saveConsolePreset = (id, body) => act('consoles', id ? 'PATCH' : 'POST', '/console-presets' + (id ? '/' + id : ''), body);
 export const resetConsolePreset = (id) => act('consoles', 'POST', '/console-presets/' + id + '/reset', {});
 export const removeConsolePreset = (id) => act('consoles', 'DELETE', '/console-presets/' + id);
+// A console, TV or PC that nodes are controllers of, by the owner's name (service: web/console_names.rs).
+export const saveConsole = (id, body) => act('console', id ? 'PATCH' : 'POST', '/console-names' + (id ? '/' + id : ''), body);
+// The floor plan (service: web/floor_plan.rs): every floor as [id, { name, parts, at }], the lowest first.
+export const saveFloorPlan = (floors) => act('plan', 'POST', '/floor-plan', { floors });
+export const placeSpot = (id, place) => act('coverage', 'PATCH', '/coverage/' + id, { place });
+// What a rebalance would do now, and how often each device that plays on a PC had input (service: web/rebalance.rs, model.rs).
+export const rebalancePlan = () => backend.get('/rebalance');
+export const inputsOf = (computer) => backend.get('/inputs' + (computer ? '?computer=' + encodeURIComponent(computer) : ''));
+export const removeConsole = (id) => act('console', 'DELETE', '/console-names/' + id);
 // ---------- TV boxes (docs/tv-plan.md) ----------
 export const pairTvNode = (serial, body) => act('tvs', 'POST', '/nodes/' + encodeURIComponent(serial) + '/tv', body, { applies: false });
 export const findTvs = () => act('tvs', 'POST', '/tvs/search', {}, { applies: false });
@@ -1352,7 +1361,7 @@ export async function sendGuestAway(id) {
   }
 }
 
-// Blueteeth's own sign-in accounts (Settings → Sign-in, this PC only).
+// Blueteeth's own sign-in accounts (Network → Access).
 export async function loadAccounts() {
   try { store.signInAccounts = (await backend.get('/accounts')).accounts || []; } catch (e) { store.signInAccounts = null; store.ui.accountsErr = failed(e); }
   emit();

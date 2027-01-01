@@ -58,7 +58,7 @@ use crate::tunnel::message::{
 pub const PAIRING_FIRMWARE: [u8; 3] = [0, 10, 0];
 
 /// What the window says for a node too old for these.
-pub const NEEDS_FIRMWARE: &str = "Needs node firmware 0.10 — update it from the Firmware page";
+pub const NEEDS_FIRMWARE: &str = "Needs node firmware 0.10 — update it under Nodes";
 
 /// The first firmware whose status light can be Quiet (§13 key `0x02` = 2).
 /// Older nodes skip the value, so the window greys Quiet out for them.
@@ -2572,7 +2572,7 @@ impl Shared {
             if v.value() == Some(light::QUIET) && !self.quiet_light(serial) {
                 return Err(refused(
                     409,
-                    "Quiet needs node firmware 0.11.18 — update it from the Firmware page",
+                    "Quiet needs node firmware 0.11.18 — update it under Nodes",
                 ));
             }
         }

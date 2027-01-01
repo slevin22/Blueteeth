@@ -32,7 +32,7 @@ export function touchpadRows(t, save) {
     used('corners') ? row({ label: 'Touchpad corners', control: picks('Touchpad corner', CORNERS, t.corners, (o) => save({ corners: o })), hint: 'What pressing the touchpad there does. For just left and right, give both corners of a side the same. Capture works on consoles only.' }) : null,
     used('swipes') ? row({ label: 'Touchpad swipes', control: picks('Swipe', WAYS, t.swipes, (o) => save({ swipes: o })), hint: 'Each swipe with one finger presses the button once.' }) : null,
     used('swipes') ? felt('swipes', 'Swipe sensitivity', 'Higher: a shorter swipe counts. Two-finger swipes stay as they are.') : null,
-    row({ label: 'Two-finger swipe', control: h('a', { class: 'link', href: '#/quick' }, 'Quick switches'), hint: 'Swipe with two fingers to move a controller to another PC or console. Add a quick switch and swipe when it asks for buttons. Works whatever the touchpad does, except up and down on a mouse, which scroll.' }),
+    row({ label: 'Two-finger swipe', control: h('a', { class: 'link', href: '#/controls/switches' }, 'Quick switches'), hint: 'Swipe with two fingers to move a controller to another PC or console. Add a quick switch and swipe when it asks for buttons. Works whatever the touchpad does, except up and down on a mouse, which scroll.' }),
   ];
 }
 

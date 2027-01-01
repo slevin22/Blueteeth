@@ -1,12 +1,15 @@
 // A node's own page (#/nodes/<serial>, drawn by pages/nodes.js): what it does now, then its settings by subject.
 import { store, emit, patchSettings, setNodeWifi, forgetNodeWifi, showSetupNetwork, updateNode, setNodeBluetooth, setNodeSettings, nodeAction, useSharedIdentity, isAdmin, removeNode, setNodeSolo, wakeSwitch } from './api.js';
-import { roomChoices, spent, h, mark, notice, note, num, group, choose, field, slider, dbm, signalText, WIFI_WEAK_DBM, savedBadge, nodeOf, realNodes, badInput, inputNote, confirmBox, errorLine, saveFailed, nodeLabel, devLabel, andList, progressBar, visibleDevices, consoles, isPadNode } from './dom.js';
-import { consoleText } from './places.js';
+import { spent, h, mark, notice, note, num, group, choose, field, slider, dbm, signalText, signalWord, weakLevel, WIFI_WEAK_DBM, savedBadge, nodeOf, realNodes, badInput, inputNote, confirmBox, errorLine, saveFailed, nodeLabel, devLabel, andList, progressBar, visibleDevices, consoles, isPadNode } from './dom.js';
+import { consoleText, roomPicker } from './places.js';
+import { linkTo } from './links.js';
+import { ends, endHref } from './ends.js';
 import { padCard } from './pads.js';
+import { deviceIcon } from './icons.js';
 import { nodeLookButton } from './looks.js';
 import { presets, presetOf, presetText, presetLimit, shownBy, optionFields, optionsOf } from './pages/consoles.js';
 import { changesOverWifi, changeOne, scanBox } from './node-wifi.js';
-import { availFor, boardUpdates, isOlder, updateInfo, updateText, updateButton, updateAsk, borrowOffer, bluetoothInfo, RUNNING, OTA_FIRMWARE, BLUETOOTH_FIRMWARE } from './pages/nodes.js';
+import { availFor, boardUpdates, isOlder, updateInfo, updateText, updateButton, updateAsk, borrowOffer, bluetoothInfo, RUNNING, OTA_FIRMWARE, BLUETOOTH_FIRMWARE, usedFor, isCrowded } from './pages/nodes.js';
 import { wifiInfo, linkName, offlineText, isSoftware, seenLine, typicalMs, delayTitle, recentStutter, stutterParagraphs } from './wifi.js';
 
 // The first node firmware that goes back to older firmware when asked, and the oldest it goes back to
@@ -75,7 +78,7 @@ function bluetoothSection(st, n) {
       : nodeLabel(soloing) + ' is soloing, so this one is off. On or Off here ends that and puts the other nodes back as they were.') : null,
     solo && stuck.length ? h('p', { class: 'sm bad', role: 'status' }, andNames(stuck) + ' can’t' +
       ' turn Bluetooth off (firmware before ' + BLUETOOTH_FIRMWARE + '), so devices may still connect through ' + (stuck.length === 1 ? 'it' : 'them') + '.') : null,
-    bt.unsupported ? notice('Needs node firmware ' + BLUETOOTH_FIRMWARE + ' — update it from the Firmware page.', 'info') : null,
+    bt.unsupported ? notice('Needs node firmware ' + BLUETOOTH_FIRMWARE + ' — update it under Nodes → Set up and update.', 'info') : null,
     status);
 }
 
@@ -160,14 +163,14 @@ function updateSection(st, n) {
     !boardUpdates(n) && !isSoftware(n) ? h('div', { class: 'wrap gap8' }, h('button', { type: 'button', class: 'act', disabled: true, title: n.board.why }, 'Update'), h('span', { class: 'sm muted' }, n.board.why)) : null,
     boardUpdates(n) && !avail ? h('p', { class: 'sm muted' }, 'No node firmware ' + (n.board ? 'for the ' + n.board.name + ' ' : '') + 'to install on this PC.') : null,
     newer && !n.plugged_in ? notice('Connect the node, by USB or Wi-Fi, to update it.', 'info') : null,
-    newer && n.plugged_in && tooOld ? notice('This node’s firmware can’t update itself. Flash ' + OTA_FIRMWARE + ' or later by USB once (see the Firmware page); after that, updates come from here.', 'info') : null,
+    newer && n.plugged_in && tooOld ? notice('This node’s firmware can’t update itself. Flash ' + OTA_FIRMWARE + ' or later by USB once (see Nodes → Set up and update); after that, updates come from here.', 'info') : null,
     newer && n.plugged_in && !tooOld && st.firmware_signing && !st.firmware_signing.key && !isOlder(n.firmware, st.firmware_signing.first_signed) ? notice('Make a signing key first: run `' + st.firmware_signing.command + '` on this PC. This node takes only updates signed by it.', 'warn') : null,
     newer && n.plugged_in && !tooOld ? (updateAsk(st, n) || h('div', { class: 'wrap gap8' },
       updateButton(n, 'Update to ' + avail, running),
       h('span', { class: 'sm muted' }, 'Over ' + linkName(n) + '. Controllers stay connected while it sends, then drop for a few seconds while the node restarts.'))) : null,
     back && n.plugged_in && !canBack ? h('p', { class: 'sm muted' }, belowFloor
       ? 'Nodes don’t go back to ' + avail + ' from here: firmware older than ' + GO_BACK_FLOOR + ' takes unsigned updates.'
-      : 'Going back to ' + avail + ' from here needs node firmware ' + GO_BACK_FIRMWARE + ' or later. You can still flash it by USB drive (see the Firmware page).') : null,
+      : 'Going back to ' + avail + ' from here needs node firmware ' + GO_BACK_FIRMWARE + ' or later. You can still flash it by USB drive (see Nodes → Set up and update).') : null,
     back && n.plugged_in && canBack ? (backAsk(st, n) || h('div', { class: 'wrap gap8' },
       h('button', { type: 'button', class: 'act', disabled: running, onclick: () => { store.ui.backAsk = n.serial; emit(); } }, 'Go back to ' + avail + '…'),
       h('span', { class: 'sm muted' }, 'Installs the older firmware this PC has. You’re asked to confirm first.'))) : null,
@@ -273,7 +276,7 @@ function statusLight(ns, save) {
   return h('div', null, h('p', { class: 'lbl' }, 'Status light'),
     group({ label: 'Status light', value, onPick: (v) => save({ status_light: v }), options: [['on', 'On'], ['quiet', 'Quiet', why], ['off', 'Off']] }),
     note(QUIET_HINT),
-    why ? h('p', { class: 'sm muted' }, 'Quiet needs node firmware ' + QUIET_FIRMWARE + ' — update it from the Firmware page.') : null);
+    why ? h('p', { class: 'sm muted' }, 'Quiet needs node firmware ' + QUIET_FIRMWARE + ' — update it under Nodes → Set up and update.') : null);
 }
 
 // The light fitted to a Pico node (tunnel §13 keys 0x0F, 0x10; firmware 0.13.0): the board's own LED, one LED on
@@ -340,7 +343,7 @@ function statusPage(n, ns, on, save) {
   return h('div', null, h('p', { class: 'lbl' }, 'Status page'),
     group({ label: 'Status page', value: pageOn ? 'on' : 'off', disabled: !enabled, onPick: (v) => save({ status_page: v === 'on' }), options: [['on', 'On'], ['off', 'Off']] }),
     note('A small read-only page' + (pageOn && url ? ' at ' + url : '') + ' showing this node’s name, how it is connected and how many devices it has to anyone on your network. Off unless you turn it on.'),
-    old ? h('p', { class: 'sm muted' }, 'Needs node firmware ' + STATUS_PAGE_FIRMWARE + ' — update it from the Firmware page.') : null,
+    old ? h('p', { class: 'sm muted' }, 'Needs node firmware ' + STATUS_PAGE_FIRMWARE + ' — update it under Nodes → Set up and update.') : null,
     enabled && pageOn && url ? h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, 'Open ' + url) : null);
 }
 
@@ -371,13 +374,13 @@ function consolePreset(st, n, ns, save) {
   return h('div', null, h('label', { for: 'cpreset', class: 'lbl block' }, 'Console'),
     choose({ id: 'cpreset', label: 'Console preset', value: p.id, disabled: !takes, onPick: (v) => { store.ui.consoleOwn = null; save({ console_preset: v }); }, options: presets(st).map((x) => [x.id, x.name]) }),
     takes ? note('It shows itself as ' + presetText(shown) + '. Another choice restarts the node; if the console doesn’t see the controllers then, unplug the node and plug it in again.')
-      : notice('It shows itself as 4 wired Pro Controllers. Other consoles need node firmware 0.20.0 — update it from the Firmware page.', 'info'),
+      : notice('It shows itself as 4 wired Pro Controllers. Other consoles need node firmware 0.20.0 — update it under Nodes → Set up and update.', 'info'),
     takes && !own && presetLimit(shown) ? notice(presetLimit(shown)) : null,
     takes && shown.changed ? note('Changed for this node only. Choosing another console drops these changes.') : null,
     takes ? own ? consoleOwn(n, own) : h('div', { class: 'wrap gap8' },
       h('button', { type: 'button', class: 'act', onclick: () => { store.ui.consoleOwn = { serial: n.serial, ...optionsOf(shown) }; emit(); requestAnimationFrame(() => document.getElementById('cp-kind')?.focus()); } }, 'Change for this node…'),
       shown.changed ? h('button', { type: 'button', class: 'act', title: 'As in the preset ' + p.name + ' again', onclick: () => save({ console_own: null }) }, 'Back to the preset') : null) : null,
-    h('a', { class: 'link', href: '#/consoles' }, 'Console presets →'));
+    linkTo('#/consoles', 'Edit presets →', nodeLabel(n)));
 }
 
 // Waking a sleeping Switch 2 (service: web/console_wake.rs). The nodes send what one of its own controllers would, so
@@ -436,7 +439,7 @@ function consoleOwn(n, f) {
       h('button', { type: 'submit', class: 'pri', disabled: saving }, saving ? 'Saving…' : 'Save'),
       h('button', { type: 'button', class: 'act', onclick: close }, 'Cancel')));
 }
-function usbPort(st, n, ns, save) {
+export function usbPort(st, n, ns, save) {
   const pad = isPadNode(n);
   const value = pad ? 'computer' : ns.usb_port || 'computer';
   const onConsole = !!n.console?.connected; // what it started as: a change counts from its next start
@@ -486,7 +489,7 @@ function removeSection(st, n) {
   const head = h('h3', { class: 'h3' }, 'Remove this node');
   if (isSoftware(n)) {
     return h('div', { class: 'wifibox removebox', 'data-key': 'remove-' + n.serial },
-      head, h('p', { class: 'sm muted' }, 'This is a Bluetooth adapter run as a software node. To remove it, use Stop using or Give back under Bluetooth adapters at the bottom of the Nodes page' + (n.held_by ? ', beside ' + n.held_by.name : '') + '.'));
+      head, h('p', { class: 'sm muted' }, 'This is a Bluetooth adapter run as a software node. To remove it, use Stop using or Give back under Bluetooth adapters at the bottom of Nodes' + (n.held_by ? ', beside ' + n.held_by.name : '') + '.'));
   }
   const usb = n.plugged_in && n.link === 'usb';
   const asking = ui.removeNodeAsk === n.serial;
@@ -521,7 +524,7 @@ function stutterSection(st, n) {
     h('p', { class: 'sm nomar' }, text[1],
       // This PC's own scans can be held off (wifi_quiet.rs); another server's are its own window's to say.
       n.stutter?.cause === 'wifi_scan' && !n.held_by && st.features?.quiet_wifi && st.wifi_quiet?.state === 'off'
-        ? [' Or turn on ', h('a', { class: 'link', href: '#/wifi' }, 'Network → Wi-Fi → “Hold off Wi-Fi scans while playing”'), '.'] : null));
+        ? [' Or turn on ', linkTo('#/wifi', 'Wi-Fi → “Hold off Wi-Fi scans while playing”', nodeLabel(n)), '.'] : null));
 }
 
 // ---------- the page ----------
@@ -533,15 +536,33 @@ const part = (id, title, badge, ...inside) => (inside.flat().some(Boolean)
 function readouts(st, n) {
   const box = (label, value, more, title) => h('div', { title: title || null }, h('span', { class: 'lbl' }, label), h('span', { class: 'strong500' }, value), more ? h('span', { class: 'sm muted wrapany' }, more) : null);
   const on = n.plugged_in;
-  const here = st.devices.filter((d) => d.connected && nodeOf(d) === n.serial);
   const rssi = n.link === 'wifi' ? n.wifi?.rssi : null;
   const avail = availFor(st, n), old = !isSoftware(n) && isOlder(n.firmware, avail);
   return h('div', { class: 'readouts' },
     box('Connected by', !on ? offlineText(n).replace('Offline: ', 'Offline, ') : linkName(n) === 'software' ? 'Its PC’s own adapter' : linkName(n) + (n.wifi?.ssid && n.link === 'wifi' ? ', ' + n.wifi.ssid : ''),
       [rssi != null ? 'Signal: ' + signalText(rssi, WIFI_WEAK_DBM).toLowerCase().replace('dbm', 'dBm') : null, n.held_by ? 'held by ' + n.held_by.name : null].filter(Boolean).join(', ')),
-    box('Devices', on ? n.devices + ' of ' + n.max_devices : '—', here.length ? here.map((d, i) => [i ? ', ' : '', h('a', { class: 'link nomar', href: '#/devices/' + d.address }, devLabel(d))]) : null),
+    box('Devices', on ? n.devices + ' of ' + n.max_devices : '—'),
+    on && n.busy != null ? box('Busy', h('span', { class: isCrowded(n) ? 'warnv' : null }, n.busy + ' %' + (isCrowded(n) ? ', crowded' : '')), null, 'How much of the time its radio is in use, estimated from what its devices send') : null,
     box('Input delay', on ? num(typicalMs(n), 'ms') : '—', on && n.delay ? 'at worst ' + num(n.delay.worst_ms, 'ms') : null, delayTitle(n)),
     box('Firmware', n.firmware || 'not known yet', isSoftware(n) ? 'comes with Blueteeth' : old ? avail + ' is available' : null));
+}
+
+// What is connected to it, each with the way to its page.
+function onNow(st, n) {
+  const here = visibleDevices(st).filter((d) => d.connected && nodeOf(d) === n.serial);
+  if (!n.plugged_in || !here.length) return null;
+  return h('div', null, h('p', { class: 'lbl' }, 'On it now'), h('ul', { class: 'qslist' }, here.map((d) => {
+    const word = d.rssi != null ? signalWord(d.rssi, weakLevel(store.settings)) : '';
+    return h('li', { class: 'qscard', 'data-key': d.address }, h('span', { 'aria-hidden': 'true' }, deviceIcon(d, 22)), h('div', { class: 'grow' }, linkTo('#/devices/' + d.address, devLabel(d), nodeLabel(n), { cls: 'link strong500' })),
+      word ? h('span', { class: 'sm ' + (word === 'weak' ? 'warnv' : 'muted') }, word[0].toUpperCase() + word.slice(1) + ' signal') : null);
+  })));
+}
+// What it's used for, or that it has too much to carry.
+function newsOf(st, n) {
+  const u = usedFor(st, n);
+  return [u ? h('div', { class: 'notice info', role: 'note' }, h('span', null, u.e.tv ? 'This node is the remote of ' : 'Used for ', linkTo(endHref(u.e), u.e.name, nodeLabel(n)), u.player ? ', player ' + u.player : '', u.e.tv ? '. Devices still connect through it.' : '. What the console sees is set there.')) : null,
+    isCrowded(n) ? h('div', { class: 'notice warn', role: 'note' }, h('span', null, 'Crowded: its radio is in use ' + n.busy + ' % of the time, so input can stutter. ',
+      store.settings?.roaming?.less_busy === false ? 'Devices still choose it by signal. ' : 'Bluetooth LE devices that connect now choose another node that hears them well enough. ', linkTo('#/choosing/crowded', 'Change how they choose', nodeLabel(n)))) : null];
 }
 
 // The node's serial, addresses and counters: for a bug report, or to find it in a router.
@@ -565,7 +586,7 @@ export function nodePage(st, n, chip) {
   const sets = !!f.node_settings;
   let nodeNote = null;
   if (!sets) nodeNote = notice('Node settings aren’t available yet.');
-  else if (ns.supported === false) nodeNote = notice('More settings need node firmware ' + SETTINGS_FIRMWARE + ' — update it from the Firmware page.', 'info');
+  else if (ns.supported === false) nodeNote = notice('More settings need node firmware ' + SETTINGS_FIRMWARE + ' — update it under Nodes → Set up and update.', 'info');
   else if (!n.plugged_in) nodeNote = notice('Some settings are kept on the node itself. They show here once it’s connected.', 'info');
   else if (ns.supported !== true) nodeNote = h('p', { class: 'sm muted nomar', role: 'status' }, 'Waiting for the node to send its settings…');
   const askRestart = ui.restartAsk === n.serial;
@@ -581,19 +602,20 @@ export function nodePage(st, n, chip) {
         seenLine(n) ? h('p', { class: 'sm muted nomar wrapany' }, seenLine(n), '.') : n.room_name && n.room_name !== nodeLabel(n) ? h('p', { class: 'sm muted nomar' }, n.room_name) : null),
       askRestart || !sets ? null : h('div', { class: 'wrap gap8' },
         h('button', { type: 'button', class: 'act', disabled: !on, title: 'Blinks its light for 10 seconds', onclick: () => { nodeAction(n.serial, 'identify'); } }, 'Identify'),
-        h('button', { type: 'button', class: 'act', disabled: !on, onclick: () => { ui.restartAsk = n.serial; emit(); } }, 'Restart…'))),
+        h('button', { type: 'button', class: 'act', disabled: !on, onclick: () => { ui.restartAsk = n.serial; emit(); } }, 'Restart…'),
+        linkTo('#/map', 'Show it on the map', nodeLabel(n), { cls: 'act', before: () => { ui.mapPick = 'n:' + n.serial; } }),
+        linkTo('#/coverage', 'What it hears where', nodeLabel(n), { cls: 'act', before: () => { ui.coverSignal = n.serial; } }))),
     askRestart ? confirmBox({ id: 'rst-' + n.serial, title: 'Restart ' + (n.name || 'this node') + '?', why: drops, yes: 'Restart',
       onYes: () => { ui.restartAsk = null; nodeAction(n.serial, 'restart'); }, onNo: () => { ui.restartAsk = null; emit(); } }) : null,
-    actMsg, readouts(st, n), stutterSection(st, n), nodeNote);
+    actMsg, readouts(st, n), newsOf(st, n), onNow(st, n), stutterSection(st, n), nodeNote);
 
   const place = sets ? part('np-place', 'Name and place', savedBadge(store, 'node:' + n.serial),
     h('div', null, h('label', { for: 'nname', class: 'lbl block' }, 'Name'),
       field({ id: 'nname', value: n.name || '', label: 'Name', width: 260, placeholder: 'Such as TV shelf',
         onCommit: (v) => { const t = v.trim(); if (t !== (n.name || '')) save({ name: t || null }); } })),
     st.rooms ? h('div', null, h('label', { for: 'nroom', class: 'lbl block' }, 'Room'),
-      h('select', { id: 'nroom', class: 'fld', onchange: (e) => save({ room: e.target.value || null }) },
-        h('option', { value: '', selected: !n.room_id }, 'No room'), roomChoices(st).map(([id, name]) => h('option', { value: id, selected: id === n.room_id }, name))),
-      note('A room can hold several nodes. Add rooms on Home, under Edit rooms.')) : null,
+      roomPicker(st, { id: 'nroom', value: n.room_id, onPick: (room) => save({ room }) }),
+      note('A room can hold several nodes. ', linkTo('#/', 'Rooms are named and put in order on Home', nodeLabel(n)), ', under Edit rooms.')) : null,
     homeRow(st, n, save)) : null;
   const bluetooth = part('np-bt', 'Bluetooth', null,
     f.node_bluetooth ? bluetoothSection(st, n) : null,
@@ -610,11 +632,11 @@ export function nodePage(st, n, chip) {
       note('Added to what this node hears when Blueteeth picks the node for a device. Raise it for a node tucked behind a TV; lower it for one that hears the next room too.')) : null,
     sets && has(REST_AFTER_KEY) ? restAfter(n, ns, save) : null,
     f.identity ? identitySection(st, n) : null);
-  const remoteOf = (st.tvs || []).find((t) => t.node === n.serial);
+  const remoteOf = (st.tvs || []).find((t) => t.node === n.serial), box = remoteOf && ends(st).find((e) => e.id === 'tv:' + remoteOf.id);
   // Being a TV box's remote (pages/tvs.js).
   const tv = part('np-tv', 'TV box', null, remoteOf ? h('p', { class: 'nomar' }, 'This node is the Bluetooth remote of ' + remoteOf.name + '. Controllers still connect through it.')
     : n.tv ? h('p', { class: 'sm muted nomar' }, 'This node can be the Bluetooth remote of a Google TV box near it, beside its controllers.') : null,
-  remoteOf || n.tv ? h('a', { class: 'link', href: '#/tvs' }, 'TV boxes →') : null);
+  box ? linkTo(endHref(box), remoteOf.name + ' →', nodeLabel(n)) : n.tv ? linkTo('#/pair/tv', 'Add a TV box →', nodeLabel(n)) : null);
   const pad = sets ? part('np-pad', 'Bluetooth controller', null, ...padCard(st, n)) : null;
   const usb = sets ? part('np-usb', 'USB port and console', null, has(USB_PORT_KEY) ? usbPort(st, n, ns, save) : wakesWhileOff(st, n) ? wakeBox(st, n) : null) : null;
   const light = sets ? part('np-light', 'Light', null, has(2) ? statusLight(ns, save) : null, has(LIGHT_FITTED_KEY) ? fittedLight(n, ns, save) : null) : null;

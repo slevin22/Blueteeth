@@ -1,7 +1,7 @@
 // Network → Wi-Fi: the saved Wi-Fi for new nodes, and changing it on several nodes (docs/node-wifi.md).
 // A password is only ever read from its field when it is sent, and the field is emptied first.
-import { store, emit, patchSettings, rebalanceNow, scanNodeWifi, saveWifi, forgetSavedWifi, changeWifi } from './api.js';
-import { h, mark, group, choose, notice, agoText, andList, errorLine, confirmBox, nodeLabel, dbm } from './dom.js';
+import { store, emit, scanNodeWifi, saveWifi, forgetSavedWifi, changeWifi } from './api.js';
+import { h, mark, group, choose, notice, errorLine, confirmBox, nodeLabel, dbm } from './dom.js';
 import { nodeIcon } from './icons.js';
 import { isOlder } from './pages/nodes.js';
 import { isSoftware, linkName, offlineText } from './wifi.js';
@@ -96,32 +96,6 @@ function cantScan(n) {
   const needs = SCAN_FIRMWARE[n.link === 'wifi' ? 'wifi' : 'usb'];
   if (n.firmware && !isOlder(n.firmware, needs)) return null;
   return 'Needs firmware ' + needs + (n.link === 'wifi' ? ', or a USB cable' : '');
-}
-
-// ---------- rebalancing: idle nodes without a home server move to the server that suits them (docs/clustering.md) ----------
-export function rebalance(st) {
-  const r = st.rebalance;
-  if (!r) return null; // no other server
-  const on = store.settings?.network?.rebalance;
-  const members = st.computers?.cluster?.members || [];
-  const server = (id) => { const m = members.find((x) => x.id === id); return !m ? 'another server' : m.this ? 'this PC' : m.name; };
-  const node = (serial) => { const n = st.nodes.find((x) => x.serial === serial); return n ? nodeLabel(n) : '…' + serial.slice(-4); };
-  const old = r.too_old || [];
-  const now = async () => { store.ui.rebalanceErr = await rebalanceNow(); emit(); };
-  const last = r.last;
-  const status = r.moving ? 'Moving ' + node(r.moving.serial) + ' to ' + server(r.moving.to) + '…' : r.checking ? 'Looking at the nodes…'
-    : !last ? null : (last.by_hand ? 'Last looked ' : 'Last looked by itself ') + agoText(Math.max(0, (Date.now() - new Date(last.at).getTime()) / 1000)) + (last.moved.length ? ':' : '. No node needed to move, or could.');
-  return h('div', { class: 'raisedbox', 'data-key': 'rebalance' },
-    h('h3', { class: 'h3' }, 'Rebalance nodes'),
-    h('p', { class: 'sm muted' }, 'Moves Wi-Fi nodes without a home server, while nothing is connected to them: to a server with a network cable if there is one, then to the one their devices play on most, then to one that’s online more, then to one with fewer nodes. A console’s node goes where the controllers played on it connect, and only while nobody plays on it. A node is offline for about 15 s while it moves, and its console loses its controllers.'),
-    old.length ? notice('Upgrade Blueteeth first on ' + andList(old) + '.') : null,
-    (r.on_wifi || []).length ? h('p', { class: 'sm' }, 'Chosen only if there’s no other, being on Wi-Fi: ' + andList(r.on_wifi) + '.') : null,
-    group({ label: 'Rebalance nodes by itself', value: on, disabled: on == null, onPick: (v) => patchSettings({ network: { rebalance: v } }, 'network'), options: [[false, 'Off'], [true, 'On']] }),
-    h('p', { class: 'note' }, 'On: it looks every hour, and moves a node that was idle for 15 minutes, at most once a day. Blueteeth learns where devices play from now on, so it chooses best after about a week.'),
-    h('button', { type: 'button', class: 'act solid self', disabled: !!old.length || r.checking, onclick: now }, 'Rebalance now'),
-    status ? h('div', { role: 'status' }, h('p', { class: 'sm' }, status),
-      !r.checking && last && last.moved.length ? h('ul', { class: 'plain' }, last.moved.map((x) => h('li', { 'data-key': x.serial }, mark(x.ok ? 'nodeok' : 'nodeoff'), ' ', h('span', { class: 'strong' }, node(x.serial)), x.ok ? ' moved to ' + server(x.to) : ' couldn’t reach ' + server(x.to)))) : null) : null,
-    store.ui.rebalanceErr ? errorLine('Couldn’t rebalance the nodes', store.ui.rebalanceErr) : null);
 }
 
 // The networks a chosen node finds, to pick one instead of typing it. Null without any node.

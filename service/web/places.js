@@ -5,6 +5,9 @@ import { store, emit, patchDevice, connectThrough, addRoom, patchRoom, removeRoo
 import { offlineText, linkName, recentStutter, stutterShort } from './wifi.js';
 import { nodeIcon, deviceIcon } from './icons.js';
 import { openPopup, closePopup } from './popup.js';
+import { ends, endHref, endIcon } from './ends.js';
+import { roomOf } from './paths.js';
+import { linkTo } from './links.js';
 import { roomById, roomsAround, roomWithin, roomChoices, h, icon, triIcon, mark, signalText, signalBar, devLabel, slotOf, nodeName, nodeLabel, realNodes, visibleDevices, batteries, battSaid, weakest, savedBadge, saveFailed, spent, refusal, confirmBox, notice, nodeOf, playsAt, consoles, places as otherPlaces, cantPlayOn, placeName, seatWait, isSound, isPadNode } from './dom.js';
 
 const PC = 'M3 5h18v11H3zM9 20h6M12 16v4';
@@ -35,7 +38,7 @@ export const wishLine = (d) => { const w = wishText(d); return w ? h('p', { clas
 
 // The nodes it can connect through, to pick one; null with fewer than two. Home's card and the device page show it.
 // Rooms are changed by those who may change more than where a device is.
-const editsRooms = () => !looksOnly() && !isLimited();
+export const editsRooms = () => !looksOnly() && !isLimited();
 
 export function throughPick(st, d, after) {
   const nodes = realNodes(st);
@@ -171,7 +174,7 @@ function pcRow(st, m, room) {
   return h('div', { class: 'pcrow' + (held ? ' paused' : '') + (over === key ? ' dropping' : ''), 'data-key': key, ...(editsRooms() ? drag('pc', m.id) : {}),
     ...(can ? target(key, takes, (x) => { const d = st.devices.find((y) => y.address === x.id); if (d) playOn(st, d, m); }) : {}) },
     h('span', { class: 'rowicon' }, icon(PC, 20, { class: 'kindicon' })),
-    h('div', { class: 'grow0' }, h('div', { class: 'strong500 wrapany' }, m.name), h('div', { class: 'sm muted' }, say)),
+    h('div', { class: 'grow0' }, h('div', null, linkTo('#/network/' + encodeURIComponent(m.id), m.name, 'Home', { cls: 'rowlink strong500 wrapany' })), h('div', { class: 'sm muted' }, say)),
     held ? h('span', { class: 'pill btbadge' }, 'Paused') : room && room.pc === m.id ? h('span', { class: 'pill', title: '“The room’s PC”, for automations' }, 'Room’s PC') : null);
 }
 
@@ -203,7 +206,38 @@ function nodeRow(st, n, bluetoothInfo) {
     st.features?.node_bluetooth && bluetoothInfo(n).off ? h('span', { class: 'pill btbadge' }, 'Bluetooth off') : mark(n.plugged_in ? 'nodeok' : 'nodeoff'));
 }
 
+// A TV or console, in the room of the node it's reached through. A device dropped on it plays there.
+function endRow(st, e) {
+  const spots = otherPlaces(st).filter((p) => (e.tv ? p.id === e.id : e.players.some((x) => x.id === p.id)));
+  const there = visibleDevices(st).filter((d) => spots.some((p) => p.id === playsAt(st, d)));
+  const key = 'end-' + e.id;
+  const dev = (x) => x.kind === 'device' && st.devices.find((d) => d.address === x.id);
+  const spot = (x) => { const d = dev(x); return d && !there.includes(d) ? spots.find((p) => !cantPlayOn(st, d, p)) : null; };
+  return h('a', { class: 'pcrow' + (over === key ? ' dropping' : ''), 'data-key': key, href: endHref(e), ...(looksOnly() ? {} : target(key, (x) => !!spot(x), (x) => playOn(st, dev(x), spot(x)))) },
+    h('span', { class: 'rowicon' }, endIcon(e, 20)),
+    h('div', { class: 'grow0' }, h('div', { class: 'strong500 wrapany' }, e.name), h('div', { class: 'sm muted' }, e.label + ' · ' + (there.length ? there.length + ' playing here' : e.on ? 'connected' : 'off or asleep'))),
+    mark(e.on ? 'live' : 'asleep'));
+}
+
 // ---------- editing ----------
+// The rooms to put something in, with a new one: choosing that asks its name right there.
+export function roomPicker(st, { id, value, onPick, none = 'No room' }) {
+  const ui = store.ui, done = () => { ui.newRoomIn = null; emit(); };
+  const add = async () => {
+    const name = document.getElementById(id + '-new')?.value.trim();
+    if (!name || addingRoom) return;
+    addingRoom = true;
+    try { if (await addRoom(name)) { const r = store.state.rooms.find((x) => x.name === name); ui.newRoomIn = null; if (r) onPick(r.id); } } finally { addingRoom = false; emit(); }
+  };
+  if (ui.newRoomIn === id) {
+    return h('div', { class: 'wrap gap6', 'data-key': id + '-new' }, h('input', { id: id + '-new', class: 'fld', 'data-keep': '', maxlength: 64, autocomplete: 'off', placeholder: 'Name, such as Den', 'aria-label': 'New room’s name', onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } else if (e.key === 'Escape') done(); } }),
+      h('button', { type: 'button', class: 'act', onclick: add }, 'Add room'), h('button', { type: 'button', class: 'act', onclick: done }, 'Cancel'), saveFailed(store, 'rooms'));
+  }
+  const all = roomChoices(st);
+  return h('select', { id, class: 'fld', 'data-key': id, onchange: (e) => { if (e.target.value !== '+') { onPick(e.target.value || null); return; } ui.newRoomIn = id; emit(); requestAnimationFrame(() => document.getElementById(id + '-new')?.focus()); } },
+    h('option', { value: '', selected: !all.some(([r]) => r === value) }, none), all.map(([r, name]) => h('option', { value: r, selected: r === value }, name)), editsRooms() ? h('option', { value: '+' }, 'New room…') : null);
+}
+
 function roomSelect(st, id, label, value, onPick) {
   return [h('label', { for: id, class: 'wrapany' }, label),
     h('select', { id, class: 'fld', 'data-key': id, onchange: (e) => onPick(e.target.value || null) },
@@ -243,7 +277,7 @@ function editBox(st, room, nodes, pcs) {
 }
 
 function placeCard(st, room, inRoom, weakDbm, bluetoothInfo) {
-  const { nodes, pcs, devs } = inRoom(room ? room.id : null);
+  const { nodes, pcs, devs, others } = inRoom(room ? room.id : null);
   const inner = room ? roomsIn(st, room.id) : [];
   const editing = store.ui.editRooms && editsRooms();
   const key = 'room-' + (room ? room.id : 'none');
@@ -260,9 +294,9 @@ function placeCard(st, room, inRoom, weakDbm, bluetoothInfo) {
         : h('h3', { class: 'h3 wrapany' }, room ? room.name : 'No room'),
       h('span', { class: 'sm muted' }, awake ? awake + ' connected' : ''),
       inner.length && !editing ? h('button', { type: 'button', class: 'act', 'data-view': '', 'aria-expanded': shut ? 'false' : 'true', 'aria-label': (shut ? 'Show' : 'Hide') + ' what is in ' + room.name, onclick: () => fold(room.id) }, shut ? 'Show' : 'Hide') : null),
-    shut ? null : [pcs.length || nodes.length ? h('div', { class: 'stack6' }, pcs.map((m) => pcRow(st, m, room)), nodes.map((n) => nodeRow(st, n, bluetoothInfo))) : null,
+    shut ? null : [pcs.length || nodes.length || others.length ? h('div', { class: 'stack6' }, pcs.map((m) => pcRow(st, m, room)), others.map((e) => endRow(st, e)), nodes.map((n) => nodeRow(st, n, bluetoothInfo))) : null,
     devs.length ? h('div', { class: 'stack6' }, devs.map((d) => deviceCard(st, d, weakDbm, nodes.length > 1)))
-      : nodes.length || inner.length ? null : pcs.length ? h('p', { class: 'sm muted nomar' }, 'No node here, so no device connects in this room.') : h('div', { class: 'dashed' }, !editsRooms() ? 'Empty.' : 'Empty. Drag a node or a PC here, or use Edit rooms.'),
+      : nodes.length || inner.length ? null : pcs.length || others.length ? h('p', { class: 'sm muted nomar' }, 'No node here, so no device connects in this room.') : h('div', { class: 'dashed' }, !editsRooms() ? 'Empty.' : 'Empty. Drag a node or a PC here, or use Edit rooms.'),
     editing ? editBox(st, room, nodes, pcs) : null,
     inner.length ? h('div', { class: 'places' }, inner.map((r) => placeCard(st, r, inRoom, weakDbm, bluetoothInfo))) : null]);
 }
@@ -273,7 +307,9 @@ export function roomsPanel(st, devs, weakDbm, bluetoothInfo) {
   const boards = realNodes(st);
   // One on its way to a node shows there already.
   const roomFor = (d) => (waiting(d) ? boards.find((n) => n.serial === d.wish.node)?.room_id : d.room_id) || null;
+  const all = ends(st).map((e) => [e, roomOf(st, 'p:' + e.id)]);
   const inRoom = (id) => ({
+    others: all.filter(([, r]) => r === id).map(([e]) => e),
     nodes: boards.filter((n) => (n.room_id || null) === id),
     pcs: members(st).filter((m) => (m.room_id || null) === id),
     // Awake first; asleep ones without a home room are listed below the rooms.
@@ -297,13 +333,13 @@ export function roomsPanel(st, devs, weakDbm, bluetoothInfo) {
         : choices(st).length > 1 || boards.length > 1 ? 'Click a device to choose where it plays and connects, or drag it onto a PC' + (consoles(st).length ? ', a console' : '') + ' or a node.' : 'What is in each room, and the devices connected there now.'),
       savedBadge(store, 'rooms'),
       !editsRooms() ? null : h('button', { type: 'button', class: 'act', 'aria-pressed': editing ? 'true' : 'false', onclick: () => { store.ui.editRooms = !editing; store.ui.roomAsk = null; emit(); } }, editing ? 'Done' : 'Edit rooms')),
-    !boards.length ? notice('No nodes yet. Plug a node in by USB: the Firmware page shows how to set up a new board.', 'info') : null,
+    !boards.length ? notice('No nodes yet. Plug a node in by USB: Nodes → Set up and update shows how to set up a new board.', 'info') : null,
     editing ? h('form', { class: 'newroom topgap12', onsubmit: add }, h('label', { for: 'newroom', class: 'sr' }, 'New room’s name'),
       h('input', { id: 'newroom', class: 'fld', 'data-keep': '', maxlength: 64, autocomplete: 'off', placeholder: 'New room, such as Den' }),
       h('button', { type: 'submit', class: 'act', disabled: addingRoom }, addingRoom ? 'Adding…' : 'Add room')) : null,
     h('div', { class: 'places topgap12' + (editing ? ' editing' : '') + (over === 'rooms-out' ? ' dropping' : ''), ...(editing ? out : {}) },
       roomsIn(st, null).map((r) => placeCard(st, r, inRoom, weakDbm, bluetoothInfo)),
-      none.nodes.length + none.pcs.length + none.devs.length ? placeCard(st, null, inRoom, weakDbm, bluetoothInfo) : null),
+      none.nodes.length + none.pcs.length + none.devs.length + none.others.length ? placeCard(st, null, inRoom, weakDbm, bluetoothInfo) : null),
     editing && rooms.some((r) => r.inside) ? h('p', { class: 'sm muted nomar' }, 'To take a room out of another, drag it here or choose “No other room”.') : null,
     h('div', { class: 'sleepers' }, h('span', { class: 'sm muted' }, asleep.length ? 'Paired, asleep:' : 'No other sleeping devices.'),
       asleep.map((d) => h('a', { class: 'pill', href: '#/devices/' + d.address, ...(looksOnly() ? {} : drag('device', d.address)), title: wishText(d)?.text || null }, mark('asleep'), devLabel(d), wishText(d)?.bad ? h('span', { class: 'warnv' }, ' · ' + wishText(d).text) : null))));

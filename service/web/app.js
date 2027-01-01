@@ -4,46 +4,49 @@ import { askBanner, automationAsk } from './ask.js';
 import { pausedStrip } from './paused.js';
 import { closeResetAsk } from './tools.js';
 import { popupBox } from './popup.js';
+import { cameFrom, forgetWay } from './links.js';
 
 // The bar's pages (docs/rooms.md, Pages). One with several parts shows them as tabs; each part keeps its own address,
-// so links from before the tabs still open the right one.
+// so links from before the tabs still open the right one (redirect, below). What each of the bar's pages is for:
+// docs/gui-plan.md §3.2. A part marked OWN is no tab: another page of the same section leads to it.
+const OWN = true;
 const NAV = [
-  ['home', 'Home', '#/', 'M4 11 12 4l8 7v9h-5v-6H9v6H4z', [['home', 'Home']]],
-  ['devices', 'Devices', '#/devices', 'M7 8h10a4 4 0 0 1 4 4v2a3 3 0 0 1-5.4 1.8L14.5 14h-5l-1.1 1.8A3 3 0 0 1 3 14v-2a4 4 0 0 1 4-4zM8 10v4M6 12h4M15.5 11h.01M17.5 13h.01', [['devices', 'All devices'], ['pair', 'Pair']]],
-  ['play', 'Play', '#/players', 'M6 8a3 3 0 1 0 6 0a3 3 0 1 0-6 0M3 20a6 6 0 0 1 12 0M16 5.5a2.6 2.6 0 0 1 0 5M17.5 14a5 5 0 0 1 3.5 6', [['players', 'Players'], ['playphone', 'Phone controller'], ['quick', 'Quick switches'], ['buttons', 'Buttons'], ['consoles', 'Consoles'], ['tvs', 'TV boxes'], ['automations', 'Automations']]],
-  ['nodes', 'Nodes', '#/nodes', 'M7 3h10v18H7zM10 7h4M12 17h.01M4 9v6M20 9v6', [['nodes', 'Nodes'], ['coverage', 'Coverage'], ['firmware', 'Firmware']]],
+  ['home', 'Home', '#/', 'M4 11 12 4l8 7v9h-5v-6H9v6H4z', [['home', 'Rooms'], ['map', 'Map']]],
+  ['devices', 'Devices', '#/devices', 'M7 8h10a4 4 0 0 1 4 4v2a3 3 0 0 1-5.4 1.8L14.5 14h-5l-1.1 1.8A3 3 0 0 1 3 14v-2a4 4 0 0 1 4-4zM8 10v4M6 12h4M15.5 11h.01M17.5 13h.01', [['devices', 'All devices'], ['pair', 'Pair'], ['defaults', 'Defaults for every device', OWN], ['consoles', 'Console presets', OWN]]],
+  ['play', 'Play', '#/players', 'M6 8a3 3 0 1 0 6 0a3 3 0 1 0-6 0M3 20a6 6 0 0 1 12 0M16 5.5a2.6 2.6 0 0 1 0 5M17.5 14a5 5 0 0 1 3.5 6', [['players', 'Players'], ['controls', 'Controls'], ['automations', 'Automations']]],
+  ['nodes', 'Nodes', '#/nodes', 'M7 3h10v18H7zM10 7h4M12 17h.01M4 9v6M20 9v6', [['nodes', 'Nodes'], ['coverage', 'Coverage'], ['wifi', 'Wi-Fi'], ['choosing', 'Choosing a node', OWN]]],
   ['diagnose', 'Diagnose', '#/diagnose', 'M3 12h4l3-8 4 16 3-8h4', [['diagnose', 'What happened'], ['test', 'Test'], ['signal', 'Signal'], ['radio', 'Radio'], ['capture', 'Capture'], ['log', 'Log']]],
-  ['network', 'Network', '#/network', 'M2 9a15 15 0 0 1 20 0M5.5 12.5a10 10 0 0 1 13 0M9 16a5 5 0 0 1 6 0M12 19.5h.01', [['network', 'Servers'], ['wifi', 'Wi-Fi'], ['reach', 'Who may connect'], ['phones', 'Remote access']]],
+  ['network', 'Network', '#/network', 'M2 9a15 15 0 0 1 20 0M5.5 12.5a10 10 0 0 1 13 0M9 16a5 5 0 0 1 6 0M12 19.5h.01', [['network', 'Servers'], ['access', 'Access']]],
   ['settings', 'Settings', '#/settings', 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4', [['settings', 'Settings']]],
   ['guide', 'Guide', '#/guide', 'M5 4h9a5 5 0 0 1 5 5v11H10a5 5 0 0 1-5-5zM9 9h6M9 13h6', [['guide', 'Guide']]],
 ];
 const PAGES = NAV.flatMap((n) => n[4].map(([id]) => id));
 const partOf = (page) => NAV.find((n) => n[4].some(([id]) => id === page));
 // Each page's ? opens the guide's part about it (pages/guide.js SECTIONS).
-const HELP = { home: ['how', 'How Blueteeth works'], devices: ['add', 'Add a controller'], players: ['players', 'Players'], test: ['trouble', 'When something’s wrong'],
-  playphone: ['computers', 'Other PCs and phones'], reach: ['computers', 'Other PCs and phones'], quick: ['computers', 'Other PCs and phones'], buttons: ['buttons', 'Button profiles'], consoles: ['console', 'Play on a console'], tvs: ['tv', 'Control a TV box'], automations: ['computers', 'Other PCs and phones'], diagnose: ['trouble', 'When something’s wrong'],
-  pair: ['add', 'Add a controller'], nodes: ['nodes', 'Nodes'], firmware: ['nodes', 'Nodes'], coverage: ['rooms', 'Moving between nodes'], signal: ['rooms', 'Moving between nodes'], radio: ['trouble', 'When something’s wrong'], capture: ['trouble', 'When something’s wrong'],
-  network: ['computers', 'Other PCs and phones'], wifi: ['nodes', 'Nodes'], phones: ['computers', 'Other PCs and phones'], settings: ['how', 'How Blueteeth works'], log: ['trouble', 'When something’s wrong'] };
-const SETTINGS_HELP = { updates: ['computers', 'Other PCs and phones'], controllers: ['add', 'Add a controller'], pairing: ['add', 'Add a controller'], rooms: ['rooms', 'Moving between nodes'],
-  mqtt: ['computers', 'Other PCs and phones'], access: ['signin', 'Signing in with accounts'], advanced: ['trouble', 'When something’s wrong'] };
-const TITLES = Object.fromEntries(NAV.flatMap((n) => n[4].map(([id, label]) => [id, id === n[0] && n[0] !== 'network' ? n[1] : label])));
+const OTHERS = ['computers', 'Other PCs and phones'], TROUBLE = ['trouble', 'When something’s wrong'], ADD = ['add', 'Add a controller'], MOVING = ['rooms', 'Moving between nodes'], NODES = ['nodes', 'Nodes'];
+const HELP = { home: ['how', 'How Blueteeth works'], map: ['how', 'How Blueteeth works'], devices: ADD, pair: ADD, defaults: ADD, consoles: ['console', 'Play on a console'],
+  players: ['players', 'Players'], controls: ['buttons', 'What buttons do'], automations: OTHERS, nodes: NODES, wifi: NODES, coverage: MOVING, choosing: MOVING,
+  diagnose: TROUBLE, test: TROUBLE, signal: MOVING, radio: TROUBLE, capture: TROUBLE, log: TROUBLE, network: OTHERS, access: OTHERS, settings: ['how', 'How Blueteeth works'] };
+// By the part of a page that is open, where that has its own part of the guide.
+const PART_HELP = { settings: { updates: OTHERS, mqtt: OTHERS, advanced: TROUBLE }, pair: { phone: OTHERS, tv: ['tv', 'Control a TV box'], console: ['console', 'Play on a console'] }, access: { accounts: ['signin', 'Signing in with accounts'] } };
+const TITLES = Object.fromEntries(NAV.flatMap((n) => n[4].map(([id, label]) => [id, id === n[0] && !['network', 'home'].includes(n[0]) ? n[1] : id === 'home' ? 'Home' : label])));
 // A client (docs/clustering.md, Clients) shows these, and changes nothing but joining and leaving.
 const CLIENT_NAV = ['home', 'devices', 'diagnose', 'network', 'guide'];
-const clientPage = (page) => page !== 'pair' && CLIENT_NAV.includes(partOf(page)[0]);
+const clientPage = (page) => !['pair', 'defaults', 'consoles'].includes(page) && CLIENT_NAV.includes(partOf(page)[0]);
 const isClient = () => store.state?.service?.role === 'client';
 // What this PC's window shows to someone who isn't an administrator of the PC (service: web/limited.rs).
-const LIMITED_PAGES = ['home', 'devices', 'players', 'quick', 'nodes', 'signal', 'guide'];
-// The log is an admin's, as are a capture, which has log lines too, and who may connect; Radio is an operator's too.
-const HIDDEN = { operator: ['log', 'capture', 'reach'], read_only: ['log', 'radio', 'capture', 'reach'] };
+const LIMITED_PAGES = ['home', 'map', 'devices', 'players', 'controls', 'nodes', 'signal', 'guide'];
+// The log is an admin's, as is a capture, which has log lines too; Radio is an operator's too.
+const HIDDEN = { operator: ['log', 'capture'], read_only: ['log', 'radio', 'capture'] };
 const mayOpen = (page) => (isClient() && !clientPage(page) ? false : isLimited() ? LIMITED_PAGES.includes(page) : !HIDDEN[role()]?.includes(page));
 // What a role changes (service: web/lan.rs role_allows): an admin everything, an operator these pages, and on these
 // others there's nothing an operator can't do; read-only changes nothing, and a limited window only what's marked
 // data-limited.
-const OPERATOR_PAGES = ['home', 'devices', 'pair', 'players', 'playphone', 'quick', 'buttons', 'coverage', 'diagnose', 'test', 'radio', 'log', 'guide'];
+const OPERATOR_PAGES = ['home', 'map', 'devices', 'pair', 'players', 'controls', 'coverage', 'diagnose', 'test', 'radio', 'log', 'guide'];
 const lookOnly = (page) => role() === 'read_only' || (isLimited() && page !== 'guide') || (role() === 'operator' && !OPERATOR_PAGES.includes(page));
 // A bar page whose own first part isn't there opens the first that is.
 const navPages = () => NAV.map(([id, label, href, d, parts]) => {
-  const open = parts.filter(([p]) => mayOpen(p));
+  const open = parts.filter(([p, , own]) => !own && mayOpen(p));
   return open.length ? [id, label, open.includes(parts[0]) ? href : '#/' + open[0][0], d, open] : null;
 }).filter(Boolean);
 const loaders = Object.fromEntries(PAGES.map((p) => [p, () => import('./pages/' + p + '.js')]));
@@ -52,7 +55,7 @@ const modules = {};
 function parseRoute() {
   const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean).map((p) => { try { return decodeURIComponent(p); } catch (e) { return p; } });
   const page = loaders[parts[0]] ? parts[0] : 'home';
-  return { page, arg: parts[1] || null };
+  return { page, arg: parts[1] || null, sub: parts[2] || null };
 }
 
 let route = parseRoute();
@@ -70,7 +73,7 @@ function logo() {
 const SIGN_OUT = 'M14 4H6v16h8M10 12h11M17 8l4 4-4 4';
 
 // On a phone the bar holds these four and More, which lists the rest.
-const PRIMARY = ['home', 'devices', 'play', 'diagnose'];
+const PRIMARY = ['home', 'devices', 'play', 'nodes'];
 let moreOpen = false;
 
 function closeMore(refocus) {
@@ -134,10 +137,11 @@ document.addEventListener('focusin', (e) => { if (moreOpen && !e.target.closest(
 
 // The parts of a page with several, above it.
 function tabs() {
-  const parts = partOf(route.page)[4].filter(([id]) => mayOpen(id));
+  const parts = partOf(route.page)[4].filter(([id, , own]) => !own && mayOpen(id));
   if (parts.length < 2) return null;
+  const here = partOf(route.page)[4].find(([id]) => id === route.page)[2] ? partOf(route.page)[0] : route.page;
   return h('nav', { class: 'tabs', 'aria-label': partOf(route.page)[1], 'data-key': 'tabs', 'data-view': '' },
-    parts.map(([id, label]) => h('a', { href: '#/' + id, 'aria-current': id === route.page ? 'page' : null }, label)));
+    parts.map(([id, label]) => h('a', { href: '#/' + id, 'aria-current': id === here ? 'page' : null }, label)));
 }
 
 function chip() {
@@ -158,6 +162,12 @@ function downPage() {
     h('p', { class: 'sm muted', role: 'status' }, d.busy ? 'Trying again…' : 'Trying again by itself every few seconds.'),
     h('div', { class: 'wrap gap8' }, h('button', { type: 'button', class: 'pri', disabled: !!d.busy, onclick: () => retryNow() }, 'Retry')),
     h('p', { class: 'note mono wrapany' }, d.error));
+}
+
+// The way back of a link from one thing to another (links.js): there while its page is the one open.
+function wayBack() {
+  const b = cameFrom(route.page);
+  return b ? h('div', { class: 'wayback', 'data-key': 'wayback', 'data-view': '' }, h('a', { class: 'link', href: b.from, onclick: () => forgetWay() }, '← Back to ' + b.label)) : null;
 }
 
 // The live connection dropped after the page loaded: say so on every page, and hold edits until it's back.
@@ -237,7 +247,7 @@ function signInPage() {
   return h('main', { class: 'main msgmain', 'data-key': 'signin' },
     h('section', { class: 'panel c-tl msg' },
       h('h1', { class: 'h1' }, 'Enter a sign-in code'),
-      h('p', { class: 'muted' }, 'In Blueteeth on the PC or another server of its cluster, or in any browser already signed in as an admin, open Network \u2192 Remote access \u2192 \u201cSign in another device\u201d. Type the 6-digit code it shows; it works for 2 minutes. On a server without a desktop, run \u201cblueteeth-setup sign-in-code\u201d.'),
+      h('p', { class: 'muted' }, 'In Blueteeth on the PC or another server of its cluster, or in any browser already signed in as an admin, open Network \u2192 Access \u2192 \u201cSign in another device\u201d. Type the 6-digit code it shows; it works for 2 minutes. On a server without a desktop, run \u201cblueteeth-setup sign-in-code\u201d.'),
       h('form', { class: 'wrap gap12 endalign', onsubmit: submit },
         h('div', null, h('label', { for: 'lancode', class: 'lbl block' }, 'Code'),
           h('input', { id: 'lancode', class: 'fld mono', 'data-keep': '', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 8, placeholder: '123456', style: { width: '120px' } })),
@@ -247,7 +257,7 @@ function signInPage() {
       h('p', { class: 'note' }, 'This browser then stays signed in for 30 days, until it signs out or the PC removes it.')));
 }
 
-// "Sign in with …" for each account sign-in the PC has set up (Settings → Access).
+// "Sign in with …" for each account sign-in the PC has set up (Network → Access).
 function accountButtons() {
   const all = store.accounts || [];
   const links = all.filter((a) => typeof a.start === 'string' && a.start.startsWith('/api/v1/lan/'));
@@ -277,7 +287,7 @@ function accountButtons() {
 
 // The page's ? link, beside its heading (on Home, whose heading is hidden, beside the name).
 function helpLink(main) {
-  const to = route.page === 'settings' ? SETTINGS_HELP[store.ui.settingsSec] || HELP.settings : HELP[route.page];
+  const to = PART_HELP[route.page]?.[route.page === 'settings' ? store.ui.settingsSec : route.arg] || HELP[route.page];
   const h1 = to && main.querySelector('h1');
   if (!h1) return;
   const a = h('a', { class: 'help', href: '#/guide/' + to[0], 'aria-label': 'Guide: ' + to[1], title: 'Guide: ' + to[1] }, '?');
@@ -322,7 +332,9 @@ function build() {
       catch (e) { console.error(e); main = message('This page hit a problem', String(e.message || e)); }
     }
     const parts = main.classList.contains('msgmain') ? null : tabs();
-    if (parts) main.insertBefore(parts, main.firstChild);
+    const back = main.classList.contains('msgmain') ? null : wayBack();
+    if (back) main.prepend(back);
+    if (parts) main.prepend(parts);
     // Before edits are held below: who may only look can't change anything there either.
     let popup = null;
     try { popup = main.classList.contains('msgmain') ? null : popupBox(); } catch (e) { console.error(e); store.ui.popup = null; }
@@ -448,9 +460,13 @@ function draw(before) {
     routeChanged = false;
     const samePage = lastPage === route.page;
     lastPage = route.page;
+    // An address of a part of a page, such as #/controls/keys, goes to that part.
+    const part = route.arg && /^[a-z0-9-]+$/.test(route.arg) && document.getElementById('sec-' + route.arg);
+    if (part) { part.scrollIntoView({ block: 'start' }); (part.querySelector('h2') || part).focus({ preventScroll: true }); return; }
     // Picking another device on a wide window keeps the place; a new page, or a phone
     // (where the list gives way to the detail), starts at the top with focus on its heading.
     // The guide's own links move to their section.
+    if (route.page === 'pair' && samePage) { keepFocus(before); return; }
     if (samePage && (!phone() || route.page === 'settings') && route.page !== 'guide' && route.page !== 'nodes') { keepFocus(before); return; }
     window.scrollTo(0, 0);
     if (root.querySelector('main')) focusPage(!!route.arg);
@@ -459,11 +475,15 @@ function draw(before) {
   keepFocus(before);
 }
 
-// Old links: #/add became #/pair, and quick switching left the Devices page.
+// Addresses from before, and where each is now. `add` and `pair` keep what follows them.
+const MOVED = { play: 'players', quick: 'controls/switches', 'devices/quick': 'controls/switches', macros: 'controls', buttons: 'controls/profiles', playphone: 'pair/phone', tvs: 'devices/places', tv: 'devices/places',
+  firmware: 'nodes/firmware', reach: 'access/who', phones: 'access', 'settings/controllers': 'defaults', 'settings/pairing': 'pair/settings', 'settings/rooms': 'choosing', 'settings/access': 'access/accounts' };
 function redirect() {
-  const m = location.hash.match(/^#\/?(?:add(\/.*)?|(devices\/quick)|(play))$/);
-  if (!m) return false;
-  location.replace(m[2] ? '#/quick' : m[3] ? '#/players' : '#/pair' + (m[1] || ''));
+  const at = location.hash.replace(/^#\/?/, '').replace(/\/$/, '');
+  // A client has no Pair page: its phones are added under Access.
+  const to = at === 'playphone' && isClient() ? 'access' : Object.hasOwn(MOVED, at) ? MOVED[at] : at === 'add' || at.startsWith('add/') ? 'pair' + at.slice(3) : null;
+  if (to === null) return false;
+  location.replace('#/' + to);
   return true;
 }
 
@@ -483,6 +503,7 @@ async function go() {
   routeChanged = true;
   moreOpen = false;
   closeAsks();
+  forgetWay(route.page);
   if (!modules[route.page]) modules[route.page] = await loaders[route.page]();
   // Settings can change behind our back (the tray, another window or server) and aren't in the live state: read again
   // on the way into a page. The page is rebuilt around what is being typed or chosen there (dom.js morph).

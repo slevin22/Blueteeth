@@ -558,6 +558,22 @@ impl Shared {
         lock(&self.rebalance.on_wifi).is_some_and(|(on, _)| on)
     }
 
+    /// Adds `wifi` to the cluster's `members`: whether Wi-Fi is the
+    /// computer's only way to the network; null while it isn't known, and for
+    /// one of a version that doesn't say so.
+    pub(super) fn say_on_wifi(&self, members: &mut Value) {
+        let own = lock(&self.rebalance.on_wifi).map(|(on, _)| on);
+        let others = self.computers().remote_status();
+        for member in members.as_array_mut().into_iter().flatten() {
+            let other = others.iter().find(|(id, ..)| member["id"] == **id);
+            member["wifi"] = if member["this"] == true {
+                json!(own)
+            } else {
+                other.map_or(Value::Null, |(.., s)| s["rebalance"]["on_wifi"].clone())
+            };
+        }
+    }
+
     /// The servers that are on Wi-Fi themselves. One of a version that doesn't
     /// say so isn't among them.
     fn servers_on_wifi(&self) -> BTreeSet<String> {
@@ -1176,6 +1192,10 @@ mod tests {
         shared.rebalance_tick(start, TODAY * DAY_MS);
         assert_eq!(asked(1), None);
         assert_eq!(shared.rebalance_json()["on_wifi"], json!([DESK]));
+        let mut members = json!([{"id": "me", "this": true}, {"id": DESK}, {"id": "gone"}]);
+        shared.say_on_wifi(&mut members);
+        let said = [0, 1, 2].map(|n| members[n]["wifi"].clone());
+        assert_eq!(said, [json!(false), json!(true), Value::Null]);
         on_wifi(true, true);
         // Asks are told apart by their time.
         std::thread::sleep(Duration::from_millis(5));

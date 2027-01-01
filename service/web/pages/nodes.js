@@ -1,10 +1,14 @@
 // Nodes: every node in short, and the PCs' own Bluetooth adapters. One node's settings are its own page (node-page.js).
 // Also what several pages say of a node: its firmware, its Bluetooth.
 import { store, emit, updateNode, isLimited, LAN, wantAdapters, useAdapter, removeAdapter, adapterRun, borrowNode } from '../api.js';
-import { h, mark, notice, num, triIcon, realNodes, confirmBox, refusal, nodeLabel, progressBar } from '../dom.js';
+import { h, mark, group, notice, signalWord, WIFI_WEAK_DBM, num, triIcon, realNodes, confirmBox, refusal, nodeLabel, progressBar } from '../dom.js';
+import { ends, endHref } from '../ends.js';
 import { nodeIcon } from '../icons.js';
+import { linkTo } from '../links.js';
+import { listing } from '../listing.js';
 import { nodePage } from '../node-page.js';
 import { wifiInfo, linkName, offlineText, isSoftware, seenShort, typicalMs, delayTitle, recentStutter, stutterShort } from '../wifi.js';
+import { setUpPage, updateAllRow } from './firmware.js';
 
 export function newestFirmware(st) {
   const v = (x) => String(x || '0').split('.').map((n) => parseInt(n, 10) || 0);
@@ -86,18 +90,34 @@ export function bluetoothInfo(n) {
   return { wanted: bt.wanted, enabled, unsupported, off, waiting };
 }
 
+// ---------- what it's for, and how busy its radio is ----------
+// The console or TV box node `n` is a controller or remote of: { e, player }, or null.
+export function usedFor(st, n) {
+  for (const e of ends(st)) {
+    if (e.tv) { if (e.t.node === n.serial) return { e, player: 0 }; continue; }
+    const i = e.players.findIndex((p) => p.id === 'node:' + n.serial);
+    if (i >= 0) return { e, player: e.players.length > 1 ? i + 1 : 0 };
+  }
+  return null;
+}
+// A TV box's remote still takes devices; what is a console's controller takes none.
+export const usedText = (u) => (u.e.tv ? 'Remote of ' : 'Used for ') + u.e.name + (u.player ? ', player ' + u.player : '');
+// A node is crowded from a setting on (docs/room-choosing.md); its `busy` is the service's estimate (web/busy.rs).
+export const isCrowded = (n) => !!n.plugged_in && n.busy != null && n.busy >= (store.settings?.roaming?.crowded_percent ?? 50);
+
 // A node in short: what it is connected to, how full it is, how quick, and only then what is wrong or to be done.
 function card(st, n) {
   const bt = st.features?.node_bluetooth ? bluetoothInfo(n) : null;
   const avail = availFor(st, n); // the firmware for this node's own board
   const old = isOlder(n.firmware, avail) && !isSoftware(n);
   const slots = Array.from({ length: n.max_devices || 5 }, (_, i) => i);
+  const used = usedFor(st, n), crowded = isCrowded(n);
   const text = n.plugged_in ? n.devices + ' of ' + n.max_devices + ' devices' : offlineText(n);
   const wifi = st.features?.wifi_setup && !isSoftware(n) ? wifiInfo(n) : null;
   const own = st.features?.identity && n.identity?.shared === false;
   const u = st.features?.ota ? cardUpdate(st, n) : null;
   // A link with a short name: the whole card read out would be far too long (the details follow it).
-  const label = nodeLabel(n) + ', ' + (n.held_by ? 'held by ' + n.held_by.name + ', ' : '') + (n.plugged_in ? linkName(n) + ', ' + text : offlineText(n)) + (old && boardUpdates(n) ? ', firmware update available' : '');
+  const label = nodeLabel(n) + ', ' + (n.held_by ? 'held by ' + n.held_by.name + ', ' : '') + (n.plugged_in ? linkName(n) + ', ' + text : offlineText(n)) + (old && boardUpdates(n) ? ', firmware update available' : '') + (crowded ? ', crowded' : '');
   const warn = (...what) => h('span', { class: 'sm warnv inl' }, triIcon(12), h('span', null, what));
   const inside = [
     h('span', { class: 'inl' }, mark(n.plugged_in ? 'nodeok' : 'nodeoff'), nodeIcon(n.serial, 20), h('span', { class: 'h2' }, nodeLabel(n)),
@@ -106,7 +126,8 @@ function card(st, n) {
     h('span', { class: 'sm muted' }, [n.plugged_in ? (isSoftware(n) ? 'Bluetooth adapter' : linkName(n)) : null, n.held_by ? 'held by ' + n.held_by.name : n.plugged_in ? 'this PC' : null,
       n.room_name && n.room_name !== nodeLabel(n) ? n.room_name : null].filter(Boolean).join(' · ') || '\u00a0'),
     n.plugged_in ? h('span', { class: 'slotbar', role: 'img', 'aria-label': text }, slots.map((i) => h('span', { class: i < n.devices ? 'u' : '' }))) : null,
-    h('span', { class: 'sm' + (n.plugged_in ? '' : ' muted') }, text),
+    h('span', { class: 'sm' + (n.plugged_in ? '' : ' muted') }, !used || !n.plugged_in ? text : used.e.tv ? text + ' · ' + usedText(used).toLowerCase().slice(0, 9) + used.e.name : usedText(used)),
+    n.plugged_in && n.busy != null ? crowded ? warn('Crowded: busy ' + n.busy + ' % of the time') : h('span', { class: 'sm muted' }, 'Busy ' + n.busy + ' % of the time') : null,
     seenShort(n) ? h('span', { class: 'sm muted wrapany' }, seenShort(n)) : null,
     n.plugged_in ? h('span', { class: 'sm muted', title: delayTitle(n) }, 'Delay ' + num(typicalMs(n), 'ms') + (n.delay ? ', at worst ' + num(n.delay.worst_ms, 'ms') : '')) : null,
     // The line is there on every Wi-Fi node, so a stutter doesn't move what is below.
@@ -141,7 +162,7 @@ function cardUpdate(st, n) {
 
 
 // An update with devices connected (they drop while it restarts) asks first, inline, like Forget and
-// Restart. Used here and on the Firmware page.
+// Restart. Used here and under Nodes → Set up and update.
 export function updateButton(n, label, busy) {
   const risky = n.devices > 0;
   return h('button', { type: 'button', class: 'act solid', disabled: busy,
@@ -235,7 +256,7 @@ function adaptersOf(server, name) {
           : 'Linux stops using it for its own Bluetooth, and devices connected through it now disconnect. Nothing is installed, and you can give it back to Linux later.'],
       onYes: () => { store.ui.adapterAsk = null; useAdapter(server, a.key); }, onNo: () => { store.ui.adapterAsk = null; emit(); } }) : null;
     const confirmBack = askBack === id(a.key) ? confirmBox({ id: 'adb-' + server + a.key, title: 'Give this adapter back to ' + system + '?', yes: 'Give back',
-      why: 'Its software node stops and leaves the Nodes page, and devices connected through it disconnect. ' + (windows ? 'Blueteeth removes its driver and certificate, and Windows' : 'Linux') + ' uses the adapter for its own Bluetooth again.',
+      why: 'Its software node stops and is no longer listed, and devices connected through it disconnect. ' + (windows ? 'Blueteeth removes its driver and certificate, and Windows' : 'Linux') + ' uses the adapter for its own Bluetooth again.',
       onYes: () => { store.ui.adapterBackAsk = null; removeAdapter(server, a.key, true); }, onNo: () => { store.ui.adapterBackAsk = null; emit(); } }) : null;
     let result = null;
     if (working) result = h('p', { class: 'sm muted', role: 'status' }, job.doing === 'use' ? 'Setting it up… This can take a minute.' : 'Stopping it…');
@@ -253,21 +274,64 @@ function adaptersOf(server, name) {
     store.ui.adapterErrors?.[server] ? h('p', { class: 'sm bad', role: 'alert' }, store.ui.adapterErrors[server]) : null);
 }
 
+const KEPT_VIEW = 'blueteeth-nodes-view';
+function viewNow() {
+  if (!store.ui.nodeView) { try { store.ui.nodeView = localStorage.getItem(KEPT_VIEW) === 'table' ? 'table' : 'cards'; } catch (e) { store.ui.nodeView = 'cards'; } }
+  return store.ui.nodeView;
+}
+function setView(v) {
+  store.ui.nodeView = v;
+  try { localStorage.setItem(KEPT_VIEW, v); } catch (e) { /* kept until the window closes */ }
+  emit();
+}
+
+const serverOf = (st, n) => n.held_by?.name || st.computers?.this?.name || 'This PC';
+const byOf = (n) => (isSoftware(n) ? 'Bluetooth adapter' : n.link === 'wifi' ? 'Wi-Fi' : 'USB');
+const some = (rows, of) => [...new Set(rows.map(of).filter(Boolean))].sort((a, b) => a.localeCompare(b)).map((x) => [x, x]);
+
+function nodeList(st) {
+  const cards = viewNow() === 'cards', rows = st.nodes;
+  const old = (n) => !isSoftware(n) && isOlder(n.firmware, availFor(st, n));
+  const dash = () => h('span', { class: 'muted' }, '—');
+  const columns = [
+    { id: 'name', label: 'Name', fixed: true, of: nodeLabel, cell: (n) => h('div', { class: 'iconrow' }, nodeIcon(n.serial, 20), isLimited() ? h('b', null, nodeLabel(n)) : h('a', { class: 'dlink strong500 wrapany', href: '#/nodes/' + encodeURIComponent(n.serial) }, nodeLabel(n))) },
+    { id: 'status', label: 'Status', fixed: true, of: (n) => (n.plugged_in ? 0 : 1), cell: (n) => h('span', { class: 'inl' }, mark(n.plugged_in ? 'nodeok' : 'nodeoff'), n.plugged_in ? 'Online' : 'Offline') },
+    { id: 'devs', label: 'Devices', of: (n) => (n.plugged_in ? -n.devices : null), cell: (n) => { const u = usedFor(st, n); return !n.plugged_in ? dash() : [u && !u.e.tv ? null : n.devices + ' of ' + n.max_devices, u ? linkTo(endHref(u.e), usedText(u), 'Nodes', { cls: 'link tblink' }) : null]; } },
+    { id: 'busy', label: 'Busy', of: (n) => (n.plugged_in && n.busy != null ? -n.busy : null), cell: (n) => (!n.plugged_in || n.busy == null ? dash() : h('span', { class: isCrowded(n) ? 'warnv' : null }, n.busy + ' %' + (isCrowded(n) ? ', crowded' : ''))) },
+    { id: 'room', label: 'Room', of: (n) => n.room_name, cell: (n) => n.room_name || dash() },
+    { id: 'server', label: 'Server', of: (n) => serverOf(st, n), cell: (n) => serverOf(st, n) },
+    { id: 'link', label: 'Connected by', of: byOf, cell: (n) => (n.plugged_in ? byOf(n) + (n.link === 'wifi' && n.wifi?.rssi != null ? ', ' + signalWord(n.wifi.rssi, WIFI_WEAK_DBM) + ' signal' : '') : dash()) },
+    { id: 'delay', label: 'Delay', of: (n) => (n.plugged_in ? typicalMs(n) : null), cell: (n) => (n.plugged_in ? h('span', { title: delayTitle(n) }, num(typicalMs(n), 'ms')) : dash()) },
+    { id: 'fw', label: 'Firmware', of: (n) => n.firmware, cell: (n) => (isSoftware(n) ? 'Comes with Blueteeth' : [n.firmware || dash(), old(n) ? h('span', { class: 'changed' }, ' (old)') : null]) },
+    { id: 'board', label: 'Board', of: (n) => n.board?.name, cell: (n) => n.board?.name || dash() },
+  ];
+  const status = [['on', 'Online'], ['off', 'Offline'], ['crowded', 'Crowded'], ['old', 'Firmware to update']];
+  return listing({ id: 'nodes', rows, key: (n) => n.serial, noun: 'nodes', find: 'Search by name, room or server', name: nodeLabel, cls: 'lt', listCls: 'cards',
+    ...(cards ? { asIs: true, card: (n) => h('li', { 'data-key': n.serial }, card(st, n)) } : { columns, sort: 'name' }),
+    words: (n) => [nodeLabel(n), n.room_name, serverOf(st, n), n.board?.name, usedFor(st, n)?.e.name].filter(Boolean).join(' '),
+    filters: [{ id: 'room', label: 'Room', all: 'Any room', options: some(rows, (n) => n.room_name), test: (n, v) => n.room_name === v },
+      { id: 'server', label: 'Server', all: 'Any server', options: some(rows, (n) => serverOf(st, n)), test: (n, v) => serverOf(st, n) === v },
+      { id: 'status', label: 'Status', all: 'Any status', options: status, test: (n, v) => (v === 'crowded' ? isCrowded(n) : v === 'old' ? old(n) : n.plugged_in === (v === 'on')) }],
+    groups: [['room', 'room', (n) => n.room_name], ['server', 'server', (n) => serverOf(st, n)], ['board', 'board', (n) => n.board?.name], ['fw', 'firmware', (n) => (isSoftware(n) ? 'Comes with Blueteeth' : n.firmware)], ['status', 'status', (n) => (n.plugged_in ? 'Online' : 'Offline')]] });
+}
+
 export default function nodes({ route, chip }) {
   const st = { ...store.state, nodes: realNodes(store.state) }; // no main computers' links
+  if (route.arg === 'firmware' && !isLimited()) return setUpPage({ chip });
   const picked = route.arg && !isLimited() ? st.nodes.find((n) => n.serial === route.arg) : null;
   if (picked) return nodePage(st, picked, chip);
 
   const adapters = adaptersPanel(st);
+  const due = isLimited() ? [] : updatable(st);
   return h('main', { class: 'main' },
-    h('header', { class: 'panel head' }, h('h1', { class: 'h1' }, 'Nodes'), chip(),
-      h('span', { class: 'muted' }, 'Your controllers see all nodes as one Bluetooth adapter.')),
-    route.arg && !isLimited() ? notice('No node with serial ' + route.arg + '. It may have been removed.') : null,
-    isLimited() && !st.nodes.length ? h('p', null, 'No nodes yet. An admin can add one.') : null,
-    h('div', { class: 'cards' }, st.nodes.map((n) => card(st, n)),
-      isLimited() ? null : h('div', { class: 'ncard dashedcard' }, h('span', { class: 'h2' }, 'Adding a node'),
-        h('span', { class: 'sm muted' }, 'Plug the new board into this PC by USB, then install Blueteeth on it from the Firmware page.'),
-        h('a', { class: 'pri self', href: '#/firmware' }, 'Firmware page'),
-        adapters ? h('button', { type: 'button', class: 'linkbtn self sm', onclick: () => document.getElementById('adapters-h')?.scrollIntoView({ block: 'start' }) }, 'Or use a Bluetooth adapter') : null)),
+    h('section', { class: 'panel c-tl stackg', 'aria-labelledby': 'n-h' },
+      h('div', { class: 'phead wrap nomar' }, h('h1', { id: 'n-h', class: 'h1' }, 'Nodes'), chip(),
+        st.nodes.length ? group({ label: 'Show as', view: true, value: viewNow(), onPick: setView, options: [['cards', 'Cards'], ['table', 'Table']] }) : null,
+        isLimited() ? null : linkTo('#/choosing', 'How devices choose a node', 'Nodes'),
+        isLimited() ? null : h('a', { class: 'pri push', href: '#/nodes/firmware' }, '+ Set up a node')),
+      route.arg && route.arg !== 'firmware' && !isLimited() ? notice('No node with serial ' + route.arg + '. It may have been removed.') : null,
+      due.length || store.ui.updateAll ? h('div', { class: 'notice info', role: 'note', 'data-key': 'fwnews' },
+        h('span', { class: 'grow' }, due.length ? 'New firmware is ready for ' + (due.length === 1 ? nodeLabel(due[0]) : due.length + ' nodes') + '. ' : '', due.length ? h('a', { class: 'link', href: '#/nodes/firmware' }, due.length === 1 ? 'Update it' : 'See them') : null), updateAllRow(st)) : null,
+      st.nodes.length ? nodeList(st) : h('p', { class: 'nomar' }, isLimited() ? 'No nodes yet. An admin can add one.' : 'No nodes yet. A node is a small board, or a spare Bluetooth adapter, that your controllers connect to.')),
     adapters);
 }

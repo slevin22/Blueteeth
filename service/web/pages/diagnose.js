@@ -18,7 +18,7 @@ function checks(st, d) {
     b ? 'Check its battery: it was at ' + b.percent + ' %' + (b.old ? ', ' + b.old : '') + '.' : 'Charge it for a while: its battery may be empty.',
     last ? 'It last used ' + nodeLabel(last) + ', which is ' + (!last.plugged_in ? 'offline.' : st.features?.node_bluetooth && bluetoothInfo(last).off ? 'connected, but has Bluetooth off.' : 'connected.')
       : 'Check that a node near it is connected, with Bluetooth on.',
-    'Still nothing? Pair it again on the Pair page.',
+    'Still nothing? Pair it again under Devices → Pair.',
   ];
 }
 // -> [{ title, advice, link: [href, text], devices: [addresses], node }], the likeliest cause of trouble first.
@@ -26,7 +26,7 @@ function findings(st, weakDbm) {
   const out = [];
   const add = (title, advice, href, text, about = {}) => out.push({ title, advice, link: [href, text], ...about });
   const nodes = realNodes(st);
-  if (st.service?.role !== 'client' && !nodes.some((n) => n.plugged_in)) add('No node is connected', nodes.length ? 'No controller can connect until one is. Plug one in by USB, or check its power and Wi-Fi.' : 'No controller can connect without one. Plug a node in by USB: the Firmware page sets up a new board.', '#/nodes', 'Nodes');
+  if (st.service?.role !== 'client' && !nodes.some((n) => n.plugged_in)) add('No node is connected', nodes.length ? 'No controller can connect until one is. Plug one in by USB, or check its power and Wi-Fi.' : 'No controller can connect without one. Plug a node in by USB: Nodes → Set up a node shows how.', '#/nodes', 'Nodes');
   if (st.service?.usbip === false) add('The USB/IP driver isn’t installed', 'Without it, no controller reaches this PC.', '#/', 'Setup steps');
   for (const m of st.computers?.cluster?.members || []) {
     if (m.paused || m.unfit) add(m.name + ' is paused', m.unfit ? 'Its version doesn’t fit this PC’s. Update the older one.' : 'It plays and sends no devices until it’s resumed.', '#/network', 'Network');
@@ -58,7 +58,7 @@ function findings(st, weakDbm) {
 function told(l) {
   const t = l.text;
   if (/input stuttered/i.test(t)) {
-    return { kind: 'weak', advice: /cause: .*scan/i.test(t) ? 'The PC was looking for Wi-Fi networks. A network cable avoids it, or Network → Wi-Fi → “Hold off Wi-Fi scans while playing”.' : 'A busy or weak Wi-Fi link is the usual cause. Try the node on USB.' };
+    return { kind: 'weak', advice: /cause: .*scan/i.test(t) ? 'The PC was looking for Wi-Fi networks. A network cable avoids it, or Nodes → Wi-Fi → “Hold off Wi-Fi scans while playing”.' : 'A busy or weak Wi-Fi link is the usual cause. Try the node on USB.' };
   }
   if (/no word from the server/i.test(t)) return { kind: 'weak', advice: 'The console’s node heard nothing from its server for a moment, so it let go of all buttons. Its Wi-Fi is the usual cause, or a very busy server.' };
   if (/let go|weak|handed off|refus/i.test(t)) return { kind: 'weak', advice: /handed off|let go|weak/i.test(t) ? 'Its signal was weak there, so another node could take it.' : null };

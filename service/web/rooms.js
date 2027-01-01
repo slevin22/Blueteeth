@@ -15,6 +15,8 @@ export const ROOM = {
   handoff_keyboards: { label: 'Keyboards', hint: 'Keyboards and keypads, also with a touchpad.' },
   handoff_controllers: { label: 'Controllers', hint: 'Including Switch and Steam controllers.' },
   handoff_other: { label: 'Other devices', hint: 'Remotes and anything else. Each device’s page can choose Always or Never for that device. Nodes before firmware 0.11.18 move every device.' },
+  less_busy: { label: 'When a node is crowded', hint: 'A crowded node has so much to carry that input can stutter. Uses a less busy node: a Bluetooth LE device that connects then goes to another node that hears it well enough, even with less signal. How busy a node is, is estimated from what its devices send; Classic Bluetooth devices pick for themselves.', options: [[true, 'Uses a less busy node'], [false, 'Goes by signal only']] },
+  crowded_percent: { label: 'Crowded from', hint: 'Of the time its radio is in use. Headphones alone take about a third.' },
   grace_s: { label: 'Keep a dropped controller for', hint: 'If it comes back through any node in time, the PC and games see a pause, not an unplug. Joy-Cons used together and passthrough devices are always unplugged.' },
 };
 export const ON_OFF = [[true, 'On'], [false, 'Off']];

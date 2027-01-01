@@ -12,7 +12,7 @@ const LINKS = {
 };
 
 // Whether a node can't be one now, and why; null: it can, or is one.
-function cant(st, n) {
+export function cant(st, n) {
   if ((st.tvs || []).some((t) => t.node === n.serial)) return 'This node is a TV box’s remote. Use another node, or forget the box first.';
   if (n.settings?.usb_port === 'console' || n.console?.connected) return 'This node is a console’s over USB. Set its USB port to PC first.';
   return null;
@@ -37,10 +37,10 @@ function off(st, n) {
 }
 
 // Why a device can't be passed on as it is; null: it can, as far as is known here.
-const cantPass = (d) => (/Joy-Con 2|Switch 2|Controller 2/i.test(d.name || '') ? 'Made for the Switch 2: it doesn’t use standard Bluetooth'
+export const cantPass = (d) => (/Joy-Con 2|Switch 2|Controller 2/i.test(d.name || '') ? 'Made for the Switch 2: it doesn’t use standard Bluetooth'
   : isJoyCon(d) && d.settings?.joycon === 'pair' && d.pair_with ? 'Two Joy-Cons are two devices. Use them singly first' : null);
 
-function pairing(n, pad, ready) {
+export function pairing(n, pad, ready) {
   const busy = store.saved.pads?.state === 'saving';
   const ask = (action) => { store.ui.padForget = null; askPad(n.serial, { action }); };
   if (!ready) return null;

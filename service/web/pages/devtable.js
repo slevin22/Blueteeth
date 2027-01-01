@@ -1,37 +1,13 @@
 // The Devices page's table (docs/gui-plan.md): every device a row, with search, filters and sorting by column. A row
 // opens the device's details beside it; the table then keeps its first three columns.
-import { store, emit } from '../api.js';
+import { store } from '../api.js';
+import { listing } from '../listing.js';
 import { roomsAround, roomWithin, roomChoices, h, group, choose, mark, icon, signalText, signalBar, devLabel, nodeName, nodeOf, playsAt, slotOf, batteries, batteryMark, weakest, cantPlayOn, placeName, seatWait } from '../dom.js';
 import { deviceIcon, nodeIcon } from '../icons.js';
 import { choices, asSetting, playOn, wishLine } from '../places.js';
 
-// Fewer devices than this are seen at a glance: search and the finer filters would only be in the way.
-const MANY = 8;
 const LOW = 15; // percent, as batteryMark
-const KEPT = 'blueteeth-devices-view';
-const NONE = { show: 'all', type: '', room: '', pc: '', low: false };
 const TYPES = [['controller', 'Controllers'], ['keyboard', 'Keyboards'], ['mouse', 'Mice'], ['audio', 'Headphones and speakers'], ['other', 'Other devices']];
-
-// ---------- what's chosen ----------
-// Kept in this browser, but for the search: coming back to a list cut short by an old search would puzzle.
-const view = { ...NONE, sort: 'status', down: false, search: '', open: false };
-try {
-  const kept = JSON.parse(localStorage.getItem(KEPT) || '{}');
-  for (const k of ['show', 'type', 'room', 'pc', 'low', 'sort', 'down']) if (typeof kept[k] === typeof view[k]) view[k] = kept[k];
-} catch (e) { /* storage may be blocked, or hold something else */ }
-
-function set(change) {
-  Object.assign(view, change);
-  order = null;
-  const { show, type, room, pc, low, sort, down } = view;
-  try { localStorage.setItem(KEPT, JSON.stringify({ show, type, room, pc, low, sort, down })); } catch (e) { /* kept until the window closes */ }
-  emit();
-}
-function clear() {
-  const box = document.getElementById('dsearch');
-  if (box) box.value = ''; // a focused field keeps its text through a rebuild
-  set({ ...NONE, search: '' });
-}
 
 // ---------- what a row says ----------
 const typeOf = (d) => (TYPES.some(([t]) => t === d.kind) ? d.kind : 'other');
@@ -65,56 +41,8 @@ function row(st, d, weakDbm) {
   return { d, pc, room, around, node, server, rssi, weak, status, name: devLabel(d), battery: lowest(st, d), slot: slotOf(st, d) };
 }
 
-// ---------- filters ----------
-const words = (r) => [r.name, r.d.name, r.d.settings?.name, r.d.family, r.status, r.node, r.around, r.server, r.pc?.name, r.slot ? 'Player ' + r.slot : '', r.d.address]
-  .filter(Boolean).join(' ').toLowerCase();
-
-function shows(r, f) {
-  if (f.show !== 'all' && (f.show === 'conn') !== !!r.d.connected) return false;
-  if (f.type && typeOf(r.d) !== f.type) return false;
-  if (f.room && !(r.room && roomWithin(f.st, r.room.id, f.room))) return false;
-  if (f.pc && r.pc?.id !== f.pc) return false;
-  if (f.low && !(r.battery != null && r.battery <= LOW)) return false;
-  const said = words(r);
-  return f.search.toLowerCase().split(/\s+/).every((w) => said.includes(w));
-}
-
-// ---------- order ----------
-const byName = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
-const text = (of) => (a, b) => of(a).localeCompare(of(b), undefined, { numeric: true, sensitivity: 'base' });
+const words = (r) => [r.name, r.d.name, r.d.settings?.name, r.d.family, r.status, r.node, r.around, r.server, r.pc?.name, r.slot ? 'Player ' + r.slot : '', r.d.address].filter(Boolean).join(' ');
 const rank = (r) => (!r.d.connected ? 2 : r.d.waiting || r.d.console_full ? 1 : 0);
-// [column, heading, what is sorted (null, '' and NaN last either way), how]
-const COLUMNS = [
-  ['name', 'Device', (r) => r.name, byName],
-  ['status', 'Status', rank, (a, b) => rank(a) - rank(b)],
-  ['battery', 'Battery', (r) => r.battery, (a, b) => a.battery - b.battery],
-  ['pc', 'Plays on', (r) => r.pc?.name, text((r) => r.pc.name)],
-  ['node', 'Node and room', (r) => r.node || r.room?.name, text((r) => r.node || r.room.name)],
-  ['signal', 'Signal', (r) => r.rssi, (a, b) => b.rssi - a.rssi],
-];
-
-// The addresses in the order last sorted. It holds while the page is open, so that no row moves under the pointer when
-// a signal or battery changes; choosing a column or filter, or coming back to the page, sorts again.
-let order = null;
-window.addEventListener('hashchange', () => { if (!/^#\/devices(\/|$)/.test(location.hash)) order = null; });
-
-function sorted(rows) {
-  if (!order) {
-    const [, , of, how] = COLUMNS.find(([k]) => k === view.sort) || COLUMNS[1];
-    const empty = (r) => { const v = of(r); return v == null || v === ''; };
-    order = rows.slice().sort((a, b) => empty(a) - empty(b) || (empty(a) ? 0 : how(a, b) * (view.down ? -1 : 1)) || byName(a, b)).map((r) => r.d.address);
-  }
-  for (const r of rows) if (!order.includes(r.d.address)) order.push(r.d.address);
-  const at = new Map(order.map((a, i) => [a, i]));
-  return rows.slice().sort((a, b) => at.get(a.d.address) - at.get(b.d.address));
-}
-
-function heading([key, label]) {
-  const on = view.sort === key;
-  return h('th', { scope: 'col', class: 'dc-' + key, 'aria-sort': on ? (view.down ? 'descending' : 'ascending') : null },
-    h('button', { type: 'button', class: 'dsort', 'data-view': '', onclick: () => set({ sort: key, down: on ? !view.down : false }) },
-      label, h('span', { class: 'darrow' + (on ? '' : ' off'), 'aria-hidden': 'true' }, on && view.down ? '↓' : '↑')));
-}
 
 // ---------- the table ----------
 function playCell(st, r) {
@@ -123,67 +51,43 @@ function playCell(st, r) {
     options: [...(r.pc ? [] : [[null, '—']]), ...all.map((m) => { const why = cantPlayOn(st, r.d, m); return [m.id, placeName(m), why ? m.name + ': ' + why : null]; })] });
 }
 
-function line(st, r, cur, weakDbm, withPcs) {
-  const { d } = r;
-  const open = d.address === cur;
-  const place = [r.room && r.room.name !== r.node ? r.room.name : '', r.server ? 'on ' + r.server : ''].filter(Boolean).join(', ');
-  return h('tr', { 'data-key': d.address, class: open ? 'sel' : null },
-    h('td', { class: 'dc-name' }, h('div', { class: 'iconrow' }, deviceIcon(d, 22),
-      h('div', { class: 'grow0' },
-        h('a', { id: 'dl-' + d.address, class: 'dlink strong500 wrapany', href: open ? '#/devices' : '#/devices/' + d.address, 'aria-expanded': open ? 'true' : 'false' }, r.name),
-        r.slot ? h('span', { class: 'block sm muted' }, 'Player ' + r.slot) : null,
-        wishLine(d)))),
-    h('td', { class: 'dc-status' }, h('span', { class: 'inl' }, mark(!d.connected ? 'asleep' : r.weak ? 'weak' : 'live'), h('span', { class: d.connected ? null : 'muted' }, r.status)),
-      h('span', { class: 'dphone sm muted' }, [r.node || (r.room ? r.room.name : ''), r.weak ? 'weak signal' : ''].filter(Boolean).map((t) => ' · ' + t).join(''))),
-    h('td', { class: 'dc-battery' }, batteryMark(st, d) || h('span', { class: 'muted' }, '—')),
-    withPcs ? h('td', { class: 'dc-pc' }, playCell(st, r)) : null,
-    h('td', { class: 'dc-node' }, r.node ? [h('span', { class: 'iconrow' }, d.phone ? null : nodeIcon(nodeOf(r.d), 16), h('span', { class: 'wrapany' }, r.node)), place ? h('span', { class: 'block sm muted wrapany' }, place) : null]
-      : r.room ? h('span', { class: 'muted wrapany', title: 'Its home room' }, r.room.name) : h('span', { class: 'muted' }, '—')),
-    h('td', { class: 'dc-signal' }, r.rssi != null
-      ? [signalBar(r.rssi, weakDbm, ' thin'), h('span', { class: 'sm nowrap ' + (r.weak ? 'changed' : 'muted') }, signalText(r.rssi, weakDbm))]
-      : h('span', { class: 'muted' }, '—')));
-}
-
-function tools(st, rows, f, any) {
-  const nConn = rows.filter((r) => r.d.connected).length;
-  const show = group({ label: 'Show', view: true, value: f.show, onPick: (v) => set({ show: v }),
-    options: [['all', 'All ' + rows.length], ['conn', 'Connected ' + nConn], ['asleep', 'Asleep ' + (rows.length - nConn)]] });
-  if (rows.length < MANY && !any) return h('div', { class: 'dtools' }, show);
-  const types = TYPES.filter(([t]) => t === f.type || rows.some((r) => typeOf(r.d) === t));
-  const pcs = choices(st);
-  const pick = (label, key, all, options) => choose({ label, view: true, value: f[key], onPick: (v) => set({ [key]: v }), options: [['', all], ...options] });
-  const finer = [f.type, f.room, f.pc, f.low].filter(Boolean).length;
-  return h('div', { class: 'dtools' },
-    h('input', { id: 'dsearch', type: 'search', class: 'fld', 'data-view': '', 'aria-label': 'Search devices', placeholder: 'Search by name, room, node or PC', value: view.search,
-      autocomplete: 'off', spellcheck: 'false', oninput: (e) => set({ search: e.target.value }) }),
-    show,
-    h('button', { type: 'button', class: 'act dmore', 'data-view': '', 'aria-expanded': view.open ? 'true' : 'false', onclick: () => { view.open = !view.open; emit(); } }, 'Filters' + (finer ? ' (' + finer + ')' : '')),
-    h('div', { class: 'dfine' + (view.open ? ' open' : '') },
-      types.length > 1 ? pick('Type', 'type', 'Any type', types) : null,
-      (st.rooms || []).length ? pick('Room', 'room', 'Any room', roomChoices(st)) : null,
-      pcs.length > 1 ? pick('Plays on', 'pc', 'Any PC', pcs.map((m) => [m.id, placeName(m)])) : null,
-      h('button', { type: 'button', class: 'act dlow', 'data-view': '', 'aria-pressed': f.low ? 'true' : 'false', title: LOW + ' % or less, or was when last known', onclick: () => set({ low: !f.low }) }, 'Low battery'),
-      any ? h('button', { type: 'button', class: 'link', 'data-view': '', onclick: clear }, 'Clear') : null));
-}
+const dash = () => h('span', { class: 'muted' }, '—');
 
 // The search, filters and table for `devs`; `cur` is the address of the one whose details are open, or null.
 export function deviceTable(st, devs, cur, weakDbm) {
-  if (!devs.length) return h('p', { class: 'muted' }, 'No paired devices yet.');
   const pcs = choices(st);
-  // A room or PC that's gone since filters nothing.
-  const f = { ...view, st, search: view.search.trim(), room: (st.rooms || []).some((r) => r.id === view.room) ? view.room : '', pc: pcs.length > 1 && pcs.some((m) => m.id === view.pc) ? view.pc : '' };
-  const any = !!(f.type || f.room || f.pc || f.low || f.search);
-  const all = devs.map((d) => row(st, d, weakDbm));
-  const shown = sorted(all).filter((r) => shows(r, f));
-  const cols = COLUMNS.filter(([k]) => k !== 'pc' || pcs.length > 1);
-  return [
-    tools(st, all, f, any),
-    h('p', { class: 'sr', role: 'status' }, any ? shown.length + ' of ' + all.length + ' devices shown' : ''),
-    shown.length
-      ? h('table', { class: 'tbl devtbl' + (cur ? ' short' : '') }, h('thead', null, h('tr', null, cols.map(heading))),
-        h('tbody', null, shown.map((r) => line(st, r, cur, weakDbm, pcs.length > 1))))
-      : h('div', { class: 'dnone' }, h('p', null, 'No device matches.'), h('button', { type: 'button', class: 'act', 'data-view': '', onclick: clear }, 'Show all devices')),
-  ];
+  const rows = devs.map((d) => row(st, d, weakDbm));
+  const nConn = rows.filter((r) => r.d.connected).length;
+  const columns = [
+    { id: 'name', label: 'Device', fixed: true, of: (r) => r.name, cell: (r) => h('div', { class: 'iconrow' }, deviceIcon(r.d, 22),
+      h('div', { class: 'grow0' },
+        h('a', { id: 'dl-' + r.d.address, class: 'dlink strong500 wrapany', href: r.d.address === cur ? '#/devices' : '#/devices/' + r.d.address, 'aria-expanded': r.d.address === cur ? 'true' : 'false' }, r.name),
+        r.slot ? h('span', { class: 'block sm muted' }, 'Player ' + r.slot) : null,
+        wishLine(r.d))) },
+    { id: 'status', label: 'Status', fixed: true, of: rank, cell: (r) => [h('span', { class: 'inl' }, mark(!r.d.connected ? 'asleep' : r.weak ? 'weak' : 'live'), h('span', { class: r.d.connected ? null : 'muted' }, r.status)),
+      h('span', { class: 'dphone sm muted' }, [r.node || (r.room ? r.room.name : ''), r.weak ? 'weak signal' : ''].filter(Boolean).map((t) => ' · ' + t).join(''))] },
+    { id: 'battery', label: 'Battery', of: (r) => r.battery, cell: (r) => batteryMark(st, r.d) || dash() },
+    pcs.length > 1 ? { id: 'pc', label: 'Plays on', of: (r) => r.pc?.name, cell: (r) => playCell(st, r) } : null,
+    { id: 'node', label: 'Node and room', of: (r) => r.node || r.room?.name, cell: (r) => {
+      const place = [r.room && r.room.name !== r.node ? r.room.name : '', r.server ? 'on ' + r.server : ''].filter(Boolean).join(', ');
+      return r.node ? [h('span', { class: 'iconrow' }, r.d.phone ? null : nodeIcon(nodeOf(r.d), 16), h('span', { class: 'wrapany' }, r.node)), place ? h('span', { class: 'block sm muted wrapany' }, place) : null]
+        : r.room ? h('span', { class: 'muted wrapany', title: 'Its home room' }, r.room.name) : dash();
+    } },
+    { id: 'signal', label: 'Signal', of: (r) => (r.rssi == null ? null : -r.rssi), cell: (r) => (r.rssi != null
+      ? [signalBar(r.rssi, weakDbm, ' thin'), h('span', { class: 'sm nowrap ' + (r.weak ? 'changed' : 'muted') }, signalText(r.rssi, weakDbm))] : dash()) },
+  ].filter(Boolean);
+  return listing({ id: 'devices', rows, key: (r) => r.d.address, columns, words, name: (r) => r.name, noun: 'devices', find: 'Search by name, room, node or PC', sort: 'status', cur,
+    none: h('p', { class: 'muted' }, 'No paired devices yet.'),
+    filters: [
+      { id: 'show', always: true, test: (r, v) => v === 'all' || (v === 'conn') === !!r.d.connected, pick: ({ value, set }) => group({ label: 'Show', view: true, value: value || 'all', onPick: set,
+        options: [['all', 'All ' + rows.length], ['conn', 'Connected ' + nConn], ['asleep', 'Asleep ' + (rows.length - nConn)]] }) },
+      { id: 'type', label: 'Type', all: 'Any type', options: TYPES.filter(([t]) => rows.some((r) => typeOf(r.d) === t)), test: (r, v) => typeOf(r.d) === v },
+      { id: 'room', label: 'Room', all: 'Any room', options: roomChoices(st), test: (r, v) => !!r.room && roomWithin(st, r.room.id, v) },
+      { id: 'pc', label: 'Plays on', all: 'Any PC', options: pcs.map((m) => [m.id, placeName(m)]), test: (r, v) => r.pc?.id === v },
+      { id: 'battery', label: 'Battery', all: 'Any battery', options: [['low', 'Low battery'], ['ok', 'Above ' + LOW + ' %']], test: (r, v) => r.battery != null && (r.battery <= LOW) === (v === 'low') },
+    ],
+    groups: [['room', 'room', (r) => r.room?.name], ['type', 'type', (r) => TYPES.find(([t]) => t === typeOf(r.d))[1]], ['pc', 'where it plays', (r) => (r.pc ? placeName(r.pc) : null)], ['node', 'node', (r) => r.node],
+      ['server', 'server', (r) => (r.d.connected ? r.server || store.state.computers?.this?.name : null)], ['status', 'status', (r) => r.status]] });
 }
 
 // ---------- closing the details ----------

@@ -205,7 +205,7 @@ export default function radio({ chip }) {
       nodes.length > 1 ? choose({ label: 'Node', view: true, value: n.serial, onPick: (v) => { store.ui.radioNode = v; emit(); }, options: nodes.map((x) => [x.serial, nodeLabel(x)]) }) : null),
     h('p', { class: 'sm muted nomar' }, n ? 'What the Bluetooth radio of ' + nodeLabel(n) + ' does, once a second.' : 'What a node’s Bluetooth radio does, once a second.'),
     h('p', { class: 'sm muted nomar' }, 'Nodes report here from firmware 0.15.0, and only while this page is open.'),
-    !n ? notice('No node that is online has firmware 0.15.0 yet. Update nodes on the Firmware page; a PC’s own adapter gets it with Blueteeth itself.', 'info') : null,
+    !n ? notice('No node that is online has firmware 0.15.0 yet. Update nodes under Nodes → Set up and update; a PC’s own adapter gets it with Blueteeth itself.', 'info') : null,
     n && data.error ? errorLine('Couldn’t read it', data.error, '') : null,
     n && !data.error && !live ? h('p', { class: 'sm muted', role: 'status' }, 'Waiting for its next report…') : null);
   if (!n || !live) return h('main', { class: 'main' }, head);

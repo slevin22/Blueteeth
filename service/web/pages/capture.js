@@ -143,7 +143,7 @@ export default function capture({ chip }) {
       failed.length ? errorLine('Not on every server', failed.join(', ')) : null,
       errors.map((m) => errorLine('Couldn’t read ' + m.name, got[m.id].error)),
       away.length ? notice('Offline, so not captured: ' + away.join(', ') + '.') : null,
-      old.length ? notice('Not taking part until updated on the Firmware page: ' + old.join(', ') + '.') : null,
+      old.length ? notice('Not taking part until updated under Nodes → Set up and update: ' + old.join(', ') + '.') : null,
       lost ? notice(lost + ' steps were lost because too much happened at once.') : null),
     started ? h('section', { class: 'panel', 'aria-labelledby': 'ct-h' },
       h('div', { class: 'phead wrap' }, h('h2', { id: 'ct-h', class: 'h2' }, 'What became of each try'),
