@@ -89,6 +89,7 @@ impl Shared {
             cell.set(config.tuning(address, &own_id));
             cell.set_actions(config.actions(address, &own_id));
         }
+        self.tv_keys_changed(config);
         self.console_presets_listed(config);
         self.apply_log_settings(config);
         self.computers()

@@ -141,11 +141,17 @@ impl Presenting {
             let reader = tv::Reader::new(&announced.descriptor);
             (shared.tvs().play(id, &key), reader)
         });
-        let (holding, moved) = match (pad, report) {
+        let address = address(&announced.address);
+        let keys = shared.tvs().keys_of(&address);
+        let (mut holding, moved) = match (pad, report) {
             (Some((pad, moved)), _) => (tv::from_pad(pad, moved.buttons), moved),
-            (None, Some(report)) => reader.input(report),
+            (None, Some(report)) => reader.input(report, &keys),
             (None, None) => return,
         };
+        if shared.quick_listening(&address) {
+            holding = tv::Holding::default(); // pressed for the window
+        }
+        playing.set_keys(keys);
         playing.hold(holding, moved);
     }
 

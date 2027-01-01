@@ -1,7 +1,10 @@
 // Play → TV boxes (docs/tv-plan.md): Google TV and Android TV boxes that devices here play on, through a node that is
 // the box's Bluetooth remote, or over the home network.
-import { store, emit, isAdmin, pairTvNode, findTvs, pairTvNet, saveTv, removeTv } from '../api.js';
-import { h, savedBadge, saveFailed, notice, confirmBox, group, choose, nodeLabel, nodeBySerial, realNodes } from '../dom.js';
+import { buttonLabel, BUTTON_IDS } from './buttons.js';
+import { xboxOption } from './devices.js';
+import { buttonName } from './quick.js';
+import { store, emit, patchDevice, listenQuick, stopQuick, isAdmin, pairTvNode, findTvs, pairTvNet, saveTv, removeTv } from '../api.js';
+import { h, savedBadge, saveFailed, notice, confirmBox, group, choose, nodeLabel, nodeBySerial, realNodes, devLabel, visibleDevices, isSound } from '../dom.js';
 
 const MAX_TVS = 16;
 const all = (st) => st.tvs || [];
@@ -158,6 +161,72 @@ function card(st, t) {
         h('button', { type: 'button', class: 'act danger', 'aria-label': 'Remove ' + t.name, onclick: () => ask(true) }, 'Remove…')));
 }
 
+// ---------- what buttons do there ----------
+const DOES = [
+  ['Move and choose', [['key:52', 'Up'], ['key:51', 'Down'], ['key:50', 'Left'], ['key:4F', 'Right'], ['media:0041', 'Select'], ['media:0224', 'Back'], ['media:0223', 'Home'], ['media:0040', 'Menu'], ['media:0221', 'Search']]],
+  ['Play', [['media:00CD', 'Play or pause'], ['media:00B0', 'Play'], ['media:00B1', 'Pause'], ['media:00B7', 'Stop'], ['media:00B4', 'Rewind'], ['media:00B3', 'Fast forward'], ['media:00B6', 'Previous'], ['media:00B5', 'Next'], ['media:0061', 'Subtitles']]],
+  ['Sound and TV', [['media:00E9', 'Volume up'], ['media:00EA', 'Volume down'], ['media:00E2', 'Mute'], ['media:009C', 'Channel up'], ['media:009D', 'Channel down'], ['media:008D', 'TV guide'], ['media:0060', 'Info'], ['media:0030', 'Power'], ['media:0034', 'Sleep']]],
+  ['Keys', [['key:28', 'Enter'], ['key:2C', 'Space'], ['key:2A', 'Backspace']]],
+];
+const doesName = (v) => (v === 'none' ? 'Nothing' : (DOES.flatMap(([, all]) => all).find(([x]) => x === v) || [v, buttonName(v)])[1]);
+// A controller's usual ones (service/devices/src/tv.rs).
+const USUAL = { A: 'media:0041', B: 'media:0224', X: 'media:0221', Y: 'media:00E2', Guide: 'media:0223', Start: 'media:00CD', Back: 'media:0040', LB: 'media:00B4', RB: 'media:00B3', LT: 'media:00EA', RT: 'media:00E9', Up: 'key:52', Down: 'key:51', Left: 'key:50', Right: 'key:4F', LS: 'none', RS: 'none' };
+// Read as a controller, so its buttons are known; any other's are learned by pressing them.
+const known = (d) => xboxOption(d) !== 'none';
+const canMap = (d) => !isSound(d) && !d.phone;
+
+export const tvButtonsOf = (address) => { store.ui.tvKeysFor = address; };
+
+function buttonsPanel(st) {
+  const here = (d) => !String(d.settings?.computer || '').startsWith('tv:');
+  const devices = visibleDevices(st).filter(canMap).sort((a, b) => here(a) - here(b) || devLabel(a).localeCompare(devLabel(b)));
+  if (!devices.length) return null;
+  const d = devices.find((x) => x.address === store.ui.tvKeysFor) || devices[0];
+  const set = d.settings?.tv_keys || {};
+  const save = (keys) => patchDevice(d.address, { tv_keys: keys });
+  const pick = (button, usual) => {
+    const value = set[button] || '';
+    const other = value && value !== 'none' && !DOES.some(([, all]) => all.some(([v]) => v === value));
+    return choose({ id: 'tk-' + button.replace(':', '-'), label: 'What ' + name(button) + ' does', value, disabled: !isAdmin(), onPick: (v) => { if (!v) store.ui.tvKeysNew = null; save({ [button]: v }); },
+      options: [['', usual], ['none', 'Nothing'], ...(other ? [[value, doesName(value)]] : []), ...DOES] });
+  };
+  const pad = known(d);
+  const name = (button) => (button.startsWith('pad:') ? buttonLabel(button.slice(4)) : buttonName(button, d.kind === 'mouse'));
+  const row = (button, usual) => h('div', { class: 'btnrow' + (set[button] ? ' remapped' : ''), 'data-key': button }, h('label', { for: 'tk-' + button.replace(':', '-'), class: 'strong500' }, name(button)), pick(button, usual));
+  const like = devices.filter((x) => x !== d && Object.keys(x.settings?.tv_keys || {}).length && known(x) === pad && (pad || x.kind === d.kind));
+  const copy = (from) => { const other = devices.find((x) => x.address === from); if (other) save({ ...Object.fromEntries(Object.keys(set).map((k) => [k, ''])), ...other.settings.tv_keys }); };
+  const changed = Object.keys(set).length;
+  return h('section', { class: 'panel c-br grow2 detail stackg', 'aria-labelledby': 'tk-h' },
+    h('div', { class: 'between wrap gap12' }, h('h2', { id: 'tk-h', class: 'h2' }, 'What buttons do on a TV box'), savedBadge(store, 'device:' + d.address)),
+    h('div', { class: 'cols' },
+      h('div', { class: 'colc' }, h('label', { for: 'tk-dev', class: 'lbl block' }, 'Device'),
+        choose({ id: 'tk-dev', label: 'Device', view: true, value: d.address, onPick: (v) => { stopQuick(); store.ui.tvKeysNew = null; store.ui.tvKeysFor = v; emit(); }, options: devices.map((x) => [x.address, devLabel(x)]) }),
+        h('p', { class: 'note' }, 'Each device has its own. They count on every TV box, and nowhere else.')),
+      like.length && isAdmin() ? h('div', { class: 'colc' }, h('label', { for: 'tk-copy', class: 'lbl block' }, 'Copy from'),
+        choose({ id: 'tk-copy', label: 'Copy from', value: '', onPick: copy, options: [['', 'Choose…'], ...like.map((x) => [x.address, devLabel(x)])] })) : null),
+    pad ? [h('p', { class: 'sm muted nomar' }, 'While controllers are a remote. Changed ones are marked; the first choice is the usual one. The left stick always moves. A button profile counts first.'),
+      h('div', { class: 'btnmap' }, BUTTON_IDS.map((b) => row('pad:' + b, doesName(USUAL[b]))))]
+      : learned(d, set, row),
+    saveFailed(store, 'device:' + d.address),
+    changed && isAdmin() ? h('div', null, h('button', { type: 'button', class: 'act', onclick: () => { store.ui.tvKeysNew = null; save(Object.fromEntries(Object.keys(set).map((k) => [k, '']))); } }, 'All as usual again')) : null);
+}
+
+// A remote's or keyboard's buttons: those that were changed, and the one just pressed.
+function learned(d, set, row) {
+  const l = store.ui.quickListen;
+  const on = l && l.address === d.address;
+  const fresh = store.ui.tvKeysNew?.address === d.address ? store.ui.tvKeysNew.button : null;
+  const all = [...new Set([...Object.keys(set), ...(fresh ? [fresh] : [])])];
+  const learn = () => listenQuick(d.address, (pressed) => { store.ui.tvKeysNew = { address: d.address, button: pressed[0] }; emit(); });
+  return [
+    all.length ? h('div', { class: 'btnmap' }, all.map((b) => row(b, 'As usual'))) : h('p', { class: 'sm muted nomar' }, 'Every button does its usual work.'),
+    on && !l.error
+      ? h('div', { class: 'wrap gap8 center' }, h('span', { class: 'spin', 'aria-hidden': 'true' }), h('span', { class: 'sm', role: 'status' }, 'Press the button on ' + devLabel(d) + ' now, then let go…'), h('button', { type: 'button', class: 'act', onclick: () => { stopQuick(); emit(); } }, 'Stop'))
+      : isAdmin() ? h('div', null, h('button', { type: 'button', class: 'act', disabled: !d.connected, onclick: learn }, 'Change a button…')) : null,
+    on && l.error ? h('p', { class: 'sm bad nomar', role: 'alert' }, l.error) : null,
+    h('p', { class: 'note' }, d.connected ? 'Buttons that send infrared, and a voice button, can’t be found this way: Blueteeth never hears them.' : 'Wake it to change a button: you press the one you mean.')];
+}
+
 export default function tvsPage({ chip }) {
   const st = store.state;
   const list = all(st);
@@ -168,5 +237,6 @@ export default function tvsPage({ chip }) {
     store.ui.tvBack ? notice(store.ui.tvBack + '’s node wasn’t connected, so it still has the box, which comes back to this list with it. Remove it again then.') : null,
     list.length ? h('ul', { class: 'qslist' }, list.map((t) => card(st, t))) : null,
     f ? addForm(st, f) : store.ui.tvEdit ? null : saveFailed(store, 'tvs'),
-    f || !isAdmin() ? null : h('div', null, h('button', { type: 'button', class: 'pri', disabled: list.length >= MAX_TVS, onclick: () => open({}) }, 'Add a TV box'))));
+    f || !isAdmin() ? null : h('div', null, h('button', { type: 'button', class: 'pri', disabled: list.length >= MAX_TVS, onclick: () => open({}) }, 'Add a TV box'))),
+    list.length ? buttonsPanel(st) : null);
 }

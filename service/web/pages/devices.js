@@ -1,3 +1,4 @@
+import { tvButtonsOf } from './tvs.js';
 import { store, patchDevice, forgetDevice, dropForgotten, deviceAction, watchDiagnose, stopDiagnose, emit, looksOnly, isLimited } from '../api.js';
 import { deviceIcon } from '../icons.js';
 import { deviceLookButton } from '../looks.js';
@@ -49,7 +50,8 @@ function computerBox(st, d, set) {
       c.joined.filter((x) => !idle.includes(x.id)).map((x) => h('option', { value: x.id, selected: value === x.id }, x.name)),
       places.map((m) => { const why = cantPlayOn(st, d, m); return h('option', { value: m.id, selected: value === m.id, disabled: !!why && value !== m.id }, placeName(m) + (why ? ', ' + why : '')); }),
       isPlace(value) && !chosen ? h('option', { value, selected: true }, removedPlace(value)) : null),
-    note((now ? now + ' ' : '') + (isJoyCon(d) && set.joycon !== 'single' ? 'Joy-Cons used together play where the right half’s setting says. ' : '') + 'Changes apply at once.' + (isLimited() ? '' : ' Add PCs under Network → Servers.')));
+    note((now ? now + ' ' : '') + (isJoyCon(d) && set.joycon !== 'single' ? 'Joy-Cons used together play where the right half’s setting says. ' : '') + 'Changes apply at once.' + (isLimited() ? '' : ' Add PCs under Network → Servers.')),
+    !isLimited() && !d.phone && !isSound(d) && places.some((m) => m.tv) ? h('a', { class: 'link', href: '#/tvs', onclick: () => tvButtonsOf(d.address) }, 'Its buttons on a TV box →') : null);
 }
 
 // The addresses a choice is saved for: both halves of Joy-Cons used together, which go by the right one's. The other
@@ -129,7 +131,7 @@ const isSony = (d) => (d.vendor_id ? d.vendor_id === 0x054c && !!SONY_PADS[d.pro
 // What Xbox 360 means for a device, as the service says ('available': PlayStation and Switch
 // controllers; 'native': already an Xbox 360 controller; 'none': not a game controller).
 // Guessed from its IDs and name if it hasn't connected since the service started.
-function xboxOption(d) {
+export function xboxOption(d) {
   if (d.xbox360 && d.xbox360 !== 'unknown') return d.xbox360;
   if (isSony(d)) return 'available';
   if (isJoyCon(d) || /^(Switch.* )?Pro Controller$/.test(d.name || '') || (d.vendor_id === 0x057e && SWITCH_PADS.includes(d.product_id))) return 'available';

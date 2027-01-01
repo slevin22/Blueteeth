@@ -998,3 +998,26 @@ fn what_moved_away_comes_back_unless_it_was_set_otherwise_since() {
     other_default.play_again_on(DESK, &moved, "RC00000000000003");
     assert_eq!(other_default.settings.computers.default, "this");
 }
+
+#[test]
+fn a_devices_buttons_on_a_tv_box_are_read_and_taken_back() {
+    const PAD: &str = "AA:BB:CC:DD:EE:02";
+    let mut config = Config::default();
+    let mut patch = |keys: serde_json::Value| {
+        let patched = config.patch_device(PAD, &serde_json::json!({ "tv_keys": keys }));
+        patched.map(|(device, _)| device)
+    };
+    let set = patch(serde_json::json!({"pad:LB": "media:009C", "media:0221": "none"})).unwrap();
+    let map = set.read_tv_keys().unwrap();
+    assert_eq!(map[&Button::Pad("LB")], Some(Button::Media(0x9C)));
+    assert_eq!(map[&Button::Media(0x221)], None);
+    for bad in [
+        serde_json::json!({"pad:Paddle": "none"}),
+        serde_json::json!({"pad:A": "pad:B"}),
+        serde_json::json!({"pad:A": "media:0FFF"}),
+    ] {
+        assert!(patch(bad).is_err());
+    }
+    let left = patch(serde_json::json!({"pad:LB": ""})).unwrap();
+    assert_eq!(left.tv_keys.len(), 1);
+}

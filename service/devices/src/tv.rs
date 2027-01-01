@@ -12,13 +12,13 @@
 // Imports
 // =============================================================================
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
 use crate::hid_report::{page, Field, InputMap};
-use crate::quick_switch::{Button, Held, Keys};
+use crate::quick_switch::{pad_held, Button, Held, Keys};
 use crate::touchpad::MouseMove;
 use crate::tunnel::message::{tv_report, Message};
 use crate::xbox360::{button, State};
@@ -58,23 +58,23 @@ const KEY_LEFT_CTRL: u8 = 0xE0;
 const KEY_LEFT_WIN: u8 = 0xE3;
 const KEY_RIGHT_WIN: u8 = 0xE7;
 
-/// A controller's buttons as a remote's.
-const REMOTE: [(u16, u16); 9] = [
-    (button::A, media::SELECT),
-    (button::B, media::BACK),
-    (button::X, media::SEARCH),
-    (button::Y, media::MUTE),
-    (button::GUIDE, media::HOME),
-    (button::START, media::PLAY_PAUSE),
-    (button::BACK, media::MENU),
-    (button::LB, media::REWIND),
-    (button::RB, media::FORWARD),
-];
-const ARROWS: [(u16, u8); 4] = [
-    (button::DPAD_UP, KEY_UP),
-    (button::DPAD_DOWN, KEY_DOWN),
-    (button::DPAD_LEFT, KEY_LEFT),
-    (button::DPAD_RIGHT, KEY_RIGHT),
+/// A controller's buttons as a remote's, unless its settings say otherwise.
+const REMOTE: [(&str, Button); 15] = [
+    ("A", Button::Media(media::SELECT)),
+    ("B", Button::Media(media::BACK)),
+    ("X", Button::Media(media::SEARCH)),
+    ("Y", Button::Media(media::MUTE)),
+    ("Guide", Button::Media(media::HOME)),
+    ("Start", Button::Media(media::PLAY_PAUSE)),
+    ("Back", Button::Media(media::MENU)),
+    ("LB", Button::Media(media::REWIND)),
+    ("RB", Button::Media(media::FORWARD)),
+    ("LT", Button::Media(media::VOLUME_DOWN)),
+    ("RT", Button::Media(media::VOLUME_UP)),
+    ("Up", Button::Key(KEY_UP)),
+    ("Down", Button::Key(KEY_DOWN)),
+    ("Left", Button::Key(KEY_LEFT)),
+    ("Right", Button::Key(KEY_RIGHT)),
 ];
 /// A trigger is a button from here on (of 255).
 const TRIGGER_DOWN: u8 = 128;
@@ -111,6 +111,10 @@ const MICE: [(u16, u16); 2] = [(page::GENERIC_DESKTOP, 0x01), (page::GENERIC_DES
 // =============================================================================
 // Types
 // =============================================================================
+
+/// What a device's buttons do on a box instead of their usual work; `None`:
+/// nothing.
+pub type KeyMap = BTreeMap<Button, Option<Button>>;
 
 /// What one device holds.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -164,6 +168,8 @@ struct Tv {
 #[derive(Default)]
 struct Shared {
     tvs: Mutex<HashMap<String, Tv>>,
+    /// By the device's address; most have none.
+    keys: Mutex<HashMap<String, Arc<KeyMap>>>,
     held: Condvar,
 }
 
@@ -176,6 +182,7 @@ pub struct Playing {
     tvs: Tvs,
     id: String,
     key: String,
+    keys: Arc<KeyMap>,
 }
 
 // =============================================================================
@@ -183,8 +190,8 @@ pub struct Playing {
 // =============================================================================
 
 /// The keys a controller is as a remote. `arrow`: where its left stick
-/// pointed before.
-fn remote_keys(pad: &State, arrow: &mut Option<u8>) -> Held {
+/// pointed before. `map`: its settings.
+fn remote_keys(pad: &State, arrow: &mut Option<u8>, map: &KeyMap) -> Held {
     let (x, y) = (pad.left_x, pad.left_y);
     let far = x.unsigned_abs().max(y.unsigned_abs());
     let least = if arrow.is_some() { STICK_OFF } else { STICK_ON };
@@ -199,19 +206,29 @@ fn remote_keys(pad: &State, arrow: &mut Option<u8>) -> Held {
     } else {
         KEY_UP
     });
-    let down = |bit: u16| pad.buttons & bit != 0;
-    let media = REMOTE.iter().filter(|(bit, _)| down(*bit));
-    let mut held: Held = media.map(|(_, usage)| Button::Media(*usage)).collect();
-    let arrows = ARROWS.iter().filter(|(bit, _)| down(*bit));
-    held.extend(arrows.map(|(_, key)| Button::Key(*key)));
-    held.extend(arrow.map(Button::Key));
-    if pad.left_trigger >= TRIGGER_DOWN {
-        held.insert(Button::Media(media::VOLUME_DOWN));
+    let pressed = pad_held(pad).into_iter();
+    let does = pressed.filter_map(|button| match map.get(&button) {
+        Some(to) => *to,
+        None => usual(button),
+    });
+    does.chain(arrow.map(Button::Key)).collect()
+}
+
+/// What a controller's `button` does on a remote.
+fn usual(button: Button) -> Option<Button> {
+    let all = REMOTE.iter();
+    let mut same = all.filter(|(name, _)| button == Button::Pad(name));
+    same.next().map(|(_, to)| *to)
+}
+
+/// Whether the settings can have a button do `button` on a box.
+#[must_use]
+pub fn can_do(button: Button) -> bool {
+    match button {
+        Button::Key(_) => true,
+        Button::Media(usage) => usage <= LAST_MEDIA,
+        _ => false,
     }
-    if pad.right_trigger >= TRIGGER_DOWN {
-        held.insert(Button::Media(media::VOLUME_UP));
-    }
-    held
 }
 
 /// A keyboard's Escape and Windows keys are a remote's Back and Home.
@@ -393,11 +410,16 @@ impl Reader {
         }
     }
 
-    /// What it holds after `report`, and how far its mouse went.
-    pub fn input(&mut self, report: &[u8]) -> (Holding, MouseMove) {
+    /// What it holds after `report`, and how far its mouse went. `map`: its
+    /// settings.
+    pub fn input(&mut self, report: &[u8], map: &KeyMap) -> (Holding, MouseMove) {
         let held = self.keys.input(report);
         let mut holding = Holding::default();
         for button in held {
+            if let Some(to) = map.get(&button) {
+                holding.keys.extend(*to);
+                continue;
+            }
             match button {
                 Button::Numbered(n @ 1..=5) if self.mouse => holding.mouse |= 1 << (n - 1),
                 _ => holding.keys.extend(as_remote(button)),
@@ -478,7 +500,20 @@ impl Tvs {
             tvs: self.clone(),
             id: id.to_owned(),
             key: key.to_owned(),
+            keys: Arc::default(),
         }
+    }
+
+    /// What the settings have the buttons of each device do, by its address.
+    pub fn set_keys(&self, all: HashMap<String, Arc<KeyMap>>) {
+        *self.0.keys.lock().unwrap_or_else(PoisonError::into_inner) = all;
+    }
+
+    /// The same of the device at `address`.
+    #[must_use]
+    pub fn keys_of(&self, address: &str) -> Arc<KeyMap> {
+        let all = self.0.keys.lock().unwrap_or_else(PoisonError::into_inner);
+        all.get(address).cloned().unwrap_or_default()
     }
 
     /// Box `id` is reached this `way` now (`None`: not at all), and its
@@ -528,6 +563,12 @@ impl Playing {
         self.id == id && self.key == key
     }
 
+    /// What its buttons do from its next report on, if it's a controller that
+    /// is a remote.
+    pub fn set_keys(&mut self, keys: Arc<KeyMap>) {
+        self.keys = keys;
+    }
+
     /// The device holds this now, and its mouse went on by `moved`.
     pub fn hold(&self, holding: Holding, moved: MouseMove) {
         let mut tvs = lock(&self.tvs.0);
@@ -540,7 +581,9 @@ impl Playing {
         let player = &mut tv.players[at];
         let mut holds = holding;
         if let Some(pad) = holds.pad.filter(|_| !tv.game) {
-            holds.keys.extend(remote_keys(&pad, &mut player.arrow));
+            holds
+                .keys
+                .extend(remote_keys(&pad, &mut player.arrow, &self.keys));
             holds.pad = None;
         }
         let used = holds.pad.is_some() && holds.pad != player.holds.pad;
@@ -626,6 +669,31 @@ mod tests {
     }
 
     #[test]
+    fn buttons_do_what_the_settings_say() {
+        let (tvs, node) = bluetooth(false);
+        let channel_up = Button::Media(0x9C);
+        let map = KeyMap::from([
+            (Button::Pad("LB"), Some(channel_up)),
+            (Button::Pad("RS"), Some(Button::Key(KEY_UP))),
+            (Button::Pad("Y"), None),
+        ]);
+        tvs.set_keys(HashMap::from([("a".to_owned(), Arc::new(map))]));
+        let mut player = tvs.play(ID, "a");
+        player.set_keys(tvs.keys_of("a"));
+        let held = button::LB | button::Y | button::RIGHT_STICK;
+        player.hold(pad(held), MouseMove::default());
+        let up = vec![0, 0, KEY_UP, 0, 0, 0, 0, 0];
+        assert_eq!(went(&node), [(1, up), (2, vec![0x9C, 0, 0, 0])]);
+        assert!(tvs.keys_of("b").is_empty());
+
+        // A button a remote wouldn't have, and a mouse's wheel button.
+        let mut reader = Reader::new(&MOUSE);
+        let map = KeyMap::from([(Button::Numbered(3), Some(Button::Media(media::HOME)))]);
+        let (held, _) = reader.input(&[0b101, 0, 0, 0], &map);
+        assert_eq!((held.mouse, held.keys.len()), (1, 1));
+    }
+
+    #[test]
     fn the_stick_is_an_arrow_until_it_is_well_back() {
         let mut arrow = None;
         let mut at = |left_x, left_y| {
@@ -634,7 +702,9 @@ mod tests {
                 left_y,
                 ..State::default()
             };
-            remote_keys(&state, &mut arrow).into_iter().next()
+            remote_keys(&state, &mut arrow, &KeyMap::new())
+                .into_iter()
+                .next()
         };
         assert_eq!(at(15_000, 0), None);
         assert_eq!(at(20_000, -19_000), Some(Button::Key(KEY_RIGHT)));
@@ -663,10 +733,10 @@ mod tests {
         let (tvs, node) = bluetooth(false);
         let mut reader = Reader::new(&MOUSE);
         let player = tvs.play(ID, "m");
-        let (holds, moved) = reader.input(&[0b001, 5, 0xFE, 0xFF]);
+        let (holds, moved) = reader.input(&[0b001, 5, 0xFE, 0xFF], &KeyMap::new());
         player.hold(holds, moved);
         assert_eq!(went(&node), [(3, vec![1, 5, 0, 0xFE, 0xFF, 0xFF])]);
-        let (holds, moved) = reader.input(&[0, 0, 0, 0]);
+        let (holds, moved) = reader.input(&[0, 0, 0, 0], &KeyMap::new());
         player.hold(holds, moved);
         assert_eq!(went(&node), [(3, vec![0; 6])]);
     }

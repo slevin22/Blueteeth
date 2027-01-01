@@ -16,6 +16,9 @@ A is Cross on a PlayStation controller and B on a Nintendo one.
   can't be in one. Many online games forbid turbo and macros.
 - **Quick switches** and automations go by the buttons as they are pressed, before the profile.
 - **Used together, Joy-Cons** share one profile.
+- **On a TV box** a controller is a remote, and each device has its own list of what its buttons do there
+  (`tv_keys` in its settings, such as `"pad:LB" = "media:009C"`; Play → TV boxes). The profile counts first. It works
+  for Bluetooth remotes and keyboards too, whose buttons are found by pressing them.
 
 In the settings: `[button_profiles.<id>]` with `name`, `buttons` (`A = "B"`, `Guide = "none"`), `turbo` (`RT = 10`)
 and `macros` (`Y = [{ buttons = ["X"], hold = 50, wait = 100 }]`), and per device

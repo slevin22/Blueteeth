@@ -138,8 +138,12 @@ const todo=[
 ["low", "2026-12-17", "RGB and dimmable lights on ESP32 boards"]];
 // [day, 1 if it waits to be tried, what]
 const done=[
+["2027-01-01", 1, "Choose what each button does on a TV box, for each controller, keyboard or Bluetooth remote: under Play → TV boxes. For a remote, press the button you mean. Only on TV boxes, not on PCs. In the next dev build"],
+["2027-01-01", 1, "TV boxes: edit the name and address, and choose whether Bluetooth or the home network goes first. A box that gets another address on the home network is found again by itself. In the next dev build"],
+["2027-01-01", 0, "The Pair page links to everything that is added in another way: phones, TV boxes, consoles, nodes and other PCs. In the next dev build"],
+["2027-01-01", 1, "Firmware page: after both servers are upgraded, a node no longer shows Update beside a message that its server lacks the new firmware. In the next dev build"],
 ["2027-01-01", 1, "Rebalance leaves out servers that are on Wi-Fi themselves, unless there is no other. Since 0.9.8-dev.103"],
-["2027-01-01", 1, "Google TV and Android TV boxes as a place to play, without USB: controllers as remotes or for games, keyboards, mice and Bluetooth remotes, through a node near the TV (a Pico or a PC’s own Bluetooth, not an ESP32), or over the home network for keys only. Under Play → TV boxes. Nothing tried on a real box yet. Since 0.9.8-dev.102, with node firmware 0.25.0"],
+["2027-01-01", 1, "Google TV and Android TV boxes as a place to play, without USB: controllers as remotes or for games, keyboards, mice and Bluetooth remotes, through a node near the TV (a Pico or a PC’s own Bluetooth, not an ESP32), or over the home network for keys only. Under Play → TV boxes. It works on your TV box since 1 January. Since 0.9.8-dev.102, with node firmware 0.25.0"],
 ["2027-01-01", 0, "The Pair page has a button that opens the phone controller. Since 0.9.8-dev.102"],
 ["2026-12-31", 1, "Bluetooth headphones and speakers: pair them on the Pair page and the PC has a sound output with their name, on any of your PCs. Only to listen: no microphone. They need a node with a Pico 2 board or a PC’s own Bluetooth, one pair for each node, and don’t change nodes by themselves. Since 0.9.8-dev.92"],
 ["2026-12-31", 1, "A phone is a controller like any other: a player number, its own settings, and moving to another PC or a console. It goes through the PC whose code it scanned, so that PC has to stay on, and its settings go when it leaves. Since 0.9.8-dev.86"],

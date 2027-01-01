@@ -25,9 +25,11 @@ use crate::looks::{Gradient, NodeLook};
 use crate::profile::actions::{self, Actions, Step};
 use crate::profile::remap::{self, ButtonMap};
 use crate::profile::tuning::{SoundDelay, Tuning};
+use crate::quick_switch::Button;
 use crate::subnets::Subnet;
 use crate::touchpad::{self, Target, TouchTuning, Use};
 use crate::traits::{Rule, Traits};
+use crate::tv::{self, KeyMap};
 use crate::tvs::{tv_of, TvBox};
 
 // =============================================================================
@@ -661,6 +663,11 @@ pub struct DeviceSettings {
     /// set.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub buttons_now: String,
+    /// What its buttons do on a TV box, where that isn't their usual work:
+    /// a button as [`Button`] writes it, and the key or media key it is
+    /// there, or `none`. Only written when set.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub tv_keys: BTreeMap<String, String>,
     /// Its icon in the window and Home Assistant: `auto` (by what it is)
     /// or an id from [`DEVICE_ICONS`]. Only written when not `auto`.
     #[serde(skip_serializing_if = "is_auto")]
@@ -670,7 +677,10 @@ pub struct DeviceSettings {
     pub color: String,
 }
 
-/// In [`DeviceSettings::buttons_on`]: no button profile there.
+/// The most buttons of a device that do something else on a TV box.
+const MOST_TV_KEYS: usize = 128;
+/// In [`DeviceSettings::buttons_on`]: no button profile there. In
+/// [`DeviceSettings::tv_keys`]: nothing.
 pub const NO_PROFILE: &str = "none";
 
 /// The icons a device can have: its id, and the Material Design icon Home
@@ -1415,6 +1425,7 @@ impl Default for DeviceSettings {
             buttons: String::new(),
             buttons_on: BTreeMap::new(),
             buttons_now: String::new(),
+            tv_keys: BTreeMap::new(),
             icon: "auto".into(),
             color: String::new(),
         }
@@ -1687,6 +1698,7 @@ impl Config {
         next.color = next.color.to_ascii_lowercase();
         next.buttons_on.retain(|_, profile| !profile.is_empty());
         next.player_on.retain(|_, player| !player.is_empty());
+        next.tv_keys.retain(|_, does| !does.is_empty());
         let touch = &mut next.touchpad_own;
         touch.corners.retain(|_, button| !button.is_empty());
         touch.swipes.retain(|_, button| !button.is_empty());
@@ -2751,6 +2763,12 @@ impl DeviceSettings {
         for computer in self.buttons_on.keys() {
             computer_choice("buttons_on", computer, "")?;
         }
+        if self.tv_keys.len() > MOST_TV_KEYS || self.read_tv_keys().is_none() {
+            return Err(SettingsError::Value {
+                field: "tv_keys".into(),
+                problem: "must each be a button, and a key, a media key or none".into(),
+            });
+        }
         for (computer, player) in &self.player_on {
             computer_choice("player_on", computer, "")?;
             one_of("player_on", player, PLAYERS)?;
@@ -2787,6 +2805,19 @@ impl DeviceSettings {
 }
 
 impl DeviceSettings {
+    /// What its buttons do on a TV box; `None` if that can't be read.
+    #[must_use]
+    pub fn read_tv_keys(&self) -> Option<KeyMap> {
+        let each = self.tv_keys.iter().map(|(button, does)| {
+            let to = match does.as_str() {
+                NO_PROFILE => None,
+                does => Some(does.parse().ok().filter(|to| tv::can_do(*to))?),
+            };
+            Some((button.parse::<Button>().ok()?, to))
+        });
+        each.collect()
+    }
+
     /// The player number it has on `computer`: `auto`, or `1` to `8`.
     #[must_use]
     pub fn player_at(&self, computer: &str) -> &str {

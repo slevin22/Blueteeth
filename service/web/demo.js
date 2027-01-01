@@ -893,7 +893,7 @@ export function createBackend() {
           }
           if (k === 'handoff' && !['default', 'always', 'never'].includes(v)) throw Object.assign(new Error('handoff: must be one of default, always, never'), { status: 400 });
           // A choice per PC: '' takes that PC's away, the others stay (settings.rs).
-          if (k === 'player_on' || k === 'buttons_on') { d.settings[k] = Object.fromEntries(Object.entries({ ...d.settings[k], ...v }).filter(([, x]) => x)); continue; }
+          if (k === 'player_on' || k === 'buttons_on' || k === 'tv_keys') { d.settings[k] = Object.fromEntries(Object.entries({ ...d.settings[k], ...v }).filter(([, x]) => x)); continue; }
           if (!(k in d.settings) && !['handoff', 'buttons', 'room'].includes(k)) throw Object.assign(new Error('Unknown setting ' + k), { status: 400 });
           d.settings[k] = v;
         }
@@ -934,7 +934,7 @@ export function createBackend() {
         const d = state.devices.find((x) => x.address === qb[1]);
         if (!d || !d.connected) throw err(404, "That device isn't connected now. Wake it first.");
         // Pressed for you: the second button joins the first, then both are let go.
-        const pressed = d.kind === 'keyboard' ? ['key:E0', 'key:45'] : d.kind === 'mouse' ? ['button:4', 'button:5'] : ['pad:LB', 'pad:RB'];
+        const pressed = d.kind === 'keyboard' ? ['key:E0', 'key:45'] : d.kind === 'mouse' ? ['button:4', 'button:5'] : d.kind === 'other' ? ['media:0221'] : ['pad:LB', 'pad:RB'];
         if (body && body.start) listening[qb[1]] = Date.now();
         const t = Date.now() - (listening[qb[1]] || 0);
         return { listening: t < 3200, held: t < 1600 || t > 3000 ? [] : t < 2200 ? pressed.slice(0, 1) : pressed, pressed: t < 1600 ? [] : t < 2200 ? pressed.slice(0, 1) : pressed };

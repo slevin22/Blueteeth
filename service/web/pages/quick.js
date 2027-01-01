@@ -15,7 +15,10 @@ const KEYS = {
   '53': 'Num Lock', '54': 'Num /', '55': 'Num *', '56': 'Num -', '57': 'Num +', '58': 'Num Enter', '62': 'Num 0', '63': 'Num .', '65': 'Menu',
   E0: 'Left Ctrl', E1: 'Left Shift', E2: 'Left Alt', E3: 'Left Win', E4: 'Right Ctrl', E5: 'Right Shift', E6: 'Right Alt', E7: 'Right Win',
 };
-const MEDIA = { '00B5': 'Next track', '00B6': 'Previous track', '00B7': 'Stop', '00CD': 'Play/Pause', '00E2': 'Mute', '00E9': 'Volume up', '00EA': 'Volume down', '0192': 'Calculator', '0221': 'Search', '0223': 'Browser home' };
+const MEDIA = { '00B5': 'Next track', '00B6': 'Previous track', '00B7': 'Stop', '00CD': 'Play/Pause', '00E2': 'Mute', '00E9': 'Volume up', '00EA': 'Volume down', '0192': 'Calculator', '0221': 'Search', '0223': 'Browser home',
+  // A remote's.
+  '0030': 'Power', '0034': 'Sleep', '0040': 'Menu', '0041': 'Select', '0042': 'Menu up', '0043': 'Menu down', '0044': 'Menu left', '0045': 'Menu right', '0046': 'Menu back',
+  '0060': 'Info', '0061': 'Subtitles', '008D': 'Guide', '009C': 'Channel up', '009D': 'Channel down', '00B0': 'Play', '00B1': 'Pause', '00B3': 'Fast forward', '00B4': 'Rewind', '0224': 'Back' };
 const MOUSE = { 1: 'Left button', 2: 'Right button', 3: 'Middle button', 4: 'Back button', 5: 'Forward button' };
 const PAD = { Up: 'D-pad up', Down: 'D-pad down', Left: 'D-pad left', Right: 'D-pad right', LS: 'Left stick click', RS: 'Right stick click' };
 

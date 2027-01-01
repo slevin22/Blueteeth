@@ -500,8 +500,8 @@ export async function patchDevice(address, partial) {
   const had = gradients[address];
   if ('color' in local || gradient === null) { if (gradient) gradients[address] = gradient; else delete gradients[address]; }
   Object.assign(d.settings, local);
-  // These have a choice per PC: the other PCs' stay.
-  for (const k of ['player_on', 'buttons_on']) if (partial[k]) d.settings[k] = { ...before[k], ...partial[k] };
+  // These have a choice per PC or button: the others stay.
+  for (const k of ['player_on', 'buttons_on', 'tv_keys']) if (partial[k]) d.settings[k] = { ...before[k], ...partial[k] };
   pending++;
   setSaved(key, { state: 'saving' });
   try {
@@ -738,7 +738,7 @@ export function listenQuick(address, onPressed) {
     try { r = await backend.send('POST', '/devices/' + address + '/buttons', start ? { start: true } : {}); }
     catch (e) { if (store.ui.quickListen === me) { me.error = failed(e); emit(); } return; }
     if (store.ui.quickListen !== me) return;
-    if (!/^#\/(quick|automations)\b/.test(location.hash)) { stopQuick(); return; }
+    if (!/^#\/(quick|automations|tvs)\b/.test(location.hash)) { stopQuick(); return; }
     me.held = r.held;
     if (r.listening) listenTimer = setTimeout(ask, 200);
     else if (r.pressed.length) { stopQuick(); onPressed(r.pressed); }

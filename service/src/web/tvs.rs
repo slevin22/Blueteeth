@@ -24,6 +24,7 @@ use sha2::{Digest, Sha256};
 
 use super::model::NodeState;
 use super::pairing::{refused, Refused};
+use super::settings::Config;
 use super::{plays, quick, Shared};
 use crate::tunnel::message::{Message, TvSet, TvState, MAX_TV_NAME};
 use crate::tv::{Tvs, Way};
@@ -271,7 +272,11 @@ impl Shared {
     /// has each box reached the best way there is now.
     pub fn tvs_tick(shared: &Arc<Self>) {
         shared.adopt_tvs();
-        let all = shared.config().tvs.clone();
+        let all = {
+            let config = shared.config();
+            shared.tv_keys_changed(&config);
+            config.tvs.clone()
+        };
         shared.link_tvs(&all);
         let tools = &shared.tv_tools;
         for (id, tv) in &all {
@@ -280,6 +285,15 @@ impl Shared {
             tools.tvs.reach(id, way, game);
         }
         tools.tvs.retain(|id| all.contains_key(id));
+    }
+
+    /// What devices' buttons do on a box is as `config` has it.
+    pub(super) fn tv_keys_changed(&self, config: &Config) {
+        let each = config.devices.iter().filter_map(|(address, device)| {
+            let keys = device.read_tv_keys().filter(|keys| !keys.is_empty())?;
+            Some((address.clone(), Arc::new(keys)))
+        });
+        self.tvs().set_keys(each.collect());
     }
 
     fn link_tvs(self: &Arc<Self>, all: &BTreeMap<String, TvBox>) {
@@ -732,7 +746,6 @@ impl Shared {
 mod tests {
     use super::*;
     use crate::web::model::{Link as NodeLink, NodeBoard};
-    use crate::web::settings::Config;
 
     const NODE: &str = "N1";
 

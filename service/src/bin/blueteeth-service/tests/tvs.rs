@@ -83,6 +83,12 @@ fn plays_on(server: &Computer, device: &DevConnected, computer: &str) {
     assert!(patched.is_ok());
 }
 
+/// The address of the one device `server` has.
+fn state_address(server: &Computer) -> String {
+    let state = server.shared().state_now();
+    state["devices"][0]["address"].as_str().unwrap().to_owned()
+}
+
 /// Waits until `node` is told `data` as its report `id`, as `press` is sent.
 fn told(node: &FakeNode, id: u8, data: &[u8], press: impl Fn()) {
     wait_until("the press", || {
@@ -117,6 +123,26 @@ fn a_controller_and_a_keyboard_play_on_a_tv_box() {
         assert_eq!(device["plays_on_name"], "Google TV");
         assert_eq!(device["waiting"], false);
     }
+
+    // Their buttons do something else, by the settings: at once.
+    let does = |device: &DevConnected, keys: serde_json::Value| {
+        let patch = json!({ "tv_keys": keys });
+        let text = address(&device.address);
+        main.shared().patch_device(&text, &patch, "test").unwrap();
+    };
+    does(&controller, json!({"pad:A": "media:009C"}));
+    does(&keys, json!({"key:04": "media:0223"}));
+    let (channel, home) = ([0x9C, 0, 0, 0], [0x23, 0x02, 0, 0]);
+    node.give(typed(0));
+    told(&node, tv_report::MEDIA, &channel, || {
+        node.give(ds4(2, 0x20));
+    });
+    node.give(ds4(2, 0x08));
+    told(&node, tv_report::MEDIA, &home, || node.give(typed(4)));
+    does(&keys, json!({"key:04": ""}));
+    told(&node, tv_report::KEYBOARD, &a, || node.give(typed(4)));
+    does(&controller, json!({"pad:A": ""}));
+    told(&node, tv_report::MEDIA, &select, || node.give(ds4(2, 0x20)));
 
     // Moved while Cross is held: the box is told it's let go.
     plays_on(&main, &controller, "this");
@@ -161,6 +187,14 @@ fn a_controller_reaches_a_box_through_another_servers_node() {
     node.give(Message::DevConnected(controller));
     let select = [0x41, 0, 0, 0];
     told(&tv, tv_report::MEDIA, &select, || {
+        tick(&desk);
+        node.give(ds4(2, 0x20));
+    });
+    // What its buttons do there goes with it.
+    let patch = json!({ "tv_keys": { "pad:A": "media:009C" } });
+    let text = state_address(&main);
+    main.shared().patch_device(&text, &patch, "test").unwrap();
+    told(&tv, tv_report::MEDIA, &[0x9C, 0, 0, 0], || {
         tick(&desk);
         node.give(ds4(2, 0x20));
     });
