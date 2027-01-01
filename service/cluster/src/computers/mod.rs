@@ -1040,6 +1040,13 @@ impl Computers {
         self.reach(config, wanted, plays_here, now)
     }
 
+    /// Where a device goes that other server `holder` reads, whether or not
+    /// that plays devices itself: there, or as [`Self::target`] while it's away.
+    #[must_use]
+    pub fn target_on(&self, config: &Config, holder: String, now: Instant) -> Target {
+        self.reach(config, holder, true, now)
+    }
+
     /// [`Self::target`] once it's settled that the device belongs on server
     /// `wanted`: there, or what's done while that is away.
     fn reach(&self, config: &Config, wanted: String, plays_here: bool, now: Instant) -> Target {

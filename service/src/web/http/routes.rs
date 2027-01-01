@@ -173,6 +173,16 @@ pub enum Route {
     /// `POST /api/v1/devices/<address>/play-here`: "Steal device", from the
     /// computer it plays on to this one ([`crate::web::plays`]).
     PlayHere(String),
+    /// `POST /api/v1/nodes/<serial>/tv` ([`crate::web::tvs`]).
+    NodeTv(String),
+    /// `POST /api/v1/tvs/search`: the TV boxes on the home network.
+    FindTvs,
+    /// `POST /api/v1/tvs/pair`: pairs with one over it.
+    PairTv,
+    /// `PATCH /api/v1/tvs/<id>`.
+    PatchTv(String),
+    /// `DELETE /api/v1/tvs/<id>`.
+    RemoveTv(String),
     /// `POST /api/v1/switch2-wake` `{"node"}`: wakes the Switch 2 that node
     /// is plugged into ([`crate::web::console_wake`]).
     WakeSwitch2,
@@ -263,6 +273,7 @@ pub(super) fn passed_on_about(route: &Route) -> Option<About<'_>> {
         | Route::NodeSettings(s)
         | Route::IdentifyNode(s)
         | Route::RestartNode(s)
+        | Route::NodeTv(s)
         | Route::NodeIdentity(s)
         | Route::ForgetNode(s)
         | Route::Radio(s, _) => Some(About::Node(s)),
@@ -341,6 +352,13 @@ pub fn route(method: &str, url: &str) -> Route {
                 only("GET", Route::Log(after.unwrap_or(0)))
             }
             ["switch2-wake"] => only("POST", Route::WakeSwitch2),
+            ["tvs", "search"] => only("POST", Route::FindTvs),
+            ["tvs", "pair"] => only("POST", Route::PairTv),
+            ["tvs", id] if quick::valid_id(id) => match method {
+                "PATCH" => Route::PatchTv((*id).to_owned()),
+                "DELETE" => Route::RemoveTv((*id).to_owned()),
+                _ => Route::WrongMethod,
+            },
             ["capture"] => {
                 let number = |name| query_param(query, name).and_then(|a| a.parse().ok());
                 match method {
@@ -494,6 +512,9 @@ pub fn route(method: &str, url: &str) -> Route {
             }
             ["nodes", serial, "identify"] if valid_serial(serial) => {
                 only("POST", Route::IdentifyNode((*serial).to_owned()))
+            }
+            ["nodes", serial, "tv"] if valid_serial(serial) => {
+                only("POST", Route::NodeTv((*serial).to_owned()))
             }
             ["nodes", serial, "restart"] if valid_serial(serial) => {
                 only("POST", Route::RestartNode((*serial).to_owned()))

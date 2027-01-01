@@ -120,6 +120,16 @@ pub struct Choices {
     /// The node whose console this device plays on ([`crate::console`]), by
     /// serial, instead of a computer.
     pub console: Option<String>,
+    /// The TV box it plays on ([`crate::tv`]), by id, instead of either.
+    pub tv: Option<String>,
+}
+
+impl Choices {
+    /// Whether it plays on a computer: not on a console, nor a TV box.
+    #[must_use]
+    pub fn on_computer(&self) -> bool {
+        self.console.is_none() && self.tv.is_none()
+    }
 }
 
 /// What the Xbox 360 presentation means for a device.
@@ -753,6 +763,9 @@ pub fn joycon_role(dev: &DevConnected, choices: &Choices) -> Option<switch::Role
 /// pair and the chosen partner for Joy-Con), so a change elsewhere doesn't
 /// rebuild it.
 pub fn same_presentation(dev: &DevConnected, before: &Choices, after: &Choices) -> bool {
+    if before.tv != after.tv {
+        return false;
+    }
     let option = xbox360_option(dev);
     if option == Xbox360Option::NotApplicable {
         return true; // passed through whatever the choices

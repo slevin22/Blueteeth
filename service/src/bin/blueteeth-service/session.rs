@@ -418,6 +418,7 @@ impl Session<'_> {
                 self.presenting
                     .leave_consoles(self.options.shared.grace_period());
             }
+            self.presenting.leave_tvs();
             let now = Instant::now();
             if let Some(result) = self.ended(now) {
                 break result;
@@ -443,6 +444,7 @@ impl Session<'_> {
             .release_all(self.server, options, node, self.wifi && result.is_err());
         self.presenting
             .leave_consoles(options.shared.grace_period());
+        self.presenting.leave_tvs();
         self.routing.release_all(options);
         result
     }

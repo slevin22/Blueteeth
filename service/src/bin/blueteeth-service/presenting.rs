@@ -14,7 +14,9 @@ use blueteeth::profile::{self, Choices, Converter};
 use blueteeth::server::{DeviceHandle, Server};
 use blueteeth::touchpad::{self, MouseMove};
 use blueteeth::tunnel::message::{DevConnected, Message, PadState};
+use blueteeth::tv;
 use blueteeth::web::Shared;
+use blueteeth::xbox360::State;
 use log::{error, info};
 
 use crate::attach::{add_device, remove_device};
@@ -49,6 +51,9 @@ pub(crate) struct Presenting {
     /// have sent something, and whether they keep their slot through a gap.
     /// By the virtual device it was then: one presented again is another.
     pub(crate) on_console: HashMap<u8, (Playing, bool, String)>,
+    /// Those that play on a TV box (`blueteeth::tv`), once they have sent
+    /// something, and what reads one passed through.
+    pub(crate) on_tv: HashMap<u8, (tv::Playing, tv::Reader)>,
     /// The buttons that wake a console each holds, and when it first sent
     /// something.
     pub(crate) waking: HashMap<u8, (u16, Instant)>,
@@ -103,6 +108,45 @@ impl Presenting {
             console.is_some_and(|serial| playing.is(serial, &key))
         });
         self.on_console = on_console;
+    }
+
+    /// Has the devices that went, or play elsewhere now, let go on the TV box
+    /// they were on.
+    pub(crate) fn leave_tvs(&mut self) {
+        let mut on_tv = std::mem::take(&mut self.on_tv);
+        on_tv.retain(|dev, (playing, _)| {
+            let choices = self.announced.get(dev).map(|(_, choices)| choices);
+            let id = choices.and_then(|choices| choices.tv.as_deref());
+            let key = self.console_key(*dev);
+            id.zip(key).is_some_and(|(id, key)| playing.is(id, &key))
+        });
+        self.on_tv = on_tv;
+    }
+
+    /// What `dev` holds goes to TV box `id`: a controller's `pad`, or what its
+    /// own `report` says.
+    pub(crate) fn hold_on_tv(
+        &mut self,
+        shared: &Shared,
+        dev: u8,
+        id: &str,
+        report: Option<&[u8]>,
+        pad: Option<(State, MouseMove)>,
+    ) {
+        let (Some(key), Some((announced, _))) = (self.console_key(dev), self.announced.get(&dev))
+        else {
+            return;
+        };
+        let (playing, reader) = self.on_tv.entry(dev).or_insert_with(|| {
+            let reader = tv::Reader::new(&announced.descriptor);
+            (shared.tvs().play(id, &key), reader)
+        });
+        let (holding, moved) = match (pad, report) {
+            (Some((pad, moved)), _) => (tv::from_pad(pad, moved.buttons), moved),
+            (None, Some(report)) => reader.input(report),
+            (None, None) => return,
+        };
+        playing.hold(holding, moved);
     }
 
     /// What `dev` holds goes to its console. A Joy-Con pair is one player:

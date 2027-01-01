@@ -42,6 +42,9 @@ impl Session<'_> {
         if testing.is_some() {
             tuning.deadzone = 0;
         }
+        // A TV box takes what one without a profile says itself.
+        let tv = announced.and_then(|(_, choices)| choices.tv.clone());
+        let own = (tv.is_some() && !converter.presents_xbox360()).then(|| report.clone());
         // Only reports that say what is held are kept for turbo and macros.
         let raw = (!again && cell.has_actions()).then(|| report.clone());
         let made = match self.made.take() {
@@ -93,7 +96,7 @@ impl Session<'_> {
                     options.shared.test_motion(address, motion, right, touches);
                 }
             }
-            if announced.is_some_and(|(_, choices)| choices.console.is_some()) {
+            if announced.is_some_and(|(_, choices)| !choices.on_computer()) {
                 // Nothing here is plugged in to send it to.
             } else {
                 if converter.presents_xbox360() {
@@ -147,7 +150,7 @@ impl Session<'_> {
             .announced
             .get(&dev)
             .and_then(|(_, choices)| choices.console.clone());
-        if let (Some(moved), None) = (touch.mouse, &serial) {
+        if let (Some(moved), None, None) = (touch.mouse, &serial, &tv) {
             if let Some((device, _)) = self.presenting.announced.get(&dev) {
                 let plug = || plug_mouse(self.server, &options.attach);
                 let owner = address(&device.address);
@@ -163,6 +166,12 @@ impl Session<'_> {
             pad.buttons |= mouse_buttons(moved.buttons);
             self.presenting
                 .hold_on_console(&options.shared, dev, &serial, pad, moved, arrived);
+        }
+        if let Some(id) = &tv {
+            let pad = controls.as_ref();
+            let pad = pad.map(|(held, _)| (*held, touch.mouse.unwrap_or_default()));
+            self.presenting
+                .hold_on_tv(&options.shared, dev, id, own.as_deref(), pad);
         }
         let buttons = controls.as_ref().map(|(held, _)| held.buttons);
         if buttons.is_some_and(|held| self.presenting.wakes_console(dev, held, now)) {

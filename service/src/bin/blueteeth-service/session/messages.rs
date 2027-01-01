@@ -207,6 +207,7 @@ impl Session<'_> {
             Ok(Message::Switch2Heard { call, rssi }) => {
                 options.shared.switch2_heard(node, call, rssi);
             }
+            Ok(Message::TvStatus { state, .. }) => Shared::tv_status(&options.shared, node, state),
             Ok(Message::Switch2WakeDone { status }) => {
                 options.shared.switch2_wake_done(node, status);
             }

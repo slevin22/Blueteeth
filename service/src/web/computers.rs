@@ -315,6 +315,7 @@ impl Shared {
         secrets: Option<std::path::PathBuf>,
         signing_dir: Option<std::path::PathBuf>,
     ) {
+        self.tv_tools().keep_in(secrets.clone());
         let io = SharedSettings(
             Arc::downgrade(self),
             crate::mqtt::secrets::Secrets::new(secrets.clone()),
@@ -611,6 +612,7 @@ impl Shared {
             "batteries": self.batteries_status(),
             "charge": self.charge_status(),
             "rebalance": self.rebalance_status(),
+            "tvs": self.tv_links_status(),
         })
     }
 
@@ -924,12 +926,13 @@ impl Shared {
                 .find(|n| n["serial"] == serial)?;
             node["name"].as_str().map(str::to_owned)
         };
+        let tvs = self.tv_names();
         if let Some(devices) = state["devices"].as_array_mut() {
             for device in devices {
                 if let Some(id) = device["plays_on"].as_str() {
                     device["plays_on_name"] = json!(match crate::console::node_of(id) {
                         Some(serial) => console_name(serial),
-                        None => self.computers.name_of(id),
+                        None => tvs.get(id).cloned().or_else(|| self.computers.name_of(id)),
                     });
                 }
             }

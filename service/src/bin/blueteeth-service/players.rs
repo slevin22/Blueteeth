@@ -82,7 +82,7 @@ pub(crate) fn show_players(
         };
         let address = address(&announced.address);
         let slot = shared.player_slot(&address);
-        let Some(slot) = slot.filter(|_| choices.console.is_none()) else {
+        let Some(slot) = slot.filter(|_| choices.on_computer()) else {
             shown.lights.remove(dev);
             continue;
         };

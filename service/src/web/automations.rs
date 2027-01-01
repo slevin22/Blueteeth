@@ -819,6 +819,7 @@ impl Shared {
                         cards_at = Some(Instant::now());
                         *lock(&shared.automation.cards) = crate::wake::own_cards();
                     }
+                    Shared::tvs_tick(&shared);
                     if !crate::role::is_client() {
                         shared.end_loans(Some(Instant::now()));
                         shared.node_loans_tick(Instant::now());

@@ -111,6 +111,7 @@ pub mod through;
 pub mod time;
 pub mod token;
 pub mod tools;
+pub mod tvs;
 pub mod upgrade;
 pub mod window_files;
 
@@ -281,6 +282,8 @@ pub struct Shared {
     consoles: crate::console::Consoles,
     /// When HOME last woke each.
     woken: console_wake::Woken,
+    /// The TV boxes this server reaches.
+    tv_tools: tvs::TvTools,
     quick: quick::QuickTools,
     /// The battery level each device last said.
     batteries: batteries::Batteries,
@@ -426,6 +429,7 @@ impl Shared {
             popups: popup::Popups::default(),
             consoles: crate::console::Consoles::default(),
             woken: console_wake::Woken::default(),
+            tv_tools: tvs::TvTools::default(),
             quick: quick::QuickTools::default(),
             batteries: batteries::Batteries::default(),
             coverage: coverage::Coverage::default(),
@@ -620,7 +624,8 @@ impl Shared {
     pub fn choices_as(&self, cli: &Choices, dev: &DevConnected, owner: &[u8; 6]) -> Choices {
         let console = self.console_for(&address_text(owner));
         let config = self.config();
-        let mut choices = choices_with(&config, cli, dev, console);
+        let tv = tv_for(&config, &address_text(owner));
+        let mut choices = choices_with(&config, cli, dev, console, tv);
         choices.tuning = self.tuning_cell(&address_text(&dev.address), &config);
         choices
     }
@@ -656,6 +661,7 @@ impl Shared {
     /// A node's thread is running: frames for it go to `outputs`.
     pub fn node_attached(&self, serial: &str, outputs: Sender<Message>) {
         self.outputs().insert(serial.to_owned(), outputs);
+        self.tv_tools.node_attached(serial);
     }
 
     /// A node's thread stopped.
@@ -1171,15 +1177,24 @@ fn read_firmware(path: &Path, exists: bool) -> (Option<Arc<FirmwareImage>>, Stri
 pub fn choices_for(config: &Config, cli: &Choices, dev: &DevConnected) -> Choices {
     let set = config.device(&address_text(&dev.address)).computer;
     let console = crate::console::node_of(&set).map(str::to_owned);
-    choices_with(config, cli, dev, console)
+    let tv = tv_for(config, &address_text(&dev.address));
+    choices_with(config, cli, dev, console, tv)
 }
 
-/// [`choices_for`] a device that plays on `console`, if any.
+/// The TV box the device at `address` is set to play on, if there is one.
+fn tv_for(config: &Config, address: &str) -> Option<String> {
+    let set = config.device(address).computer;
+    let id = crate::tvs::tv_of(&set)?;
+    config.tvs.contains_key(id).then(|| id.to_owned())
+}
+
+/// [`choices_for`] a device that plays on `console` or TV box `tv`, if either.
 fn choices_with(
     config: &Config,
     cli: &Choices,
     dev: &DevConnected,
     console: Option<String>,
+    tv: Option<String>,
 ) -> Choices {
     let mut choices = cli.clone();
     for ids in config.passthrough_ids() {
@@ -1200,7 +1215,11 @@ fn choices_with(
     if crate::profile::xbox360_option(dev) != crate::profile::Xbox360Option::NotApplicable {
         choices.console = console;
     }
-    if choices.console.is_some() {
+    // Headphones play the sound of a computer.
+    if !crate::sound::matches(dev) {
+        choices.tv = tv;
+    }
+    if !choices.on_computer() {
         // Only its controls count there: read, and all the same way.
         choices.passthrough.clear();
         choices.xbox360 = true;
@@ -1428,6 +1447,7 @@ mod tests {
             sdk: sdk.into(),
             updates: false,
             sound: false,
+            tv: false,
         };
         for (serial, sdk) in [("S1", "pc"), ("S2", "pc"), ("S3", "pc"), ("P1", "pico_w")] {
             shared.model().node_board(serial, board(sdk));

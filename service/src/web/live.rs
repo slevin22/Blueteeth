@@ -176,6 +176,7 @@ impl Shared {
         drop(config); // `console_for` reads it
         self.consoles
             .decorate(&mut state, |address| self.console_for(address));
+        self.decorate_tv_players(&mut state);
         state["firmware_available"] = json!(files.offered);
         state
     }
@@ -192,6 +193,7 @@ impl Shared {
         let port = self.config().settings.network.port;
         // The settings unlocked first (see decorate_computers).
         self.decorate_computers(&mut state, port, now);
+        state["tvs"] = self.tvs_json(&state);
         state["quick_switches"] = self.quick_json();
         state["button_profiles"] = self.button_profiles_json();
         state["console_presets"] = super::console_presets::presets_json(&self.config());

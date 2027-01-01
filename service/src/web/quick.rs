@@ -327,7 +327,7 @@ impl Shared {
 
     fn read_at_by(&self, state: &Value, address: &str) -> Option<String> {
         let at = self.plays_at_by(state, address)?;
-        if node_of(&at).is_none() {
+        if !plays::is_own_place(&at) {
             return Some(at);
         }
         let mut devices = plays::list(&state["devices"]).iter();
@@ -467,6 +467,9 @@ impl Shared {
         let others = self.computers().remote_consoles().into_iter();
         let consoles = consoles.chain(others.map(|(serial, _)| serial));
         online.extend(consoles.map(|serial| format!("node:{serial}")));
+        let tvs = plays::list(&state["tvs"]).iter();
+        let ready = tvs.filter(|tv| tv["ready"] == true);
+        online.extend(ready.filter_map(|tv| tv["id"].as_str().map(crate::tvs::tv_choice)));
         if order.is_empty() {
             let why = if rooms.is_some() {
                 "No PC that plays devices is in that room"
@@ -490,6 +493,7 @@ impl Shared {
             .find(|m| m["id"] == to.as_str())
             .and_then(|m| m["name"].as_str())
             .map(str::to_owned)
+            .or_else(|| self.tv_names().remove(&to))
             .or_else(|| node_of(&to).map(|serial| super::node_name(&self.config(), serial)))
             .unwrap_or_else(|| to.clone());
         info!(
@@ -572,7 +576,7 @@ impl Shared {
                 // Its reports are read here while it plays on a console too.
                 let console = shared
                     .device_plays_at(&address)
-                    .filter(|at| node_of(at).is_some());
+                    .filter(|at| plays::is_own_place(at));
                 let from = console.unwrap_or(own_id);
                 if let Err(e) = shared.quick_move(&id, &from, Some(&address)) {
                     info!("quick switch {id}: nothing moved: {}", e.text);

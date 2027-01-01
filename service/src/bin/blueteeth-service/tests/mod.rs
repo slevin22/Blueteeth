@@ -6,6 +6,7 @@ mod consoles;
 mod phones;
 mod presenting;
 mod servers;
+mod tvs;
 
 use std::collections::BTreeSet;
 use std::sync::mpsc::{self, Sender};

@@ -264,7 +264,7 @@ fn held(state: &Value, own: &str, homes: &BTreeSet<String>) -> Vec<Held> {
         let Some(at) = plays::plays_at(device, own) else {
             continue; // not connected
         };
-        in_use.extend(crate::console::node_of(&at).map(str::to_owned));
+        in_use.extend(place_node(state, &at));
         in_use.extend(node_of(device).map(str::to_owned));
     }
     plays::list(&state["nodes"])
@@ -286,6 +286,17 @@ fn held(state: &Value, own: &str, homes: &BTreeSet<String>) -> Vec<Held> {
             })
         })
         .collect()
+}
+
+/// The node of the console or TV box that `at` is ([`plays::plays_at`]).
+fn place_node(state: &Value, at: &str) -> Option<String> {
+    if let Some(serial) = crate::console::node_of(at) {
+        return Some(serial.to_owned());
+    }
+    let id = crate::tvs::tv_of(at)?;
+    let tv = plays::list(&state["tvs"]).iter().find(|t| t["id"] == id)?;
+    let node = tv["node"].as_str().filter(|node| !node.is_empty());
+    node.map(str::to_owned)
 }
 
 /// The node a `device` of the state is connected through, whichever server
@@ -313,7 +324,8 @@ fn count(day: &mut Day, state: &Value, online: &BTreeSet<String>, own: &str, nod
             continue; // a phone: no node to move
         }
         let find = |serial: &str| nodes.iter().find(|n| n.serial == serial);
-        let (node, at) = match crate::console::node_of(&at) {
+        let place = place_node(state, &at);
+        let (node, at) = match place.as_deref() {
             None => (node, Some(&at)),
             // Straight to the console's node: every server is as good.
             Some(console) if console == node => continue,

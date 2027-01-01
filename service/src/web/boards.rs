@@ -429,6 +429,7 @@ impl Shared {
                 sdk,
                 updates,
                 sound,
+                tv: features & crate::tunnel::message::NODE_BOARD_TV != 0,
             },
         );
     }

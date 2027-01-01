@@ -211,6 +211,11 @@ impl Snapshot {
                 computers.push((format!("node:{serial}"), name.to_owned()));
             }
         }
+        for tv in state["tvs"].as_array().into_iter().flatten() {
+            if let (Some(id), Some(name)) = (tv["id"].as_str(), tv["name"].as_str()) {
+                computers.push((crate::tvs::tv_choice(id), name.to_owned()));
+            }
+        }
         let idle = state["computers"]["cluster"]["members"]
             .as_array()
             .map(Vec::as_slice)
@@ -283,7 +288,7 @@ impl Snapshot {
                     .or_else(|| text(&d["name"]))
                     .unwrap_or_else(|| "Device".into());
                 let set = d["settings"]["computer"].as_str();
-                let console = set.filter(|set| crate::console::node_of(set).is_some());
+                let console = set.filter(|set| crate::web::plays::is_own_place(set));
                 let plays_on = connected.then(|| match d["plays_on"].as_str() {
                     None => console.map_or_else(|| computer.clone(), name_of),
                     Some(_) => text(&d["plays_on_name"]).unwrap_or_else(|| "another PC".into()),

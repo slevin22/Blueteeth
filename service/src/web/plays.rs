@@ -55,13 +55,23 @@ fn is_among(before: &[(String, String)], address: &str) -> bool {
     before.iter().any(|(one, _)| one == address)
 }
 
+/// Whether the `computer` setting `choice` names a place of its own, no
+/// computer: a console or a TV box.
+pub(crate) fn is_own_place(choice: &str) -> bool {
+    crate::console::node_of(choice).is_some() || crate::tvs::tv_of(choice).is_some()
+}
+
+pub(super) fn list_mut(value: &mut Value) -> &mut [Value] {
+    value.as_array_mut().map_or(&mut [], Vec::as_mut_slice)
+}
+
 pub(super) fn list(value: &Value) -> &[Value] {
     value.as_array().map_or(&[], Vec::as_slice)
 }
 
 /// The id of the computer a connected `device` (as the state lists it) plays
-/// on or waits for, or its console as its setting names it
-/// ([`crate::console::node_of`]); `None` for one that isn't connected.
+/// on or waits for, or its console or TV box as its setting names it
+/// ([`is_own_place`]); `None` for one that isn't connected.
 pub(super) fn plays_at(device: &Value, own_id: &str) -> Option<String> {
     if device["connected"] != true {
         return None;
@@ -72,7 +82,7 @@ pub(super) fn plays_at(device: &Value, own_id: &str) -> Option<String> {
         .or_else(|| device["held_by"]["id"].as_str())
         .or_else(|| {
             let set = device["settings"]["computer"].as_str();
-            set.filter(|set| crate::console::node_of(set).is_some())
+            set.filter(|set| is_own_place(set))
         })
         .unwrap_or(own_id);
     Some(id.to_owned())
@@ -200,7 +210,11 @@ impl Shared {
         let consoles = nodes
             .filter(|n| n["console"]["connected"] == true)
             .filter_map(|n| Some((format!("node:{}", n["serial"].as_str()?), named(n))));
-        members.chain(consoles).collect()
+        let tvs = list(&state["tvs"]).iter().filter(|_| !client);
+        let tvs = tvs
+            .filter(|t| t["ready"] == true)
+            .filter_map(|t| Some((crate::tvs::tv_choice(t["id"].as_str()?), named(t))));
+        members.chain(consoles).chain(tvs).collect()
     }
 
     /// Where the connected device at `address` plays, as
@@ -267,6 +281,15 @@ impl Shared {
     /// [`Refused`], 409, with its name.
     pub fn check_plays(&self, computer: &str) -> Result<(), Refused> {
         let computers = self.computers();
+        if let Some(id) = crate::tvs::tv_of(computer) {
+            if self.config().tvs.contains_key(id) {
+                return Ok(());
+            }
+            return Err(super::pairing::refused(
+                404,
+                "There is no such TV box any more",
+            ));
+        }
         if computer == crate::computers::DEFAULT
             || crate::console::node_of(computer).is_some()
             || computers.plays_devices(computer)

@@ -72,9 +72,13 @@ const NODE: &[&str] = &[
     "console_preset",
     "console_shows",
     "any_console",
+    "tv",
     "held_by",
     "room",
 ];
+
+/// What it has of a TV box: not its address.
+const TV: &[&str] = &["id", "name", "game", "node", "way", "ready"];
 
 /// What it has of a computer of the cluster.
 const COMPUTER: &[&str] = &[
@@ -162,6 +166,7 @@ pub fn state(state: &Value) -> Value {
     };
     let mut shown = picked(all, STATE);
     shown.insert("nodes".into(), each(&state["nodes"], NODE));
+    shown.insert("tvs".into(), each(&state["tvs"], TV));
     let computers = &state["computers"];
     let cluster = &computers["cluster"];
     shown.insert(

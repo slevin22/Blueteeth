@@ -599,10 +599,19 @@ fn request(body: &Value) -> Vec<Message> {
 /// The serials of the nodes in a server's `status` that it holds now and that
 /// are plugged into game consoles.
 fn consoles_in(status: &Value) -> Vec<String> {
+    nodes_in(status, |n| n["console"].is_object())
+}
+
+/// Those that are a TV box's remote, or can be.
+fn tv_nodes_in(status: &Value) -> Vec<String> {
+    nodes_in(status, |n| n["tv"].is_object())
+}
+
+fn nodes_in(status: &Value, which: impl Fn(&Value) -> bool) -> Vec<String> {
     let nodes = status["nodes"].as_array().map_or(&[][..], Vec::as_slice);
     nodes
         .iter()
-        .filter(|n| n["plugged_in"] == true && n["console"].is_object())
+        .filter(|n| n["plugged_in"] == true && which(n))
         .filter_map(|n| n["serial"].as_str().map(str::to_owned))
         .collect()
 }
@@ -2604,10 +2613,11 @@ impl Computers {
                 let ahead = clock_ahead(&body, clock_ms());
                 body[CLOCK_AHEAD] = json!(ahead);
                 let kept = (Instant::now(), Arc::new(body));
-                let consoles = consoles_in(&kept.1);
+                let places = |status: &Value| (consoles_in(status), tv_nodes_in(status));
+                let now = places(&kept.1);
                 let before = lock(&self.cluster).remote.insert(from.to_owned(), kept);
-                let had = before.as_ref().map(|(_, status)| consoles_in(status));
-                if had.unwrap_or_default() != consoles {
+                let had = before.as_ref().map(|(_, status)| places(status));
+                if had.unwrap_or_default() != now {
                     self.bump(); // devices set to one play there now, or don't
                 }
                 let said = before.is_some_and(|(_, status)| !status[CLOCK_AHEAD].is_null());

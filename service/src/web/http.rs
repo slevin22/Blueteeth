@@ -424,6 +424,13 @@ impl Window {
             Route::WakeSwitch2 => {
                 self.quick_edit(&request.body, |s, b| s.wake_switch2_asked(b, passed_on))
             }
+            Route::NodeTv(serial) => self.quick_edit(&request.body, |s, b| s.node_tv(&serial, b)),
+            Route::FindTvs => refusable(self.shared.find_tvs(), 200),
+            Route::PairTv => {
+                self.quick_edit(&request.body, |_, b| Shared::pair_tv(&self.shared, b))
+            }
+            Route::PatchTv(id) => self.quick_edit(&request.body, |s, b| s.patch_tv(&id, b)),
+            Route::RemoveTv(id) => refusable(self.shared.remove_tv(&id), 200),
             Route::StartCapture => {
                 let seconds = serde_json::from_slice::<Value>(&request.body)
                     .ok()

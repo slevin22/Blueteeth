@@ -281,7 +281,7 @@ fn pad_report(pad: &State) -> Vec<u8> {
     // Ours go up, a report's go down.
     let down = |axis: i16| axis.saturating_neg();
     for axis in [pad.left_x, down(pad.left_y), pad.right_x, down(pad.right_y)] {
-        report.extend((axis.cast_unsigned() ^ 0x8000).to_le_bytes());
+        report.extend((u16::from_le_bytes(axis.to_le_bytes()) ^ 0x8000).to_le_bytes());
     }
     report.extend([pad.left_trigger, pad.right_trigger]);
     report
@@ -291,7 +291,7 @@ fn mouse_report(buttons: u8, moved: MouseMove) -> Vec<u8> {
     let mut report = vec![buttons];
     report.extend(moved.x.to_le_bytes());
     report.extend(moved.y.to_le_bytes());
-    report.push(moved.wheel.cast_unsigned());
+    report.extend(moved.wheel.to_le_bytes());
     report
 }
 

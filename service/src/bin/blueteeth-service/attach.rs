@@ -313,8 +313,8 @@ pub(crate) fn add_device(
              Blueteeth's installer updates it",
             dev.dev
         );
-    } else if choices.console.is_none() || sound {
-        // On a console it stays unplugged here: only its controls are read.
+    } else if choices.on_computer() || sound {
+        // On a console or a TV box it stays unplugged here: only its controls are read.
         attach.start(handle.busid());
     }
     Ok((handle, presented.converter))

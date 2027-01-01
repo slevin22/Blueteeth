@@ -9,6 +9,7 @@ use blueteeth::hex::address_text as address;
 use blueteeth::profile::switch::Role;
 use blueteeth::profile::{self, Choices};
 use blueteeth::tunnel::message::{DevConnected, Message};
+use blueteeth::tvs::tv_of;
 use log::{info, warn};
 
 use crate::grace::LENT;
@@ -77,10 +78,16 @@ pub(crate) fn target_for(
     {
         return Target::Here;
     }
-    options
-        .shared
-        .computers()
-        .target(&config, &owner, Instant::now())
+    let computers = options.shared.computers();
+    let set = config.device(&address(&owner)).computer;
+    if let Some(tv) = tv_of(&set).and_then(|id| config.tvs.get(id)) {
+        // Read by the server that reaches the box.
+        return match options.shared.tv_server(tv) {
+            Some(server) => computers.target_on(&config, server, Instant::now()),
+            None => Target::Here,
+        };
+    }
+    computers.target(&config, &owner, Instant::now())
 }
 
 impl Routing {
