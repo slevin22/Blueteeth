@@ -549,6 +549,16 @@ fn a_device_already_on_another_node_isnt_kept_by_the_old_one() {
     assert_eq!(device.node.as_deref(), Some("B"));
 }
 
+/// What only the tests with a script for `usbip` need.
+#[cfg(unix)]
+use {
+    super::servers::wait_until,
+    crate::attach::{run_attacher, run_unplugger, Attach},
+    std::path::{Path, PathBuf},
+    std::thread,
+    std::time::{Duration, Instant},
+};
+
 /// An `Attach` whose `usbip` is a script that writes what it's asked to
 /// `log` as it starts and ends, taking a while over each.
 #[cfg(unix)]

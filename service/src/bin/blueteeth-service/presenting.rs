@@ -41,7 +41,7 @@ const PLUS_WAKES_FOR: Duration = Duration::from_secs(60);
 pub(crate) struct Presenting {
     pub(crate) devices: HashMap<u8, (DeviceHandle, Converter)>,
     /// What's needed to keep each device through a gap (not Joy-Con pairs).
-    held: HashMap<u8, Held>,
+    pub(crate) held: HashMap<u8, Held>,
     /// What each presented device announced, and the choices it was
     /// presented with: to build it again, and to see when they change.
     pub(crate) announced: HashMap<u8, (DevConnected, Choices)>,

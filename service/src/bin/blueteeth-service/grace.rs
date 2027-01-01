@@ -31,7 +31,7 @@ const GRACE_CHECK: Duration = Duration::from_millis(250);
 
 /// What's needed to keep a presented device through a gap.
 pub(crate) struct Held {
-    relay: Relay,
+    pub(crate) relay: Relay,
     address: [u8; 6],
     /// Vendor ID, product ID and report descriptor: a device that comes
     /// back must match to carry on with the same virtual device.
