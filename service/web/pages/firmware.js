@@ -1,7 +1,7 @@
 import { store, emit, flashBoard, flashSerial, updateNode, LAN, ONLY_HERE } from '../api.js';
 import { h, s, mark, notice, updateNotice, checkIcon, nodeName, nodeLabel, realNodes, confirmBox } from '../dom.js';
 import { nodeIcon } from '../icons.js';
-import { newestFirmware, isOlder, updateInfo, updateText, updateButton, updateAsk, borrowOffer, availFor, boardUpdates, updatable } from './nodes.js';
+import { newestFirmware, isOlder, OTA_FIRMWARE, updateInfo, updateText, updateButton, updateAsk, borrowOffer, availFor, boardUpdates, updatable } from './nodes.js';
 import { offlineText, isSoftware } from '../wifi.js';
 
 const STEPS = [
@@ -300,7 +300,7 @@ export function setUpPage({ chip }) {
       const soft = isSoftware(n);
       const old = !soft && isOlder(n.firmware, avail || newest);
       const u = updateInfo(st, n);
-      const can = ota && old && n.plugged_in && avail && boardUpdates(n) && !isOlder(n.firmware, '0.9.0');
+      const can = ota && old && n.plugged_in && avail && boardUpdates(n) && !isOlder(n.firmware, OTA_FIRMWARE);
       const busy = ['starting', 'sending', 'verifying', 'restarting', 'confirming'].includes(u.state);
       const ask = can ? updateAsk(st, n) : null;
       const there = n.newer_here; // this PC has newer firmware than the server that holds it

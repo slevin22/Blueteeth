@@ -76,8 +76,6 @@ pub const LINK_VERSION_2: u8 = 2;
 /// Link version 3 (key slots, protocol/tunnel.md §20.2, firmware 0.12.0):
 /// version 2, with the service's key slot in its answer and in the keys.
 pub const LINK_VERSION_3: u8 = 3;
-/// The link version this code sends.
-pub const LINK_VERSION: u8 = LINK_VERSION_2;
 /// An X25519 public key, sent after a version 2 hello and in the answer.
 pub const PUBLIC_LEN: usize = 32;
 /// The service's answer to a version 2 hello: its nonce and public key.

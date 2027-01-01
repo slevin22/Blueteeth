@@ -31,7 +31,7 @@ export function scanBox(n, blocked, { id = 'wf', key = n.serial, before = null }
   const scan = n.wifi_scan;
   const local = ui.wifiScan[n.serial];
   const scanning = (local && local.state === 'starting') || !!(scan && scan.scanning);
-  const tooOld = isOlder(n.firmware, '0.8.3');
+  const tooOld = isOlder(n.firmware, SCAN_FIRMWARE.usb);
   const pick = (net) => {
     const sEl = document.getElementById(id + '-ssid');
     const pEl = document.getElementById(id + '-pw');

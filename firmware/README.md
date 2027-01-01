@@ -78,7 +78,7 @@ cmake --build --preset pimoroni --target blueteeth_m1
 
 `cmake --list-presets` shows the others: `pico2_w` and `pico_w` for releases,
 and `linux-*` versions of all three, which appear only on Linux. The Windows
-presets point at the tools listed in `../HANDOFF.md` ("Local toolchain"). The
+presets point at the tools listed in [docs/building.md](../docs/building.md). The
 Linux presets expect `arm-none-eabi-gcc` on `PATH` and `PICO_SDK_PATH` set.
 For a fresh configure, delete the preset's build folder.
 
@@ -117,7 +117,7 @@ A board already running this firmware can be flashed over USB, no buttons:
 & "$env:USERPROFILE\.pico-sdk\picotool\2.2.0-a4\picotool\picotool.exe" load -x "$env:USERPROFILE\.cache\blueteeth\firmware\pimoroni\blueteeth_m1.uf2" -t uf2 --ser 2307530000006681 -f
 ```
 
-Use the node's unique ID after `--ser` (see `../HANDOFF.md`).
+Use the node's unique ID after `--ser` (the window shows it as the node's serial).
 
 A node running **`blueteeth_m4`** has its own USB ID, and picotool applies
 `--vid`/`--pid` to the bootloader as well, so flash it in two steps: reboot it

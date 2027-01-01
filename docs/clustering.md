@@ -1,7 +1,7 @@
-# Blueteeth clusters — design (2026-12-17), draft for the owner
+# Blueteeth clusters — design (2026-12-17), built
 
 **Status: design, rewritten 2026-12-17 around key slots at the owner's request; 8 slots and
-single-server slot changes approved. Built and released in 0.3.0; what was built is noted in each section.** Replaces the main/joined model of `docs/multi-server.md` (built
+single-server slot changes approved. Built and released in 0.3.0; what was built is noted in each section.** Replaces the main/joined model of `docs/multi-computer.md` (built
 2026-12-16) with true peers, as the owner chose on 2026-12-17: any server can hold nodes,
 every server's window manages everything, and when a server goes away the others carry on
 without it. Also in scope: clearer joining steps, and the bug where a joined server shows
@@ -455,7 +455,7 @@ away longer still finds the marker when it's back, and doesn't revive the item. 
   server in the cluster shows the code, "Join a cluster" on the new PC takes it (and the
   cluster's settings). All of it stays on this PC (not from phones and tablets).
 - Not built yet: servers sharing a slot once all 8 are used (a server finds no free slot and
-  says so), and clients.
+  says so). Clients came later: see [Clients](#clients).
 
 **Mixed versions.** Every share message carries a sharing version. A server keeps and passes on
 items it doesn't understand, untouched, so a newer server's settings survive an older one. A

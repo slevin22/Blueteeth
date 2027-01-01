@@ -1,8 +1,10 @@
-# Handoff: Roam BT
+# Build log, up to 2026-12-17
 
-Read this first, then `docs/plan.md`, which holds the full design.
+**History, not the current state.** Kept for the reasoning behind early decisions, under the names of the
+time. For today's Blueteeth start with the [README](README.md), and to build it with
+[docs/building.md](docs/building.md).
 
-## Current state (2026-12-16)
+## State on 2026-12-16
 - **Released:** Roam BT 0.1.0, tag `v0.1.0` on the private repo `slevin22/Roam-BT`: Windows installer (with usbip-win2), `.deb`, `.rpm`, firmware for three boards, signed release manifest. Packaging and release steps: `docs/packaging.md`, `docs/releases.md`.
 - **Renamed** from Roamba on 2026-12-16 (`docs/rename.md` lists what kept the old name for compatibility).
 - **The owner's PC:** the service and tray run from development builds; data in `%ProgramData%\RoamBT` and `%LOCALAPPDATA%\RoamBT`. Both nodes run firmware 0.11.19 over USB.

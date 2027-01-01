@@ -1,6 +1,8 @@
 # Blueteeth settings window: configuration plan
 
-Version 0.1 — 2026-12-15. A plan for review; nothing here is built yet. Look and behavior follow
+Version 0.1 — 2026-12-15, built since. Kept as the design record, with what changed noted in place: the
+menu and several pages have moved on, and the window's own Guide describes what's there now. §9 is the
+list of requests. Look and behavior follow
 `3 Resources/Claude Standards/GUI standards.md` v1.6 (the Antsible look). The mockup is
 `docs/gui-mockup/project/*.dc.html` (published as the canvas "Blueteeth window mockup"; mockup data).
 

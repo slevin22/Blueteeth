@@ -47,7 +47,7 @@ fn parse_ids(text: &str) -> Option<(u16, u16)> {
 pub(crate) fn parse_options(shared: Arc<Shared>) -> Result<Options, String> {
     const USAGE: &str = "usage: blueteeth-service [--no-attach] [--stats] [--read-reports] \
         [--passthrough VID:PID]...\n       blueteeth-service --install-service [--leave-stopped] | --uninstall-service \
-        (Windows, elevated)";
+        | --give-back-adapters (Windows, elevated)";
     let mut attach = true;
     let mut stats = false;
     let mut read_reports = false;

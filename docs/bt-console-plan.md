@@ -1,7 +1,7 @@
 # A node as a Bluetooth controller: plan
 
 Asked for by the owner on 2027-01-01: console mode without the cable, and, as an option, a device paired with Blueteeth
-passed through one node to one receiver. Status: being built. **Nothing here has been tried on a console yet.**
+passed through one node to one receiver. Status: built (firmware 0.26.0). **Nothing here has been tried on a console yet.**
 
 ## 1. What it is
 

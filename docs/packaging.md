@@ -153,7 +153,8 @@ from `packaging/build-release.ps1` and `packaging/test-release.sh`. Nothing that
 - **Shortcuts**: Start menu "Blueteeth" runs `blueteeth-tray.exe --open` (opens the window) and "Blueteeth
   tray". The uninstaller stops both programs, removes the `Run` value and the program folder;
   settings and keys in `%ProgramData%\Blueteeth` stay (as with the Linux packages), and the
-  uninstaller says where they are. It runs `--uninstall-service` first.
+  uninstaller says where they are. It runs `--uninstall-service` first, then `--give-back-adapters`,
+  which gives Windows back the Bluetooth adapters that were used as nodes.
 - **Upgrading from the window** (`docs/releases.md`; `service/src/upgrade/system.rs`): the service,
   LocalSystem, downloads the setup into `%ProgramData%\Blueteeth\upgrade`, which only it and
   administrators can enter, keeps the file from being changed while it checks it once more, and

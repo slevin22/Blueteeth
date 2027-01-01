@@ -16,7 +16,7 @@ front terminates TLS and hands the HTTP/1.1 inside to `service/src/web/front.rs`
 the local server on `127.0.0.1` uses too (no HTTP server crate; tiny_http was dropped, as it had no
 time limits), then each request goes to the same handler as the local server's. Limits: 24 connections,
 12 of them from one address, and 16 from addresses no signed-in device was last seen at, so strangers
-can't keep the others out; live event streams 2 per signed-in device and 8 for all other devices
+can't keep the others out; live event streams 4 per signed-in device and 8 for all other devices
 together (apart from the PC's own 8, so they can't keep the PC's window out); only
 addresses that [may connect](network-access.md), by default the PC's own subnets, and loopback are
 answered, others are closed unread; the TLS handshake and request head within 15 s (16 KiB, 64 headers); a body within 30 s and

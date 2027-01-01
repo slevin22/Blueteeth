@@ -11,10 +11,10 @@
     The git ref to compare with.
 
 .PARAMETER All
-    Check everything, whatever changed.
+    Check everything, whatever changed, with all the tests of the service and tray.
 
 .PARAMETER Tests
-    A test name filter. Runs `cargo test --lib -- <filter>` in service/, in all its crates.
+    A test name filter. Runs `cargo test --workspace -- <filter>` in service/.
 
 .PARAMETER Firmware
     Run the firmware commands. Without it they are only printed.
@@ -113,12 +113,14 @@ if (-not ($service -or $tray -or $window -or $nodes)) {
 if ($service) {
     Invoke-Check 'service: format' 'service' { cargo fmt --all --check }
     Invoke-Check 'service: lints' 'service' { cargo clippy --all-targets '--' -D warnings }
-    if ($Tests) { Invoke-Check "service: tests '$Tests'" 'service' { cargo test --lib '--' $Tests } }
+    if ($Tests) { Invoke-Check "service: tests '$Tests'" 'service' { cargo test --workspace '--' $Tests } }
+    elseif ($All) { Invoke-Check 'service: tests' 'service' { cargo test --workspace } }
 }
 
 if ($tray) {
     Invoke-Check 'tray: format' 'tray' { cargo fmt --check }
     Invoke-Check 'tray: lints' 'tray' { cargo clippy --all-targets '--' -D warnings }
+    if ($All) { Invoke-Check 'tray: tests' 'tray' { cargo test --locked } }
     Invoke-Check 'tray: lints for Linux' 'tray' { cargo clippy --target x86_64-unknown-linux-gnu --lib --bins '--' -D warnings }
 }
 
@@ -135,6 +137,7 @@ if ($window) {
         Invoke-Check "window: syntax of $short" '.' { node --check $script }
     }
     Test-Assets
+    Invoke-Check 'window: tests' '.' { node --test 'service/web-tests/window.test.mjs' }
 }
 
 if ($nodes) {

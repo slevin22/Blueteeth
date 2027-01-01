@@ -266,8 +266,6 @@ pub const BOND_PREFIX: usize = 8;
 /// Largest `BOND_RECORD` accepted. The firmware's are well under this (an
 /// LE bond is about 54 bytes); the limit only bounds what's kept.
 pub const MAX_BOND_RECORD: usize = 256;
-/// Largest value in one `NODE_SETTINGS` entry (its length is a u8).
-pub const MAX_SETTING_VALUE: usize = 255;
 /// A shared identity's length: address, IR and ER (§15).
 pub const IDENTITY_LEN: usize = 38;
 
@@ -989,7 +987,7 @@ pub struct ConsoleWants {
 pub struct NodeSetting {
     /// The setting (see [`setting`]).
     pub key: u8,
-    /// Its value, at most [`MAX_SETTING_VALUE`] bytes.
+    /// Its value, at most 255 bytes (its length is a u8).
     pub value: Vec<u8>,
 }
 

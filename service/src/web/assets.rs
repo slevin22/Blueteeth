@@ -187,4 +187,54 @@ mod tests {
         }
         assert_eq!(on_disk.len(), ASSETS.len());
     }
+
+    /// The window says what a node's firmware is too old for before anything
+    /// is asked of it, so it keeps the same versions as the service.
+    #[test]
+    fn the_window_and_the_service_agree_on_firmware_versions() {
+        use crate::web::{
+            model, node_wifi, pairing, signal, WIFI_SCAN_FIRMWARE, WIFI_SCAN_OVER_WIFI,
+            WIFI_SETUP_FIRMWARE,
+        };
+        use blueteeth_core::ota;
+        for (path, text, version) in [
+            (
+                "/node-page.js",
+                "GO_BACK_FIRMWARE = ",
+                ota::GO_BACK_FIRMWARE,
+            ),
+            ("/node-page.js", "GO_BACK_FLOOR = ", ota::GO_BACK_FLOOR),
+            (
+                "/node-page.js",
+                "QUIET_FIRMWARE = ",
+                pairing::QUIET_LIGHT_FIRMWARE,
+            ),
+            ("/pages/nodes.js", "OTA_FIRMWARE = ", ota::OTA_FIRMWARE),
+            (
+                "/pages/nodes.js",
+                "BLUETOOTH_FIRMWARE = ",
+                model::BLUETOOTH_FIRMWARE,
+            ),
+            (
+                "/node-wifi.js",
+                "CHANGE_FIRMWARE = ",
+                node_wifi::WIFI_CHANGE_FIRMWARE,
+            ),
+            ("/node-wifi.js", "SETUP_FIRMWARE = ", WIFI_SETUP_FIRMWARE),
+            ("/node-wifi.js", "{ usb: ", WIFI_SCAN_FIRMWARE),
+            ("/node-wifi.js", ", wifi: ", WIFI_SCAN_OVER_WIFI),
+            (
+                "/pages/signal.js",
+                "SIGNAL_FIRMWARE = ",
+                signal::SIGNAL_FIRMWARE,
+            ),
+        ] {
+            let [major, minor, patch] = version;
+            let wanted = format!("{text}'{major}.{minor}.{patch}'");
+            assert!(
+                find(path).is_some_and(|a| a.body.contains(&wanted)),
+                "{path} has no {wanted}"
+            );
+        }
+    }
 }

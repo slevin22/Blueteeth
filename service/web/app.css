@@ -106,7 +106,6 @@ label.push>select{min-width:0}
 .lbl{font-size:12px;color:var(--muted);margin-bottom:6px}
 .colc>label.lbl{display:block}
 .note{margin-top:6px;font-size:12px;color:var(--muted)}
-.note.tight{margin-top:2px}
 .stack2{display:flex;flex-direction:column;gap:2px}
 .stack6{display:flex;flex-direction:column;gap:6px}
 .stack12{display:flex;flex-direction:column;gap:12px}
@@ -137,7 +136,7 @@ label.push>select{min-width:0}
 .fld.bigname{width:100%;max-width:380px;height:36px;font:600 18px Inter,system-ui,sans-serif}
 select.fld{background:var(--panel)}
 .grp{display:flex;flex-wrap:wrap;gap:3px}
-.grp>button,.grp>.grpa{height:30px;padding:0 12px;background:var(--raised);border-radius:6px;display:inline-flex;align-items:center}
+.grp>button{height:30px;padding:0 12px;background:var(--raised);border-radius:6px;display:inline-flex;align-items:center}
 .grp>:first-child{border-radius:12px 6px 6px 12px}
 .grp>:last-child{border-radius:6px 12px 12px 6px}
 .grp>:only-child{border-radius:12px}
@@ -217,7 +216,6 @@ button.dev{width:100%}
 .newroom{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 
 /* Button profiles */
-.gapabove{margin-top:20px}
 /* Automations */
 .choose{width:240px;min-width:0;max-width:100%}
 .inl>.choose{width:auto}
@@ -308,13 +306,9 @@ button.dev{width:100%}
 .ev{display:grid;grid-template-columns:44px minmax(0,1fr);gap:8px;overflow-wrap:anywhere;font-size:12px;line-height:18px;padding:3px 0}
 
 /* Devices */
-.lrow{display:grid;grid-template-columns:12px minmax(0,1fr) auto;gap:10px;align-items:center;padding:6px 10px;border-radius:8px}
-.lrow:hover{background:var(--raised)}
-.lrside{display:flex;flex-direction:column;align-items:flex-end;gap:2px}
 .batt{display:inline-flex;align-items:center;gap:5px;color:var(--text)}
 .batt.old{color:var(--muted)}
 .batt.low{color:var(--brand)}
-.lrow.sel{background:var(--raised);box-shadow:inset 3px 0 0 var(--text)}
 .detail{display:flex;flex-direction:column;gap:20px}
 .status{margin-top:8px;font-size:14px;font-weight:400;color:var(--muted)}
 .cols{display:flex;flex-wrap:wrap;gap:24px}
@@ -324,14 +318,12 @@ button.dev{width:100%}
 .partner{display:flex;flex-direction:column;gap:6px;margin-top:10px;max-width:420px}
 .partner .fld{width:100%}
 .trow{display:grid;grid-template-columns:minmax(0,1fr) 190px;gap:12px;padding:3px 0;align-items:center;min-height:28px;border-bottom:1px solid var(--line)}
-.sparkbox{padding:10px 12px;border-radius:12px;background:var(--page);margin-bottom:8px}
 .srow{min-height:24px}
 .qslist{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
 .qscard{display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:12px;border-radius:10px;background:var(--raised)}
 .qscard>.grow{flex:1 1 260px;min-width:0;overflow-wrap:anywhere;display:flex;flex-direction:column;gap:2px}
 /* TV boxes: the same columns on every card */
 @media (min-width:1000px){.tvcard{display:grid;grid-template-columns:minmax(0,1fr) 280px 300px}.tvcard>:last-child{justify-content:flex-end}.tvcard>.confirm{grid-column:1/-1}}
-.tvedit .fld{width:100%;max-width:360px}
 .ways{list-style:none;margin:0;padding:0}
 .ways li{display:grid;grid-template-columns:220px minmax(0,1fr) 200px;gap:4px 14px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}
 .ways li:first-child{border-top:0}
@@ -363,22 +355,14 @@ button.dev{width:100%}
 .slot{min-height:230px;display:flex;flex-direction:column;align-items:center;justify-content:flex-start;gap:10px;padding:16px 10px 22px;border-radius:28px 28px 0 0;background:var(--page);text-align:center}
 .slot.chosen{background:var(--raised);box-shadow:inset 0 3px 0 var(--text)}
 .slot>:last-child{margin-top:auto}
-.bignum{font-size:56px;line-height:56px;font-weight:700;color:var(--muted)}
-.bigdisc{width:56px;height:56px;border-radius:50%;display:block;flex-shrink:0}
-.bigdisc.on{background:var(--live);box-shadow:var(--halo)}
-.bigdisc.off{border:3px solid var(--skipped)}
-.bigdisc.free{border:2px dashed var(--edge)}
 .bigicon{width:56px;height:56px;display:flex;align-items:center;justify-content:center;flex-shrink:0;border-radius:50%}
 .bigicon.on{box-shadow:0 0 0 3px var(--live)}
 .bigicon.off{box-shadow:0 0 0 2px var(--edge)}
 .bigicon.off>*{filter:grayscale(1);opacity:.45}
 .pcolour{display:inline-block;width:14px;height:14px;border-radius:50%;margin-left:8px;vertical-align:middle;border:1px solid var(--edge)}
-.pcolours{margin-top:20px}
 .tpads{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 12px}
 .tpad{display:grid;gap:4px;min-width:0}
 .tpad select{width:100%;min-width:0}
-.baseline{height:3px;background:var(--edge);box-shadow:0 6px 0 var(--line)}
-.putbox{margin-top:28px}
 .kv{display:grid;grid-template-columns:140px 1fr;gap:8px 14px;font-size:13px}
 .hints{grid-template-columns:110px 1fr}
 
@@ -413,7 +397,6 @@ a.ncard:hover{background:var(--raised)}
 /* Something switched off, counted at the top of Home. */
 .offfact{display:inline-flex;align-items:center;gap:6px;color:var(--failed);font-weight:700;text-decoration:none}
 .offfact:hover{text-decoration:underline}
-.dashedcard{border:2px dashed var(--edge);background:none;justify-content:center;gap:8px}
 /* Bluetooth adapters (Nodes page): one block per adapter. */
 .adapter{display:flex;flex-direction:column;gap:8px;padding-top:12px;border-top:1px solid var(--edge)}
 .adrow{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;justify-content:space-between}
@@ -507,13 +490,13 @@ details[open]>summary::after{transform:translateY(1px) rotate(-135deg)}
 /* On a phone each server is a block: name and menu, then the rest under it (the menu mustn't be cut off, so the
    table can't scroll by itself). */
 @media (max-width:700px){
-  .lantbl,.covtbl,.lantbl tbody,.covtbl tbody{display:block}
-  .lantbl thead,.covtbl thead{display:none}
-  .lantbl tr,.covtbl tr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;padding:10px 0;border-top:1px solid var(--edge)}
-  .lantbl td,.covtbl td{display:block;padding:0;border:0;white-space:normal;overflow-wrap:anywhere}
-  .lantbl td[data-l]::before,.covtbl td[data-l]::before{content:attr(data-l) ": ";color:var(--muted);font-family:Inter,system-ui,sans-serif}
-  .lantbl td:not(:first-child):not(:last-child),.covtbl td:not(:last-child){grid-column:1/-1}
-  .lantbl td:last-child,.covtbl td:last-child{grid-column:2;grid-row:1;width:auto}
+  .lantbl,.lantbl tbody{display:block}
+  .lantbl thead{display:none}
+  .lantbl tr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;padding:10px 0;border-top:1px solid var(--edge)}
+  .lantbl td{display:block;padding:0;border:0;white-space:normal;overflow-wrap:anywhere}
+  .lantbl td[data-l]::before{content:attr(data-l) ": ";color:var(--muted);font-family:Inter,system-ui,sans-serif}
+  .lantbl td:not(:first-child):not(:last-child){grid-column:1/-1}
+  .lantbl td:last-child{grid-column:2;grid-row:1;width:auto}
   .lantbl td.asking:last-child{grid-column:1/-1;grid-row:auto}
 }
 .addrform label{display:flex;flex-direction:column;gap:4px;min-width:260px}
@@ -639,8 +622,6 @@ details[open]>summary::after{transform:translateY(1px) rotate(-135deg)}
   .detail .actions{margin-top:0}
   /* Players: the slot grows with what's in it */
   .slot{min-height:170px;padding:12px 8px 16px;gap:8px}
-  .bignum{font-size:40px;line-height:40px}
-  .bigdisc{width:40px;height:40px}
   .step{height:auto;min-height:44px}
   /* Pair: the search and what it finds before the reminders */
   .pairrow>.grow2{order:-1}
@@ -879,7 +860,6 @@ body:has(.popbox){overflow:hidden}
 .gradshow{flex:none;width:72px;height:72px;border-radius:12px;border:1px solid var(--line)}
 .keptbox summary{cursor:pointer}
 /* Signal: prefer plugged-in nodes, per kind */
-.wiredrow{padding:6px 0;border-top:1px solid var(--line,#8882)}
 .checkline{display:flex;gap:8px;align-items:center;cursor:pointer}
 /* Room between a boxed part and the fields after it */
 .wifibox+.cols{margin-top:20px}
@@ -895,8 +875,8 @@ body:has(.popbox){overflow:hidden}
 }
 /* Touch targets at least 44 px, on a phone and wherever a finger is the pointer. A link in a sentence stays as it is. */
 @media (max-width:640px),(pointer:coarse){
-  .act,.pri,.grp>button,.grp>.grpa{height:auto;min-height:44px}
-  .sbtn,.lrow,.netrow,.prow,.moremenu a,.moremenu button,.srvitem,.pickrow,.check,.checkline,a.pill,.offfact{min-height:44px}
+  .act,.pri,.grp>button{height:auto;min-height:44px}
+  .sbtn,.netrow,.prow,.moremenu a,.moremenu button,.srvitem,.pickrow,.check,.checkline,a.pill,.offfact{min-height:44px}
   .fld{height:44px}
   .act,.grp>button{min-width:44px}
   .tabs>a,.tabs>button,.linkbtn{height:auto;min-height:44px}
@@ -924,7 +904,6 @@ body:has(.popbox){overflow:hidden}
 .picked .dtools>input{max-width:none}
 .dfine{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .dfine .choose{width:auto}
-.dlow[aria-pressed="true"]{background:var(--text);color:var(--page)}
 .dmore,.dphone{display:none}
 .devtbl th{padding:0 10px 6px}
 .devtbl td{padding:8px 10px;height:48px}
@@ -983,12 +962,10 @@ body:has(.popbox){overflow:hidden}
 
 /* The coverage map (pages/coverage.js). */
 .ends{align-items:flex-end}
-.covtbl th:not(:first-child):not(:last-child){padding-left:18px}
 .cov{display:inline-flex;align-items:baseline;gap:6px;padding:3px 9px;border-radius:7px;border:1px solid transparent;white-space:nowrap;font-size:13px}
 .cov>span{font-size:12px;color:var(--muted)}
 .cov.best{font-weight:600;border-color:currentColor}
 .cov.good{color:var(--ok)}.cov.fair{color:var(--text)}.cov.poor{color:var(--failed)}.cov.none{color:var(--muted)}
-.covtbl th[scope=row]{text-align:left;font-weight:600;font-size:14px;color:var(--text)}
 .covtips{margin:0;padding-left:20px;display:grid;gap:4px}
 
 /* ---------- lists, what they hold, and the ways between pages (docs/gui-plan.md §3.2) ---------- */

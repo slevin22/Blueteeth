@@ -1,5 +1,8 @@
 # Several Blueteeth computers — design (2026-12-16), built 2026-12-16
 
+**Superseded:** servers in a cluster are equals now, so there is no main computer: see
+[clustering.md](clustering.md). Kept for the message formats and the reasoning.
+
 **Status: built** (service: `service/cluster/src/computers/`, `service/src/web/computers.rs`, routing in
 `service/src/bin/blueteeth-service/routing.rs`; window: Network → Blueteeth computers, Devices → Plays on, Home;
 wire format: `protocol/tunnel.md` §19). The design below is kept as written; what changed while

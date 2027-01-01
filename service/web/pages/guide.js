@@ -143,7 +143,7 @@ function body(id) {
         ['The ', go('#/pair', 'Pair'), ' page shows how to put common controllers in pairing mode. Many stop after a minute: start again if nothing shows up.'],
         ['Without the window: briefly press the ', b('BOOTSEL'), ' button on a running node. It pairs the first controller, keyboard or mouse in pairing mode, and its light blinks fast meanwhile. Turn this on in ', go('#/pair/settings', 'Devices → Pair'), '.'],
         ['Joy-Con: the two halves play ', b('together'), ' as one controller. To use each ', b('on its own'), ', change it on the device’s page in ', go('#/devices', 'Devices'), '.'],
-        [b('Find a device'), ': in ', go('#/devices', 'Devices'), ', click a row to open its settings, or a column heading to sort. With eight devices or more you can also search and filter.'],
+        [b('Find a device'), ': in ', go('#/devices', 'Devices'), ', click a row to open its settings, or a column heading to sort. Long lists, of devices, nodes, servers and most other things, can also be searched, filtered and grouped, such as by room, and ', b('Columns'), ' chooses what a table shows. The window remembers it.'],
         [b('Battery'), ': the table in Devices shows each device’s battery. A dim one is the last level known. Once Blueteeth has seen it fall by 10 %, the device’s page also says about how long it lasts. ', b('A device should be charged tonight'), ' in Settings → General → Notifications reminds you the evening before a day you usually play.'],
         ['To remove a device, open it in Devices and choose ', b('Forget device…'), ' It then needs pairing mode to connect again.'],
         ['Paired, but it won’t connect? Put it in pairing mode and pair it again: the new pairing replaces the old one, and its name, icon and settings stay.']),
@@ -154,6 +154,7 @@ function body(id) {
       ul(
         ['A paired device that isn’t connected is ', b('asleep'), '. Press a button on it (often the home button) and it connects through whichever node hears it.'],
         ['Bluetooth LE devices, such as newer Xbox controllers, go to the node with the strongest signal. Classic Bluetooth devices, such as most PlayStation and Switch controllers, go to the node they call.'],
+        [b('A crowded node'), ': when the strongest node is busy, a device can go to a quieter one whose signal is still good. It then says ', b('Crowded'), ' on the map.'],
         [b('Keep a dropped controller for'), ': if a controller drops (out of range, flat battery) and comes back through any node in time, the PC and games see a pause, not an unplug.'],
         [b('Move devices mid-session'), ' (experimental) lets a weak device go so a nearer node takes it. Choose which types move (mice, keyboards, controllers, other devices), and on a device’s page set ', b('Always'), ' or ', b('Never'), ' for that one.'],
         ['These live in ', go('#/choosing', 'Nodes → Choosing a node'), '. The ', go('#/signal', 'Signal'), ' page shows why a device connected where it did.'],
@@ -189,7 +190,7 @@ function body(id) {
         ['Keyboards and mice get no number.']),
     ];
     case 'buttons': return [
-      p('A button profile changes what a controller’s buttons do: swap two, or turn one off.'),
+      p('A button profile changes what a controller’s buttons do: swap two, turn one off, have one press itself quickly while you hold it (', b('turbo'), '), or play a few presses in a row (', b('macro'), '). Many online games forbid turbo and macros.'),
       ul(
         [b('Make one'), ': open ', go('#/controls', 'Play → Controls'), ', press ', b('Add a button profile'), ' and choose what each button does.'],
         [b('Use it'), ': choose it under ', b('Buttons'), ' on a device’s page in ', go('#/devices', 'Devices'), '. ', b('Different on a PC'), ' there sets another one for a certain PC.'],
