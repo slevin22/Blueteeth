@@ -154,7 +154,7 @@ pub fn role_allows(role: Role, method: &str, path: &str) -> bool {
     let device = |action: &str| {
         path.strip_prefix("/api/v1/devices/")
             .and_then(|rest| rest.strip_suffix(action))
-            .is_some_and(|address| super::http::parse_address(address).is_some())
+            .is_some_and(|address| crate::hex::parse_address(address).is_some())
     };
     if reads {
         // Not the log, its files and diagnostics.

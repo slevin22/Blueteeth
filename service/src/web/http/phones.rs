@@ -1,0 +1,94 @@
+//! Guests who play from a phone ([`crate::web::guests`]).
+
+use std::time::Instant;
+
+use serde_json::json;
+
+use super::answers::{error, ok, optional_body, refusable};
+use super::checks::header;
+use super::routes::path_of;
+use super::{Answer, Asker, Incoming, Window};
+use crate::web::guests;
+use crate::web::lan;
+
+impl Window {
+    /// What a guest's phone asks ([`crate::web::guests`]): its code or key is in
+    /// the body, and it's nobody signed in.
+    pub(super) fn guest(&self, request: &Incoming) -> Answer {
+        #[derive(serde::Deserialize)]
+        struct Join {
+            code: String,
+            #[serde(default)]
+            name: String,
+        }
+        #[derive(serde::Deserialize)]
+        struct Leave {
+            key: String,
+        }
+        if request.method != "POST" {
+            return error(405, "method not allowed");
+        }
+        let (guests, now) = (self.shared.guests(), Instant::now());
+        let body = request.body.as_slice();
+        let answer = match path_of(&request.url) {
+            guests::INPUT => serde_json::from_slice(body)
+                .map(|input: guests::Input| refusable(guests.input(&input, now), 200)),
+            guests::JOIN => serde_json::from_slice(body).map(|join: Join| {
+                let agent = header(&request.headers, "User-Agent").unwrap_or_default();
+                let agent = lan::agent_summary(agent);
+                let joined = guests.join(&join.code, &join.name, agent, now);
+                self.shared.state_changed();
+                let said = joined.map(|j| json!({ "key": j.key, "keyboard": j.keyboard }));
+                refusable(said, 200)
+            }),
+            _ => serde_json::from_slice(body).map(|leave: Leave| {
+                guests.leave(&leave.key);
+                self.shared.state_changed();
+                ok(&json!({}))
+            }),
+        };
+        answer.unwrap_or_else(|_| error(400, "not understood"))
+    }
+
+    /// `/api/v1/guests/…`: inviting guests and sending them away. Who may is
+    /// checked before ([`lan::role_allows`]).
+    pub(super) fn guests_answer(&self, request: &Incoming, asker: &Asker) -> Option<Answer> {
+        #[derive(serde::Deserialize, Default)]
+        #[serde(default)]
+        struct Invite {
+            /// Guests may type and use the mouse.
+            keyboard: bool,
+        }
+        let rest = path_of(&request.url).strip_prefix("/api/v1/guests/")?;
+        let guests = self.shared.guests();
+        Some(match (request.method.as_str(), rest) {
+            ("POST", "invite") => {
+                let Ok(Invite { keyboard }) = optional_body(&request.body) else {
+                    return Some(error(400, "not understood"));
+                };
+                if keyboard && self.role(asker) != lan::Role::Admin {
+                    return Some(error(403, "Only an admin can let guests type"));
+                }
+                if !self.lan.status().running {
+                    return Some(error(
+                        409,
+                        "This window isn't open to phones. Turn it on under Network, Remote access.",
+                    ));
+                }
+                let invite = guests.invite(keyboard, Instant::now()).map(|code: String| {
+                    let links = self.lan.guest_links(&code).into_iter();
+                    let links = links.map(|(url, qr)| json!({ "url": url, "qr": qr }));
+                    json!({ "links": links.collect::<Vec<_>>() })
+                });
+                refusable(invite, 200)
+            }
+            ("DELETE", "invite") => {
+                guests.close_invite();
+                ok(&json!({}))
+            }
+            ("DELETE", id) if guests.remove(id) => ok(&json!({})),
+            ("DELETE", _) => error(404, "not found"),
+            _ => error(405, "method not allowed"),
+        })
+    }
+}
