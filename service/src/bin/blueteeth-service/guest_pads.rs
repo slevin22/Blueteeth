@@ -13,7 +13,7 @@ use blueteeth::web::Shared;
 use blueteeth::xbox360::{self, Output, State};
 use log::{error, info};
 
-use crate::{remove_device, Attach};
+use crate::attach::{remove_device, Attach};
 
 /// What the log calls where guests' controllers come from, as other devices
 /// have their node.
