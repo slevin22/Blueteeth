@@ -41,6 +41,7 @@ const STATE: &[&str] = &[
     "players_on",
     "rooms",
     "quick_switches",
+    "sent_keys",
     "button_profiles",
     "console_presets",
     "looks",

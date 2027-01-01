@@ -596,8 +596,8 @@ fn unplugging_never_holds_up_a_node_and_ends_before_the_next_goes_in() {
     let old = presenting.devices[&dev.dev].0.clone();
     let old_relay = presenting.held[&dev.dev].relay.sender();
     let shared = options.shared.clone();
-    let attaching = attach.clone();
-    thread::spawn(move || run_attacher(&attaching, &shared));
+    let attaching = (server.clone(), attach.clone());
+    thread::spawn(move || run_attacher(&attaching.0, &attaching.1, &shared));
     let unplugging = (server.clone(), attach.clone());
     thread::spawn(move || run_unplugger(&unplugging.0, &unplugging.1));
     wait_until("the first is attached", || {

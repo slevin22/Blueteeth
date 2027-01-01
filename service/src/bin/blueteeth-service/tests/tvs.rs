@@ -203,6 +203,26 @@ fn a_controller_reaches_a_box_through_another_servers_node() {
     let device = &state["devices"][0];
     assert_eq!(device["plays_on"], tv_choice(&id));
     assert_eq!(device["read_by"], desk.shared().computers().own_id());
+
+    // Two buttons that mute the box, while it plays on a PC.
+    main.shared()
+        .patch_device(&text, &json!({ "computer": "this" }), "test")
+        .unwrap();
+    let mute = json!({ "name": "Mute", "device_match": "type:controller",
+        "buttons": ["pad:A", "pad:B"], "keys": ["media:00E2"], "place": tv_choice(&id) });
+    desk.options.shared.take_sent_keys();
+    main.shared().add_sent_keys(&mute).unwrap();
+    wait_until("the desk knows them, and the pad plays here", || {
+        let state = main.shared().state_now();
+        !desk.shared().config().sent_keys.is_empty() && state["devices"][0]["plays_on"].is_null()
+    });
+    let pressed = std::cell::Cell::new(false);
+    told(&tv, tv_report::MEDIA, &[0xE2, 0, 0, 0], || {
+        pressed.set(!pressed.get());
+        node.give(ds4(2, if pressed.get() { 0x60 } else { 0 }));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    });
+    told(&tv, tv_report::MEDIA, &[0; 4], || node.give(ds4(2, 0)));
     drop((tv, node));
     main.close();
     desk.close();

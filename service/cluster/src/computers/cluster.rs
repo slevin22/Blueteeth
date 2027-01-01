@@ -392,6 +392,9 @@ pub type Forwarded = Arc<dyn Fn(bool, &str, &str, Vec<u8>) -> (u16, Vec<u8>) + S
 /// quick switch's id (`crate::web::quick`).
 pub type QuickAsked = Arc<dyn Fn(&str, &str, &str) + Send + Sync>;
 
+/// Where keys that always go to this computer go (`crate::web::sent_keys`).
+pub type KeysSaid = Arc<dyn Fn(&Value) + Send + Sync>;
+
 /// Where the pop-ups other servers send for this computer's tray go
 /// (`crate::web::popup`).
 pub type PopupShown = Arc<dyn Fn(&Value) + Send + Sync>;
@@ -515,6 +518,7 @@ pub(crate) struct State {
     status_out: Option<StatusOut>,
     forward: Option<Forwarded>,
     quick: Option<QuickAsked>,
+    keys: Option<KeysSaid>,
     popup: Option<PopupShown>,
     room: Option<RoomHandler>,
     /// The other servers' nodes and devices, and when they came. Of one
@@ -707,6 +711,31 @@ impl Computers {
     /// the member asking, and the quick switch's id.
     pub fn set_quick(&self, quick: QuickAsked) {
         lock(&self.cluster).quick = Some(quick);
+    }
+
+    /// What keys pressed elsewhere for this computer go to. It's called on
+    /// the link's thread: it must not wait.
+    pub fn set_keys(&self, keys: KeysSaid) {
+        lock(&self.cluster).keys = Some(keys);
+    }
+
+    /// Sends `body`, keys for member `to`: to it, or while they aren't
+    /// linked to a server that passes it on. Whether there was either.
+    pub fn send_keys(&self, to: &str, body: &Value) -> bool {
+        let Some(member) = self.current_member(to) else {
+            return false;
+        };
+        if self.send_to(to, request(body)) {
+            return true;
+        }
+        // Two servers are always linked while both are there.
+        if !member.client && !crate::role::is_client() {
+            return false;
+        }
+        self.linked()
+            .into_iter()
+            .filter(|server| self.current_member(server).is_some_and(|m| !m.client))
+            .any(|server| self.send_to(&server, request(body)))
     }
 
     /// What a pop-up another server sends goes to.
@@ -2543,7 +2572,9 @@ impl Computers {
             return Vec::new();
         }
         // Management goes on; what makes the servers one is paused.
-        if matches!(kind, "check" | "fill" | "room" | "quick" | "popup") && self.link_paused(from) {
+        if matches!(kind, "check" | "fill" | "room" | "quick" | "keys" | "popup")
+            && self.link_paused(from)
+        {
             return Vec::new();
         }
         match kind {
@@ -2643,6 +2674,18 @@ impl Computers {
                 // Asked of a server only: a client changes nothing.
                 if let Some(handler) = handler.filter(|_| !crate::role::is_client()) {
                     handler(from, text("id"), text("device"));
+                }
+                Vec::new()
+            }
+            "keys" => {
+                let to = text("to");
+                if to == self.own_id() {
+                    let handler = lock(&self.cluster).keys.clone();
+                    if let Some(handler) = handler {
+                        handler(&body);
+                    }
+                } else if !crate::role::is_client() && self.current_member(to).is_some() {
+                    self.send_to(to, request(&body)); // passed on once at most
                 }
                 Vec::new()
             }

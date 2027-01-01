@@ -80,10 +80,10 @@ Also asked for on 2027-01-01: a combination that mutes a certain PC, one that pa
 kind, a keyboard's volume knob that always turns one PC's volume.
 
 **Where:** Play → Quick switches. Those already have "pressed on a device, or any of a kind", the buttons, and a hold;
-what they do becomes a choice: **Move devices**, as now, or **Press something somewhere**: a place (a PC or a TV
+what they do becomes a choice: **Move devices**, as now, or **Press a key in one place**: a place (a PC or a TV
 box) and what is pressed there (mute, play or pause, volume, ... or the same key).
 
-- **On a PC** it's pressed on a small virtual media keyboard, plugged in there when first needed. On a TV box it goes
+- **On a PC** it's pressed on a small virtual media keyboard, plugged in there as long as any go there: the first press would be lost otherwise. On a TV box it goes
   the way everything goes there.
 - **Held as long as it's held,** so volume repeats. With a hold time it's pressed once.
 - **Instead of or as well as:** a single media key or keyboard key doesn't reach the place the device plays on any more, unless
@@ -94,6 +94,7 @@ box) and what is pressed there (mute, play or pause, volume, ... or the same key
 - **A place that is off:** nothing happens, and nothing is kept for later.
 - **Not to consoles:** they have no such keys.
 - **Servers** that are older don't act on such a one.
+- **Only an admin** sets them up: keys on another PC could type commands there.
 
 ## 7. Steps
 

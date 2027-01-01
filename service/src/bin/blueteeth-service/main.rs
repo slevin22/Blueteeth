@@ -307,12 +307,13 @@ pub(crate) fn serve(logs: Arc<LogRing>) -> Result<(), Box<dyn Error>> {
     thread::spawn(move || reap_grace(&reaping.0, &reaping.1));
     let watching = shared.clone();
     thread::spawn(move || watch_stutters(&watching, &SystemScans));
-    let attaching = (options.attach.clone(), shared.clone());
-    thread::spawn(move || run_attacher(&attaching.0, &attaching.1));
+    let attaching = (server.clone(), options.attach.clone(), shared.clone());
+    thread::spawn(move || run_attacher(&attaching.0, &attaching.1, &attaching.2));
     let unplugging = (server.clone(), options.attach.clone());
     thread::spawn(move || run_unplugger(&unplugging.0, &unplugging.1));
     Shared::start_rooms(&shared);
     shared.take_quick_requests();
+    shared.take_sent_keys();
     shared.take_popups();
     shared.start_window_files();
     Shared::start_automations(&shared);

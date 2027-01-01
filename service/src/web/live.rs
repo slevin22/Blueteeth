@@ -195,6 +195,7 @@ impl Shared {
         self.decorate_computers(&mut state, port, now);
         state["tvs"] = self.tvs_json(&state);
         state["quick_switches"] = self.quick_json();
+        state["sent_keys"] = self.sent_keys_json();
         state["button_profiles"] = self.button_profiles_json();
         state["console_presets"] = super::console_presets::presets_json(&self.config());
         state["looks"] = super::looks::looks_json(&self.config());

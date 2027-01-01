@@ -162,6 +162,14 @@ pub enum Route {
     PatchRoom(String),
     /// `DELETE /api/v1/rooms/<id>`.
     RemoveRoom(String),
+    /// `POST /api/v1/sent-keys` ([`crate::web::sent_keys`]).
+    AddSentKeys,
+    /// `PATCH /api/v1/sent-keys/<id>`.
+    PatchSentKeys(String),
+    /// `DELETE /api/v1/sent-keys/<id>`.
+    RemoveSentKeys(String),
+    /// `POST /api/v1/sent-keys/<id>/run`.
+    RunSentKeys(String),
     /// `POST /api/v1/quick-switches`.
     AddQuickSwitch,
     /// `PATCH /api/v1/quick-switches/<id>`.
@@ -449,6 +457,15 @@ pub fn route(method: &str, url: &str) -> Route {
                 "DELETE" => Route::RemoveRoom((*id).to_owned()),
                 _ => Route::WrongMethod,
             },
+            ["sent-keys"] => only("POST", Route::AddSentKeys),
+            ["sent-keys", id] if quick::valid_id(id) => match method {
+                "PATCH" => Route::PatchSentKeys((*id).to_owned()),
+                "DELETE" => Route::RemoveSentKeys((*id).to_owned()),
+                _ => Route::WrongMethod,
+            },
+            ["sent-keys", id, "run"] if quick::valid_id(id) => {
+                only("POST", Route::RunSentKeys((*id).to_owned()))
+            }
             ["quick-switches"] => only("POST", Route::AddQuickSwitch),
             ["quick-switches", id] if quick::valid_id(id) => match method {
                 "PATCH" => Route::PatchQuickSwitch((*id).to_owned()),

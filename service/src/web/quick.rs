@@ -528,9 +528,12 @@ impl Shared {
                 id: id.clone(),
                 buttons: q.held(),
                 hold: Duration::from_millis(q.hold_ms.into()),
+                follows: false,
+                keeps: false,
             })
             .collect();
         wanted.extend(self.automations_wanted(address, traits));
+        wanted.extend(self.sent_wanted(address, traits));
         let listening = self.quick.listening().contains_key(address);
         (listening || !wanted.is_empty()).then_some(wanted)
     }

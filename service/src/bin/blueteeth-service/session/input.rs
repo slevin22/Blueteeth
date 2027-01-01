@@ -6,7 +6,7 @@ use super::*;
 impl Session<'_> {
     /// An input report of a device that plays here.
     /// `at`: when it was sent and when it came; `again`: made here, for turbo or a macro.
-    pub(super) fn input(&mut self, dev: u8, report: Vec<u8>, at: At) {
+    pub(super) fn input(&mut self, dev: u8, mut report: Vec<u8>, at: At) {
         let (node, options) = (self.node, self.options);
         let At {
             timestamp,
@@ -31,6 +31,9 @@ impl Session<'_> {
         let mut touch = touchpad::Effects::default();
         let mut controls = None;
         let pressed = self.quick.watch.raw(dev, &report);
+        if pressed.is_some() {
+            self.quick.watch.keep_back(dev, &mut report);
+        }
         let testing = self
             .testers
             .device(options, self.presenting.announced.get(&dev));

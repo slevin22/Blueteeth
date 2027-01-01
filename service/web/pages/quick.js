@@ -1,6 +1,6 @@
 // Quick switching (docs/quick-switching.md): buttons or keys that move a device, or a group, to the next computer.
-// The Play page's Quick switches tab.
-import { store, emit, patchSettings, saveQuick, removeQuick, runQuick, listenQuick, stopQuick, isAdmin, ONLY_ADMIN } from '../api.js';
+// The Play page's Quick switches tab. Also keys that always go to one PC or TV box (service: web/sent_keys.rs).
+import { store, emit, patchSettings, saveSent, removeSent, runSent, saveQuick, removeQuick, runQuick, listenQuick, stopQuick, isAdmin, ONLY_ADMIN } from '../api.js';
 import { roomsAround, roomWithin, roomChoices, spent, h, group, choose, notice, savedBadge, saveFailed, devLabel, visibleDevices, isPlayer, idleServers, confirmBox, errorLine, places, placeName, isPlace, removedPlace } from '../dom.js';
 
 const MAX = 16;
@@ -52,6 +52,89 @@ function ordinary(list) {
   if (kind === 'key') { const n = parseInt(name, 16); return !((n >= 0x3A && n <= 0x48) || (n >= 0x68 && n <= 0x73)); }
   if (kind === 'button') return Number(name) <= 3;
   return kind === 'pad' && name !== 'Guide';
+}
+
+// ---------- keys that always go to one place ----------
+const PRESSES = [['media:00E2', 'Mute'], ['media:00E9', 'Volume up'], ['media:00EA', 'Volume down'], ['media:00CD', 'Play/Pause'], ['media:00B5', 'Next track'], ['media:00B6', 'Previous track'],
+  ['media:0223', 'Home'], ['media:0224', 'Back']];
+const MODS = [['key:E0', 'Ctrl'], ['key:E1', 'Shift'], ['key:E2', 'Alt'], ['key:E3', 'Win']];
+const hex2 = (n) => n.toString(16).toUpperCase().padStart(2, '0');
+const range = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => 'key:' + hex2(a + i));
+const PLAIN = [...range(0x04, 0x27), ...range(0x3A, 0x45), ...range(0x68, 0x73), ...range(0x28, 0x2C), ...range(0x46, 0x52), 'key:2D', 'key:2E', 'key:2F', 'key:30', 'key:33', 'key:36', 'key:37', 'key:38'];
+// The one key a set of buttons is, which can be passed on as it is.
+const oneKey = (list) => list.length === 1 && /^(key|media):/.test(list[0]);
+const OTHER_WAY = { 'media:00E9': 'media:00EA', 'media:00EA': 'media:00E9' };
+const sent = (st) => st.sent_keys || [];
+// Keys on another PC could type commands there, so only an admin sets these up.
+const mayKeys = (st) => !!st.sent_keys && isAdmin();
+const pressText = (q) => (q.keys.length ? combo(q.keys) : combo(q.buttons));
+function editSent(q) {
+  edit(null);
+  const f = store.ui.quick;
+  const mods = q.keys.filter(isModifier);
+  Object.assign(f, { does: 'keys', id: q.id, name: q.name, device: q.device, rule: q.device_match || '', except: (q.device_except || []).slice(), anyOf: !!q.device_match, buttons: q.buttons.slice(), hold_ms: q.hold_ms,
+    place: q.place, also: !!q.also, press: !q.keys.length ? 'same' : q.keys.length === 1 && PRESSES.some(([k]) => k === q.keys[0]) ? q.keys[0] : 'keys', mods, key: q.keys.find((k) => !isModifier(k)) || '' });
+  emit();
+}
+const pressed = (f) => (f.press === 'same' ? [] : f.press === 'keys' ? [...f.mods, ...(f.key ? [f.key] : [])] : f.press ? [f.press] : []);
+function sentFields(st, f, check) {
+  const pcs = members(st).filter((m) => m.state !== 'removed');
+  const boxes = places(st).filter((m) => m.tv);
+  const gone = f.place && !pcs.concat(boxes).some((m) => m.id === f.place);
+  const same = oneKey(f.buttons);
+  const keep = same && !f.hold_ms;
+  return [h('div', { class: 'cols' },
+    h('div', { class: 'colc' }, h('label', { for: 'qs-place', class: 'lbl' }, 'Always on'),
+      choose({ id: 'qs-place', label: 'Where the key is pressed', value: f.place, onPick: (v) => { f.place = v; emit(); },
+        options: [...(f.place ? [] : [['', 'Choose a PC or TV box']]), ...(gone ? [[f.place, pcName(st, f.place)]] : []), ...pcs.concat(boxes).map((m) => [m.id, pcName(st, m.id)])] }),
+      h('p', { class: 'note' }, 'Wherever the device plays. If that PC or TV box is off, nothing happens.')),
+    h('div', { class: 'colc' }, h('label', { for: 'qs-press', class: 'lbl' }, 'What is pressed there'),
+      choose({ id: 'qs-press', label: 'What is pressed there', value: f.press, onPick: (v) => { f.press = v; emit(); },
+        options: [...(f.press ? [] : [['', 'Choose a key']]), ...(same || f.press === 'same' ? [['same', 'The same key']] : []), ...PRESSES, ['keys', 'A keyboard key or shortcut…']] }),
+      f.press === 'keys' ? [h('div', { class: 'wrap gap8' }, MODS.map(([k, name]) => check(name, f.mods.includes(k), () => { f.mods = toggled(f.mods, k); emit(); }))),
+        choose({ id: 'qs-key', label: 'Key', value: f.key, onPick: (v) => { f.key = v; emit(); }, options: [['', 'No other key'], ...PLAIN.map((k) => [k, buttonName(k)]), ...(f.key && !PLAIN.includes(f.key) ? [[f.key, buttonName(f.key)]] : [])] })] : null,
+      h('p', { class: 'note' }, f.hold_ms ? 'Pressed once each time.' : 'Held for as long as you hold the buttons, so volume goes on changing.'))),
+  keep ? check('Also where the device plays', f.also, () => { f.also = !f.also; emit(); }) : null,
+  h('p', { class: 'note' }, keep ? (f.also ? 'Both get it.' : 'The PC the device plays on doesn’t get this key any more.') : 'The PC the device plays on still gets these buttons: pick ones that do nothing there.'),
+  !f.id && f.press === 'same' && f.buttons.length === 1 && OTHER_WAY[f.buttons[0]] ? check(buttonName(OTHER_WAY[f.buttons[0]]) + ' too, for a volume knob', f.both, () => { f.both = !f.both; emit(); }) : null];
+}
+function missingSent(st, f) {
+  if (f.anyOf ? !f.rule : !f.device) return f.anyOf ? 'Choose which devices the buttons are on.' : 'Choose the device the buttons are on.';
+  if (!f.anyOf && !isDevice(st, f.device)) return 'The device the buttons are on was forgotten. Choose another.';
+  if (!f.buttons.length) return 'Set the buttons.';
+  if (!f.place || !isPc(st, f.place)) return 'Choose the PC or TV box.';
+  if (f.press === 'same' ? !oneKey(f.buttons) : !pressed(f).length) return 'Choose what is pressed there.';
+  return null;
+}
+async function saveKeys(st, f) {
+  f.error = missingSent(st, f);
+  if (f.error) { emit(); return; }
+  const keys = pressed(f);
+  const on = { device: f.anyOf ? '' : f.device, device_match: f.anyOf ? f.rule : '', device_except: f.anyOf ? f.except : [], hold_ms: f.hold_ms, place: f.place, keys, also: f.also };
+  const where = places(st).concat(members(st)).find((m) => m.id === f.place)?.name || '';
+  const one = (buttons, name) => ({ ...on, buttons, name: (name || combo(keys.length ? keys : buttons) + ' on ' + where).slice(0, 64) });
+  const other = f.both && !f.id && f.press === 'same' && OTHER_WAY[f.buttons[0]];
+  if (await saveSent(f.id, one(f.buttons, f.name.trim())) && (!other || await saveSent(null, one([other], f.name.trim() && f.name.trim().slice(0, 48) + ', ' + buttonName(other).toLowerCase())))) close();
+}
+function sentCard(st, q) {
+  const asking = store.ui.confirmQuick === q.id;
+  const run = store.saved['sent:' + q.id];
+  const mouse = mouseLike(st, q);
+  const hold = q.hold_ms ? ', held ' + (q.hold_ms === 500 ? '½ s' : q.hold_ms / 1000 + ' s') : '';
+  return h('li', { class: 'qscard', 'data-key': q.id },
+    h('div', { class: 'grow' },
+      h('p', { class: 'strong nomar wrapany' }, q.name || 'Unnamed'),
+      q.complete ? [h('p', { class: 'sm nomar' }, h('b', null, combo(q.buttons, mouse)), hold + ', on ' + pressedOn(st, q)),
+        h('p', { class: 'sm muted nomar' }, 'Presses ' + pressText(q) + ' on ' + pcName(st, q.place) + ', wherever the device plays.')]
+        : h('p', { class: 'sm bad nomar' }, 'Not complete, so it does nothing. Change it or remove it.'),
+      run?.state === 'saved' ? h('p', { class: 'sm nomar' + spent(run.at), role: 'status' }, 'Pressed.') : null,
+      run?.state === 'error' ? errorLine('Couldn’t press it', run.msg, 'Check that it’s on and connected.') : null),
+    asking ? confirmBox({ id: 'rmquick-' + q.id, title: 'Remove ' + q.name + '?', why: 'Its buttons do what they did before.', yes: 'Remove',
+      onYes: () => { store.ui.confirmQuick = null; removeSent(q.id); }, onNo: () => { store.ui.confirmQuick = null; emit(); } })
+      : h('div', { class: 'wrap gap8' },
+        h('button', { type: 'button', class: 'act', disabled: !q.complete || run?.state === 'saving', 'aria-label': 'Press now: ' + q.name, onclick: () => runSent(q.id) }, 'Press now'),
+        h('button', { type: 'button', class: 'act', disabled: !isAdmin(), title: isAdmin() ? null : ONLY_ADMIN, 'aria-label': 'Change ' + q.name, onclick: () => editSent(q) }, 'Change'),
+        h('button', { type: 'button', class: 'act danger', disabled: !isAdmin(), title: isAdmin() ? null : ONLY_ADMIN, 'aria-label': 'Remove ' + q.name, onclick: () => { store.ui.confirmQuick = q.id; emit(); } }, 'Remove…')));
 }
 
 // ---------- the form ----------
@@ -134,6 +217,7 @@ function edit(q) {
       buttons: q.buttons.slice(), hold_ms: q.hold_ms, devices: q.devices.slice(), moveRule: q.devices_match || '', moveExcept: (q.devices_except || []).slice(),
       moves: q.devices_match ? 'kind' : q.devices.length ? 'list' : 'pressed', computers: q.computers.slice(), to: q.room ? 'room' : q.computers.length ? 'list' : 'all', room: q.room || 'here' }
     : { id: null, name: '', device: '', rule: '', except: [], anyOf: false, buttons: [], hold_ms: 0, devices: [], moveRule: '', moveExcept: [], moves: 'list', computers: [], to: 'all', room: 'here' };
+  Object.assign(store.ui.quick, { does: 'move', place: '', press: '', mods: [], key: '', also: false, both: false });
   store.saved.quick = undefined;
   emit();
 }
@@ -246,8 +330,12 @@ function form(st, f) {
     if (!v && f.moves === 'pressed') { f.moves = 'list'; f.devices = f.device ? [f.device] : []; }
     emit();
   };
-  return h('form', { class: 'qsform', 'data-key': 'quick-' + (f.id || 'new'), 'aria-label': f.id ? 'Change quick switch' : 'New quick switch', onsubmit: (e) => { e.preventDefault(); save(st, f); } },
+  const keys = f.does === 'keys';
+  return h('form', { class: 'qsform', 'data-key': 'quick-' + (f.id || 'new'), 'aria-label': f.id ? 'Change quick switch' : 'New quick switch', onsubmit: (e) => { e.preventDefault(); if (keys) saveKeys(st, f); else save(st, f); } },
     h('h3', { class: 'h3', 'data-focus': '' }, f.id ? 'Change ' + f.name : 'New quick switch'),
+    !f.id && mayKeys(st) ? h('div', null, h('p', { class: 'lbl' }, 'What the buttons do'),
+      group({ label: 'What the buttons do', value: f.does, options: [['move', 'Move devices'], ['keys', 'Press a key in one place']], onPick: (v) => { f.does = v; f.error = null; emit(); } }),
+      h('p', { class: 'note' }, keys ? 'Mute one PC, or pause the TV box, wherever the controller or keyboard plays.' : 'To your next PC, TV box or console.')) : null,
     h('div', { class: 'cols' },
       h('fieldset', { class: 'colc qsset' }, h('legend', { class: 'lbl' }, 'Pressed on'),
         rules ? group({ label: 'Pressed on', value: f.anyOf, options: [[false, 'One device'], [true, 'Any of a kind']], onPick: setAny }) : null,
@@ -262,10 +350,10 @@ function form(st, f) {
     h('div', null,
       h('p', { class: 'lbl' }, 'Hold'),
       group({ label: 'Hold', value: f.hold_ms, options: HOLDS.concat(HOLDS.some(([v]) => v === f.hold_ms) ? [] : [[f.hold_ms, f.hold_ms / 1000 + ' s']]), onPick: (v) => { f.hold_ms = v; emit(); } }),
-      f.hold_ms === 0 && ordinary(f.buttons)
+      !keys && f.hold_ms === 0 && ordinary(f.buttons)
         ? notice(combo(f.buttons, formMouse(st, f)) + ' on its own moves the devices every time you press it, in games and typing too. Add a second button, or a hold.', 'warn') : null,
-      h('p', { class: 'note' }, 'The buttons still reach the PC: pick ones that do nothing there.')),
-    h('div', { class: 'cols' },
+      keys ? null : h('p', { class: 'note' }, 'The buttons still reach the PC: pick ones that do nothing there.')),
+    keys ? sentFields(st, f, check) : h('div', { class: 'cols' },
       h('fieldset', { class: 'colc qsset' }, h('legend', { class: 'lbl' }, 'Move these'),
         rules ? group({ label: 'Move these', value: f.moves, onPick: (v) => { f.moves = v; emit(); },
           options: (f.anyOf ? [['pressed', 'The one pressed on']] : []).concat([['list', 'Chosen devices'], ['kind', 'All of a kind']]) }) : null,
@@ -283,7 +371,7 @@ function form(st, f) {
         h('p', { class: 'note' }, 'PCs that are offline' + (idle.length ? ' or play no devices' : '') + ' are skipped, and after the last comes the first again.' + (f.to === 'list' ? ' The order is the one you tick them in.' : places(st).length ? ' For a console or a TV box, choose “These, in order”.' : '')))),
     h('div', null,
       h('label', { for: 'qs-name', class: 'lbl block' }, 'Name'),
-      h('input', { id: 'qs-name', class: 'fld', value: f.name, maxlength: 64, autocomplete: 'off', placeholder: f.buttons.length ? combo(f.buttons, formMouse(st, f)) : 'Such as Desk to sofa', oninput: (e) => { f.name = e.target.value; } })),
+      h('input', { id: 'qs-name', class: 'fld', value: f.name, maxlength: 64, autocomplete: 'off', placeholder: keys ? 'Such as Mute the living room' : f.buttons.length ? combo(f.buttons, formMouse(st, f)) : 'Such as Desk to sofa', oninput: (e) => { f.name = e.target.value; } })),
     f.error ? h('p', { class: 'sm bad nomar', role: 'alert' }, f.error) : saveFailed(store, 'quick'),
     h('div', { class: 'wrap gap8' },
       h('button', { type: 'submit', class: 'pri', disabled: saving }, saving ? 'Saving…' : 'Save'),
@@ -354,10 +442,11 @@ export default function quick({ chip }) {
   return h('main', { class: 'main' }, h('section', { class: 'panel c-tl grow2 detail', 'aria-labelledby': 'qs-h' },
     h('div', { class: 'phead wrap nomar' }, h('h1', { id: 'qs-h', class: 'h1' }, 'Quick switches'), chip(), h('span', { class: 'push' }, f && store.saved.quick?.state === 'error' ? null : savedBadge(store, 'quick'))),
     h('p', { class: 'nomar' }, 'Press buttons on a controller, keyboard or mouse to move it, or a group of devices, to your next PC. The same buttons can work on every device of a kind. Press again to go on to the one after.'),
-    alone ? notice('It needs a second PC running Blueteeth. Add one under Network → Servers.', 'info') : null,
-    all.length ? h('ul', { class: 'qslist' }, all.map((q) => card(st, q))) : f ? null : h('p', { class: 'sm muted nomar' }, 'No quick switches yet.'),
+    mayKeys(st) ? h('p', { class: 'nomar' }, 'Or have buttons press a key that always goes to one PC or TV box, such as mute, wherever the device plays.') : null,
+    alone ? notice('To move devices, you need a second PC running Blueteeth. Add one under Network → Servers.', 'info') : null,
+    all.length || sent(st).length ? h('ul', { class: 'qslist' }, all.map((q) => card(st, q)), sent(st).map((q) => sentCard(st, q))) : f ? null : h('p', { class: 'sm muted nomar' }, 'No quick switches yet.'),
     f ? form(st, f)
-      : h('div', null, h('button', { type: 'button', class: 'pri', disabled: all.length >= MAX, onclick: () => edit(null) }, 'Add a quick switch'),
-        all.length >= MAX ? h('p', { class: 'note' }, 'There can be ' + MAX + '. Remove one first.') : null)),
+      : h('div', null, h('button', { type: 'button', class: 'pri', disabled: all.length >= MAX && !(mayKeys(st) && sent(st).length < 2 * MAX), onclick: () => edit(null) }, 'Add a quick switch'),
+        all.length >= MAX ? h('p', { class: 'note' }, 'There can be ' + MAX + ' that move devices. Remove one first.') : null)),
   alone ? null : popupPanel(st));
 }

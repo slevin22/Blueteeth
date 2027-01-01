@@ -103,6 +103,8 @@ export function createBackend() {
         '04:03:D6:00:00:EC': { angle: 180, stops: [{ at: 0, color: '#0ea5e9' }, { at: 100, color: '#22c55e' }] } } },
     button_profiles: fresh ? [] : [{ id: '0b0b0b01', name: 'Swapped triggers', buttons: { LB: 'LT', LT: 'LB', RB: 'RT', RT: 'RB' }, turbo: {}, macros: {} }, { id: '0b0b0b02', name: 'Farming', buttons: {}, turbo: { A: 10 }, macros: { Y: [{ buttons: ['X'], hold: 50, wait: 100 }, { buttons: ['LB', 'A'], hold: 80, wait: 50 }] } }],
     rooms: fresh ? [] : [{ id: '0a0a0a01', name: 'Living room', inside: null, pc: null, pc_chosen: '' }, { id: '0a0a0a04', name: 'Upstairs', inside: null, pc: null, pc_chosen: '' }, { id: '0a0a0a02', name: 'Bedroom', inside: '0a0a0a04', pc: null, pc_chosen: '' }, { id: '0a0a0a03', name: 'Office', inside: '0a0a0a04', pc: null, pc_chosen: '' }],
+    sent_keys: fresh ? [] : [{ id: '7be1d004', name: 'Pause the TV', device: '', device_match: 'type:controller', device_except: [], buttons: ['pad:Back', 'pad:RB'], hold_ms: 0, place: 'tv:5b0e77a1', keys: ['media:00CD'], also: false, complete: true },
+      { id: '7be1d005', name: 'Volume knob', device: 'E4:17:D8:30:5B:02', device_match: '', device_except: [], buttons: ['media:00E9'], hold_ms: 0, place: DESK, keys: [], also: false, complete: true }],
     quick_switches: [{ id: '3f0c9a12', name: 'Desk set', device: 'E4:17:D8:30:5B:02', devices: ['E4:17:D8:30:5B:02', 'D3:55:6E:0A:C2:77'], buttons: ['key:E0', 'key:45'], hold_ms: 0, computers: [] },
       { id: '7be21d04', name: 'Any PlayStation pad', device: '', device_match: 'console:playstation', device_except: [], devices: [], buttons: ['pad:Guide', 'pad:Up'], hold_ms: 500, computers: [] }],
     // Upgrading Blueteeth from the window: ?demo&upgradefails shows it failing.
@@ -823,7 +825,7 @@ export function createBackend() {
     async send(method, path, body) {
       await new Promise((r) => setTimeout(r, 120));
       // What an Operator may change (service/src/web/lan.rs role_allows).
-      if (state.lan?.role === 'operator' && !(/^\/(devices\/|forgotten\/|quick-switches|rooms|button-profiles)/.test(path) && !/^\/devices\/.*\/buttons$/.test(path))
+      if (state.lan?.role === 'operator' && !(/^\/(devices\/|forgotten\/|quick-switches|sent-keys|rooms|button-profiles)/.test(path) && !/^\/devices\/.*\/buttons$/.test(path))
         && !/^\/(pair|pair\/input|scan|scan\/results|lan\/sign-out|diagnostics)$/.test(path)) throw err(403, 'Your account changes devices and pairing only. An admin can change the rest.');
       // What a limited window may (role_allows, limited.rs allows).
       if (state.lan?.role === 'limited' && !(method === 'PATCH' ? /^\/devices\/[^/]+$/.test(path) && Object.keys(body).join() === 'computer'
@@ -1053,6 +1055,17 @@ export function createBackend() {
         } else { if (body.name) r.name = body.name; if ('inside' in body) r.inside = body.inside || null; if ('pc' in body) r.pc_chosen = body.pc; }
         inRooms();
         return {};
+      }
+      const sk = path.match(/^\/sent-keys(?:\/([0-9a-f]{8})(\/run)?)?$/);
+      if (sk) {
+        const q = state.sent_keys.find((x) => x.id === sk[1]);
+        if (sk[1] && !q) throw err(404, "There's no such button");
+        if (sk[2]) { if (q.place.startsWith('tv:') && !state.tvs.find((t) => 'tv:' + t.id === q.place)?.ready) throw err(409, 'That PC or TV box isn’t there now'); return {}; }
+        if (method === 'DELETE') { state.sent_keys = state.sent_keys.filter((x) => x !== q); return {}; }
+        if (q) { Object.assign(q, body); return { id: q.id }; }
+        const id = Math.floor(Math.random() * 0xffffffff).toString(16).padStart(8, '0');
+        state.sent_keys.push({ id, complete: true, ...body });
+        return { id };
       }
       const qr = path.match(/^\/quick-switches(?:\/([0-9a-f]{8})(\/run)?)?$/);
       if (qr) {

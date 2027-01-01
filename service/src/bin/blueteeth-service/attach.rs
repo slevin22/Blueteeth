@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use blueteeth::extra_keys;
 use blueteeth::hex::{address_text as address, encode as hex};
 use blueteeth::linux_attach;
 use blueteeth::plugging::{AfterFailure, Plugs};
@@ -23,6 +24,8 @@ use log::{debug, error, info, warn};
 
 /// How often virtual devices waiting to be attached are checked.
 const ATTACH_CHECK: Duration = Duration::from_millis(50);
+/// How often it's checked whether keys from other devices are to come here.
+const KEYS_CHECK: Duration = Duration::from_secs(2);
 
 /// usbip-win2's USB/IP port unless told otherwise.
 const DEFAULT_USBIP_PORT: u16 = 3240;
@@ -166,9 +169,25 @@ impl Attach {
 /// controllers as they arrive, usually agrees (`blueteeth::players`). One
 /// removed is out of Windows before the next goes in (`blueteeth::plugging`).
 /// Runs for the life of the service.
-pub(crate) fn run_attacher(attach: &Attach, shared: &Shared) {
+pub(crate) fn run_attacher(server: &Server, attach: &Attach, shared: &Shared) {
+    let mut keys_at = Instant::now();
     loop {
         thread::sleep(ATTACH_CHECK);
+        let now = Instant::now();
+        shared.sent_keys_tick(now);
+        if now >= keys_at {
+            keys_at = now + KEYS_CHECK;
+            let (keys, wanted) = shared.extra_keys();
+            if let Some(handle) = keys.keep(wanted, || plug_keys(server, attach)) {
+                info!("keys from other devices: none come here any more; removing the keyboard");
+                let gone = Unplug {
+                    node: "keys".to_owned(),
+                    dev: 0,
+                    handle: handle.clone(),
+                };
+                attach.plugs.unplug(handle.busid(), gone);
+            }
+        }
         while let Some(busid) = attach
             .plugs
             .next_attach(Instant::now(), |busid| shared.player_slot_of_busid(busid))
@@ -198,6 +217,22 @@ pub(crate) fn plug_mouse(server: &Server, attach: &Attach) -> Option<DeviceHandl
         }
         Err(e) => {
             error!("a controller's touchpad can't be a mouse: {e}");
+            None
+        }
+    }
+}
+
+/// Exports the keyboard that other devices press keys on, and attaches it.
+fn plug_keys(server: &Server, attach: &Attach) -> Option<DeviceHandle> {
+    let device = extra_keys::build().map_err(|e| e.to_string());
+    match device.and_then(|d| server.add_device(d).map_err(|e| e.to_string())) {
+        Ok(handle) => {
+            info!("keys from other devices: a keyboard, as {}", handle.busid());
+            attach.start(handle.busid());
+            Some(handle)
+        }
+        Err(e) => {
+            error!("keys from other devices: no keyboard: {e}");
             None
         }
     }

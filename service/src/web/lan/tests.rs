@@ -479,6 +479,19 @@ fn codes_are_digits() {
 }
 
 #[test]
+fn only_an_admin_sets_up_keys_pressed_on_a_pc() {
+    let one = "/api/v1/sent-keys/0a0b0c0d";
+    let run = "/api/v1/sent-keys/0a0b0c0d/run";
+    for role in [Role::Operator, Role::Limited, Role::ReadOnly] {
+        assert!(!role_allows(role, "POST", "/api/v1/sent-keys"));
+        assert!(!role_allows(role, "PATCH", one));
+        assert!(!role_allows(role, "DELETE", one));
+        assert_eq!(role_allows(role, "POST", run), role != Role::ReadOnly);
+    }
+    assert!(role_allows(Role::Admin, "POST", "/api/v1/sent-keys"));
+}
+
+#[test]
 fn operators_arrange_rooms_but_leave_settings_and_accounts() {
     for (method, path) in [
         ("POST", "/api/v1/rooms"),

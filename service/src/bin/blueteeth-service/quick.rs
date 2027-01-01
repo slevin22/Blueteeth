@@ -8,10 +8,12 @@ use blueteeth::hex::address_text as address;
 use blueteeth::hid_kind::{self, Kind};
 use blueteeth::profile::tuning::TuningCell;
 use blueteeth::profile::{Choices, Converter};
-use blueteeth::quick_switch::{Held as HeldButtons, Keys, Watch};
+use blueteeth::quick_switch::{Fired, Held as HeldButtons, Keys, Watch};
 use blueteeth::test_data::Mover;
 use blueteeth::traits::Traits;
 use blueteeth::tunnel::message::DevConnected;
+use blueteeth::web::sent_keys::{Say, AGAIN};
+use blueteeth::web::Shared;
 
 use crate::options::Options;
 use crate::presenting::Presenting;
@@ -23,9 +25,35 @@ pub(crate) struct Quick {
     pub(crate) watch: Watch,
     /// The settings and the devices (number and bus ID) it was set up for.
     seen: Option<(u64, Vec<(u8, String)>)>,
+    /// When it was last said that keys sent elsewhere are still held.
+    said: Option<Instant>,
+}
+
+/// A combination on the device at `address` did something.
+fn fired(shared: &std::sync::Arc<Shared>, address: &str, what: Fired) {
+    let Some(id) = Shared::sent_id(&what.id) else {
+        if what.down {
+            shared.quick_pressed(what.id, address.to_owned());
+        }
+        return;
+    };
+    let follows = shared.sent_follows(id);
+    let say = match what.down {
+        true if follows => Say::Down,
+        true => Say::Tap,
+        false => Say::Up,
+    };
+    shared.keys_said(id, address, say);
 }
 
 impl Quick {
+    /// When [`Self::follow`] has something to do, though nothing arrives.
+    pub(crate) fn due_at(&self) -> Option<Instant> {
+        let holds = self.watch.on().next().is_some();
+        let again = self.said.filter(|_| holds).map(|said| said + AGAIN);
+        self.watch.due_at().into_iter().chain(again).min()
+    }
+
     /// Watches the devices with a quick switch among those presented now,
     /// and fires the holds that are over.
     pub(crate) fn follow(&mut self, options: &Options, presenting: &Presenting, now: Instant) {
@@ -66,21 +94,30 @@ impl Quick {
             let devices = devices.map(|(dev, (handle, _))| (*dev, handle.busid().to_owned()));
             self.seen = Some((epoch, devices.collect()));
         }
-        for (address, id) in self.watch.due(now) {
-            shared.quick_pressed(id, address);
+        for (address, what) in self.watch.due(now) {
+            fired(shared, &address, what);
+        }
+        if self.said.is_none_or(|said| now >= said + AGAIN) {
+            self.said = Some(now);
+            for (address, id) in self.watch.on() {
+                if let Some(id) = Shared::sent_id(id) {
+                    shared.keys_said(id, address, Say::Still);
+                }
+            }
         }
     }
 
     /// The buttons held on `dev` after a report.
     pub(crate) fn held(&mut self, options: &Options, dev: u8, held: &HeldButtons, now: Instant) {
-        let Some((address, fired)) = self.watch.held(dev, held, now) else {
+        let Some((address, all)) = self.watch.held(dev, held, now) else {
             return;
         };
         let setting_up = options.shared.quick_listening(address);
         options.shared.quick_heard(address, held);
-        if !setting_up {
-            for id in fired {
-                options.shared.quick_pressed(id, address.to_owned());
+        for what in all {
+            // What is let go of is, whatever is being set up.
+            if !setting_up || !what.down {
+                fired(&options.shared, address, what);
             }
         }
     }

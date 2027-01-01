@@ -4,6 +4,9 @@ Press buttons you choose on a controller, keyboard or mouse, and it moves to you
 with a group: a keyboard and mouse together, say. Press again to go on to the PC after that. It needs
 two or more PCs in a [cluster](clustering.md).
 
+Buttons can also [press a key that always goes to one place](#keys-that-always-go-to-one-place): mute one PC,
+pause the TV box, or turn one PC's volume, wherever the device plays.
+
 ## Set one up
 
 1. In the window of any server, open **Play → Quick switches → Add a quick switch**.
@@ -19,6 +22,33 @@ two or more PCs in a [cluster](clustering.md).
    node's), or one you choose; or the ones you tick, in that order.
 
 **Switch now** does what the buttons do, to try it.
+
+## Keys that always go to one place
+
+1. **Play → Quick switches → Add a quick switch**, then **Press a key in one place**.
+2. **Pressed on**, **Buttons** and **Hold** are as above. With **Any of a kind**, the same buttons work on every
+   controller, say.
+3. **Always on**: the PC or TV box it goes to.
+4. **What is pressed there**: mute, volume, play or pause and the like, a keyboard key or shortcut, or **The same
+   key** when the button is a single key.
+
+**Press now** does what the buttons do.
+
+**A keyboard's volume knob:** set **Buttons** by turning it up, choose **The same key**, and tick **Volume down too,
+for a volume knob**. That works for a knob that sends volume up and down as keys, as most do. One that
+only the keyboard itself knows of can't be used.
+
+Know before you rely on it:
+
+- **A combination still reaches the place the device plays on.** Only a single key at once, without a hold, is
+  kept from it, unless you tick **Also where the device plays**. Pick a combination that does nothing in your games.
+- **A place that is off gets nothing,** and nothing is kept for later.
+- **Not to consoles:** they have no such keys.
+- **Volume and mute are the PC's or the TV box's own,** as with the keys on a keyboard. What a TV box makes of a key is up
+  to it.
+- **Held as long as you hold the buttons,** so volume goes on changing. With a hold time it's pressed once.
+- **Only an admin sets these up,** as keys on another PC could type commands there. Operators can press them.
+- Every server and client that should take part needs 0.9.8 or later.
 
 ## The pop-up
 
@@ -90,5 +120,13 @@ Operator. Only setting the buttons takes an admin there, since it listens to wha
 - **The pop-up** (`service/src/web/popup.rs`, `tray/src/popup.rs`): the server that moved the devices tells the
   others at once, and each tray waits on `GET /api/v1/popup?after=<n>`, which answers as soon as there is
   one. Settings: `quick_popup` (`show_on`, `computers`, `corner`).
+- **Keys that go to one place** (`[sent_keys.<id>]`, `service/config/src/sent_keys.rs`, at most 32): `name`, `device`,
+  `device_match`, `device_except`, `buttons`, `hold_ms`, `place` (a computer's id, or `tv:<id>`), `keys` (empty: the same
+  key) and `also`. The server that reads the device sends `{"t": "keys", "to", "id", "device", "say"}` to the one
+  that is the place, or reaches the TV box; two that aren't linked go through a server, once. Only the id is sent: what
+  is pressed is looked up at the other end. While they're held that is said again every 0.3 s, and after 1.2 s without it
+  they're let go, so nothing sticks. On a PC they're pressed on a small virtual keyboard
+  (`service/devices/src/extra_keys.rs`), plugged in as long as any go there. API: `POST /api/v1/sent-keys`, `PATCH` and
+  `DELETE /api/v1/sent-keys/<id>`, `POST …/<id>/run`.
 - **API:** `POST /api/v1/quick-switches`, `PATCH` and `DELETE /api/v1/quick-switches/<id>`, `POST …/<id>/run`,
   and `POST /api/v1/devices/<address>/buttons` to listen. The state lists them as `quick_switches`.

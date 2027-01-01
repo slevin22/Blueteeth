@@ -31,6 +31,7 @@ pub mod console;
 pub mod demo_devices;
 pub mod descriptors;
 pub mod device;
+pub mod extra_keys;
 pub mod grace;
 pub mod host_player;
 pub mod pads;

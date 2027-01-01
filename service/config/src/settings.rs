@@ -27,6 +27,7 @@ use crate::profile::actions::{self, Actions, Step};
 use crate::profile::remap::{self, ButtonMap};
 use crate::profile::tuning::{SoundDelay, Tuning};
 use crate::quick_switch::Button;
+use crate::sent_keys::SentKeys;
 use crate::subnets::Subnet;
 use crate::touchpad::{self, Target, TouchTuning, Use};
 use crate::traits::{Rule, Traits};
@@ -798,7 +799,7 @@ const MAX_EXCEPT: usize = 32;
 /// The most buttons held together for one.
 pub const MAX_BUTTONS: usize = 4;
 /// The longest hold, ms.
-const MAX_HOLD_MS: u16 = 5000;
+pub(crate) const MAX_HOLD_MS: u16 = 5000;
 /// The most computers in one's list.
 const MAX_SWITCH_COMPUTERS: usize = 16;
 
@@ -870,6 +871,10 @@ pub struct Config {
     /// Quick switches, by id. Only written when there are any.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub quick_switches: BTreeMap<String, QuickSwitch>,
+    /// Keys that always go to one place (`crate::sent_keys`), by id. Only
+    /// written when there are any.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub sent_keys: BTreeMap<String, SentKeys>,
     /// Button profiles, by id. Only written when there are any.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub button_profiles: BTreeMap<String, ButtonProfile>,
@@ -2441,7 +2446,7 @@ fn one_of(field: &str, value: &str, allowed: &[&str]) -> Result<(), SettingsErro
     }
 }
 
-fn within<T: PartialOrd + std::fmt::Display>(
+pub(crate) fn within<T: PartialOrd + std::fmt::Display>(
     field: &str,
     value: T,
     low: T,
@@ -2846,7 +2851,7 @@ impl QuickSwitch {
     ///
     /// # Errors
     /// [`SettingsError::Value`] for the first thing that isn't.
-    fn checked(mut self) -> Result<Self, SettingsError> {
+    pub(crate) fn checked(mut self) -> Result<Self, SettingsError> {
         let address = |field: &str, text: &str| {
             crate::hex::parse_address(text).ok_or_else(|| {
                 problem(
@@ -2961,7 +2966,7 @@ fn of_kind(rule: &str, except: &[String], address: &str, traits: &Traits) -> boo
     rule.is_ok_and(|rule| rule.matches(traits)) && !except.iter().any(|a| a == address)
 }
 
-fn problem(field: &str, problem: impl Into<String>) -> SettingsError {
+pub(crate) fn problem(field: &str, problem: impl Into<String>) -> SettingsError {
     SettingsError::Value {
         field: field.into(),
         problem: problem.into(),
@@ -2969,7 +2974,12 @@ fn problem(field: &str, problem: impl Into<String>) -> SettingsError {
 }
 
 /// `list` has from `low` to `high` entries, each once.
-fn few(field: &str, list: &[String], low: usize, high: usize) -> Result<(), SettingsError> {
+pub(crate) fn few(
+    field: &str,
+    list: &[String],
+    low: usize,
+    high: usize,
+) -> Result<(), SettingsError> {
     if !(low..=high).contains(&list.len()) {
         return Err(problem(field, format!("must have {low} to {high}")));
     }

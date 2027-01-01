@@ -447,6 +447,26 @@ impl Field {
         }
         Some(raw as i64)
     }
+
+    /// Sets it in `report` to the low bits of `value`. What the report is too
+    /// short for is left out.
+    pub fn write(&self, report: &mut [u8], uses_report_ids: bool, value: u64) {
+        let data = report.get_mut(usize::from(uses_report_ids)..);
+        let data = data.unwrap_or_default();
+        for bit in 0..self.bit_size {
+            let position = self.bit_offset + bit;
+            let byte = usize::try_from(position / 8).ok();
+            let Some(byte) = byte.and_then(|at| data.get_mut(at)) else {
+                return;
+            };
+            let mask = 1u8 << (position % 8);
+            if value.checked_shr(bit).unwrap_or(0) & 1 != 0 {
+                *byte |= mask;
+            } else {
+                *byte &= !mask;
+            }
+        }
+    }
 }
 
 // =============================================================================

@@ -103,6 +103,7 @@ pub mod rebalance;
 pub mod reconnect;
 pub mod reset;
 pub mod rooms;
+pub mod sent_keys;
 pub mod serial_flash;
 pub use blueteeth_config::settings;
 pub mod signal;
@@ -288,6 +289,8 @@ pub struct Shared {
     /// The TV boxes this server reaches.
     tv_tools: tvs::TvTools,
     quick: quick::QuickTools,
+    /// Keys pressed here or on its TV boxes, wherever the device plays.
+    sent: sent_keys::SentTools,
     /// The battery level each device last said.
     batteries: batteries::Batteries,
     /// The coverage map.
@@ -435,6 +438,7 @@ impl Shared {
             woken: console_wake::Woken::default(),
             tv_tools: tvs::TvTools::default(),
             quick: quick::QuickTools::default(),
+            sent: sent_keys::SentTools::default(),
             batteries: batteries::Batteries::default(),
             coverage: coverage::Coverage::default(),
             gate: crate::subnets::Gate::default(),

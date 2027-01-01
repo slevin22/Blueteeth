@@ -1327,6 +1327,8 @@ impl Shared {
                     id: format!("{MARK}{id}"),
                     buttons,
                     hold,
+                    follows: false,
+                    keeps: false,
                 })
         })
         .collect()

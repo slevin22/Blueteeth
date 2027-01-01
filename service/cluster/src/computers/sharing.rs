@@ -138,6 +138,7 @@ const ENTRIES: &[&str] = &[
     "nodes",
     "forgotten",
     "quick_switches",
+    "sent_keys",
     "rooms",
     "server_rooms",
     "moved_away",

@@ -21,6 +21,7 @@ pub mod oidc;
 pub mod pads_kept;
 pub mod places;
 pub mod refused;
+pub mod sent_keys;
 pub mod settings;
 pub mod tvs;
 pub mod updates;

@@ -191,6 +191,7 @@ pub fn role_allows(role: Role, method: &str, path: &str) -> bool {
                         .strip_prefix("/api/v1/quick-switches/")
                         .and_then(|rest| rest.strip_suffix("/run"))
                         .is_some_and(super::quick::valid_id)
+                    || presses_sent_keys(path)
                     // The tray's: what runs on this screen, and the answer
                     // to a question shown there.
                     || path == "/api/v1/programs"
@@ -209,6 +210,11 @@ pub fn role_allows(role: Role, method: &str, path: &str) -> bool {
             if lower.starts_with("/api/v1/devices/") && lower.ends_with("/buttons") {
                 return false;
             }
+            // Keys set up for a PC could type commands there, so an admin
+            // does that. What there is may be pressed.
+            if method == "POST" && presses_sent_keys(&lower) {
+                return true;
+            }
             [
                 "/api/v1/devices/",
                 "/api/v1/forgotten/",
@@ -226,6 +232,13 @@ pub fn role_allows(role: Role, method: &str, path: &str) -> bool {
                 )
         }
     }
+}
+
+/// `POST /api/v1/sent-keys/<id>/run`.
+fn presses_sent_keys(path: &str) -> bool {
+    path.strip_prefix("/api/v1/sent-keys/")
+        .and_then(|rest| rest.strip_suffix("/run"))
+        .is_some_and(super::quick::valid_id)
 }
 
 /// What a role may not do, for the window.

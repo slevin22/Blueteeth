@@ -117,6 +117,10 @@ pub struct Combination {
     pub buttons: Held,
     /// How long they must be held (zero: at once).
     pub hold: Duration,
+    /// It's told too when they're let go.
+    pub follows: bool,
+    /// They are one key, which is kept from where the device plays.
+    pub keeps: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,6 +132,24 @@ enum Phase {
     Ready,
     /// Held since then.
     Down(Instant),
+    /// It fired, and is told when they're let go.
+    On,
+}
+
+/// What a combination did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fired {
+    /// Its id.
+    pub id: String,
+    /// It went down; `false`: one that follows was let go.
+    pub down: bool,
+}
+
+impl Fired {
+    fn new(combination: &Combination, down: bool) -> Self {
+        let id = combination.id.clone();
+        Self { id, down }
+    }
 }
 
 /// Watches one device's held buttons for its combinations. Each fires once
@@ -286,6 +308,42 @@ impl Keys {
     }
 }
 
+impl Keys {
+    /// Lets go of `kept` in `report`.
+    fn without(&self, report: &mut [u8], kept: &Held) {
+        let ids = self.map.uses_report_ids;
+        let id = if ids {
+            report.first().copied().unwrap_or(0)
+        } else {
+            0
+        };
+        let fields = self.map.fields.iter();
+        for field in fields.filter(|f| f.report_id == id && f.bit_size == 1) {
+            if button_of(field.usage_page, field.usage).is_some_and(|b| kept.contains(&b)) {
+                field.write(report, ids, 0);
+            }
+        }
+        for list in self.map.lists.iter().filter(|l| l.first.report_id == id) {
+            let button = |value: i64| {
+                let (usage_page, usage) = list.usage(value)?;
+                button_of(usage_page, usage)
+            };
+            // "None" is zero, unless that is one of its keys.
+            let none = if button(0).is_some() { u64::MAX } else { 0 };
+            for index in 0..list.count {
+                let slot = Field {
+                    bit_offset: list.first.bit_offset + index * list.first.bit_size,
+                    ..list.first
+                };
+                let held = slot.read(report, ids).and_then(button);
+                if held.is_some_and(|b| kept.contains(&b)) {
+                    slot.write(report, ids, none);
+                }
+            }
+        }
+    }
+}
+
 /// The reports that let go of everything a device passed through may hold,
 /// for the computer it leaves: all zeros, for each report that only has
 /// keys, buttons and movement. A controller's aren't among them: zeros would
@@ -347,9 +405,13 @@ impl Detector {
 
     /// Takes in the buttons held at `now`, and returns the quick switches
     /// that fire.
-    pub fn held(&mut self, held: &Held, now: Instant) -> Vec<String> {
+    pub fn held(&mut self, held: &Held, now: Instant) -> Vec<Fired> {
+        let mut fired = Vec::new();
         for (combination, phase) in &mut self.watched {
             let down = combination.down(held);
+            if *phase == Phase::On && !down {
+                fired.push(Fired::new(combination, false));
+            }
             *phase = match (*phase, down) {
                 (_, false) => Phase::Ready,
                 (Phase::Ready, true) => Phase::Down(now),
@@ -357,16 +419,21 @@ impl Detector {
             };
         }
         self.last.clone_from(held);
-        self.due(now)
+        fired.extend(self.due(now));
+        fired
     }
 
     /// The quick switches whose hold is over at `now`.
-    pub fn due(&mut self, now: Instant) -> Vec<String> {
+    pub fn due(&mut self, now: Instant) -> Vec<Fired> {
         let mut fired = Vec::new();
         for (combination, phase) in &mut self.watched {
             if matches!(*phase, Phase::Down(since) if now >= since + combination.hold) {
-                *phase = Phase::Waiting;
-                fired.push(combination.id.clone());
+                *phase = if combination.follows {
+                    Phase::On
+                } else {
+                    Phase::Waiting
+                };
+                fired.push(Fired::new(combination, true));
             }
         }
         fired
@@ -430,7 +497,7 @@ impl Watch {
 
     /// The buttons held on `dev` at `now`: its address, and the quick
     /// switches that fire. `None` if it isn't watched.
-    pub fn held(&mut self, dev: u8, held: &Held, now: Instant) -> Option<(&str, Vec<String>)> {
+    pub fn held(&mut self, dev: u8, held: &Held, now: Instant) -> Option<(&str, Vec<Fired>)> {
         let watched = self.devices.get_mut(&dev)?;
         let fired = watched.detector.held(held, now);
         Some((&watched.address, fired))
@@ -438,7 +505,7 @@ impl Watch {
 
     /// The quick switches whose hold is over at `now`, each with the
     /// address of the device it was held on.
-    pub fn due(&mut self, now: Instant) -> Vec<(String, String)> {
+    pub fn due(&mut self, now: Instant) -> Vec<(String, Fired)> {
         self.devices
             .values_mut()
             .flat_map(|w| {
@@ -446,6 +513,31 @@ impl Watch {
                 fired.into_iter().map(|id| (w.address.clone(), id))
             })
             .collect()
+    }
+
+    /// Those that follow and are held: address and id.
+    pub fn on(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.devices.values().flat_map(|w| {
+            let watched = w.detector.watched.iter();
+            let on = watched.filter(|(_, phase)| *phase == Phase::On);
+            on.map(|(combination, _)| (w.address.as_str(), combination.id.as_str()))
+        })
+    }
+
+    /// Takes the keys out of `dev`'s `report` that are kept from where it
+    /// plays.
+    pub fn keep_back(&self, dev: u8, report: &mut [u8]) {
+        let Some(watched) = self.devices.get(&dev) else {
+            return;
+        };
+        let all = watched.detector.watched.iter();
+        let kept: Held = all
+            .filter(|(combination, _)| combination.keeps)
+            .flat_map(|(combination, _)| combination.buttons.iter().copied())
+            .collect();
+        if let Some(keys) = watched.keys.as_ref().filter(|_| !kept.is_empty()) {
+            keys.without(report, &kept);
+        }
     }
 
     /// When [`Self::due`] must be asked next.
@@ -513,7 +605,16 @@ mod tests {
             id: id.into(),
             buttons: buttons(texts),
             hold: Duration::from_millis(hold_ms),
+            follows: false,
+            keeps: false,
         }
+    }
+
+    fn went(id: &str) -> Vec<Fired> {
+        vec![Fired {
+            id: id.into(),
+            down: true,
+        }]
     }
 
     fn ms(n: u64) -> Duration {
@@ -618,10 +719,10 @@ mod tests {
         assert!(d.held(&Held::new(), t).is_empty());
         assert!(d.held(&buttons(&["pad:LB"]), t).is_empty());
         let both = buttons(&["pad:LB", "pad:RB", "pad:A"]);
-        assert_eq!(d.held(&both, t), ["a"], "others held too are fine");
+        assert_eq!(d.held(&both, t), went("a"), "others held too are fine");
         assert!(d.held(&both, t + ms(500)).is_empty(), "still held");
         assert!(d.held(&buttons(&["pad:LB"]), t).is_empty());
-        assert_eq!(d.held(&both, t + ms(900)), ["a"], "pressed again");
+        assert_eq!(d.held(&both, t + ms(900)), went("a"), "pressed again");
         assert_eq!(d.due_at(), None);
     }
 
@@ -633,7 +734,7 @@ mod tests {
         assert!(d.held(&buttons(&["key:39"]), t).is_empty());
         assert_eq!(d.due_at(), Some(t + ms(800)));
         assert!(d.due(t + ms(799)).is_empty());
-        assert_eq!(d.due(t + ms(800)), ["a"]);
+        assert_eq!(d.due(t + ms(800)), went("a"));
         assert!(d.due(t + ms(5000)).is_empty(), "once");
         // Let go too soon: nothing.
         d.held(&Held::new(), t + ms(6000));
@@ -655,14 +756,14 @@ mod tests {
         d.held(&Held::new(), t + ms(3100));
         // A settings change that leaves it as it is doesn't start it over.
         d.watch_for(wanted(), false);
-        assert_eq!(d.held(&held, t + ms(3200)), ["a"]);
+        assert_eq!(d.held(&held, t + ms(3200)), went("a"));
         // Set up while it's held: that press isn't meant.
         d.watch_for(vec![combination("b", &["pad:Guide"], 0)], false);
         assert!(d.held(&held, t + ms(3300)).is_empty());
         d.held(&Held::new(), t + ms(3400));
         // Set up while nothing is: the first press counts.
         d.watch_for(vec![combination("c", &["pad:Guide"], 0)], false);
-        assert_eq!(d.held(&held, t + ms(3500)), ["c"]);
+        assert_eq!(d.held(&held, t + ms(3500)), went("c"));
     }
 
     #[test]
@@ -675,7 +776,7 @@ mod tests {
         let held = w.raw(1, &[0; 8]).unwrap();
         assert_eq!(w.held(1, &held, t), Some(("K", vec![])));
         let held = w.raw(1, &down).unwrap();
-        assert_eq!(w.held(1, &held, t), Some(("K", vec!["a".to_owned()])));
+        assert_eq!(w.held(1, &held, t), Some(("K", went("a"))));
         w.retain(|_| false);
         assert_eq!(w.raw(1, &down), None);
         w.watch(1, "K", Some(&KEYBOARD), wanted(), true);
@@ -685,6 +786,46 @@ mod tests {
         w.watch(1, "P", None, wanted(), true);
         assert_eq!(w.raw(1, &down), None, "a controller isn't read raw");
         assert_eq!(w.held(2, &Held::new(), t), None);
+    }
+
+    #[test]
+    fn a_key_sent_elsewhere_is_told_both_ways_and_kept_back() {
+        let t = Instant::now();
+        let mut w = Watch::default();
+        let sent = |keeps| {
+            vec![Combination {
+                follows: true,
+                keeps,
+                ..combination("a", &["key:04"], 0)
+            }]
+        };
+        w.watch(1, "K", Some(&KEYBOARD), sent(true), false);
+        let mut report = [0, 0, 0x04, 0x05, 0, 0, 0, 0];
+        let held = w.raw(1, &report).unwrap();
+        assert_eq!(w.held(1, &held, t), Some(("K", went("a"))));
+        w.keep_back(1, &mut report);
+        assert_eq!(report, [0, 0, 0, 0x05, 0, 0, 0, 0]);
+        assert_eq!(w.on().collect::<Vec<_>>(), [("K", "a")]);
+        let held = w.raw(1, &[0; 8]).unwrap();
+        let up = Fired {
+            id: "a".into(),
+            down: false,
+        };
+        assert_eq!(w.held(1, &held, t), Some(("K", vec![up])));
+        assert_eq!(w.on().count(), 0);
+        w.watch(1, "K", Some(&KEYBOARD), sent(false), false);
+        let mut report = [0, 0, 0x04, 0, 0, 0, 0, 0];
+        w.keep_back(1, &mut report);
+        assert_eq!(report[2], 0x04);
+        // A modifier is a bit.
+        let ctrl = Combination {
+            keeps: true,
+            ..combination("c", &["key:E1"], 0)
+        };
+        w.watch(1, "K", Some(&KEYBOARD), vec![ctrl], false);
+        let mut report = [0b11, 0, 0x04, 0, 0, 0, 0, 0];
+        w.keep_back(1, &mut report);
+        assert_eq!(report, [0b01, 0, 0x04, 0, 0, 0, 0, 0]);
     }
 
     #[test]

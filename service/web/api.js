@@ -718,6 +718,10 @@ export async function listPrograms(part, pc) {
   mine.busy = false; emit();
 }
 
+// Keys that always go to one place (service: web/sent_keys.rs).
+export const saveSent = async (id, body) => !!await act('quick', id ? 'PATCH' : 'POST', '/sent-keys' + (id ? '/' + id : ''), body);
+export const removeSent = (id) => act('quick', 'DELETE', '/sent-keys/' + id);
+export const runSent = (id) => act('sent:' + id, 'POST', '/sent-keys/' + id + '/run', {});
 export const removeQuick = (id) => act('quick', 'DELETE', '/quick-switches/' + id);
 export async function runQuick(id) {
   setSaved('quick:' + id, { state: 'saving' });

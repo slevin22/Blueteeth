@@ -594,6 +594,12 @@ impl Window {
             Route::PlaceInRoom => self.quick_edit(&request.body, |s, b| s.place_in_room(b)),
             Route::PatchRoom(id) => self.quick_edit(&request.body, |s, b| s.patch_room(&id, b)),
             Route::RemoveRoom(id) => refusable(self.shared.remove_room(&id), 200),
+            Route::AddSentKeys => self.quick_edit(&request.body, |s, b| s.add_sent_keys(b)),
+            Route::PatchSentKeys(id) => {
+                self.quick_edit(&request.body, |s, b| s.patch_sent_keys(&id, b))
+            }
+            Route::RemoveSentKeys(id) => refusable(self.shared.remove_sent_keys(&id), 200),
+            Route::RunSentKeys(id) => refusable(self.shared.run_sent_keys(&id), 200),
             Route::AddQuickSwitch => self.quick_edit(&request.body, |s, b| s.add_quick_switch(b)),
             Route::PatchQuickSwitch(id) => {
                 self.quick_edit(&request.body, |s, b| s.patch_quick_switch(&id, b))

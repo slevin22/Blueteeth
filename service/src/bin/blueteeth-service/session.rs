@@ -848,7 +848,7 @@ impl Session<'_> {
                 }
             });
         self.quick.follow(options, &self.presenting, now);
-        if let Some(due) = self.quick.watch.due_at() {
+        if let Some(due) = self.quick.due_at() {
             wait = wait.min(due.max(now));
         }
         let wake = match (wake, self.update.as_ref().and_then(Updater::wake_at)) {
