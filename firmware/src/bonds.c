@@ -8,6 +8,7 @@
 
 #include "bonds.h"
 #include "switch2.h"
+#include "tv_node.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -90,7 +91,8 @@ static void bonds_le_read_addresses(void)
     for (int index = 0; index < NVM_NUM_DEVICE_DB_ENTRIES; index++) {
         int type = BD_ADDR_TYPE_UNKNOWN;
         le_device_db_info(index, &type, bonds_le_addresses[index].address, NULL);
-        bonds_le_addresses[index].type = (uint8_t)type;
+        bool box = tv_node_is_box((uint8_t)type, bonds_le_addresses[index].address);
+        bonds_le_addresses[index].type = box ? BD_ADDR_TYPE_UNKNOWN : (uint8_t)type;
     }
     bonds_le_addresses_count = le_device_db_count();
 }
@@ -232,7 +234,7 @@ void bonds_export(void)
 
     record.kind = BOND_RECORD_LE;
     for (int index = 0; index < le_device_db_max_count(); index++) {
-        if (bonds_le_entry(index, &record.as.le)) {
+        if (bonds_le_record(index, &record)) {
             bonds_print_record(&record);
         }
     }
@@ -260,6 +262,7 @@ bool bonds_import(const bond_record_t *record)
 
 void bonds_forget_all(void)
 {
+    tv_node_bonds_cleared();
     gap_delete_all_link_keys();
     switch2_forget_all();
     for (int index = 0; index < le_device_db_max_count(); index++) {
@@ -320,7 +323,8 @@ int bonds_le_lookup(uint8_t address_type, const uint8_t address[BOND_TEXT_ADDRES
         bd_addr_t identity;
         sm_key_t  irk;
         le_device_db_info(index, &type, identity, irk);
-        if (type != BD_ADDR_TYPE_UNKNOWN && bonds_le_resolves(irk, address_type, address)) {
+        if (type != BD_ADDR_TYPE_UNKNOWN && !tv_node_is_box((uint8_t)type, identity) &&
+            bonds_le_resolves(irk, address_type, address)) {
             found = index;
         }
         memset(irk, 0, sizeof irk);
@@ -340,7 +344,7 @@ bool bonds_le_forget_device(uint8_t address_type, const uint8_t address[BOND_TEX
 
 int bonds_le_count(void)
 {
-    return le_device_db_count();
+    return le_device_db_count() - tv_node_boxes();
 }
 
 // =============================================================================
@@ -366,7 +370,7 @@ static int bonds_classic_count(void)
 
 int bonds_count(void)
 {
-    return bonds_classic_count() + le_device_db_count();
+    return bonds_classic_count() + bonds_le_count();
 }
 
 bool bonds_classic_record(const uint8_t address[BOND_TEXT_ADDRESS_LEN], bond_record_t *out)
@@ -387,7 +391,8 @@ bool bonds_classic_record(const uint8_t address[BOND_TEXT_ADDRESS_LEN], bond_rec
 bool bonds_le_record(int index, bond_record_t *out)
 {
     out->kind = BOND_RECORD_LE;
-    if (index < 0 || index >= le_device_db_max_count() || !bonds_le_entry(index, &out->as.le)) {
+    if (index < 0 || index >= le_device_db_max_count() || !bonds_le_entry(index, &out->as.le) ||
+        tv_node_is_box(out->as.le.address_type, out->as.le.address)) { // a box's stays here (tunnel.md §26)
         memset(out, 0, sizeof *out);
         return false;
     }

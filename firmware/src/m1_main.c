@@ -38,6 +38,7 @@
 #include "hid_classic.h"
 #include "hid_le.h"
 #include "switch2_wake.h"
+#include "tv_node.h"
 #include "identity.h"
 #include "light.h"
 #include "node_settings.h"
@@ -377,6 +378,9 @@ int main(void)
     hid_le_init();
 #if BLUETEETH_USB_LINK
     switch2_wake_init();
+#if BLUETEETH_TV
+    tv_node_init();
+#endif
 #endif
     discovery_init();
 

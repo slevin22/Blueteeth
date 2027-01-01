@@ -147,6 +147,10 @@ enum {
     TUNNEL_TYPE_AUDIO_DATA   = 0xC2, // service → node
     TUNNEL_TYPE_AUDIO_VOLUME = 0xC3, // either: dev u8, volume u8
     TUNNEL_TYPE_AUDIO_STATUS = 0xC4, // node → service
+    // A TV box's remote (§26, firmware 0.25.0, tv_node.h).
+    TUNNEL_TYPE_TV_SET    = 0xC8, // service → node: action u8 (TUNNEL_TV_*), then for pair: seconds u16, name
+    TUNNEL_TYPE_TV_INPUT  = 0xC9, // service → node: report id u8, its bytes (tv_report.h)
+    TUNNEL_TYPE_TV_STATUS = 0xCA, // node → service: state u8 (TUNNEL_TV_STATE_*), leds u8
 
     TUNNEL_TRANSPORT_CLASSIC = 1,
     TUNNEL_TRANSPORT_LE      = 2,
@@ -412,6 +416,24 @@ enum {
     TUNNEL_BOARD_UPDATES = 0x01, // takes firmware updates over the tunnel (§9)
     TUNNEL_BOARD_CONSOLE = 0x02, // its USB port can be controllers for a console (§23)
     TUNNEL_BOARD_AUDIO   = 0x04, // plays sound on Bluetooth headphones (§25)
+    TUNNEL_BOARD_TV      = 0x08, // can be a TV box's remote (§26)
+};
+
+// TV_SET and TV_STATUS.
+enum {
+    TUNNEL_TV_PAIR   = 1,
+    TUNNEL_TV_STOP   = 2,
+    TUNNEL_TV_FORGET = 3,
+
+    TUNNEL_TV_MIN_SECONDS = 10,
+    TUNNEL_TV_MAX_SECONDS = 600,
+    TUNNEL_TV_MAX_NAME    = 20, // what fits beside the rest in a scan response
+
+    TUNNEL_TV_STATE_NONE      = 0,
+    TUNNEL_TV_STATE_PAIRING   = 1,
+    TUNNEL_TV_STATE_AWAY      = 2,
+    TUNNEL_TV_STATE_CONNECTED = 3,
+    TUNNEL_TV_STATE_READY     = 4,
 };
 
 // Setting 0x12.

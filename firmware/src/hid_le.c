@@ -26,6 +26,7 @@
 #include "room.h"
 #include "switch2.h"
 #include "tunnel_node.h"
+#include "tv_node.h"
 #if BLUETEETH_PC
 #include "pc_connect.h"
 #endif
@@ -440,6 +441,9 @@ static uint8_t hid_le_connect(uint8_t address_type, const uint8_t address[6], bo
     }
     pc_connect_wait_stop(); // the standing connect would block a connection of ours; it starts again after
 #endif
+    if (tv_node_busy()) {
+        return ERROR_CODE_COMMAND_DISALLOWED; // for a moment: the controller would see the wrong address
+    }
     bd_addr_t target;
     memcpy(target, address, BD_ADDR_LEN);
 
@@ -622,6 +626,10 @@ static bool hid_le_is_fresh(uint8_t address_type, const uint8_t address[6])
 
 static void hid_le_on_connection_complete(const uint8_t *packet)
 {
+    if (gap_subevent_le_connection_complete_get_status(packet) == ERROR_CODE_SUCCESS &&
+        gap_subevent_le_connection_complete_get_role(packet) != HCI_ROLE_MASTER) {
+        return; // a TV box's (tv_node.c)
+    }
 #if BLUETEETH_PC
     // The PC node's standing connect (pc_connect.c): its end by our own cancel isn't a failed connection, and its
     // success is a connection to a bonded device that this module didn't start.
@@ -654,10 +662,6 @@ static void hid_le_on_connection_complete(const uint8_t *packet)
         room_le_idle();
         return;
     }
-    if (gap_subevent_le_connection_complete_get_role(packet) != HCI_ROLE_MASTER) {
-        return; // we never advertise, so this isn't one of ours
-    }
-
     bd_addr_t address;
     gap_subevent_le_connection_complete_get_peer_address(packet, address);
     hci_con_handle_t handle = gap_subevent_le_connection_complete_get_connection_handle(packet);
@@ -1053,8 +1057,11 @@ static void hid_le_on_sm_event(uint8_t packet_type, uint16_t channel, uint8_t *p
                                uint16_t size)
 {
     (void)channel;
-    (void)size;
-    if (packet_type != HCI_EVENT_PACKET) {
+    if (packet_type != HCI_EVENT_PACKET || size < 4) {
+        return;
+    }
+    // Every one of these events starts with its link's handle.
+    if (tv_node_has_link(little_endian_read_16(packet, 2))) {
         return;
     }
 
@@ -1067,7 +1074,8 @@ static void hid_le_on_sm_event(uint8_t packet_type, uint16_t channel, uint8_t *p
         bd_addr_t identity;
         sm_event_identity_resolving_succeeded_get_identity_address(packet, identity);
         uint8_t address_type = sm_event_identity_resolving_succeeded_get_addr_type(packet);
-        if (hid_le_is_connected(address)) {
+        if (hid_le_is_connected(address) ||
+            tv_node_is_box(sm_event_identity_resolving_succeeded_get_identity_addr_type(packet), identity)) {
             break;
         }
         if (room_service_decides()) {
@@ -1386,7 +1394,7 @@ int hid_le_pc_wanted(uint8_t address_types[], uint8_t addresses[][6], int max)
         bool fixed = type == BD_ADDR_TYPE_LE_PUBLIC ||
                      (type == BD_ADDR_TYPE_LE_RANDOM && (address[0] & HID_LE_ADDRESS_SUBTYPE_MASK) == HID_LE_STATIC_RANDOM);
         // Devices with a private address stay on the scan path: a white list can't hold an address that changes.
-        if (!fixed || hid_le_is_connected(address) || room_refusing(TUNNEL_TRANSPORT_LE, address)) {
+        if (!fixed || hid_le_is_connected(address) || tv_node_is_box((uint8_t)type, address) || room_refusing(TUNNEL_TRANSPORT_LE, address)) {
             continue;
         }
         address_types[count] = (uint8_t)type;

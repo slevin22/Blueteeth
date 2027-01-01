@@ -23,6 +23,7 @@
 #include "switch2.h"
 #include "switch2_wake.h"
 #include "test_harness.h"
+#include "tv_node.h"
 #include "tunnel_node.h"
 
 // =============================================================================
@@ -211,6 +212,9 @@ static void setup(void)
         hid_le_init();
         switch2_wake_init();
         discovery_init();
+#if BLUETEETH_TV
+        tv_node_init();
+#endif
     }
     room_on_sync();
     fake_reset();
@@ -871,6 +875,160 @@ static void the_node_wakes_a_console_as_its_controller(void)
     teardown();
 }
 
+#if BLUETEETH_TV
+// =============================================================================
+// Tests: a TV box (tv_node.h)
+// =============================================================================
+
+static const uint8_t BOX[6] = {0x28, 0xCD, 0xC1, 0x00, 0x00, 0x70};
+
+static uint8_t tv_frame(uint8_t type, const void *payload, size_t length)
+{
+    tunnel_frame_t frame = {.type = type, .length = (uint16_t)length, .payload = payload};
+    return tv_node_on_frame(&frame);
+}
+
+static uint8_t tv_state(void)
+{
+    for (int i = test_sent_count - 1; i >= 0; i--) {
+        if (test_sent[i].type == TUNNEL_TYPE_TV_STATUS) {
+            return test_sent[i].payload[0];
+        }
+    }
+    return 0xFF;
+}
+
+static void tv_pair_from_the_window(void)
+{
+    static const uint8_t PAIR[] = {TUNNEL_TV_PAIR, 120, 0, 'D', 'e', 'n'};
+    CHECK(tv_frame(TUNNEL_TYPE_TV_SET, PAIR, sizeof PAIR) == 0);
+    fake_pass(1000);
+}
+
+static hci_con_handle_t tv_pair_box(void)
+{
+    tv_pair_from_the_window();
+    CHECK(tv_state() == TUNNEL_TV_STATE_PAIRING && fake_advertises()->on);
+    hci_con_handle_t handle = fake_box_connects(BOX);
+    fake_sm_asks(SM_EVENT_PAIRING_STARTED, handle);
+    CHECK(fake_names_random_address() && tv_node_busy());
+    CHECK(hid_le_connect_device(0, PAD, false) == ERROR_CODE_COMMAND_DISALLOWED);
+    fake_box_bonds(handle, BOX);
+    fake_sm_paired(handle, ERROR_CODE_SUCCESS);
+    CHECK(!fake_names_random_address() && !tv_node_busy());
+    fake_pass(3000);
+    CHECK(tv_state() == TUNNEL_TV_STATE_READY);
+    return handle;
+}
+
+static void a_tv_box_pairs_beside_the_controllers(void)
+{
+    setup();
+    bond_record_t    pad        = le_bond(PAD, 1);
+    hci_con_handle_t controller = le_device_in_use(&pad);
+    hci_con_handle_t box        = tv_pair_box();
+    const fake_advertising_t *adv = fake_advertises();
+    CHECK(adv->type == 0 && adv->address_type == BD_ADDR_TYPE_LE_RANDOM && (adv->address[0] & 0xC0) == 0xC0);
+    const hci_connection_t *link = hci_connection_for_handle(box);
+    CHECK(link->sm_connection.sm_own_addr_type == BD_ADDR_TYPE_LE_RANDOM);
+    CHECK(memcmp(link->sm_connection.sm_own_address, adv->address, 6) == 0);
+    CHECK(hid_le_connected_count() == 1 && hci_connection_for_handle(controller) != NULL);
+
+    // Its bond is nobody else's business.
+    bond_record_t record;
+    CHECK(bonds_count() == 1 && !bonds_le_is_bonded(0, BOX) && bonds_le_lookup(0, PAD) >= 0);
+    int found = 0;
+    for (int i = 0; i < 16; i++) {
+        found += bonds_le_record(i, &record);
+    }
+    CHECK(found == 1);
+    fake_le_advertises(0, BOX);
+    CHECK(!connecting_to(BOX));
+    teardown();
+}
+
+static void keys_reach_the_box_and_never_stick(void)
+{
+    static const uint8_t UP[9]   = {1, 0, 0, 0x52};
+    static const uint8_t LONG[4] = {1, 2, 3, 4};
+    setup();
+    hci_con_handle_t box = tv_pair_box();
+    int before = fake_box_notified();
+    CHECK(tv_frame(TUNNEL_TYPE_TV_INPUT, UP, sizeof UP) == 0);
+    CHECK(fake_box_notified() == before + 1 && fake_box_last()[2] == 0x52);
+    fake_pass(700);
+    CHECK(tv_frame(TUNNEL_TYPE_TV_INPUT, UP, sizeof UP) == 0); // still held
+    fake_pass(700);
+    CHECK(fake_box_notified() == before + 1);
+    fake_pass(500); // silence
+    CHECK(fake_box_notified() == before + 2 && fake_box_last()[2] == 0);
+    CHECK(tv_frame(TUNNEL_TYPE_TV_INPUT, LONG, sizeof LONG) == TUNNEL_ERROR_TOO_SHORT);
+
+    fake_disconnects(box, ERROR_CODE_REMOTE_USER_TERMINATED_CONNECTION);
+    fake_pass(1000);
+    CHECK(tv_state() == TUNNEL_TV_STATE_AWAY && fake_advertises()->on);
+    CHECK(tv_frame(TUNNEL_TYPE_TV_INPUT, UP, sizeof UP) == 0); // wakes it, once it's back
+    box = fake_box_connects(BOX);
+    fake_sm_reencrypted(box, ERROR_CODE_SUCCESS);
+    fake_pass(900);
+    CHECK(tv_frame(TUNNEL_TYPE_TV_INPUT, UP, sizeof UP) == 0);
+    fake_pass(1500);
+    CHECK(tv_state() == TUNNEL_TV_STATE_READY);
+    teardown();
+}
+
+static void a_stranger_cant_pair_as_the_box(void)
+{
+    setup();
+    hci_con_handle_t box = tv_pair_box();
+    fake_disconnects(box, ERROR_CODE_REMOTE_USER_TERMINATED_CONNECTION);
+    fake_pass(1000);
+    int refused = fake_sm_declined();
+    box         = fake_box_connects(OTHER);
+    fake_sm_asks(SM_EVENT_JUST_WORKS_REQUEST, box);
+    CHECK(fake_sm_declined() == refused + 1);
+    fake_pass(10000);
+    CHECK(hci_connection_for_handle(box)->state == SEND_DISCONNECT);
+    CHECK(tv_node_is_box(0, BOX));
+    teardown();
+}
+
+static void pairing_ends_and_forgetting_makes_a_new_address(void)
+{
+    static const uint8_t FORGET = TUNNEL_TV_FORGET;
+    uint8_t              first[6];
+    setup();
+    (void)tv_pair_box();
+    memcpy(first, fake_advertises()->address, 6);
+    CHECK(tv_frame(TUNNEL_TYPE_TV_SET, &FORGET, 1) == 0);
+    CHECK(tv_state() == TUNNEL_TV_STATE_NONE && le_device_db_count() == 0);
+    fake_reset(); // and the radio went
+    fake_pass(1000);
+    CHECK(!fake_advertises()->on);
+    tv_pair_from_the_window();
+    CHECK(fake_advertises()->on && memcmp(first, fake_advertises()->address, 6) != 0);
+    fake_pass(120000);
+    CHECK(tv_state() == TUNNEL_TV_STATE_NONE && !fake_advertises()->on);
+    teardown();
+}
+
+static void waking_a_console_waits_for_the_boxs_advertising(void)
+{
+    const tunnel_switch2_wake_t wake = {.address = {1, 2, 3, 4, 5, 6}, .product_id = 0x2066, .host = {1}};
+    setup();
+    tv_pair_from_the_window();
+    uint8_t own[6];
+    memcpy(own, fake_advertises()->address, 6);
+    switch2_wake(&wake);
+    fake_pass(1000);
+    CHECK(fake_advertises()->on && memcmp(fake_advertises()->address, wake.address, 6) == 0);
+    fake_pass(5000);
+    CHECK(last_status(TUNNEL_TYPE_SWITCH2_WAKE_DONE) == TUNNEL_WAKE_SENT);
+    CHECK(fake_advertises()->on && memcmp(fake_advertises()->address, own, 6) == 0);
+    teardown();
+}
+#endif
+
 // =============================================================================
 // Main
 // =============================================================================
@@ -1142,6 +1300,13 @@ int main(void)
     RUN_TEST(a_scan_names_a_switch2_controller);
     RUN_TEST(a_switch2_controller_is_forgotten_with_all_the_others);
     RUN_TEST(the_node_wakes_a_console_as_its_controller);
+#if BLUETEETH_TV
+    RUN_TEST(a_tv_box_pairs_beside_the_controllers);
+    RUN_TEST(keys_reach_the_box_and_never_stick);
+    RUN_TEST(a_stranger_cant_pair_as_the_box);
+    RUN_TEST(pairing_ends_and_forgetting_makes_a_new_address);
+    RUN_TEST(waking_a_console_waits_for_the_boxs_advertising);
+#endif
     RUN_TEST(a_strangers_advertisements_read_no_flash);
     RUN_TEST(bonded_addresses_follow_every_change_here);
     RUN_TEST(bonded_addresses_follow_btstacks_own_changes);

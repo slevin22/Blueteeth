@@ -610,6 +610,7 @@ const hci_cmd_t hci_create_connection_cancel = {0x0408, "B"};
 const hci_cmd_t hci_le_set_random_address = {HCI_OPCODE_HCI_LE_SET_RANDOM_ADDRESS, "B"};
 const hci_cmd_t hci_le_set_advertising_parameters = {HCI_OPCODE_HCI_LE_SET_ADVERTISING_PARAMETERS, "22111B11"};
 const hci_cmd_t hci_le_set_advertising_data = {HCI_OPCODE_HCI_LE_SET_ADVERTISING_DATA, "1A"};
+const hci_cmd_t hci_le_set_scan_response_data = {HCI_OPCODE_HCI_LE_SET_SCAN_RESPONSE_DATA, "1A"};
 const hci_cmd_t hci_le_set_advertise_enable = {HCI_OPCODE_HCI_LE_SET_ADVERTISE_ENABLE, "1"};
 
 void hci_add_event_handler(btstack_packet_callback_registration_t *registration)
@@ -692,6 +693,143 @@ uint8_t hci_send_cmd(const hci_cmd_t *command, ...)
         }
     }
     return 0;
+}
+
+// =============================================================================
+// BTstack: a TV box
+// =============================================================================
+
+static bool    fake_random_named;
+static int     fake_notified;
+static uint8_t fake_notification[32];
+static int     fake_declined;
+
+static btstack_context_callback_registration_t *fake_can_send;
+
+// BTstack stops its own scan for this.
+void hci_le_random_address_set(const bd_addr_t address)
+{
+    bool scanning = fake_scanning;
+    fake_scanning = false;
+    hci_send_cmd(&hci_le_set_random_address, address);
+    fake_scanning = scanning;
+}
+
+void hci_le_set_own_address_type(uint8_t type)
+{
+    fake_random_named = type == BD_ADDR_TYPE_LE_RANDOM;
+}
+
+bool fake_names_random_address(void)
+{
+    return fake_random_named;
+}
+
+int fake_sm_declined(void)
+{
+    return fake_declined;
+}
+
+void sm_bonding_decline(hci_con_handle_t handle)
+{
+    (void)handle;
+    fake_declined++;
+}
+
+void btstack_crypto_random_generate(btstack_crypto_random_t *request, uint8_t *buffer, uint16_t size,
+                                    void (*callback)(void *), void *context)
+{
+    static uint8_t next = 1;
+    (void)request;
+    memset(buffer, next++, size);
+    callback(context);
+}
+
+void btstack_crypto_aes128_cmac_generator(btstack_crypto_aes128_cmac_t *request, const uint8_t *key, uint16_t size,
+                                          uint8_t (*get)(uint16_t), uint8_t *hash, void (*callback)(void *),
+                                          void *context)
+{
+    (void)request, (void)key, (void)size, (void)get, (void)hash, (void)callback, (void)context;
+}
+
+void att_server_init(uint8_t const *db, att_read_callback_t read, att_write_callback_t write)
+{
+    att_set_db(db);
+    att_set_read_callback(read);
+    att_set_write_callback(write);
+}
+
+uint8_t att_server_register_can_send_now_callback(btstack_context_callback_registration_t *registration,
+                                                  hci_con_handle_t handle)
+{
+    (void)handle;
+    if (fake_can_send == NULL) {
+        fake_can_send = registration;
+        while (fake_can_send != NULL) {
+            btstack_context_callback_registration_t *now = fake_can_send;
+            fake_can_send                                = NULL;
+            now->callback(now->context);
+        }
+    }
+    return ERROR_CODE_SUCCESS;
+}
+
+uint8_t att_server_notify(hci_con_handle_t handle, uint16_t attribute, const uint8_t *value, uint16_t length)
+{
+    (void)handle, (void)attribute;
+    fake_notified++;
+    memcpy(fake_notification, value, length);
+    return ERROR_CODE_SUCCESS;
+}
+
+int fake_box_notified(void)
+{
+    return fake_notified;
+}
+
+const uint8_t *fake_box_last(void)
+{
+    return fake_notification;
+}
+
+int gap_request_connection_parameter_update(hci_con_handle_t handle, uint16_t min, uint16_t max, uint16_t latency,
+                                            uint16_t timeout)
+{
+    (void)handle, (void)min, (void)max, (void)latency, (void)timeout;
+    return 0;
+}
+
+hci_con_handle_t fake_box_connects(const uint8_t address[6])
+{
+    hci_connection_t *link        = fake_link_add(address, BD_ADDR_TYPE_LE_PUBLIC);
+    link->state                   = OPEN;
+    link->con_handle              = fake_next_handle++;
+    fake_advertising.on           = false;
+    uint8_t event[FAKE_EVENT_MAX] = {HCI_EVENT_META_GAP, 34, GAP_SUBEVENT_LE_CONNECTION_COMPLETE};
+    little_endian_store_16(event, 4, link->con_handle);
+    event[6] = HCI_ROLE_SLAVE;
+    reverse_bd_addr(address, &event[8]);
+    fake_emit(fake_hci, event);
+    return link->con_handle;
+}
+
+void fake_sm_asks(uint8_t type, hci_con_handle_t handle)
+{
+    fake_sm_event(type, handle, 0);
+}
+
+// Its bond is stored under its identity, and the event says which.
+void fake_box_bonds(hci_con_handle_t handle, const uint8_t address[6])
+{
+    uint8_t   event[FAKE_EVENT_MAX] = {SM_EVENT_IDENTITY_CREATED, 20};
+    bd_addr_t identity;
+    sm_key_t  irk = {7};
+    memcpy(identity, address, BD_ADDR_LEN);
+    le_device_db_add(BD_ADDR_TYPE_LE_PUBLIC, identity, irk);
+    little_endian_store_16(event, 2, handle);
+    reverse_bd_addr(address, &event[5]);
+    reverse_bd_addr(address, &event[12]);
+    fake_emit(fake_sm, event);
 }
 
 hci_connection_t *hci_connection_for_handle(hci_con_handle_t handle)
@@ -1076,7 +1214,7 @@ uint8_t hid_host_accept_connection(uint16_t cid, hid_protocol_mode_t mode) { (vo
 uint8_t hid_host_send_get_report(uint16_t c, hid_report_type_t t, uint16_t i) { (void)c, (void)t, (void)i; return 0; }
 uint8_t hid_host_send_report(uint16_t c, uint16_t i, const uint8_t *r, uint16_t n) { (void)c, (void)i, (void)r, (void)n; return 0; }
 uint8_t hid_host_send_set_report(uint16_t c, hid_report_type_t t, uint16_t i, const uint8_t *r, uint8_t n) { (void)c, (void)t, (void)i, (void)r, (void)n; return 0; }
-void    sm_bonding_decline(hci_con_handle_t h) { (void)h; }
+void    sm_set_io_capabilities(io_capability_t c) { (void)c; }
 void    sm_just_works_confirm(hci_con_handle_t h) { (void)h; }
 void    sm_numeric_comparison_confirm(hci_con_handle_t h) { (void)h; }
 void    sm_passkey_input(hci_con_handle_t h, uint32_t p) { (void)h, (void)p; }

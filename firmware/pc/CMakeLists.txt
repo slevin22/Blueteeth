@@ -129,6 +129,8 @@ if(BLUETEETH_PC_TUNNEL)
         ${SHARED}/bt_capture.c
         ${SHARED}/bt_steps.c
         ${SHARED}/switch2_wake.c
+        ${SHARED}/tv_node.c
+        ${SHARED}/tv_report.c
         ${SHARED}/pairing.c
         ${SHARED}/room.c
         ${SHARED}/hid_kind.c
@@ -159,6 +161,7 @@ target_compile_definitions(blueteeth-pc PRIVATE
 if(BLUETEETH_PC_TUNNEL)
     target_compile_definitions(blueteeth-pc PRIVATE
         BLUETEETH_AUDIO=1 # headphones and speakers (protocol/tunnel.md §25)
+        BLUETEETH_TV=1 # a TV box's remote (§26)
         BLUETEETH_USB_LINK=1 # the tunnel code is compiled in; the link under it is pc_link_windows.c or linux/pc_link_linux.c
         BLUETEETH_VERSION_MAJOR=${BLUETEETH_VERSION_MAJOR}
         BLUETEETH_VERSION_MINOR=${BLUETEETH_VERSION_MINOR}

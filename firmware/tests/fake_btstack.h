@@ -61,6 +61,16 @@ typedef struct {
 const fake_advertising_t *fake_advertises(void);
 bool                      fake_le_scans(void);
 
+// A TV box: it connects to what the node advertises, and what it is sent. Whether BTstack names the random address
+// as the node's own, and whether links are refused a pairing.
+hci_con_handle_t fake_box_connects(const uint8_t address[6]);
+void             fake_box_bonds(hci_con_handle_t handle, const uint8_t address[6]);
+void             fake_sm_asks(uint8_t event, hci_con_handle_t handle);
+int              fake_box_notified(void);
+const uint8_t   *fake_box_last(void);
+bool             fake_names_random_address(void);
+int              fake_sm_declined(void);
+
 // The Security Manager: the bond slot of a link (-1 none), whether pairing or
 // encryption was asked for on it, and the slot the link's device had then.
 void fake_sm_set_index(hci_con_handle_t handle, int index);

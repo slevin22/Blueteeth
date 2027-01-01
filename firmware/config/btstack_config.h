@@ -30,8 +30,8 @@
 
 #ifdef ENABLE_BLE
 #define ENABLE_LE_CENTRAL
-// Nodes never advertise, but BTstack's hci.c (seen in 1.6.2) reads
-// peripheral-only state outside its #ifdef, so a central-only build fails.
+// For a TV box (tv_node.c). Without it BTstack's hci.c (seen in 1.6.2) doesn't
+// build: it reads peripheral-only state outside its #ifdef.
 #define ENABLE_LE_PERIPHERAL
 #define ENABLE_LE_SECURE_CONNECTIONS
 #define ENABLE_LE_PRIVACY_ADDRESS_RESOLUTION
@@ -70,7 +70,11 @@
 // request during a scan) from being refused at 8. Classic itself allows at
 // most 7 active links per piconet; over that the controller refuses the
 // connection, which ends like any failed connection.
+#if BLUETEETH_TV // and the box
+#define MAX_NR_HCI_CONNECTIONS      10
+#else
 #define MAX_NR_HCI_CONNECTIONS      9
+#endif
 #define MAX_NR_GATT_CLIENTS         9
 #if BLUETEETH_AUDIO // one set of headphones, and another being turned away (audio.c)
 #define MAX_NR_L2CAP_SERVICES         6
@@ -106,7 +110,7 @@
 #define NVM_NUM_LINK_KEYS         16
 
 // No malloc (standards §3.3), so the ATT database has a fixed size.
-#define MAX_ATT_DB_SIZE 512
+#define MAX_ATT_DB_SIZE 768
 
 // =============================================================================
 // Platform

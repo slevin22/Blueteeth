@@ -175,6 +175,11 @@ target_compile_definitions(test_input_queue PRIVATE
     _CRT_SECURE_NO_WARNINGS) # fopen, sscanf and rand are fine in a test
 add_test(NAME input_queue COMMAND test_input_queue)
 
+add_executable(test_tv_report test_tv_report.c ${FIRMWARE_SRC}/tv_report.c)
+target_include_directories(test_tv_report PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
+target_compile_options(test_tv_report PRIVATE ${TEST_WARNINGS})
+add_test(NAME tv_report COMMAND test_tv_report)
+
 add_executable(test_out_queue test_out_queue.c ${FIRMWARE_SRC}/out_queue.c)
 target_include_directories(test_out_queue PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
 target_compile_options(test_out_queue PRIVATE ${TEST_WARNINGS})
@@ -296,6 +301,8 @@ if(NOT MSVC)
         ${BLUETEETH_BTSTACK_PATH}/src/btstack_linked_list.c
         ${BLUETEETH_BTSTACK_PATH}/src/btstack_tlv.c
         ${BLUETEETH_BTSTACK_PATH}/src/btstack_util.c
+        ${BLUETEETH_BTSTACK_PATH}/src/ble/att_db.c
+        ${BLUETEETH_BTSTACK_PATH}/src/ble/att_db_util.c
         ${BLUETEETH_BTSTACK_PATH}/src/ble/le_device_db_tlv.c
         ${BLUETEETH_BTSTACK_PATH}/src/classic/btstack_link_key_db_tlv.c
         ${BLUETEETH_BTSTACK_PATH}/src/classic/sdp_util.c
@@ -304,6 +311,7 @@ if(NOT MSVC)
         ${BLUETEETH_BTSTACK_PATH}/3rd-party/rijndael/rijndael.c)
     set_source_files_properties(${BTSTACK_PARTS} PROPERTIES COMPILE_OPTIONS -w)
     add_executable(test_bluetooth test_bluetooth.c fake_btstack.c ${BTSTACK_PARTS}
+        ${FIRMWARE_SRC}/tv_node.c ${FIRMWARE_SRC}/tv_report.c
         ${FIRMWARE_SRC}/bonds.c
         ${FIRMWARE_SRC}/classic_pending.c
         ${FIRMWARE_SRC}/discovery.c
@@ -331,7 +339,7 @@ if(NOT MSVC)
         ${BLUETEETH_BTSTACK_PATH}/3rd-party/yxml)
     target_include_directories(test_bluetooth SYSTEM PRIVATE ${BTSTACK_TEST_INCLUDES})
     target_compile_options(test_bluetooth PRIVATE ${TEST_WARNINGS})
-    target_compile_definitions(test_bluetooth PRIVATE ENABLE_BLE ENABLE_CLASSIC BLUETEETH_USB_LINK=1)
+    target_compile_definitions(test_bluetooth PRIVATE ENABLE_BLE ENABLE_CLASSIC BLUETEETH_USB_LINK=1 BLUETEETH_TV=1)
     add_test(NAME bluetooth COMMAND test_bluetooth)
 
     # The same with what only a PC's own adapter does: sparing the radio.

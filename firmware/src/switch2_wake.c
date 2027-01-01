@@ -1,6 +1,6 @@
 // Waking a sleeping Switch 2. See switch2_wake.h.
 //
-// BTstack never advertises here, so its advertising commands are sent directly: through BTstack's own calls the random
+// BTstack never advertises by itself here, so its advertising commands are sent directly: through BTstack's own calls the random
 // address would become the one the node scans and connects with.
 
 // =============================================================================
@@ -16,6 +16,7 @@
 #include "btstack.h"
 #include "hid_le.h"
 #include "tunnel_node.h"
+#include "tv_node.h"
 
 // =============================================================================
 // Constants and state
@@ -101,6 +102,7 @@ static void wake_end(uint8_t status)
 {
     btstack_run_loop_remove_timer(&wake_timer);
     wake_resume_scan();
+    (void)tv_node_stand_aside(false);
     wake_go(WAKE_IDLE);
     wake_tell(status);
 }
@@ -164,7 +166,8 @@ static void wake_tick(btstack_timer_source_t *timer)
         wake_end(wake.step == WAKE_DISABLE ? wake.status : TUNNEL_WAKE_BUSY);
         return;
     }
-    if (wake.step != WAKE_SENDING && !wake.asked && hci_can_send_command_packet_now()) {
+    bool clear = wake.step != WAKE_ADDRESS || tv_node_stand_aside(true);
+    if (wake.step != WAKE_SENDING && !wake.asked && clear && hci_can_send_command_packet_now()) {
         wake.asked = true;
         wake_send_step();
     }

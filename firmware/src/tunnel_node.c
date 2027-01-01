@@ -40,6 +40,7 @@
 #include "bt_capture.h"
 #include "room.h"
 #include "switch2_wake.h"
+#include "tv_node.h"
 #include "switch2.h"
 #include "usb_link.h"
 #if BLUETEETH_WIFI
@@ -250,6 +251,9 @@ static void tunnel_node_send_board(void)
 #endif
 #if BLUETEETH_AUDIO
     features |= TUNNEL_BOARD_AUDIO;
+#endif
+#if BLUETEETH_TV
+    features |= TUNNEL_BOARD_TV;
 #endif
     // The serial number too: a node on a USB-serial chip (ESP32) can't give
     // it in its USB descriptor, so the service learns it here.
@@ -1137,6 +1141,9 @@ static void tunnel_node_on_sync(void)
     tunnel_node_send_slots();
 #endif
     tunnel_node_send_storage_report();
+#if BLUETEETH_TV
+    tv_node_on_sync();
+#endif
 #if BLUETEETH_CONSOLE_USB
     console_node_on_sync();
 #endif
@@ -1624,6 +1631,16 @@ void tunnel_node_on_frame(const tunnel_frame_t *frame)
     case TUNNEL_TYPE_AUDIO_VOLUME:
         tunnel_node_on_audio(frame);
         break;
+#endif
+#if BLUETEETH_TV
+    case TUNNEL_TYPE_TV_SET:
+    case TUNNEL_TYPE_TV_INPUT: {
+        uint8_t error = tv_node_on_frame(frame);
+        if (error != 0) {
+            tunnel_node_send_error(error, frame);
+        }
+        break;
+    }
 #endif
     case TUNNEL_TYPE_SCAN_START:
     case TUNNEL_TYPE_SCAN_STOP:

@@ -160,6 +160,9 @@ than its layout is an error.
 | `0xC2` | `AUDIO_DATA` | service → node | 1 (firmware 0.24.0, §25) |
 | `0xC3` | `AUDIO_VOLUME` | either | 1 (firmware 0.24.0, §25) |
 | `0xC4` | `AUDIO_STATUS` | node → service | 1 (firmware 0.24.0, §25) |
+| `0xC8` | `TV_SET` | service → node | 1 (firmware 0.25.0, §26) |
+| `0xC9` | `TV_INPUT` | service → node | 1 (firmware 0.25.0, §26) |
+| `0xCA` | `TV_STATUS` | node → service | 1 (firmware 0.25.0, §26) |
 
 In the layouts, `dev` is the node's index for a connected Bluetooth device,
 0 to 254. It's valid from that device's `DEV_CONNECTED` until its
@@ -1794,3 +1797,49 @@ service: it was changed on the device.
 
 The counts go up from the connection's start and wrap round. Input goes first at both ends: a server that has more
 than a few `AUDIO_DATA` waiting for a node drops the oldest.
+
+## 26. A TV box's remote (firmware 0.25.0)
+
+A node that sets bit 3 of `NODE_BOARD`'s features can be one Bluetooth LE device to a TV box (Google TV, Android TV):
+a keyboard, media keys, a mouse and a game controller in one (HID over GATT). It stays a normal node meanwhile: its
+controllers connect as before. A node serves one box.
+
+**Its address** there is a random one (static, Core 5.3, Vol 6, Part B, 1.3.2.1) that the node makes when it pairs and
+drops when it forgets the box. It isn't the shared identity (§15), so several nodes can each have a box of their own.
+The bond with the box stays on the node: it is never synced (§12), and a box that advertises is never taken for a
+controller.
+
+**`TV_SET`** (`0xC8`, service → node):
+
+```text
+0  1  action   1 pair: forget the box it has, and let a new one pair; 2 stop pairing; 3 forget the box
+then only for 1:
+1  2  seconds  how long a box may pair, 10 to 600
+3  n  name     what the box lists the node as: UTF-8, 1 to 20 bytes
+```
+
+Only while it pairs does the node accept a new box. Anything else that connects is turned away.
+
+**`TV_INPUT`** (`0xC9`, service → node): one report: its id u8, then exactly its bytes, little-endian.
+
+| Id | Is | Bytes |
+| --- | --- | --- |
+| 1 | keyboard | modifiers, 0, six keys (page 7), as a boot keyboard |
+| 2 | media keys | two usages u16 (page 0x0C), 0 for none |
+| 3 | mouse | buttons (bit 0 left, 1 right, 2 middle, 3 back, 4 forward), x i16, y i16, wheel i8 |
+| 4 | game controller | buttons u16, hat (0 up, clockwise to 7; 8 none), left x, left y, right x, right y u16 (centre 0x8000, down the larger), left and right trigger u8 |
+
+The controller's buttons, from bit 0: A, B, C, X, Y, Z, L1, R1, L2, R2, Select, Start, Home, L3, R3 (Linux's order, so
+Android needs no key layout of its own).
+
+Every report but the mouse's movement says all that is held. The node drops one that changes nothing, keeps up to 24
+that wait for the radio, and joins movements (and stick positions between the same buttons) into one. **Nothing sticks:**
+while anything is held the service sends it again every 300 ms, and the node lets go of everything after 1 s without a
+`TV_INPUT`, and at `SYNC`. What is pressed while the box is away waits for up to 3 s.
+
+**`TV_STATUS`** (`0xCA`, node → service), after `SYNC` and when it changes:
+
+```text
+0  1  state  0 no box; 1 pairing; 2 has a box, which isn't connected; 3 connected, not ready; 4 ready
+1  1  leds   what the box lights on a keyboard (bit 0 Num Lock, 1 Caps Lock, 2 Scroll Lock)
+```
