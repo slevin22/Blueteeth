@@ -67,6 +67,7 @@ pub mod cluster_pairing;
 pub mod computers;
 pub mod console_presets;
 pub mod console_wake;
+pub mod coverage;
 pub mod devtools;
 pub mod diagnostics;
 pub mod edit;
@@ -283,6 +284,8 @@ pub struct Shared {
     quick: quick::QuickTools,
     /// The battery level each device last said.
     batteries: batteries::Batteries,
+    /// The coverage map.
+    coverage: coverage::Coverage,
     /// Who on the network may connect.
     gate: crate::subnets::Gate,
     /// Who plays from a phone.
@@ -421,6 +424,7 @@ impl Shared {
             woken: console_wake::Woken::default(),
             quick: quick::QuickTools::default(),
             batteries: batteries::Batteries::default(),
+            coverage: coverage::Coverage::default(),
             gate: crate::subnets::Gate::default(),
             guests: Arc::default(),
             testing: testing::Testing::default(),

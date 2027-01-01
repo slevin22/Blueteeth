@@ -153,7 +153,8 @@ function body(id) {
         ['Bluetooth LE devices, such as newer Xbox controllers, go to the node with the strongest signal. Classic Bluetooth devices, such as most PlayStation and Switch controllers, go to the node they call.'],
         [b('Keep a dropped controller for'), ': if a controller drops (out of range, flat battery) and comes back through any node in time, the PC and games see a pause, not an unplug.'],
         [b('Move devices mid-session'), ' (experimental) lets a weak device go so a nearer node takes it. Choose which types move (mice, keyboards, controllers, other devices), and on a device’s page set ', b('Always'), ' or ', b('Never'), ' for that one.'],
-        ['These live in ', b('Settings → Choosing a node'), '. The ', go('#/signal', 'Signal'), ' page shows why a device connected where it did.']),
+        ['These live in ', b('Settings → Choosing a node'), '. The ', go('#/signal', 'Signal'), ' page shows why a device connected where it did.'],
+        [b('Where to put nodes'), ': walk around with a controller on ', go('#/coverage', 'Nodes → Coverage'), ' and measure where you play. It shows which node hears it best at each spot, and where none hears it well.']),
     ];
     case 'players': return [
       ul(

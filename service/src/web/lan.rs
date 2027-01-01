@@ -216,6 +216,7 @@ pub fn role_allows(role: Role, method: &str, path: &str) -> bool {
                 "/api/v1/rooms",
                 "/api/v1/button-profiles",
                 "/api/v1/guests/",
+                "/api/v1/coverage",
             ]
             .iter()
             .any(|p| lower.starts_with(p))

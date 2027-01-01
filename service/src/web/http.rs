@@ -307,6 +307,10 @@ pub enum Route {
     Popup(Option<u64>),
     /// `POST /api/v1/programs/<PC>`.
     ListPrograms(String),
+    /// `POST /api/v1/coverage` ([`super::coverage`]).
+    AddSpot,
+    /// `DELETE /api/v1/coverage/<id>`, or all of them.
+    RemoveSpot(Option<String>),
     /// `POST /api/v1/button-profiles` ([`super::buttons`]).
     AddButtons,
     /// `PATCH /api/v1/button-profiles/<id>`.
@@ -1935,6 +1939,8 @@ impl Window {
                 ok(&next)
             }
             Route::ListPrograms(id) => self.list_programs(&id, passed_on),
+            Route::AddSpot => self.quick_edit(&request.body, |s, b| s.add_spot(b)),
+            Route::RemoveSpot(id) => refusable(self.shared.remove_spot(id.as_deref()), 200),
             Route::AddButtons => self.quick_edit(&request.body, |s, b| s.add_button_profile(b)),
             Route::PatchButtons(id) => {
                 self.quick_edit(&request.body, |s, b| s.patch_button_profile(&id, b))
@@ -2070,6 +2076,7 @@ impl Window {
             Asker::Pc | Asker::PcLimited => None,
             Asker::Lan(id) => Some(id.as_str()),
         };
+        state["coverage"] = self.shared.coverage_json();
         state["guests"] = self.shared.guests().json(Instant::now());
         let admin = role == lan::Role::Admin;
         if !admin {
@@ -2869,6 +2876,12 @@ pub fn route(method: &str, url: &str) -> Route {
             ["programs", id] if crate::computers::is_computer_id(id) => {
                 only("POST", Route::ListPrograms((*id).to_owned()))
             }
+            ["coverage"] => match method {
+                "POST" => Route::AddSpot,
+                "DELETE" => Route::RemoveSpot(None),
+                _ => Route::WrongMethod,
+            },
+            ["coverage", id] => only("DELETE", Route::RemoveSpot(Some((*id).to_owned()))),
             ["button-profiles"] => only("POST", Route::AddButtons),
             ["button-profiles", id] if quick::valid_id(id) => match method {
                 "PATCH" => Route::PatchButtons((*id).to_owned()),

@@ -610,6 +610,10 @@ export async function fetchSignal(address) {
   }
 }
 
+// The coverage map's spots (pages/coverage.js): one of the same name is replaced; removeSpot(null) removes all.
+export const saveSpot = async (spot) => !!await act('coverage', 'POST', '/coverage', spot);
+export const removeSpot = (id) => act('coverage', 'DELETE', '/coverage' + (id ? '/' + id : ''));
+
 // What a node's radio heard and carried, each second after number `after`; it reports while this is asked for.
 export const fetchRadio = (node, after) => backend.get('/radio?node=' + encodeURIComponent(node) + '&after=' + after);
 

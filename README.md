@@ -248,7 +248,7 @@ themselves: see [docs/rename.md](docs/rename.md).
 | Run a server without a desktop | [Headless server](docs/headless.md) |
 | Connect Home Assistant | [MQTT](docs/mqtt.md) |
 | Use several PCs | [Quick switching](docs/quick-switching.md) · [Clusters](docs/clustering.md) · [Several computers](docs/multi-computer.md) |
-| Understand room choosing | [Room choosing](docs/room-choosing.md) |
+| Understand room choosing | [Room choosing](docs/room-choosing.md) · [Coverage map](docs/coverage.md) |
 | Update nodes | [Signed updates](docs/ota.md) |
 | Use a PC's own adapter as a node | [Software node](docs/software-node.md) |
 | Build, test and package | [Building](docs/building.md) · [Packaging](docs/packaging.md) · [Releases](docs/releases.md) |

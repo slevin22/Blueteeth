@@ -111,6 +111,11 @@ export function createBackend() {
     serial_flash: null,
     esp32_boards: [{ sdk: 'esp32_atom_u', name: 'M5Stack ATOM U (ESP32)', version: '0.11.26' }],
     firmware_available: '0.11.18',
+    coverage: fresh ? [] : [
+      { id: '0c0c0c01', name: 'Sofa', device: 'Xbox Wireless Controller', at: Date.now() / 1000 - 7200, all_nodes: true, readings: { [A]: -52, [B]: -71 } },
+      { id: '0c0c0c02', name: 'Kitchen table', device: 'Xbox Wireless Controller', at: Date.now() / 1000 - 7100, all_nodes: true, readings: { [A]: -74, [B]: -81 } },
+      { id: '0c0c0c03', name: 'Balcony', device: 'Xbox Wireless Controller', at: Date.now() / 1000 - 7000, all_nodes: true, readings: { [A]: -90 } },
+    ],
     guests: { can: !fresh, most: 4, open_s: null, playing: [] },
     reach: { local: ['192.168.1.0/24'], refused: fresh ? [] : [{ ip: '192.168.20.31', subnet: '192.168.20.0/24', window: false, blocked: false, times: 14, ago_s: 75 }] },
     rebalance: { moving: null, checking: false, last: null, too_old: [] },
@@ -1071,7 +1076,7 @@ export function createBackend() {
         d.bluetooth_reconnect = 'asked';
         const node = d.node;
         setTimeout(() => { d.bluetooth_reconnect = 'dropped'; Object.assign(d, { connected: false, node: null, reports_per_s: 0, last_battery: d.battery == null ? d.last_battery : { percent: d.battery, ago_s: 0 } }); recompute(); }, 700);
-        setTimeout(() => { d.bluetooth_reconnect = 'back'; Object.assign(d, { connected: true, node, reports_per_s: 66 }); recompute(); }, 3500);
+        setTimeout(() => { d.bluetooth_reconnect = 'back'; Object.assign(d, { connected: true, node, reports_per_s: 66 }); if (d.room) d.room.ago_s = 0; recompute(); }, 3500);
         setTimeout(() => { d.bluetooth_reconnect = null; }, 60000);
         return { reconnecting: true };
       }
@@ -1226,6 +1231,13 @@ export function createBackend() {
         state.node_wifi.saved = method === 'DELETE' ? null : { ssid: body.ssid, open: !body.password };
         return {};
       }
+      if (path === '/coverage' && method === 'POST') {
+        const old = state.coverage.findIndex((x) => x.name.toLowerCase() === body.name.trim().toLowerCase());
+        const spot = { ...body, name: body.name.trim(), id: old < 0 ? Math.floor(Math.random() * 2 ** 32).toString(16).padStart(8, '0') : state.coverage[old].id, at: Date.now() / 1000 };
+        if (old < 0) state.coverage.push(spot); else state.coverage[old] = spot;
+        return { id: spot.id };
+      }
+      if (path.startsWith('/coverage') && method === 'DELETE') { state.coverage = path === '/coverage' ? [] : state.coverage.filter((x) => x.id !== path.slice(10)); return {}; }
       // Phones that play: one joins a few seconds after the code is shown.
       if (path === '/guests/invite') {
         state.guests.open_s = method === 'POST' ? 600 : null;
