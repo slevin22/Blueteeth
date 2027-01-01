@@ -120,7 +120,7 @@ export function createBackend() {
     ],
     guests: { on: true, can: !fresh, why: fresh ? 'This PC plays no devices, and there’s no other to play on now' : null, types: !fresh, may_add: !asked.has('operator') && !asked.has('readonly') && !asked.has('limited'), most: 4, open_s: null, playing: [] },
     reach: { local: ['192.168.1.0/24'], refused: fresh ? [] : [{ ip: '192.168.20.31', subnet: '192.168.20.0/24', window: false, blocked: false, times: 14, ago_s: 75 }] },
-    rebalance: { moving: null, checking: false, last: null, too_old: [] },
+    rebalance: { moving: null, checking: false, last: null, too_old: [], on_wifi: fresh ? [] : ['COUCH-PC'] },
     node_wifi: { saved: { ssid: 'HomeNet', open: false }, client: false, change: null },
     pairing: { scan: null, pair: null },
     tvs: fresh ? [] : [{ id: '5b0e77a1', name: 'Living room TV', game: false, node: A, bluetooth: 'ready', network: null, way: 'bluetooth', ready: true },

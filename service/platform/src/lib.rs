@@ -7,6 +7,8 @@
 #![warn(clippy::undocumented_unsafe_blocks)]
 
 #[cfg(windows)]
+pub mod card;
+#[cfg(windows)]
 pub mod peer;
 #[cfg(windows)]
 pub mod window;

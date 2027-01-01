@@ -570,6 +570,9 @@ Off by default (Network → Wi-Fi → Rebalance nodes, one setting for the clust
 
 - The server that chooses rooms does it. It counts every minute where each node's devices play and which servers are
   online, off or on, and shares the counts of the last 31 days, so another server can go on with them.
+- A server whose only network connection is Wi-Fi is left out while any other can take the node, also if the node's
+  devices play there most (owner, 2027-01-01): what a node sends would go through the air twice. Each server says so of
+  itself; one with a cable as well counts as wired. One before 0.9.8-dev.103 doesn't say, and counts as wired.
 - Each question keeps only the servers nearly as good as the best: where the node's devices played most (an hour,
   and a fifth of all its play, count as clearly more), which are online more (by a fifth of the time, once a day was
   watched), which has the fewest nodes (by two). A node moves only if its server isn't among them.

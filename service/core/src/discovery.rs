@@ -410,31 +410,45 @@ pub fn is_virtual(name: &str, mac: Option<[u8; 6]>) -> bool {
         || mac.is_some_and(|m| VIRTUAL_OUIS.iter().any(|oui| m[..3] == oui[..]))
 }
 
+/// Each up, non-virtual interface with an IPv4 address, and where beacons go
+/// from it. None if they can't be listed.
+fn lan_interfaces() -> Vec<(if_addrs::Interface, Target)> {
+    let all = if_addrs::get_if_addrs().unwrap_or_else(|e| {
+        debug!("discovery: can't list the network interfaces: {e}");
+        Vec::new()
+    });
+    all.into_iter()
+        .filter(|i| i.is_oper_up() && !i.is_p2p() && !i.is_loopback())
+        .filter(|i| !is_virtual(&i.name, i.mac_addr().map(|m| m.0)))
+        .filter_map(|i| {
+            let target = match &i.addr {
+                if_addrs::IfAddr::V4(v4) => beacon_target(v4.ip, v4.netmask)?,
+                if_addrs::IfAddr::V6(_) => return None,
+            };
+            Some((i, target))
+        })
+        .collect()
+}
+
+/// The network cards this computer is on a network with now: each one's name,
+/// and its number in the system.
+#[must_use]
+pub fn lan_cards() -> Vec<(String, Option<u32>)> {
+    let all = lan_interfaces().into_iter();
+    all.map(|(card, _)| (card.name, card.index)).collect()
+}
+
 /// Where this round's beacons go: each up, non-virtual IPv4 interface's
 /// [`beacon_target`] (one per address). If the interfaces can't be listed,
 /// or none is left, [`lan_addresses`] to `255.255.255.255`.
 #[must_use]
 pub fn targets() -> Vec<Target> {
-    let listed = match if_addrs::get_if_addrs() {
-        Ok(interfaces) => interfaces
-            .iter()
-            .filter(|i| i.is_oper_up() && !i.is_p2p() && !i.is_loopback())
-            .filter(|i| !is_virtual(&i.name, i.mac_addr().map(|m| m.0)))
-            .filter_map(|i| match &i.addr {
-                if_addrs::IfAddr::V4(v4) => beacon_target(v4.ip, v4.netmask),
-                if_addrs::IfAddr::V6(_) => None,
-            })
-            .fold(Vec::new(), |mut all, t| {
-                if !all.contains(&t) {
-                    all.push(t);
-                }
-                all
-            }),
-        Err(e) => {
-            debug!("discovery: can't list the network interfaces ({e}); broadcasting");
-            Vec::new()
+    let mut listed = Vec::new();
+    for (_, target) in lan_interfaces() {
+        if !listed.contains(&target) {
+            listed.push(target);
         }
-    };
+    }
     if !listed.is_empty() {
         return listed;
     }

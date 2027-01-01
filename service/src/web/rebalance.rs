@@ -1,6 +1,7 @@
 //! Rebalancing (docs/clustering.md, "Rebalance"): Wi-Fi nodes without a home
 //! server move, while nothing is connected to them, to the server that suits
-//! them best: the one their devices play on most, then one that is online
+//! them best: one that isn't on Wi-Fi itself, if there is any, as everything
+//! would go through the air twice; of those the one their devices play on most, then one that is online
 //! most, then the one with the fewest nodes. A console's node goes where the
 //! nodes are that the controllers played on it connect through.
 //!
@@ -24,7 +25,7 @@
 //! - `POST /api/v1/rebalance` looks at every node now.
 //! - The state's `rebalance`, for an administrator: `{"moving": {"serial",
 //!   "to"}, "checking", "last": {"at", "by_hand", "moved": [{"serial", "to",
-//!   "ok"}]}, "too_old": [name, …]}`.
+//!   "ok"}]}, "too_old": [name, …], "on_wifi": [name, …]}`.
 
 // =============================================================================
 // Imports
@@ -72,6 +73,8 @@ const IDLE_FOR: Duration = Duration::from_secs(15 * 60);
 /// How long a move may take. The server that let the node go takes it back
 /// after 30 s if it calls there.
 const MOVE_FOR: Duration = Duration::from_secs(75);
+/// How often this server looks whether it's on Wi-Fi itself.
+const CARDS_EVERY: Duration = Duration::from_secs(60);
 /// A node moved less than this ago isn't moved again by itself.
 const REST_MS: u64 = DAY_MS;
 /// Nor to a server it couldn't reach less than this ago.
@@ -183,6 +186,8 @@ struct Said {
 pub(super) struct Rebalance {
     runner: Mutex<Runner>,
     said: Mutex<Said>,
+    /// Whether this server is on Wi-Fi itself, and when it looked.
+    on_wifi: Mutex<Option<(bool, Instant)>>,
 }
 
 // =============================================================================
@@ -244,6 +249,31 @@ fn better(
     let to = left.iter().min_by_key(|s| (count(s), s.as_str()))?;
     // One more there and one less here must still be better.
     (!here(&left) || count(to) + 2 <= count(now_at)).then(|| ((*to).clone(), why))
+}
+
+/// The `servers` without those `on_wifi`, unless there is no other.
+fn wired_first(
+    mut servers: BTreeMap<String, usize>,
+    on_wifi: &BTreeSet<String>,
+) -> BTreeMap<String, usize> {
+    if servers.keys().any(|id| !on_wifi.contains(id)) {
+        servers.retain(|id, _| !on_wifi.contains(id));
+    }
+    servers
+}
+
+/// Whether this computer's only way to the network is Wi-Fi. One that has a
+/// cable too is not on Wi-Fi.
+fn only_on_wifi() -> bool {
+    let cards = crate::discovery::lan_cards();
+    #[cfg(windows)]
+    let wifi =
+        |(_, index): &(String, Option<u32>)| index.is_some_and(blueteeth_platform::card::is_wifi);
+    #[cfg(not(windows))]
+    let known = crate::wifi_scan::wifi_interfaces(std::path::Path::new("/sys/class/net"));
+    #[cfg(not(windows))]
+    let wifi = |(name, _): &(String, Option<u32>)| known.contains(name);
+    !cards.is_empty() && cards.iter().all(wifi)
 }
 
 /// Whether what was last noted of a node (`noted`, a [`MOVED`] item) keeps it
@@ -372,6 +402,7 @@ impl Shared {
             "moving": moving.map(|(serial, to)| json!({ "serial": serial, "to": to })),
             "checking": said.checking,
             "last": said.last,
+            "on_wifi": self.is_on_wifi(),
         })
     }
 
@@ -392,7 +423,32 @@ impl Shared {
             json = json!({ "moving": null, "checking": false, "last": null });
         }
         json["too_old"] = json!(self.servers_too_old());
+        let hub = self.computers();
+        let on_wifi = self.servers_on_wifi();
+        let names = on_wifi.iter().filter_map(|id| {
+            (*id == hub.own_id())
+                .then(|| hub.this_shown())
+                .or_else(|| hub.name_of(id))
+        });
+        json["on_wifi"] = names.collect();
         json
+    }
+
+    fn is_on_wifi(&self) -> bool {
+        lock(&self.rebalance.on_wifi).is_some_and(|(on, _)| on)
+    }
+
+    /// The servers that are on Wi-Fi themselves. One of a version that doesn't
+    /// say so isn't among them.
+    fn servers_on_wifi(&self) -> BTreeSet<String> {
+        let others = self.computers().remote_status().into_iter();
+        let others = others
+            .filter(|(id, _, s)| {
+                s["rebalance"]["on_wifi"] == true && !self.computers().is_client(id)
+            })
+            .map(|(id, ..)| id);
+        let own = self.is_on_wifi().then(|| self.computers().own_id());
+        others.chain(own).collect()
     }
 
     /// `POST /api/v1/rebalance`: has the server that moves nodes look at all
@@ -423,6 +479,14 @@ impl Shared {
 
     /// Counts, and moves nodes; called once a second.
     pub fn rebalance_tick(&self, now: Instant, now_ms: u64) {
+        let looked = *lock(&self.rebalance.on_wifi);
+        if looked.is_none_or(|(_, at)| now.saturating_duration_since(at) >= CARDS_EVERY) {
+            let on = only_on_wifi();
+            *lock(&self.rebalance.on_wifi) = Some((on, now));
+            if looked.is_some_and(|(before, _)| before != on) {
+                self.state_changed();
+            }
+        }
         let sharing = self.computers().sharing();
         if !sharing.started() || sharing.adopting() {
             return;
@@ -552,6 +616,8 @@ impl Shared {
             let has = nodes.iter().filter(|n| n.wifi && n.by == **id).count();
             servers.insert(id.clone(), has);
         }
+        let on_wifi = self.servers_on_wifi();
+        let servers = wired_first(servers, &on_wifi);
         let items = hub.sharing().under(DAY);
         let mut seen = history(items.iter().map(|(_, item)| item), now_ms / DAY_MS);
         seen.add(&runner.count);
@@ -573,6 +639,12 @@ impl Shared {
             if !runner.by_hand && rests(noted.as_ref(), Some(&to), now_ms) {
                 continue;
             }
+            let off_wifi = on_wifi.contains(&node.by) && !on_wifi.contains(&to);
+            let why = if off_wifi {
+                "its server is on Wi-Fi itself"
+            } else {
+                why
+            };
             let name = hub.name_of(&to).unwrap_or_else(|| to.clone());
             info!("rebalance: node {serial} moves to {name}: {why}");
             lock(&self.rebalance.said).moving = Some((serial.clone(), to.clone()));
@@ -685,6 +757,22 @@ mod tests {
         let to = goes(TV, &[(TV, 3), (LAPTOP, 1)], &[], &seen);
         assert_eq!(to.as_deref(), Some(LAPTOP));
         assert_eq!(goes(TV, &even, &[], &seen), None);
+    }
+
+    #[test]
+    fn a_server_on_wifi_is_used_only_if_there_is_no_other() {
+        let seen = watched(&[(TV, 10_000), (DESK, 10_000), (LAPTOP, 10_000)]);
+        let all = map(&[(TV, 4), (DESK, 1), (LAPTOP, 0)]);
+        let played = map(&[(LAPTOP, 5_000), (TV, 900)]);
+        let wifi = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect();
+        let to = |at: &str, on_wifi: &[&str]| {
+            let servers = wired_first(all.clone(), &wifi(on_wifi));
+            better(at, &servers, Some(&played), &seen).map(|(to, _)| to)
+        };
+        assert_eq!(to(TV, &[]).as_deref(), Some(LAPTOP), "played on most");
+        assert_eq!(to(LAPTOP, &[LAPTOP]).as_deref(), Some(TV));
+        assert_eq!(to(TV, &[LAPTOP]), None, "it's well there");
+        assert_eq!(to(LAPTOP, &[TV, DESK, LAPTOP]), None, "all are");
     }
 
     #[test]
@@ -852,6 +940,35 @@ mod tests {
         let last = &shared.rebalance_status()["last"];
         assert_eq!(last["moved"][0]["ok"], true);
         assert_eq!(last["by_hand"], false);
+    }
+
+    #[test]
+    fn a_node_leaves_a_server_that_is_on_wifi() {
+        let shared = cluster();
+        // Its devices play on the desk PC most, but that is on Wi-Fi.
+        let on_wifi = |desk: bool, here: bool| {
+            let status = json!({"nodes": [], "devices": [],
+                                "rebalance": {"moving": null, "on_wifi": desk}});
+            shared.computers().linked_in_a_test(TV, DESK, status);
+            shared.state_changed();
+            // Not to be looked at again in this test.
+            let later = Instant::now() + Duration::from_secs(3600);
+            *lock(&shared.rebalance.on_wifi) = Some((here, later));
+        };
+        let start = Instant::now();
+        let asked = |s: u64| {
+            shared.rebalance_now().unwrap();
+            shared.rebalance_tick(start + Duration::from_secs(s), TODAY * DAY_MS + s * 1000);
+            shared.rebalanced_to(NODE)
+        };
+        on_wifi(true, false);
+        shared.rebalance_tick(start, TODAY * DAY_MS);
+        assert_eq!(asked(1), None);
+        assert_eq!(shared.rebalance_json()["on_wifi"], json!([DESK]));
+        on_wifi(true, true);
+        // Asks are told apart by their time.
+        std::thread::sleep(Duration::from_millis(5));
+        assert_eq!(asked(2).as_deref(), Some(DESK), "both are: as before");
     }
 
     #[test]

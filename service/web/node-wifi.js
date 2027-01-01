@@ -113,8 +113,9 @@ export function rebalance(st) {
     : !last ? null : (last.by_hand ? 'Last looked ' : 'Last looked by itself ') + agoText(Math.max(0, (Date.now() - new Date(last.at).getTime()) / 1000)) + (last.moved.length ? ':' : '. No node needed to move, or could.');
   return h('div', { class: 'raisedbox', 'data-key': 'rebalance' },
     h('h3', { class: 'h3' }, 'Rebalance nodes'),
-    h('p', { class: 'sm muted' }, 'Moves Wi-Fi nodes without a home server, while nothing is connected to them: to the server their devices play on most, then to one that’s online more, then to one with fewer nodes. A console’s node goes where the controllers played on it connect, and only while nobody plays on it. A node is offline for about 15 s while it moves, and its console loses its controllers.'),
+    h('p', { class: 'sm muted' }, 'Moves Wi-Fi nodes without a home server, while nothing is connected to them: to a server with a network cable if there is one, then to the one their devices play on most, then to one that’s online more, then to one with fewer nodes. A console’s node goes where the controllers played on it connect, and only while nobody plays on it. A node is offline for about 15 s while it moves, and its console loses its controllers.'),
     old.length ? notice('Upgrade Blueteeth first on ' + andList(old) + '.') : null,
+    (r.on_wifi || []).length ? h('p', { class: 'sm' }, 'Chosen only if there’s no other, being on Wi-Fi: ' + andList(r.on_wifi) + '.') : null,
     group({ label: 'Rebalance nodes by itself', value: on, disabled: on == null, onPick: (v) => patchSettings({ network: { rebalance: v } }, 'network'), options: [[false, 'Off'], [true, 'On']] }),
     h('p', { class: 'note' }, 'On: it looks every hour, and moves a node that was idle for 15 minutes, at most once a day. Blueteeth learns where devices play from now on, so it chooses best after about a week.'),
     h('button', { type: 'button', class: 'act solid self', disabled: !!old.length || r.checking, onclick: now }, 'Rebalance now'),
