@@ -68,13 +68,9 @@ static void light_pwm_start(uint pin, bool inverted)
     float       div    = (float)clock_get_hz(clk_sys) / (float)(LIGHT_PWM_HZ * (LIGHT_PWM_TOP + 1));
     pwm_config_set_clkdiv(&config, div < 1.0f ? 1.0f : div);
     pwm_config_set_wrap(&config, LIGHT_PWM_TOP);
-    if (pwm_gpio_to_channel(pin) == PWM_CHAN_A) {
-        pwm_config_set_output_polarity(&config, inverted, false);
-    } else {
-        pwm_config_set_output_polarity(&config, false, inverted);
-    }
-    // The slice's other pin isn't ours: only this channel's polarity and
-    // level are set, and the slice's counter settings (the same for both).
+    // pwm_init() sets the whole slice. Its other pin may be another of the
+    // light's colours, started before, so both get the light's polarity.
+    pwm_config_set_output_polarity(&config, inverted, inverted);
     pwm_init(slice, &config, true);
     pwm_set_gpio_level(pin, 0);
 }

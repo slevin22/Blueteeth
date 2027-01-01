@@ -20,6 +20,7 @@
 #include "radio.h"
 #include "report_log.h"
 #include "room.h"
+#include "switch2.h"
 #include "switch2_wake.h"
 #include "test_harness.h"
 #include "tunnel_node.h"
@@ -127,6 +128,15 @@ static bond_record_t classic_bond(const uint8_t address[6], uint8_t fill)
     memcpy(record.as.classic.address, address, 6);
     memset(record.as.classic.link_key, fill, sizeof record.as.classic.link_key);
     return record;
+}
+
+// Over half of what a 32-bit count of ms can tell apart (24.8 days), a day at
+// a time: fake_pass() can't tell more apart either.
+static void weeks_pass(void)
+{
+    for (int day = 0; day < 26; day++) {
+        fake_pass(24u * 3600 * 1000);
+    }
 }
 
 static uint8_t from_service(uint8_t type, const uint8_t *payload, size_t length)
@@ -483,6 +493,63 @@ static void a_link_that_goes_by_itself_isnt_held_against_the_device(void)
     teardown();
 }
 
+static void a_device_refused_once_isnt_refused_again_weeks_later(void)
+{
+    setup();
+    bond_record_t pad = le_bond(PAD, 0x11);
+    CHECK(push(&pad) == TUNNEL_BOND_PUSH_STORED);
+    fake_le_advertises(BD_ADDR_TYPE_LE_PUBLIC, PAD);
+    hci_con_handle_t handle = fake_le_connects();
+    fake_sm_set_index(handle, bonds_le_lookup(0, PAD));
+    fake_sm_reencrypted(handle, ERROR_CODE_PIN_OR_KEY_MISSING);
+    fake_disconnects(handle, ERROR_CODE_CONNECTION_TERMINATED_BY_LOCAL_HOST);
+    CHECK(room_refusing(TUNNEL_TRANSPORT_LE, PAD));
+    weeks_pass();
+    CHECK(!room_refusing(TUNNEL_TRANSPORT_LE, PAD));
+    teardown();
+}
+
+static void pairing_a_device_ends_the_services_connect_to_it(void)
+{
+    setup();
+    bond_record_t pad = le_bond(PAD, 0x11);
+    CHECK(push(&pad) == TUNNEL_BOND_PUSH_STORED);
+    service_decides();
+    connect_device(PAD);
+    CHECK(connecting_to(PAD));
+    pair(TUNNEL_TRANSPORT_LE, BD_ADDR_TYPE_LE_PUBLIC, PAD);
+    CHECK(last_status(TUNNEL_TYPE_CONNECT_FAILED) == TUNNEL_CONNECT_PAIRING);
+    CHECK(fake_le_was_cancelled());
+    fake_le_cancel_ends();
+    fake_pass(300);
+    CHECK(connecting_to(PAD)); // to pair
+    fake_pass(5000);           // the CONNECT's 5 s are over
+    CHECK(connecting_to(PAD) && !fake_le_was_cancelled());
+    CHECK(sent_count(TUNNEL_TYPE_CONNECT_FAILED) == 1);
+    CHECK(sent_count(TUNNEL_TYPE_PAIR_RESULT) == 0);
+    teardown();
+}
+
+static void a_waiting_connect_doesnt_start_while_pairing(void)
+{
+    setup();
+    bond_record_t pad   = le_bond(PAD, 0x11);
+    bond_record_t other = le_bond(OTHER, 0x22);
+    CHECK(push(&pad) == TUNNEL_BOND_PUSH_STORED && push(&other) == TUNNEL_BOND_PUSH_STORED);
+    service_decides();
+    connect_device(PAD);
+    connect_device(OTHER); // waits for the first
+    pair(TUNNEL_TRANSPORT_LE, BD_ADDR_TYPE_LE_PUBLIC, PAD);
+    fake_le_cancel_ends();
+    CHECK(!connecting_to(OTHER));
+    fake_pass(300);
+    CHECK(connecting_to(PAD)); // to pair
+    fake_pass(5000);
+    CHECK(connecting_to(PAD));
+    CHECK(sent_count(TUNNEL_TYPE_CONNECT_FAILED) == 2); // the other's time is up
+    teardown();
+}
+
 // =============================================================================
 // Tests: Classic
 // =============================================================================
@@ -539,6 +606,28 @@ static void a_paired_device_that_lost_its_key_pairs_from_the_window(void)
     CHECK(last_status(TUNNEL_TYPE_PAIR_RESULT) == TUNNEL_PAIR_OK);
     CHECK(push(&old) == TUNNEL_BOND_PUSH_PAIRING);
     CHECK(bonds_has(&made));
+    weeks_pass(); // over long ago, and still
+    CHECK(push(&old) == TUNNEL_BOND_PUSH_STORED);
+    teardown();
+}
+
+static void a_device_refused_by_the_owner_is_asked_about_weeks_later(void)
+{
+    setup();
+    node_settings_set_unknown_devices(TUNNEL_UNKNOWN_DEVICES_ASK);
+    CHECK(pairing_unknown_may_ask(OTHER));
+    tunnel_unknown_device_t device = {.transport = TUNNEL_TRANSPORT_LE};
+    memcpy(device.address, OTHER, 6);
+    CHECK(pairing_unknown_ask(&device));
+    uint8_t answer[7];
+    memcpy(answer, OTHER, 6);
+    answer[6] = TUNNEL_UNKNOWN_REFUSE;
+    CHECK(from_service(TUNNEL_TYPE_UNKNOWN_ANSWER, answer, sizeof answer) == 0);
+    CHECK(!pairing_unknown_may_ask(OTHER));
+    fake_pass(59000);
+    CHECK(!pairing_unknown_may_ask(OTHER));
+    weeks_pass();
+    CHECK(pairing_unknown_may_ask(OTHER));
     teardown();
 }
 
@@ -727,6 +816,21 @@ static void a_scan_names_a_switch2_controller(void)
     size_t length = sizeof name - 1;
     CHECK(result != NULL && result->length > length &&
           memcmp(&result->payload[result->length - length], name, length) == 0);
+    teardown();
+}
+
+static void a_switch2_controller_is_forgotten_with_all_the_others(void)
+{
+    static const uint8_t ad[] = {0x02, 0x01, 0x06, 0x13, 0xFF, 0x53, 0x05, 0x01, 0x00, 0x03, 0x7E, 0x05,
+                                 0x66, 0x20, 0x00, 0x01, 0x00, 0,    0,    0,    0,    0,    0};
+    setup();
+    fake_le_advertises_data(PAD, ad, sizeof ad);
+    CHECK(!switch2_is_ours(PAD) && switch2_claim(PAD));
+    CHECK(switch2_is_ours(PAD));
+    bonds_forget_all();
+    CHECK(!switch2_is_ours(PAD));
+    fake_le_advertises_data(PAD, ad, sizeof ad);
+    CHECK(!connecting_to(PAD));
     teardown();
 }
 
@@ -1020,10 +1124,14 @@ int main(void)
     RUN_TEST(a_cancel_without_an_end_doesnt_block_connecting);
     RUN_TEST(a_device_that_refuses_its_keys_is_dropped_and_left_alone);
     RUN_TEST(the_service_hears_when_a_chosen_device_cant_be_used);
+    RUN_TEST(a_device_refused_once_isnt_refused_again_weeks_later);
+    RUN_TEST(pairing_a_device_ends_the_services_connect_to_it);
+    RUN_TEST(a_waiting_connect_doesnt_start_while_pairing);
     RUN_TEST(a_link_that_goes_by_itself_isnt_held_against_the_device);
     RUN_TEST(a_paired_address_that_pairs_anew_is_refused);
     RUN_TEST(a_paired_address_that_pairs_anew_is_asked_about);
     RUN_TEST(a_paired_device_that_lost_its_key_pairs_from_the_window);
+    RUN_TEST(a_device_refused_by_the_owner_is_asked_about_weeks_later);
     RUN_TEST(classic_pairing_lets_go_of_a_connected_device_first);
     RUN_TEST(cancelling_a_classic_pairing_keeps_the_old_bond);
     RUN_TEST(a_device_that_opens_hid_again_is_announced_again);
@@ -1032,6 +1140,7 @@ int main(void)
     RUN_TEST(a_device_whose_call_failed_is_answered_the_other_way);
     RUN_TEST(a_scan_started_again_looks_for_classic_devices_too);
     RUN_TEST(a_scan_names_a_switch2_controller);
+    RUN_TEST(a_switch2_controller_is_forgotten_with_all_the_others);
     RUN_TEST(the_node_wakes_a_console_as_its_controller);
     RUN_TEST(a_strangers_advertisements_read_no_flash);
     RUN_TEST(bonded_addresses_follow_every_change_here);

@@ -232,8 +232,20 @@ static room_refused_t *room_refused_get(uint8_t transport, const uint8_t address
     return pick;
 }
 
+// Frees the entries that no longer matter. Kept, a time that passed over 24.8
+// days ago reads as one to come, and the device would be refused again.
+static void room_refused_tidy(uint32_t now)
+{
+    for (int i = 0; i < ROOM_MAX_REFUSED; i++) {
+        if (!room_refused_live(&room_refused[i], now)) {
+            room_refused[i].used = false;
+        }
+    }
+}
+
 static void room_refuse(uint8_t transport, const uint8_t address[6], uint8_t seconds, bool handoff)
 {
+    room_start(); // its timer frees the entry
     room_refused_t *entry = room_refused_get(transport, address);
     uint32_t        now   = room_now();
     entry->until_ms       = now + (uint32_t)seconds * 1000u;
@@ -383,10 +395,10 @@ static room_connect_t *room_connect_find(const uint8_t address[6])
     return NULL;
 }
 
-// Starts the oldest waiting CONNECT if hid_le is free.
+// Starts the oldest waiting CONNECT if hid_le is free and nothing is pairing.
 static void room_connect_next(void)
 {
-    if (hid_le_busy()) {
+    if (hid_le_busy() || pairing_busy()) {
         return;
     }
     room_connect_t *next = NULL;
@@ -571,6 +583,7 @@ static void room_tick(btstack_timer_source_t *timer)
     }
     room_check_connects(now);
     room_check_tick(now);
+    room_refused_tidy(now);
     btstack_run_loop_set_timer(timer, ROOM_TICK_MS);
     btstack_run_loop_add_timer(timer);
 }
@@ -724,6 +737,24 @@ void room_print_status(void)
             printf("[room] CONNECT %s %s\n", bd_addr_to_str(room_connects[i].asked.address),
                    room_connects[i].started ? "connecting" : "waiting");
         }
+    }
+}
+
+// =============================================================================
+// Public API: pairing
+// =============================================================================
+
+void room_pairing_starts(const uint8_t address[6], const uint8_t identity[6])
+{
+    for (int i = 0; i < ROOM_MAX_CONNECTS; i++) {
+        room_connect_t *entry = &room_connects[i];
+        if (!entry->used || (memcmp(entry->target, address, BD_ADDR_LEN) != 0 &&
+                             memcmp(entry->asked.address, identity, BD_ADDR_LEN) != 0)) {
+            continue;
+        }
+        tunnel_connect_t asked = entry->asked;
+        entry->used            = false;
+        room_send_failed(&asked, TUNNEL_CONNECT_PAIRING);
     }
 }
 

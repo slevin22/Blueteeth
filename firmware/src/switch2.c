@@ -537,6 +537,9 @@ void switch2_disconnected(hci_con_handle_t handle, uint8_t reason)
 
 void switch2_forget_all(void)
 {
+    for (int i = 0; i < SWITCH2_MAX_SEEN; i++) {
+        switch2_seen[i].claimed = false;
+    }
     switch2_known_count = 0;
     switch2_known_store();
 }

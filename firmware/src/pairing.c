@@ -16,6 +16,7 @@
 #include "hid_classic.h"
 #include "hid_le.h"
 #include "node_settings.h"
+#include "room.h"
 #include "switch2.h"
 #include "tunnel_node.h"
 
@@ -77,10 +78,10 @@ typedef struct {
 
 // The bond the last pairing made.
 typedef struct {
-    bool      valid;
-    uint8_t   transport;
-    bd_addr_t address; // the identity address, for LE
-    uint32_t  until_ms;
+    bool                   valid;
+    uint8_t                transport;
+    bd_addr_t              address; // the identity address, for LE
+    btstack_timer_source_t timer;   // ends `valid`
 } pairing_new_bond_t;
 
 // The unknown device the owner is being asked about (one at a time), and the
@@ -93,7 +94,7 @@ typedef struct {
     btstack_timer_source_t timer;
     bool                   refused;
     bd_addr_t              refused_address;
-    uint32_t               refused_until_ms;
+    btstack_timer_source_t refused_timer; // ends `refused`
 } pairing_ask_t;
 
 static pairing_session_t                      pairing;
@@ -411,6 +412,7 @@ static bool pairing_begin(uint8_t transport, uint8_t address_type, const uint8_t
     bool held = false;
     if (is_le) {
         held = hid_le_has_link(pairing.address) || hid_le_has_link(pairing.identity);
+        room_pairing_starts(pairing.address, pairing.identity);
         hid_le_cancel_connect(pairing.address); // reconnecting with its old bond
         hid_le_cancel_connect(pairing.identity);
     }
@@ -538,7 +540,6 @@ static bool pairing_is_out_of_date(const bond_record_t *record)
 {
     bool le = record->kind == BOND_RECORD_LE;
     if (!pairing_new_bond.valid ||
-        (int32_t)(btstack_run_loop_get_time_ms() - pairing_new_bond.until_ms) >= 0 ||
         pairing_new_bond.transport != (le ? TUNNEL_TRANSPORT_LE : TUNNEL_TRANSPORT_CLASSIC)) {
         return false;
     }
@@ -575,13 +576,22 @@ static bool pairing_asked_is(const uint8_t address[6])
     return pairing_asked.active && memcmp(pairing_asked.address, address, BD_ADDR_LEN) == 0;
 }
 
+static void pairing_on_refused_over(btstack_timer_source_t *timer)
+{
+    (void)timer;
+    pairing_asked.refused = false;
+}
+
 // Not asked about again for a minute: refused, or allowed but it couldn't
 // be paired (so a device that keeps asking isn't asked about again and again).
 static void pairing_refuse_for_a_while(const uint8_t address[6])
 {
     pairing_asked.refused = true;
     memcpy(pairing_asked.refused_address, address, BD_ADDR_LEN);
-    pairing_asked.refused_until_ms = btstack_run_loop_get_time_ms() + PAIRING_REFUSED_MS;
+    btstack_run_loop_remove_timer(&pairing_asked.refused_timer);
+    btstack_run_loop_set_timer_handler(&pairing_asked.refused_timer, &pairing_on_refused_over);
+    btstack_run_loop_set_timer(&pairing_asked.refused_timer, PAIRING_REFUSED_MS);
+    btstack_run_loop_add_timer(&pairing_asked.refused_timer);
 }
 
 // Ends the question. Not allowed: the device is refused, and not asked
@@ -872,13 +882,8 @@ bool pairing_unknown_may_ask(const uint8_t address[6])
     if (pairing_asked.active) {
         return pairing_asked_is(address); // one question at a time
     }
-    if (pairing_asked.refused && memcmp(pairing_asked.refused_address, address, BD_ADDR_LEN) == 0) {
-        if ((int32_t)(btstack_run_loop_get_time_ms() - pairing_asked.refused_until_ms) < 0) {
-            return false;
-        }
-        pairing_asked.refused = false;
-    }
-    return true;
+    return !pairing_asked.refused ||
+           memcmp(pairing_asked.refused_address, address, BD_ADDR_LEN) != 0;
 }
 
 bool pairing_unknown_ask(const tunnel_unknown_device_t *device)
@@ -990,6 +995,12 @@ bool pairing_prompt(const uint8_t address[6], hci_con_handle_t handle, uint8_t k
     return true;
 }
 
+static void pairing_on_new_bond_over(btstack_timer_source_t *timer)
+{
+    (void)timer;
+    pairing_new_bond.valid = false;
+}
+
 void pairing_device_up(const uint8_t address[6])
 {
     if (!pairing_is(address)) {
@@ -1008,9 +1019,12 @@ void pairing_device_up(const uint8_t address[6])
     if (found) {
         pairing_new_bond.valid     = true;
         pairing_new_bond.transport = le ? TUNNEL_TRANSPORT_LE : TUNNEL_TRANSPORT_CLASSIC;
-        pairing_new_bond.until_ms  = btstack_run_loop_get_time_ms() + PAIRING_NEW_BOND_MS;
         memcpy(pairing_new_bond.address, le ? record.as.le.address : record.as.classic.address,
                BD_ADDR_LEN);
+        btstack_run_loop_remove_timer(&pairing_new_bond.timer);
+        btstack_run_loop_set_timer_handler(&pairing_new_bond.timer, &pairing_on_new_bond_over);
+        btstack_run_loop_set_timer(&pairing_new_bond.timer, PAIRING_NEW_BOND_MS);
+        btstack_run_loop_add_timer(&pairing_new_bond.timer);
         pairing_send_bond(&record, NULL);
     }
     memset(&record, 0, sizeof record);

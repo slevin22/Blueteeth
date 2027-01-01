@@ -92,6 +92,11 @@ target_include_directories(test_radio_rest PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRE
 target_compile_options(test_radio_rest PRIVATE ${TEST_WARNINGS})
 add_test(NAME radio_rest COMMAND test_radio_rest)
 
+add_executable(test_net_retry test_net_retry.c)
+target_include_directories(test_net_retry PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
+target_compile_options(test_net_retry PRIVATE ${TEST_WARNINGS})
+add_test(NAME net_retry COMMAND test_net_retry)
+
 add_executable(test_name_cut test_name_cut.c)
 target_include_directories(test_name_cut PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
 target_compile_options(test_name_cut PRIVATE ${TEST_WARNINGS})

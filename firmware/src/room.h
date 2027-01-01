@@ -62,6 +62,15 @@ void room_link_rssi(uint8_t dev, uint8_t transport, const uint8_t address[6],
 void room_print_status(void);
 
 // =============================================================================
+// Public API: pairing
+// =============================================================================
+
+// An LE device is about to be paired: a CONNECT for it ends with
+// CONNECT_FAILED, so its deadline doesn't cancel the pairing's own attempt.
+// Call it before cancelling hid_le's.
+void room_pairing_starts(const uint8_t address[6], const uint8_t identity[6]);
+
+// =============================================================================
 // Public API: hid_le
 // =============================================================================
 

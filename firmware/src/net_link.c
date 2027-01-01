@@ -26,6 +26,7 @@
 #include "lwip/udp.h"
 #include "mbedtls/chachapoly.h"
 #include "net_kx.h"
+#include "net_retry.h"
 #include "pico/cyw43_arch.h"
 #include "pico/rand.h"
 #include "pico/time.h"
@@ -1143,7 +1144,7 @@ static void net_on_timer(btstack_timer_source_t *timer)
             net_close(net_state == NET_CONNECTING ? "can't reach the service"
                                                   : "no answer from the service");
         }
-    } else if (net_configured && wifi_up && !on_usb && (int32_t)(now - net_next_try_ms) >= 0) {
+    } else if (net_retry_due(net_configured && wifi_up && !on_usb, now, &net_next_try_ms)) {
         net_connect();
     }
     radio_rest_check(on_usb || net_state == NET_READY);
