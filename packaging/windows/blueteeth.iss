@@ -154,10 +154,7 @@ Root: HKCU; Subkey: "{#RunKey}"; ValueType: string; ValueName: "{#RunValue}"; Va
 ; them only while they are used (docs/packaging.md). The old rule is removed
 ; first, so upgrades don't stack copies.
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""{#FirewallRule}"""; Flags: runhidden waituntilterminated
-Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""{#FirewallRule}"" dir=in action=allow program=""{app}\blueteeth-service.exe"" enable=yes profile={code:FirewallProfiles} remoteip={#FirewallFrom}"; StatusMsg: "Letting nodes reach the Blueteeth service..."; Flags: runhidden waituntilterminated
-; Registers (or updates) the Windows service and starts it, unless it was
-; stopped when this setup began (docs/packaging.md).
-Filename: "{app}\blueteeth-service.exe"; Parameters: "--install-service{code:LeaveStopped}"; StatusMsg: "Starting the Blueteeth service..."; Flags: runhidden waituntilterminated
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""{#FirewallRule}"" dir=in action=allow program=""{app}\blueteeth-service.exe"" enable=yes profile={code:FirewallProfiles} remoteip={#FirewallFrom}"; StatusMsg: "Letting nodes reach the Blueteeth service..."; Flags: runhidden waituntilterminated; AfterInstall: RegisterService
 Filename: "{app}\blueteeth-tray.exe"; Description: "Show the Blueteeth tray icon now"; Flags: postinstall nowait skipifsilent runasoriginaluser
 Filename: "{#UsbipReleases}"; Description: "Open the usbip-win2 download page (needed to attach devices)"; Flags: postinstall shellexec skipifsilent; Check: not UsbipPresent
 
@@ -187,6 +184,9 @@ var
   TrayTaskSet: Boolean;        { the autostart task has been brought in line }
   ServiceWasStopped: Boolean;  { the service is installed, but not running }
   ServiceTakenDown: Boolean;   { this setup stopped the service }
+  ServiceFailed: Boolean;      { the service couldn't be registered or started }
+  TrayTakenDown: Boolean;      { this setup ended a running tray }
+  FilesDone: Boolean;          { everything is installed }
   TrayAside: String;           { where it moved the running tray, if it did }
   DataAside: Boolean;          { a data folder that wasn't administrators' was moved aside }
   DataFailed: Boolean;         { the data folder couldn't be made ready }
@@ -259,10 +259,27 @@ begin
     SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
 end;
 
-{ What follows --install-service: a service its owner stopped stays so. }
-function LeaveStopped(Param: String): String;
+function ServiceExists: Boolean;
 begin
-  if ServiceWasStopped then Result := ' --leave-stopped' else Result := '';
+  Result := RegKeyExists(HKEY_LOCAL_MACHINE, 'SYSTEM\CurrentControlSet\Services\Blueteeth');
+end;
+
+{ Registers (or updates) the Windows service and starts it, unless it was
+  stopped when this setup began (docs/packaging.md): a service its owner
+  stopped stays so. }
+procedure RegisterService;
+var
+  Parameters: String;
+  Code: Integer;
+begin
+  WizardForm.StatusLabel.Caption := 'Starting the Blueteeth service...';
+  Parameters := '--install-service';
+  if ServiceWasStopped then
+    Parameters := Parameters + ' --leave-stopped';
+  if not Exec(ExpandConstant('{app}\blueteeth-service.exe'), Parameters, '', SW_HIDE, ewWaitUntilTerminated, Code) then
+    Code := -1;
+  ServiceFailed := Code <> 0;
+  Log(Format('Service registered: code %d', [Code]));
 end;
 
 { On an upgrade the autostart task starts as the tray's menu left it, not as
@@ -319,19 +336,57 @@ end;
   replaced or removed. }
 procedure StopBlueteeth;
 var
-  Code: Integer;
+  Code, Tries: Integer;
 begin
   Exec(ExpandConstant('{sys}\net.exe'), 'stop Blueteeth', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  { net.exe may give up first, and a service ended by force is started again. }
+  Tries := 0;
+  while ServiceExists and not ServiceIsStopped and (Tries < 20) do
+  begin
+    Sleep(500);
+    Tries := Tries + 1;
+  end;
   if SelfUpgrade then
     MoveTrayAside
-  else
-    Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM blueteeth-tray.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  else if Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM blueteeth-tray.exe', '', SW_HIDE, ewWaitUntilTerminated, Code) then
+    TrayTakenDown := TrayTakenDown or (Code = 0);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM blueteeth-service.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
   { The programs' names from before the renames. }
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM roambt-tray.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM roambt-service.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM roamba-tray.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM roamba-service.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+end;
+
+{ A version as numbers in order: the dev builds of 0.9.8 (0.9.8-dev.3) come
+  before 0.9.8 itself. }
+function VersionNumbers(Version: String): String;
+var
+  P: Integer;
+begin
+  Result := Trim(Version);
+  P := Pos('-dev.', Result);
+  if P > 0 then
+    Result := Copy(Result, 1, P - 1) + '.' + Copy(Result, P + 5, Length(Result))
+  else
+    Result := Result + '.2147483647';
+end;
+
+{ Asks before an older version goes over a newer one. Not in a silent setup,
+  nor in one the service runs. }
+function MayGoBack: Boolean;
+var
+  Installed: String;
+begin
+  Result := True;
+  if SelfUpgrade or WizardSilent or
+     not RegQueryStringValue(HKEY_LOCAL_MACHINE, '{#UninstallKey}', 'DisplayVersion', Installed) or
+     (CompareVersions(VersionNumbers('{#AppVersion}'), VersionNumbers(Installed)) >= 0) then
+    Exit;
+  Result := MsgBox('Blueteeth ' + Installed + ' is installed, and this is the older {#AppVersion}.' + #13#10#13#10 +
+    'An older version may not be able to read the newer one''s settings. It then starts without them: names, ' +
+    'rooms and each device''s settings. The file is kept beside the new one, as config.toml.bad.' + #13#10#13#10 +
+    'Install the older version all the same?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
 end;
 
 function InitializeSetup: Boolean;
@@ -352,7 +407,10 @@ begin
   ServiceTakenDown := False;
   DataAside := False;
   DataFailed := False;
-  Result := True;
+  ServiceFailed := False;
+  TrayTakenDown := False;
+  FilesDone := False;
+  Result := MayGoBack;
 end;
 
 procedure InitializeWizard;
@@ -388,6 +446,9 @@ begin
     MsgBox('The folder ' + Data + ' couldn''t be made safe from other users of this PC, or this PC''s role ' +
       'couldn''t be saved in it. A program may be using the folder: restart the PC and run this setup again.',
       mbError, MB_OK);
+  if ServiceFailed then
+    MsgBox('The Blueteeth service couldn''t be registered or started, so Blueteeth doesn''t run yet. Restart the ' +
+      'PC and run this setup again.', mbError, MB_OK);
   if RegKeyExists(HKEY_CURRENT_USER, '{#UninstallKey}') then
     MsgBox('An older Blueteeth, installed for your account only, is still here. Remove it in Settings > ' +
       'Apps > Installed apps.', mbInformation, MB_OK);
@@ -427,7 +488,7 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   SetTrayTask;  { a silent setup shows no pages }
   ServiceWasStopped := ServiceIsStopped;
-  ServiceTakenDown := not ServiceWasStopped;
+  ServiceTakenDown := ServiceExists and not ServiceWasStopped;
   StopBlueteeth;
   Result := '';
 end;
@@ -466,29 +527,33 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
+  if CurStep = ssPostInstall then
+    FilesDone := True;
 #ifdef UsbipSetup
   if (CurStep = ssPostInstall) and (WizardIsTaskSelected('usbip') or WizardIsTaskSelected('usbipupdate')) then
     RunUsbipSetup;
 #endif
 end;
 
-{ A setup run by the service that didn't get to its end: nobody is there to
-  start the service again, or to miss it. }
+{ Puts back what this setup stopped if it didn't get to its end. The tray
+  only where somebody is there: a silent setup starts none. }
 procedure DeinitializeSetup;
 var
   Tray: String;
   Code: Integer;
 begin
-  if not SelfUpgrade or not ServiceTakenDown then
+  if not ServiceTakenDown and not TrayTakenDown then
     Exit;
   Tray := ExpandConstant('{app}\blueteeth-tray.exe');
   if (TrayAside <> '') and FileExists(TrayAside) and not FileExists(Tray) then
     RenameFile(TrayAside, Tray);
-  if ServiceIsStopped then
+  if ServiceTakenDown and ServiceIsStopped then
   begin
     Log('The service is stopped; starting it again');
     Exec(ExpandConstant('{sys}\net.exe'), 'start Blueteeth', '', SW_HIDE, ewWaitUntilTerminated, Code);
   end;
+  if TrayTakenDown and not FilesDone and not WizardSilent and FileExists(Tray) then
+    ExecAsOriginalUser(Tray, '', '', SW_SHOWNORMAL, ewNoWait, Code);
 end;
 
 function NeedRestart: Boolean;

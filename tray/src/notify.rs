@@ -6,7 +6,8 @@
 //!
 //! - Only changes between two polls are shown, never how things stood when
 //!   the tray started or the service came back, so there is no burst of
-//!   notifications then.
+//!   notifications then. Two are told whenever they hold, once each: a
+//!   device to charge tonight, and a newer Blueteeth.
 //! - At most one notification per device (or node, or the service) a
 //!   minute; more are dropped, not queued.
 //! - The same text twice in one poll (the two halves of a Joy-Con pair)
@@ -21,7 +22,7 @@
 //!   so the owner notices one that wasn't theirs.
 //! - A newer Blueteeth found by the service's once-a-day check (the state's
 //!   `update.available`, docs/releases.md) is shown once per version, at
-//!   every level but off.
+//!   every level but off; `main.rs` keeps which it was in a file.
 
 // =============================================================================
 // Imports
@@ -56,6 +57,9 @@ pub const BATTERY_REARM: u8 = 5;
 
 /// The source key for notices about the service itself.
 const SERVICE_KEY: &str = "service";
+
+/// The source key for a newer Blueteeth.
+const UPDATE_KEY: &str = "update";
 
 // =============================================================================
 // Types
@@ -103,6 +107,9 @@ pub struct StateDevice {
     /// Battery, percent, where known.
     #[serde(default)]
     pub battery: Option<u8>,
+    /// A Joy-Con's other half, by address.
+    #[serde(default)]
+    pub pair_with: Option<String>,
     /// What the owner set for it.
     #[serde(default)]
     pub settings: OwnSettings,
@@ -137,6 +144,9 @@ pub struct OwnSettings {
     /// "Warn at battery", percent, instead of the one for all; 0 is never.
     #[serde(default)]
     pub battery_warning: Option<u8>,
+    /// `pair` for a Joy-Con used with its other half as one controller.
+    #[serde(default)]
+    pub joycon: Option<String>,
 }
 
 /// A device signed in to the window from the network.
@@ -233,6 +243,8 @@ pub struct Notifier {
     warned_low: BTreeSet<String>,
     /// Devices said to need charging, and for which day.
     charge: BTreeMap<String, i64>,
+    /// The newer Blueteeth last told of.
+    told_version: Option<String>,
     /// When each source last had a notification.
     shown: BTreeMap<String, Instant>,
 }
@@ -267,6 +279,12 @@ impl Detail {
 
     fn device(&self, address: &str) -> Option<&StateDevice> {
         self.devices.iter().find(|d| d.address == address)
+    }
+
+    /// The other half of a Joy-Con pair used as one controller.
+    fn mate(&self, device: &StateDevice) -> Option<&StateDevice> {
+        let paired = device.settings.joycon.as_deref() == Some("pair");
+        self.device(device.pair_with.as_deref().filter(|_| paired)?)
     }
 
     fn node(&self, serial: &str) -> Option<&StateNode> {
@@ -368,21 +386,6 @@ fn sign_in_notices(prev: &Detail, next: &Detail, out: &mut Vec<Notice>) {
     }
 }
 
-/// A newer Blueteeth than at the last poll.
-fn update_notices(prev: &Detail, next: &Detail, out: &mut Vec<Notice>) {
-    let Some(available) = &next.update.available else {
-        return;
-    };
-    if prev.update.available.as_ref() == Some(available) {
-        return;
-    }
-    out.push(notice(
-        "update",
-        format!("Blueteeth {} is available", available.version),
-        "Home in the Blueteeth window says what's new.".to_owned(),
-    ));
-}
-
 /// Whether `source` may have a notification at `now`: none in the last
 /// [`PER_SOURCE_INTERVAL`].
 fn due(shown: &BTreeMap<String, Instant>, source: &str, now: Instant) -> bool {
@@ -432,6 +435,21 @@ impl Notifier {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A notifier that has told of this newer version already.
+    #[must_use]
+    pub fn knowing(version: Option<String>) -> Self {
+        Self {
+            told_version: version,
+            ..Self::default()
+        }
+    }
+
+    /// The newer version last told of, to keep for the next start.
+    #[must_use]
+    pub fn told_version(&self) -> Option<&str> {
+        self.told_version.as_deref()
     }
 
     /// Takes in one poll and returns what to show for it, given the
@@ -510,9 +528,6 @@ impl Notifier {
                 if rules.level.sign_ins() {
                     sign_in_notices(prev, next, &mut out);
                 }
-                if rules.level.new_version() {
-                    update_notices(prev, next, &mut out);
-                }
             }
             None => {
                 // The starting point: what is already low isn't news.
@@ -526,6 +541,9 @@ impl Notifier {
         }
         if rules.level.charge() {
             self.charge_notices(next, now, &mut out);
+        }
+        if rules.level.new_version() {
+            self.update_notices(next, now, &mut out);
         }
         self.last = Some(next.clone());
         tidy(out, &mut self.shown, now)
@@ -553,19 +571,47 @@ fn about(seconds: u32) -> String {
 }
 
 impl Notifier {
-    /// Devices to charge tonight, each once for the day it's needed on.
+    /// A newer Blueteeth that wasn't told of yet.
+    fn update_notices(&mut self, next: &Detail, now: Instant, out: &mut Vec<Notice>) {
+        let Some(available) = &next.update.available else {
+            return;
+        };
+        // Counted as told only if it will be shown.
+        if self.told_version.as_ref() == Some(&available.version)
+            || !due(&self.shown, UPDATE_KEY, now)
+        {
+            return;
+        }
+        self.told_version = Some(available.version.clone());
+        out.push(notice(
+            UPDATE_KEY,
+            format!("Blueteeth {} is available", available.version),
+            "Home in the Blueteeth window says what's new.".to_owned(),
+        ));
+    }
+
+    /// Devices to charge tonight, each once for the day it's needed on. A
+    /// Joy-Con pair counts as one, by the half that runs out first.
     fn charge_notices(&mut self, next: &Detail, now: Instant, out: &mut Vec<Notice>) {
         for device in &next.devices {
             let Some(charge) = device.charge else {
                 continue;
             };
-            let free = due(&self.shown, &device.address, now)
-                && !out.iter().any(|n| n.source == device.address);
-            if !free || self.charge.get(&device.address) == Some(&charge.day) {
+            let mate = next.mate(device);
+            let halves = || std::iter::once(device).chain(mate);
+            let free = halves().all(|d| {
+                due(&self.shown, &d.address, now) && !out.iter().any(|n| n.source == d.address)
+            });
+            if !free || halves().any(|d| self.charge.get(&d.address) == Some(&charge.day)) {
                 continue;
             }
-            self.charge.insert(device.address.clone(), charge.day);
-            let left = device.last_battery.and_then(|b| b.left_s);
+            for half in halves() {
+                self.charge.insert(half.address.clone(), charge.day);
+            }
+            let left = halves()
+                .filter(|d| d.charge.is_some())
+                .filter_map(|d| d.last_battery?.left_s)
+                .min();
             let left = left.map_or("Its battery is low.".to_owned(), |s| {
                 format!("Its battery lasts {} more.", about(s))
             });
@@ -634,6 +680,7 @@ mod tests {
             connected: node.is_some(),
             node: node.map(str::to_owned),
             battery,
+            pair_with: None,
             settings: OwnSettings::default(),
             last_battery: None,
             charge: None,
@@ -756,6 +803,37 @@ mod tests {
         );
         assert!(on(7, 4000).is_empty());
         assert_eq!(on(14, 8000).len(), 1);
+    }
+
+    #[test]
+    fn a_joy_con_pair_is_to_be_charged_once_by_its_emptier_half() {
+        let pair = |left: u32, right: u32, joycon: &str| {
+            let mut d = base();
+            for (at, mate, left_s) in [(0, "B", left), (1, "A", right)] {
+                let half = &mut d.devices[at];
+                half.label = Some("Joy-Con (L) + (R)".to_owned());
+                half.pair_with = Some(mate.to_owned());
+                half.settings.joycon = Some(joycon.to_owned());
+                half.last_battery = Some(LastBattery {
+                    left_s: Some(left_s),
+                });
+                half.charge = Some(Charge { day: 7, weekday: 4 });
+            }
+            d
+        };
+        let t = Instant::now();
+        let mut n = Notifier::new();
+        let said = n.observe(Poll::Answered(Some(&pair(3 * 3600, 3600, "pair"))), ALL, t);
+        assert_eq!(titles(&said), ["Charge Joy-Con (L) + (R) tonight"]);
+        assert!(said[0].body.contains("about an hour"), "{}", said[0].body);
+        // The other half runs out first now: still said.
+        let later = t + Duration::from_secs(4000);
+        let now = pair(1800, 3600, "pair");
+        assert!(n.observe(Poll::Answered(Some(&now)), ALL, later).is_empty());
+        // Used one by one, each is a device of its own.
+        let single = pair(3 * 3600, 3600, "single");
+        let said = Notifier::new().observe(Poll::Answered(Some(&single)), ALL, t);
+        assert_eq!(said.len(), 2);
     }
 
     #[test]
@@ -1090,8 +1168,24 @@ mod tests {
             titles(&diff(&before, &after, problems)),
             ["Blueteeth 1.2.0 is available"]
         );
-        // The same version again: nothing new.
-        assert!(diff(&after, &after, problems).is_empty());
+        // Found before the tray started: told then, and once.
+        let t = Instant::now();
+        let later = t + Duration::from_secs(100);
+        let mut n = Notifier::new();
+        assert_eq!(
+            n.observe(Poll::Answered(Some(&after)), problems, t).len(),
+            1
+        );
+        assert!(
+            n.observe(Poll::Answered(Some(&after)), problems, later)
+                .is_empty()
+        );
+        // Nor again after the tray has started again.
+        let mut n = Notifier::knowing(n.told_version().map(str::to_owned));
+        assert!(
+            n.observe(Poll::Answered(Some(&after)), problems, t)
+                .is_empty()
+        );
         let off = Rules {
             level: Level::default(),
             battery_warning: 0,

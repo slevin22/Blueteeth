@@ -23,6 +23,9 @@ use serde::Deserialize;
 /// the data folder ([`crate::platform::data_dir`], next to the token).
 const FIRST_RUN_FILE: &str = "tray-first-run-done";
 
+/// Beside it: the last new version of Blueteeth a notification told of.
+const TOLD_VERSION_FILE: &str = "tray-told-version";
+
 /// Battery warning level used when notifications are set to "Low battery"
 /// but "Warn when battery is below" is off (0).
 pub const FALLBACK_BATTERY_WARNING: u8 = 15;
@@ -332,6 +335,32 @@ pub fn note_started() -> std::io::Result<()> {
     std::fs::write(
         path,
         "The Blueteeth tray icon has started on this account.\n",
+    )
+}
+
+/// The last new version of Blueteeth a notification told of, if any.
+#[must_use]
+pub fn told_version() -> Option<String> {
+    let path = first_run_file()?.with_file_name(TOLD_VERSION_FILE);
+    let text = std::fs::read_to_string(path).ok()?;
+    Some(text.trim().to_owned()).filter(|v| !v.is_empty())
+}
+
+/// Notes that a notification told of `version`.
+///
+/// # Errors
+///
+/// If the file couldn't be written.
+pub fn note_version(version: &str) -> std::io::Result<()> {
+    let Some(path) = first_run_file() else {
+        return Ok(());
+    };
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(
+        path.with_file_name(TOLD_VERSION_FILE),
+        format!("{version}\n"),
     )
 }
 

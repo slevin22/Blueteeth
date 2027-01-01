@@ -98,12 +98,15 @@ if ($count -eq '0') { throw "nothing is new since $last" }
 $Version = "$next-dev.$count"
 $OutDir = Join-Path $Cache "dist\$Version"
 Write-Host "Blueteeth $Version, from commit $($commit.Substring(0, 7))"
+# Says what the files in $OutDir were built from, once they all are: the
+# version alone doesn't, as an amended commit has the same.
+$BuiltMark = Join-Path $OutDir 'built-from.txt'
 
 # --- Build --------------------------------------------------------------------------
 if ($Built) {
-    # The checkout is still at the commit it was built from.
-    $from = if (Test-Path (Join-Path $Tree '.git')) { Invoke-Checked git @('-C', $Tree, 'rev-parse', 'HEAD') } else { '' }
-    if ($from -ne $commit) { throw "the last build wasn't from commit $($commit.Substring(0, 7)): run this without -Built" }
+    $from = @(if (Test-Path $BuiltMark) { Get-Content $BuiltMark })
+    if ($from -notcontains $commit) { throw "there's no complete build from commit $($commit.Substring(0, 7)): run this without -Built" }
+    if (-not $NoLinux -and $from -notcontains 'linux') { throw 'the last build has no Linux packages: run this without -Built, or with -NoLinux' }
 } elseif (Test-Path (Join-Path $Tree '.git')) {
     # Its own clone may not have a commit that isn't pushed yet (-NoPublish).
     Invoke-Checked git @('-C', $Tree, 'fetch', '--quiet', $Repo, 'HEAD')
@@ -112,6 +115,7 @@ if ($Built) {
     Invoke-Checked git @('-C', $Repo, 'worktree', 'add', '--force', '--detach', $Tree, $commit)
 }
 if (-not $Built) {
+    if (Test-Path $BuiltMark) { Remove-Item -Force $BuiltMark }
     & (Join-Path $Tree 'packaging\set-version.ps1') -Version $Version
     # The Linux packages compile beside everything else, and take the firmware
     # when it's there (test-release.sh --wait-firmware).
@@ -148,6 +152,7 @@ if (-not $Built) {
         $said | Write-Host
         if ($said[-1] -ne 'exit 0') { throw "the Linux packages didn't build ($(Join-Path $OutDir 'linux\logs'))" }
     }
+    if (-not $Quick) { Set-Content -Encoding ascii $BuiltMark (@($commit) + @(if (-not $NoLinux) { 'linux' })) }
 }
 if ($Quick) {
     Write-Host "Built ($Quick only), not signed or published: $OutDir"

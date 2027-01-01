@@ -115,6 +115,9 @@ else
     # No git here (a bare WSL distro): the same folders without build output.
     (cd "$repo" && tar --exclude=target --exclude='.git' -cf - "${parts[@]}") | tar -C "$src" -xf -
 fi
+# The cluster crate reads the version when this file is newer than its last build,
+# and the upgrade test's newer package was built in the same target volume.
+touch "$src/service/Cargo.toml"
 # A Windows checkout may have CRLF; the scripts that run here need LF.
 find "$src/packaging" -type f \( -name '*.sh' -o -path '*/linux/*' -o -name '*.py' -o -name '*.lock' -o -name rapi \) \
     -exec sed -i 's/\r$//' {} +

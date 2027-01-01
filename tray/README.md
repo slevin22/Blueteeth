@@ -109,7 +109,7 @@ General settings (see `docs/gui-plan.md` §5.7):
 | Start at sign-in | Adds or removes its sign-in entry (its own menu item does the same) |
 | Open the window when it starts | Once per start, when the service first answers; "first run" uses `%LOCALAPPDATA%\Blueteeth\tray-first-run-done` |
 | Window opens in | Open Blueteeth, Add device… and double click use Edge `--app`, or the default browser |
-| Notifications | Windows toasts for changes between polls (`src/notify.rs`); while on, it also reads `GET /api/v1/state` |
+| Notifications | Windows toasts for changes between polls (`src/notify.rs`); a new version is told once, and noted in `tray-told-version` beside the first-run file; while on, it also reads `GET /api/v1/state` |
 
 Toasts are shown through Windows PowerShell (part of Windows), so the tray needs no extra
 crate and no unsafe code. The text reaches PowerShell in environment variables, never in

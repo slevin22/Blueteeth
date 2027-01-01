@@ -149,6 +149,9 @@ struct App {
     service: bool,
     /// Whether to end and start the new version of this program.
     renewed: bool,
+    /// Whether the icon or its tooltip couldn't be changed (no taskbar yet,
+    /// say): tried again at the next poll.
+    icon_due: bool,
     /// Whether a question is on the screen.
     asking: Arc<AtomicBool>,
     popup: Option<PopupWindow>,
@@ -444,7 +447,8 @@ fn start_polling(
         // Before anything else: this is the file that is running.
         let mut renewal = Renewal::of_this_program();
         start_service_if_down(&client);
-        let mut notifier = Notifier::new();
+        let mut noted = settings::told_version();
+        let mut notifier = Notifier::knowing(noted.clone());
         let mut automations = Automations::new(&client, screens);
         let mut misses = Misses::default();
         // The service's defaults, until its settings are read.
@@ -487,6 +491,15 @@ fn start_polling(
                 Poll::Unreachable
             };
             show(notifier.observe(poll, rules, Instant::now()));
+            if let Some(version) = notifier
+                .told_version()
+                .filter(|v| noted.as_deref() != Some(v))
+            {
+                if let Err(e) = settings::note_version(version) {
+                    warn!("can't note that version {version} was told: {e}");
+                }
+                noted = Some(version.to_owned());
+            }
             thread::sleep(POLL_INTERVAL);
         }
     });
@@ -847,16 +860,35 @@ impl App {
     }
 
     /// Redraws icon, tooltip and menu from the current state.
-    fn refresh(&self) -> Result<(), Box<dyn Error>> {
-        let Some(tray) = &self.tray else {
-            return Ok(());
-        };
+    fn refresh(&mut self) -> Result<(), Box<dyn Error>> {
         let entries =
             menu_model::build(&self.state, self.autostart, self.options.demo, self.service);
-        tray.set_icon(Some(make_icon(IconKind::for_state(&self.state))?))?;
-        tray.set_tooltip(Some(menu_model::summary(&self.state, self.options.demo)))?;
-        tray.set_menu(Some(Box::new(make_menu(&entries)?)));
+        let menu = make_menu(&entries)?;
+        if let Some(tray) = &self.tray {
+            tray.set_menu(Some(Box::new(menu)));
+        }
+        self.show_icon();
         Ok(())
+    }
+
+    /// Redraws icon and tooltip. Windows refuses while there is no taskbar,
+    /// and the icon that comes with the new one is the last that it took.
+    fn show_icon(&mut self) {
+        let Some(tray) = &self.tray else {
+            return;
+        };
+        let change = || -> Result<(), Box<dyn Error>> {
+            tray.set_icon(Some(make_icon(IconKind::for_state(&self.state))?))?;
+            tray.set_tooltip(Some(menu_model::summary(&self.state, self.options.demo)))?;
+            Ok(())
+        };
+        let changed = change();
+        if let Err(e) = &changed {
+            if !self.icon_due {
+                warn!("couldn't change the tray icon, trying again: {e}");
+            }
+        }
+        self.icon_due = changed.is_err();
     }
 
     /// Brings the open window to the front, or to `route`; one that was in
@@ -1168,6 +1200,8 @@ impl ApplicationHandler<UserEvent> for App {
                     if let Err(e) = self.refresh() {
                         error!("couldn't update the tray icon: {e}");
                     }
+                } else if self.icon_due {
+                    self.show_icon();
                 }
             }
         }
@@ -1247,6 +1281,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         start_handled,
         service,
         renewed: false,
+        icon_due: false,
         asking: Arc::new(AtomicBool::new(false)),
         popup: None,
         screens: Arc::default(),
