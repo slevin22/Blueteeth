@@ -99,7 +99,7 @@ export function createBackend() {
     looks: fresh ? { nodes: {}, gradients: {} } : { nodes: { [A]: { icon: 'sofa', color: '#f97316' }, [B]: { icon: 'bed', color: '#a855f7' }, [C]: { icon: 'desk', color: '' } },
       gradients: { '4C:B9:9B:11:2A:01': { angle: 135, stops: [{ at: 0, color: '#3b82f6' }, { at: 50, color: '#a855f7' }, { at: 100, color: '#ec4899' }] },
         '04:03:D6:00:00:EC': { angle: 180, stops: [{ at: 0, color: '#0ea5e9' }, { at: 100, color: '#22c55e' }] } } },
-    button_profiles: fresh ? [] : [{ id: '0b0b0b01', name: 'Swapped triggers', buttons: { LB: 'LT', LT: 'LB', RB: 'RT', RT: 'RB' } }],
+    button_profiles: fresh ? [] : [{ id: '0b0b0b01', name: 'Swapped triggers', buttons: { LB: 'LT', LT: 'LB', RB: 'RT', RT: 'RB' }, turbo: {}, macros: {} }, { id: '0b0b0b02', name: 'Farming', buttons: {}, turbo: { A: 10 }, macros: { Y: [{ buttons: ['X'], hold: 50, wait: 100 }, { buttons: ['LB', 'A'], hold: 80, wait: 50 }] } }],
     rooms: fresh ? [] : [{ id: '0a0a0a01', name: 'Living room', inside: null, pc: null, pc_chosen: '' }, { id: '0a0a0a04', name: 'Upstairs', inside: null, pc: null, pc_chosen: '' }, { id: '0a0a0a02', name: 'Bedroom', inside: '0a0a0a04', pc: null, pc_chosen: '' }, { id: '0a0a0a03', name: 'Office', inside: '0a0a0a04', pc: null, pc_chosen: '' }],
     quick_switches: [{ id: '3f0c9a12', name: 'Desk set', device: 'E4:17:D8:30:5B:02', devices: ['E4:17:D8:30:5B:02', 'D3:55:6E:0A:C2:77'], buttons: ['key:E0', 'key:45'], hold_ms: 0, computers: [] },
       { id: '7be21d04', name: 'Any PlayStation pad', device: '', device_match: 'console:playstation', device_except: [], devices: [], buttons: ['pad:Guide', 'pad:Up'], hold_ms: 500, computers: [] }],

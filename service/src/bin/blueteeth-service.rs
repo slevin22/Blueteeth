@@ -100,7 +100,7 @@ use blueteeth::plugging::Plugs;
 use blueteeth::profile::switch::gen2_host::HostPairing;
 use blueteeth::profile::switch::partners::{Member, Partners};
 use blueteeth::profile::switch::Role;
-use blueteeth::profile::tuning::Activity;
+use blueteeth::profile::tuning::{Activity, TuningCell};
 use blueteeth::profile::{self, Choices, Converter};
 use blueteeth::quick_switch::{
     pad_held, release_reports, Button, Held as HeldButtons, Keys, Watch,
@@ -1345,6 +1345,65 @@ impl Quick {
     }
 }
 
+/// The last report of each device with turbo buttons or macros: taken again
+/// when those change what it holds and the device says nothing, as many do
+/// while nothing on them moves.
+#[derive(Debug, Default)]
+struct Repeats(HashMap<u8, Repeat>);
+
+#[derive(Debug)]
+struct Repeat {
+    cell: TuningCell,
+    report: Vec<u8>,
+    timestamp: u32,
+    /// When it was last taken.
+    at: Instant,
+}
+
+impl Repeats {
+    /// A device silent for this long sends only changes.
+    const SILENT: Duration = Duration::from_millis(20);
+
+    fn keep(&mut self, dev: u8, cell: &TuningCell, report: &[u8], timestamp: u32) {
+        if !cell.has_actions() {
+            self.0.remove(&dev);
+            return;
+        }
+        let repeat = Repeat {
+            cell: cell.clone(),
+            report: report.to_vec(),
+            timestamp,
+            at: Instant::now(),
+        };
+        self.0.insert(dev, repeat);
+    }
+
+    fn only(&mut self, there: impl Fn(u8) -> bool) {
+        self.0.retain(|dev, _| there(*dev));
+    }
+
+    /// When a device's last report is to be taken again.
+    fn next_at(&self) -> Option<Instant> {
+        self.0.values().filter_map(Repeat::due_at).min()
+    }
+
+    fn due(&mut self, now: Instant) -> Option<(u8, Vec<u8>, u32)> {
+        let (dev, repeat) = self
+            .0
+            .iter_mut()
+            .find(|(_, r)| r.due_at().is_some_and(|at| at <= now))?;
+        repeat.at = now;
+        Some((*dev, repeat.report.clone(), repeat.timestamp))
+    }
+}
+
+impl Repeat {
+    fn due_at(&self) -> Option<Instant> {
+        let next = self.cell.next_at(self.at)?;
+        Some(next.max(self.at + Repeats::SILENT))
+    }
+}
+
 /// Reads the keyboards and mice on a Test page (`blueteeth::web::testing`),
 /// by address, from when it's opened until it's closed.
 #[derive(Debug, Default)]
@@ -2098,6 +2157,7 @@ fn run_session(
     let mut remembering: HashMap<u8, (DevConnected, HostPairing)> = HashMap::new();
     let mut quick = Quick::default();
     let mut testers = Testers::default();
+    let mut repeats = Repeats::default();
     // This node is plugged into a game console, and has said so.
     let mut console: Option<Connection> = None;
     // A serial port's chip can't be a keyboard, whatever the node behind it is.
@@ -2414,8 +2474,14 @@ fn run_session(
         } else {
             wait
         };
+        repeats.only(|dev| presenting.devices.contains_key(&dev));
+        let wait = repeats.next_at().map_or(wait, |at| wait.min(at.max(now)));
+        let mut again = false;
         let (timestamp, message) = if let Some(dev) = allowed.pop() {
             (0, Ok(Message::DevConnected(dev)))
+        } else if let Some((dev, report, timestamp)) = repeats.due(now) {
+            again = true;
+            (timestamp, Ok(Message::InputReport { dev, report }))
         } else {
             let frame = match reader.next(wait) {
                 Ok(Some(frame)) => frame,
@@ -2818,11 +2884,14 @@ fn run_session(
             Ok(Message::InputReport { dev, report }) => match presenting.devices.get_mut(&dev) {
                 Some((handle, converter)) => {
                     let announced = presenting.announced.get(&dev);
-                    let tuning = converter
+                    let cell = converter
                         .shared_tuning()
-                        .or_else(|| announced.map(|(_, choices)| choices.tuning.get()))
+                        .or_else(|| announced.map(|(_, choices)| choices.tuning.clone()))
                         .unwrap_or_default();
-                    let mut tuning = tuning;
+                    let mut tuning = cell.get();
+                    if !again {
+                        repeats.keep(dev, &cell, &report, timestamp);
+                    }
                     if converter.touchpad().is_some() {
                         let at = announced.and_then(|(_, choices)| choices.console.as_deref());
                         let mouse = at.is_some_and(|at| options.shared.consoles().has_mouse(at));
@@ -2838,6 +2907,7 @@ fn run_session(
                     if let Some((endpoint, mut report)) = converter.input(report, tuning) {
                         // As pressed: quick switches and idle go by those.
                         controls = converter.controls(&report);
+                        tuning.buttons = converter.buttons_now(&report, &tuning, &cell);
                         converter.remap(&mut report, &tuning);
                         if let Some(pad) = converter.touchpad() {
                             let own = !converter.presents_xbox360();
@@ -2882,7 +2952,10 @@ fn run_session(
                         quick.held(options, dev, &held, last_frame);
                     }
                     let delivered = host_us();
-                    let arrived = lock_sync(&sync).to_host(timestamp);
+                    // A turbo press or a macro's comes from no report.
+                    let arrived = (!again)
+                        .then(|| lock_sync(&sync).to_host(timestamp))
+                        .flatten();
                     let tunnel = arrived.map(|at| i64::try_from(received).unwrap_or(i64::MAX) - at);
                     if let (Some(arrived), Some(tunnel)) = (arrived, tunnel) {
                         let stats = latency.entry(dev).or_default();

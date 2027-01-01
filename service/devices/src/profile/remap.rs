@@ -91,9 +91,9 @@ const SWITCH: [(usize, u8); COUNT] = [
 // =============================================================================
 
 /// What each button does: for each of [`BUTTONS`], the index of the one whose
-/// work it does, or [`NOWHERE`].
+/// work it does, or [`NOWHERE`]; and the buttons a macro holds just now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ButtonMap([u8; COUNT]);
+pub struct ButtonMap([u8; COUNT], u32);
 
 /// Where a wired `PlayStation` report has its controls.
 #[derive(Debug, Clone, Copy)]
@@ -123,7 +123,7 @@ impl Default for ButtonMap {
         for (slot, own) in map.iter_mut().zip(0..) {
             *slot = own;
         }
-        Self(map)
+        Self(map, 0)
     }
 }
 
@@ -147,6 +147,28 @@ pub(crate) fn number_of(name: &str) -> Option<u8> {
     }
     let at = BUTTONS.iter().position(|(known, _)| *known == name)?;
     u8::try_from(at).ok()
+}
+
+/// Buttons by name as bits, for [`super::actions::Step`]; unknown ones are
+/// left out.
+#[must_use]
+pub fn bits_of(names: &[String]) -> u32 {
+    let numbers = names.iter().filter_map(|name| number_of(name));
+    numbers
+        .filter(|n| *n != NOWHERE)
+        .fold(0, |bits, n| bits | 1 << n)
+}
+
+/// The buttons held in `state`, as bits.
+pub(super) fn held_in(state: &State) -> u32 {
+    Held::of(state).bits
+}
+
+/// The buttons held in a Switch Pro Controller's three button bytes, as bits.
+pub(super) fn held_in_switch(bytes: &[u8]) -> u32 {
+    let held = |(byte, bit): &(usize, u8)| bytes.get(*byte).is_some_and(|b| b & bit != 0);
+    let buttons = SWITCH.iter().enumerate().filter(|(_, at)| held(at));
+    buttons.fold(0, |bits, (i, _)| bits | 1 << i)
 }
 
 /// What pressing button `number` does to an Xbox 360 controller: its bit,
@@ -178,7 +200,20 @@ impl ButtonMap {
         *self == Self::default()
     }
 
-    /// As two numbers, for `super::tuning::TuningCell`.
+    /// Button `number` does nothing.
+    pub(super) fn silence(&mut self, number: u8) {
+        if let Some(to) = self.0.get_mut(usize::from(number)) {
+            *to = NOWHERE;
+        }
+    }
+
+    /// `buttons` ([`bits_of`]) are held besides what the controller holds.
+    pub(super) fn press(&mut self, buttons: u32) {
+        self.1 |= buttons;
+    }
+
+    /// As two numbers, for `super::tuning::TuningCell`: without what
+    /// [`Self::press`] added.
     pub(super) fn pack(self) -> [u64; 2] {
         let mut halves = [0; 2];
         for (i, to) in self.0.iter().enumerate() {
@@ -194,7 +229,7 @@ impl ButtonMap {
             let bits = (halves[i / PER_HALF] >> (5 * (i % PER_HALF))) & 0x1F;
             *slot = u8::try_from(bits).unwrap_or(NOWHERE);
         }
-        Self(map)
+        Self(map, 0)
     }
 
     /// An Xbox 360 controller's controls, changed.
@@ -288,6 +323,12 @@ impl ButtonMap {
                 RT => out.right = out.right.max(pulled),
                 _ if to < COUNT && held.has(i) => out.bits |= 1 << to,
                 _ => {}
+            }
+        }
+        out.bits |= self.1;
+        for (trigger, pulled) in [(LT, &mut out.left), (RT, &mut out.right)] {
+            if self.1 & (1 << trigger) != 0 {
+                *pulled = u8::MAX;
             }
         }
         if out.left >= TRIGGER_DOWN {

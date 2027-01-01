@@ -76,7 +76,7 @@ function buttonsBox(st, d, set, pres) {
   return h('div', { class: 'colc' },
     h('label', { for: 'bprof', class: 'lbl block' }, 'Buttons'),
     all.length ? pick('bprof', 'Button profile', set.buttons || '', [['', 'None']], (v) => save({ buttons: v })) : null,
-    h('p', { class: 'note' }, passed ? 'Passed through unchanged, so a profile does nothing.' : now ? mapText(now.buttons) + '.' : all.length ? 'Every button does its own work.' : 'Every button does its own work. Make a button profile to change that.'),
+    h('p', { class: 'note' }, passed ? 'Passed through unchanged, so a profile does nothing.' : now ? mapText(now) + '.' : all.length ? 'Every button does its own work.' : 'Every button does its own work. Make a button profile to change that.'),
     // It comes and goes by itself, so it keeps its room.
     all.length ? h('p', { class: 'note' + (lent && !passed ? '' : ' spent') }, 'Set by an automation until it’s over.') : null,
     all.length && both.unknown ? h('p', { class: 'note' }, RIGHT_HALF) : null,

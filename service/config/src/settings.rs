@@ -12,6 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -20,6 +21,7 @@ use crate::automation::{Active, Automation, PlayedBefore};
 use crate::console::presets::{self, ConsolePreset};
 use crate::console_wake::ConsoleWake;
 use crate::looks::{Gradient, NodeLook};
+use crate::profile::actions::{self, Actions, Step};
 use crate::profile::remap::{self, ButtonMap};
 use crate::profile::tuning::Tuning;
 use crate::touchpad::{self, Target, TouchTuning, Use};
@@ -926,6 +928,24 @@ pub struct ButtonProfile {
     /// For each button that does something else (`crate::profile::remap`):
     /// the button whose work it does, or `none`.
     pub buttons: BTreeMap<String, String>,
+    /// Turbo: buttons that press themselves while held, this often a second.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub turbo: BTreeMap<String, u8>,
+    /// Macros: what a button plays when it's pressed, instead of its work.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub macros: BTreeMap<String, Vec<MacroStep>>,
+}
+
+/// One step of a macro.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MacroStep {
+    /// The buttons it holds.
+    pub buttons: Vec<String>,
+    /// How long it holds them, in ms.
+    pub hold: u16,
+    /// How long it waits then, in ms.
+    pub wait: u16,
 }
 
 /// What stopped playing on a server that plays no devices any more.
@@ -1335,6 +1355,38 @@ pub fn default_path() -> Option<PathBuf> {
 }
 
 impl Config {
+    /// The button profile the device at `address` has on this computer.
+    fn button_profile_of(&self, address: &str, own_id: &str) -> Option<&ButtonProfile> {
+        let own = self.devices.get(address)?;
+        let id = match own.buttons_now.as_str() {
+            "" => own.buttons_on.get(own_id).unwrap_or(&own.buttons),
+            _ => &own.buttons_now,
+        };
+        self.button_profiles.get(id)
+    }
+
+    /// The turbo buttons and macros of the device at `address`, from its
+    /// button profile for this computer, `own_id`.
+    #[must_use]
+    pub fn actions(&self, address: &str, own_id: &str) -> Actions {
+        let Some(profile) = self.button_profile_of(address, own_id) else {
+            return Actions::default();
+        };
+        let ms = |ms: u16| Duration::from_millis(ms.into());
+        let steps = |steps: &Vec<MacroStep>| {
+            let steps = steps.iter().map(|s| Step {
+                buttons: remap::bits_of(&s.buttons),
+                hold: ms(s.hold),
+                wait: ms(s.wait),
+            });
+            steps.collect()
+        };
+        Actions::new(
+            profile.turbo.iter().map(|(b, rate)| (b.as_str(), *rate)),
+            profile.macros.iter().map(|(b, s)| (b.as_str(), steps(s))),
+        )
+    }
+
     /// The controller tuning for the device at `address`: its own dead
     /// zone, rumble and idle time where it has them, else the defaults
     /// (`controllers.*`); face buttons are always the default's. Its button
@@ -1359,12 +1411,8 @@ impl Config {
             },
             console: console.kind,
             idle_minutes: u8::try_from(idle).unwrap_or(u8::MAX),
-            buttons: own
-                .map(|d| match d.buttons_now.as_str() {
-                    "" => d.buttons_on.get(own_id).unwrap_or(&d.buttons),
-                    _ => &d.buttons_now,
-                })
-                .and_then(|id| self.button_profiles.get(id))
+            buttons: self
+                .button_profile_of(address, own_id)
                 .map(|p| ButtonMap::new(&p.buttons))
                 .unwrap_or_default(),
             touch: {
@@ -1542,8 +1590,8 @@ impl Config {
         Ok((next, applies))
     }
 
-    /// Applies a patch to a button profile, or adds one. `buttons` in it
-    /// replaces all of them.
+    /// Applies a patch to a button profile, or adds one. `buttons`,
+    /// `turbo` and `macros` in it each replace all of them.
     ///
     /// # Errors
     /// [`SettingsError`] if it's invalid; nothing changes then.
@@ -1551,6 +1599,12 @@ impl Config {
         let mut current = self.button_profiles.get(id).cloned().unwrap_or_default();
         if patch.get("buttons").is_some() {
             current.buttons.clear();
+        }
+        if patch.get("turbo").is_some() {
+            current.turbo.clear();
+        }
+        if patch.get("macros").is_some() {
+            current.macros.clear();
         }
         let next: ButtonProfile = merged(&current, patch)?;
         let next = next.checked()?;
@@ -2460,6 +2514,31 @@ impl ButtonProfile {
             return Err(bad("buttons", "must be buttons such as A, LB or Up"));
         }
         self.buttons.retain(|from, to| from != to);
+        for (button, rate) in &self.turbo {
+            if !remap::is_button(button) || !actions::TURBO_RATES.contains(rate) {
+                return Err(bad("turbo", "must be 2 to 20 presses a second"));
+            }
+            if self.macros.contains_key(button) {
+                return Err(bad("turbo", "a button with a macro can't be turbo too"));
+            }
+        }
+        for (button, steps) in &self.macros {
+            let fits = |s: &MacroStep| {
+                !s.buttons.is_empty()
+                    && s.buttons.iter().all(|b| remap::is_button(b))
+                    && actions::HOLD_MS.contains(&s.hold)
+                    && s.wait <= actions::MAX_WAIT_MS
+            };
+            if !remap::is_button(button) || steps.is_empty() || steps.len() > actions::MAX_STEPS {
+                return Err(bad("macros", "must be a button with 1 to 32 steps"));
+            }
+            if !steps.iter().all(fits) {
+                return Err(bad(
+                    "macros",
+                    "each step needs a button, held for 20 to 5000 ms, and a wait of at most 5000 ms",
+                ));
+            }
+        }
         Ok(self)
     }
 }

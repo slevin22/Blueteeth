@@ -30,6 +30,7 @@
 //! are the same either way, and devices that aren't gamepads (keyboards,
 //! mice, anything passed through) ignore it: see [`xbox360_option`].
 
+pub mod actions;
 pub mod generic;
 mod pad;
 pub mod playstation;
@@ -56,6 +57,7 @@ use crate::passthrough;
 use crate::touchpad::Pad;
 use crate::tunnel::message::{DevConnected, IdSource, Message, PadMotion, ReplyStatus};
 use crate::xbox360;
+use remap::ButtonMap;
 use tuning::{Tuning, TuningCell};
 
 // =============================================================================
@@ -219,8 +221,7 @@ impl Converter {
     /// face buttons that go by label are put back in their places for it.
     #[must_use]
     pub fn remapped(&self, state: &xbox360::State, tuning: &Tuning) -> xbox360::State {
-        let nintendo = matches!(self, Self::Switch(_) | Self::Wii(_));
-        if !(nintendo && tuning.by_label && self.presents_xbox360()) {
+        if !self.reads_by_label(tuning) {
             return tuning.buttons.state(state);
         }
         let swapped = |state: &xbox360::State| xbox360::State {
@@ -228,6 +229,30 @@ impl Converter {
             ..*state
         };
         swapped(&tuning.buttons.state(&swapped(state)))
+    }
+
+    /// What each button does at this moment, with turbo and macros
+    /// ([`actions`]): `tuning`'s with what `cell` plays, for the controls in
+    /// `report` ([`Self::input`] made it).
+    #[must_use]
+    pub fn buttons_now(&self, report: &[u8], tuning: &Tuning, cell: &TuningCell) -> ButtonMap {
+        if !cell.has_actions() {
+            return tuning.buttons;
+        }
+        let Some(mut controls) = self.controls(report) else {
+            return tuning.buttons;
+        };
+        if self.reads_by_label(tuning) {
+            controls.buttons = tuning::swap_face_buttons(controls.buttons);
+        }
+        cell.buttons_now(tuning.buttons, remap::held_in(&controls), Instant::now())
+    }
+
+    /// Whether the report's face buttons are swapped from where they are on
+    /// the controller.
+    fn reads_by_label(&self, tuning: &Tuning) -> bool {
+        let nintendo = matches!(self, Self::Switch(_) | Self::Wii(_));
+        nintendo && tuning.by_label && self.presents_xbox360()
     }
 
     /// What the face buttons of the controls [`Self::remapped`] gives go by
@@ -243,9 +268,9 @@ impl Converter {
     }
 
     /// The tuning it goes by, if that isn't its own: a Joy-Con pair has one.
-    pub fn shared_tuning(&self) -> Option<Tuning> {
+    pub fn shared_tuning(&self) -> Option<TuningCell> {
         match self {
-            Self::Switch(c) => Some(c.tuning()),
+            Self::Switch(c) => Some(c.tuning_cell()),
             _ => None,
         }
     }

@@ -1,5 +1,5 @@
 //! Button profiles' side of the window (docs/button-profiles.md): `POST
-//! /api/v1/button-profiles` `{"name", "buttons"}` adds one (answers
+//! /api/v1/button-profiles` `{"name", "buttons", "turbo", "macros"}` adds one (answers
 //! `{"id"}`), `PATCH` and `DELETE /api/v1/button-profiles/<id>` change and
 //! remove it. A device takes one with `buttons` and `buttons_on` in its
 //! settings. What they do to a report is in `crate::profile::remap`.
@@ -33,7 +33,12 @@ impl Shared {
         self.config()
             .button_profiles
             .iter()
-            .map(|(id, p)| json!({ "id": id, "name": p.name, "buttons": p.buttons }))
+            .map(|(id, p)| {
+                json!({
+                    "id": id, "name": p.name, "buttons": p.buttons,
+                    "turbo": p.turbo, "macros": p.macros,
+                })
+            })
             .collect()
     }
 
@@ -111,6 +116,9 @@ mod tests {
             json!({"name": " ", "buttons": {}}),
             json!({"name": "swap", "buttons": {}}),
             json!({"name": "Odd", "buttons": {"A": "Paddle"}}),
+            json!({"name": "Fast", "turbo": {"A": 60}}),
+            json!({"name": "Both", "turbo": {"A": 5}, "macros": {"A": [{"buttons": ["B"], "hold": 50}]}}),
+            json!({"name": "None", "macros": {"A": [{"buttons": [], "hold": 50}]}}),
         ] {
             assert_eq!(shared.add_button_profile(&bad).unwrap_err().status, 400);
         }
@@ -126,6 +134,16 @@ mod tests {
         assert!(map(DESK).is_plain());
         wear(json!({"buttons_on": {DESK: ""}})).unwrap();
         assert!(!map(DESK).is_plain());
+
+        // Turbo and macros come with the profile.
+        let acts = || !shared.config().actions(PAD, DESK).is_empty();
+        assert!(!acts());
+        let fast = json!({"turbo": {"RT": 10},
+                          "macros": {"Y": [{"buttons": ["A", "B"], "hold": 50, "wait": 30}]}});
+        shared
+            .patch_button_profile(swap.as_str().unwrap(), &fast)
+            .unwrap();
+        assert!(acts() && !map(DESK).is_plain(), "the buttons stay");
 
         // The change replaces the buttons, and removing it lets go of it.
         let id = swap.as_str().unwrap();

@@ -46,6 +46,7 @@ use crate::descriptors::{hid_device, DescriptorError, HidDeviceSpec};
 use crate::device::{DeviceHandler, ReportType, VirtualDevice};
 use crate::passthrough;
 use crate::profile::motion_step;
+use crate::profile::remap;
 use crate::profile::tuning::{self, Tuning, TuningCell};
 use crate::sync::lock;
 use crate::tunnel::message::{DevConnected, PadMotion};
@@ -239,6 +240,11 @@ impl Pad {
     /// Its dead zone and rumble strength now.
     pub fn tuning(&self) -> Tuning {
         self.tuning.get()
+    }
+
+    /// The cell it's in.
+    pub fn tuning_cell(&self) -> TuningCell {
+        self.tuning.clone()
     }
 
     /// The same controller, presented as an Xbox 360 controller.
@@ -1050,7 +1056,11 @@ impl Pad {
     fn state(&self) -> [u8; 11] {
         let mut state = self.raw_state();
         let tuning = self.tuning();
-        tuning.buttons.switch_pro(&mut state[1..4]);
+        let held = remap::held_in_switch(&state[1..4]);
+        let buttons = self
+            .tuning
+            .buttons_now(tuning.buttons, held, Instant::now());
+        buttons.switch_pro(&mut state[1..4]);
         let percent = tuning.deadzone;
         if percent == 0 {
             return state;

@@ -23,10 +23,11 @@
 // Imports
 // =============================================================================
 
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use super::actions::{Actions, Player};
 use super::remap::ButtonMap;
 use crate::console::presets::Kind;
 use crate::touchpad::TouchTuning;
@@ -79,6 +80,9 @@ struct Packed {
     rest: AtomicU32,
     buttons: [AtomicU64; 2],
     touch: AtomicU64,
+    /// Whether it has any turbo button or macro: only then is there a lock.
+    acts: AtomicBool,
+    actions: Mutex<(Actions, Player)>,
 }
 
 /// When a device's controls last changed, for disconnecting it when idle.
@@ -152,6 +156,8 @@ impl TuningCell {
             rest: AtomicU32::new(tuning.pack()),
             buttons: tuning.buttons.pack().map(AtomicU64::new),
             touch: AtomicU64::new(tuning.touch.pack()),
+            acts: AtomicBool::new(false),
+            actions: Mutex::default(),
         }))
     }
 
@@ -172,6 +178,52 @@ impl TuningCell {
             cell.store(half, Ordering::Relaxed);
         }
         self.0.touch.store(tuning.touch.pack(), Ordering::Relaxed);
+    }
+}
+
+impl TuningCell {
+    fn actions(&self) -> MutexGuard<'_, (Actions, Player)> {
+        self.0
+            .actions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Changes the turbo buttons and macros. One that plays ends, if they're
+    /// others than before.
+    pub fn set_actions(&self, actions: Actions) {
+        let mut now = self.actions();
+        if now.0 != actions {
+            self.0.acts.store(!actions.is_empty(), Ordering::Relaxed);
+            *now = (actions, Player::default());
+        }
+    }
+
+    /// Whether it has turbo buttons or macros.
+    #[must_use]
+    pub fn has_actions(&self) -> bool {
+        self.0.acts.load(Ordering::Relaxed)
+    }
+
+    /// What each button does now: `map`, with its turbo buttons and macros,
+    /// while `held` (bits, as [`super::remap::bits_of`]) are held.
+    #[must_use]
+    pub fn buttons_now(&self, map: ButtonMap, held: u32, now: Instant) -> ButtonMap {
+        if !self.has_actions() {
+            return map;
+        }
+        let (actions, player) = &mut *self.actions();
+        player.map(actions, map, held, now)
+    }
+
+    /// When the buttons change by themselves next ([`Player::next_at`]).
+    #[must_use]
+    pub fn next_at(&self, now: Instant) -> Option<Instant> {
+        if !self.has_actions() {
+            return None;
+        }
+        let (actions, player) = &*self.actions();
+        player.next_at(actions, now)
     }
 }
 

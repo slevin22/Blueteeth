@@ -41,7 +41,7 @@ use log::warn;
 
 use crate::descriptors::DescriptorError;
 use crate::device::VirtualDevice;
-use crate::profile::tuning::{Tuning, TuningCell};
+use crate::profile::tuning::TuningCell;
 use crate::sync::lock;
 use crate::tunnel::message::{DevConnected, IdSource, Message, PadMotion};
 use crate::xbox360;
@@ -303,8 +303,8 @@ impl Converter {
     }
 
     /// The presented controller's tuning.
-    pub fn tuning(&self) -> Tuning {
-        lock(&self.pad).tuning()
+    pub fn tuning_cell(&self) -> TuningCell {
+        lock(&self.pad).tuning_cell()
     }
 
     /// Sends what is due to the controller.
@@ -765,7 +765,7 @@ mod tests {
             ..Tuning::default()
         });
         let joined = pair.join_as(&right, Role::Right, tx, false, own);
-        assert_eq!(joined.tuning().deadzone, 7, "the right half's");
+        assert_eq!(joined.tuning_cell().get().deadzone, 7, "the right half's");
         assert!(pair.is_xbox360());
         assert_eq!(joined.family(), "Xbox 360 controller, from Joy-Con");
         assert_eq!(pro::IN_ENDPOINT, crate::xbox360::IN_ENDPOINT);

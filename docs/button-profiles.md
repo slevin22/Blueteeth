@@ -10,9 +10,14 @@ A is Cross on a PlayStation controller and B on a Nintendo one.
   way; a button doing a trigger's work pulls it all the way.
 - **Works for** Xbox controllers, and PlayStation and Switch controllers as themselves or as an Xbox 360
   controller. Not for one passed through unchanged, and not for keyboards and mice.
+- **Turbo:** a button presses itself 2 to 20 times a second while it's held.
+- **Macro:** pressing a button plays up to 32 steps, each holding one or more buttons for 20 to 5000 ms and then
+  waiting. It plays once, to its end, also when the button is let go, and the button does nothing else. Sticks
+  can't be in one. Many online games forbid turbo and macros.
 - **Quick switches** and automations go by the buttons as they are pressed, before the profile.
 - **Used together, Joy-Cons** share one profile.
 
-In the settings: `[button_profiles.<id>]` with `name` and `buttons` (`A = "B"`, `Guide = "none"`), and per device
+In the settings: `[button_profiles.<id>]` with `name`, `buttons` (`A = "B"`, `Guide = "none"`), `turbo` (`RT = 10`)
+and `macros` (`Y = [{ buttons = ["X"], hold = 50, wait = 100 }]`), and per device
 `buttons = "<id>"` and `[devices."<address>".buttons_on]` with `<computer id> = "<id>"` or `"none"`. The cluster
-shares them. The code is `service/devices/src/profile/remap.rs` and `service/src/web/buttons.rs`.
+shares them. The code is `remap.rs` and `actions.rs` in `service/devices/src/profile/`, and `service/src/web/buttons.rs`.

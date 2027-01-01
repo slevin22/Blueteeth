@@ -71,6 +71,7 @@ impl Shared {
         let mut tools = self.device_tools();
         let cell = tools.tunings.entry(address.to_owned()).or_default();
         cell.set(tuning);
+        cell.set_actions(config.actions(address, &self.computers().own_id()));
         cell.clone()
     }
 
@@ -80,6 +81,7 @@ impl Shared {
         let own_id = self.computers().own_id();
         for (address, cell) in &self.device_tools().tunings {
             cell.set(config.tuning(address, &own_id));
+            cell.set_actions(config.actions(address, &own_id));
         }
         self.console_presets_listed(config);
         self.apply_log_settings(config);

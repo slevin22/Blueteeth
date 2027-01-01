@@ -253,6 +253,12 @@ button.dev{width:100%}
 .btnrow{display:grid;grid-template-columns:minmax(0,1fr) 140px;gap:10px;align-items:center;min-height:44px;padding:4px 8px;border-radius:8px}
 .btnrow.remapped{background:var(--raised)}
 .btnrow .fld{width:100%}
+.btnrow.wide,.macro{grid-column:1/-1}
+.btnmore{grid-column:1/-1;display:grid;grid-template-columns:minmax(0,1fr) 140px;gap:10px;align-items:center}
+.macro{margin:0;padding:0 0 6px;border:0;display:grid;gap:8px;justify-items:start}
+.macro .steps{margin:0;padding-left:22px;display:grid;gap:8px}
+.macro .addbtn{width:130px}
+.msfld{white-space:nowrap;display:inline-flex;align-items:center;gap:6px}.msfld .fld{width:84px}
 
 /* Diagnose: what's wrong now, and the timeline */
 .finds{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
