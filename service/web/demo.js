@@ -497,7 +497,7 @@ export function createBackend() {
       for (const k of ['forgotten', 'boot_boards', 'serial_boards', 'esp32_boards', 'automations', 'automation_asks', 'automation_runs']) st[k] = [];
       delete st.wifi_quiet; delete st.security;
       st.computers.join = {}; st.computers.cluster.slots = []; delete st.computers.cluster.per_server;
-      for (const n of st.nodes) { n.settings = {}; n.pairing = false; delete n.wifi; delete n.wifi_scan; }
+      for (const n of st.nodes) { n.settings = { usb_port: n.settings?.usb_port }; if (n.pad) n.pad = { link: n.pad.link }; n.pairing = false; delete n.wifi; delete n.wifi_scan; }
       delete st.node_wifi;
     }
     return st;
@@ -1099,7 +1099,11 @@ export function createBackend() {
         all.push({ id, kind: 'other', nodes: [], ...body });
         return { id };
       }
-      if (path === '/floor-plan' && method === 'POST') { state.floor_plan = clone(body.floors); return {}; }
+      if (path === '/floor-plan' && method === 'POST') {
+        if (body.from && JSON.stringify(body.from) !== JSON.stringify(state.floor_plan)) throw err(409, 'Somebody else changed the floor plan. This is the plan now; make your change again.');
+        state.floor_plan = clone(body.floors);
+        return { floors: clone(body.floors) };
+      }
       const sk = path.match(/^\/sent-keys(?:\/([0-9a-f]{8})(\/run)?)?$/);
       if (sk) {
         const q = state.sent_keys.find((x) => x.id === sk[1]);

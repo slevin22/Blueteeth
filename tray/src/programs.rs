@@ -184,6 +184,7 @@ pub fn report(watch: &Watch, seen: &Seen) -> Value {
     let listed: Vec<Value> = listed.into_values().collect();
     // What was looked for: a program that isn't among them may run all the same.
     json!({
+        "tray": std::process::id(), // each person signed in has one
         "running": running, "full_screen": full, "windows": listed,
         "looked_for": watch.programs, "looked_full": watch.full_screen,
     })
@@ -575,7 +576,8 @@ mod tests {
         assert!(!watch.windows());
         assert_eq!(
             report(&watch, &seen),
-            json!({"running": ["game"], "full_screen": [], "windows": [],
+            json!({"tray": std::process::id(),
+                   "running": ["game"], "full_screen": [], "windows": [],
                    "looked_for": ["game", "other.exe"], "looked_full": false})
         );
         watch.full_screen = true;

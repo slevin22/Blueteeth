@@ -363,7 +363,8 @@ function build() {
     if (files) banners.prepend(files);
     if (isClient() && clientPage(route.page) && !main.classList.contains('msgmain')) {
       // Joining and leaving stay (Network → Servers); everything else only shows.
-      if (route.page !== 'network') holdEdits(main);
+      // So does playing with a phone (Network → Access).
+      if (route.page !== 'network') holdEdits(main, null, '#sec-phone');
       banners.prepend(clientStrip());
     }
     if (!store.demo && !store.live && store.offlineSince) {

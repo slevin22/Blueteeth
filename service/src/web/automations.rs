@@ -70,6 +70,8 @@ const QUIET: Duration = Duration::from_secs(30);
 const QUIET_WAKE: Duration = Duration::from_secs(300);
 /// A tray that reported this long ago is gone.
 const PROGRAMS_FRESH: Duration = Duration::from_secs(12);
+/// The most trays heard at once.
+const MAX_TRAYS: usize = 16;
 /// A battery level heard of this long ago (seconds) still counts: a steady one
 /// is noted every 5 minutes.
 const BATTERY_FRESH_S: u64 = 10 * 60;
@@ -168,7 +170,9 @@ struct Runner {
 #[derive(Debug, Default)]
 pub struct AutomationTools {
     runner: Mutex<Runner>,
-    reported: Mutex<Option<Reported>>,
+    /// What each tray said last, by its number: each person signed in to this
+    /// PC has a tray, and it sees only that person's windows.
+    reported: Mutex<BTreeMap<u64, Reported>>,
     list_until: Mutex<Option<Instant>>,
     cards: Mutex<Vec<String>>,
 }
@@ -663,23 +667,59 @@ impl Shared {
     /// `POST /api/v1/programs`, from this PC's tray.
     pub fn programs_reported(&self, body: &Value) -> Value {
         let windows = plays::list(&body["windows"]).iter().take(MAX_PROGRAMS);
-        *lock(&self.automation.reported) = Some(Reported {
+        let said = Reported {
             at: Instant::now(),
             programs: programs_of(body),
             windows: windows.cloned().collect(),
-        });
+        };
+        let mut reported = lock(&self.automation.reported);
+        reported.retain(|_, r| r.at.elapsed() < PROGRAMS_FRESH);
+        let tray = body["tray"].as_u64().unwrap_or_default();
+        if reported.len() < MAX_TRAYS || reported.contains_key(&tray) {
+            reported.insert(tray, said);
+        }
         json!({})
+    }
+
+    /// What this PC's trays said lately, together; `None` without one.
+    fn reported_now(&self) -> Option<(Programs, Vec<Value>)> {
+        let reported = lock(&self.automation.reported);
+        let mut fresh = reported
+            .values()
+            .filter(|r| r.at.elapsed() < PROGRAMS_FRESH);
+        let first = fresh.next()?;
+        let mut programs = first.programs.clone();
+        let mut windows = first.windows.clone();
+        for more in fresh {
+            let also = &more.programs;
+            programs.running.extend(also.running.iter().cloned());
+            programs
+                .full_screen
+                .extend(also.full_screen.iter().cloned());
+            // Only what all of them look for is news when it starts.
+            programs.looked_for = match (programs.looked_for.take(), &also.looked_for) {
+                (Some(a), Some(b)) => Some(a.intersection(b).cloned().collect()),
+                (a, b) => a.or_else(|| b.clone()),
+            };
+            programs.looked_full = match (programs.looked_full, also.looked_full) {
+                (Some(a), Some(b)) => Some(a && b),
+                (a, b) => a.or(b),
+            };
+            for window in &more.windows {
+                if !windows.iter().any(|w| w["name"] == window["name"]) {
+                    windows.push(window.clone());
+                }
+            }
+        }
+        Some((programs, windows))
     }
 
     /// The programs with a window on this PC, for the window to choose from:
     /// the tray lists them once it has seen the question.
     pub fn list_programs(&self) -> Value {
         *lock(&self.automation.list_until) = Some(Instant::now() + LIST_FOR);
-        let reported = lock(&self.automation.reported);
-        let fresh = reported
-            .as_ref()
-            .filter(|r| r.at.elapsed() < PROGRAMS_FRESH);
-        json!({ "tray": fresh.is_some(), "programs": fresh.map_or(&[][..], |r| &r.windows) })
+        let now = self.reported_now();
+        json!({ "tray": now.is_some(), "programs": now.map_or(Vec::new(), |(_, windows)| windows) })
     }
 
     /// What the tray should look for: programs by name, whether for full
@@ -724,15 +764,12 @@ impl Shared {
     #[must_use]
     pub fn automations_status(&self) -> Value {
         let now = Instant::now();
-        let programs = lock(&self.automation.reported)
-            .as_ref()
-            .filter(|r| r.at.elapsed() < PROGRAMS_FRESH)
-            .map(|r| {
-                json!({
-                    "running": r.programs.running, "full_screen": r.programs.full_screen,
-                    "looked_for": r.programs.looked_for, "looked_full": r.programs.looked_full,
-                })
-            });
+        let programs = self.reported_now().map(|(p, _)| {
+            json!({
+                "running": p.running, "full_screen": p.full_screen,
+                "looked_for": p.looked_for, "looked_full": p.looked_full,
+            })
+        });
         let cards = lock(&self.automation.cards).clone();
         let runner = lock(&self.automation.runner);
         let asks: Vec<Value> = runner

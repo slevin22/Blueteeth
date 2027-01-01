@@ -10,7 +10,7 @@ import { spotOf, symbols, refit, hold } from './graph.js';
 import { nodeKey, nameOf, roomName } from './paths.js';
 
 const GRID = 20, LEAST = 80;
-const P = { floor: null, edit: false, draft: null, undo: [], tool: '', part: -1, spot: null, ghost: null, signal: '', picking: null, mark: null, side: null, rev: 0, strips: [] };
+const P = { floor: null, edit: false, draft: null, from: null, undo: [], tool: '', part: -1, spot: null, ghost: null, signal: '', picking: null, mark: null, side: null, rev: 0, strips: [] };
 export const plan = P;
 
 // ---------- the plan as it is now ----------
@@ -35,12 +35,18 @@ function roomAt(st, k) {
   return f ? f[1].parts.find((r) => inside(r, p[1], p[2])) || null : null;
 }
 
-// Every change is saved as it's made, one after the other; until the last is, the window shows its own.
+// Every change is saved as it's made, one after the other; until the last is, the window shows its own. One that is
+// refused ends the editing, and the plan as it's kept is shown again: somebody else may have changed it meanwhile.
 let saving = Promise.resolve();
 function save() {
   P.rev++;
   const now = copy(P.draft);
-  saving = saving.then(() => saveFloorPlan(now));
+  saving = saving.then(async () => {
+    if (!P.from) return;
+    const r = await saveFloorPlan(now, P.from);
+    P.from = r ? r.floors || now : null;
+    if (!r) { P.draft = null; stopEdit(); emit(); }
+  });
   saving.then(() => { if (!P.edit && P.draft && JSON.stringify(P.draft) === JSON.stringify(now)) { P.draft = null; emit(); } });
   emit();
 }
@@ -50,6 +56,7 @@ const newId = () => crypto.getRandomValues(new Uint8Array(4)).reduce((t, b) => t
 
 export function startEdit() {
   const st = store.state;
+  P.from = copy(st.floor_plan || []);
   P.draft = copy(floors(st));
   if (!P.draft.length) P.draft.push([newId(), { name: 'Ground floor', parts: [], at: {} }]);
   Object.assign(P, { edit: true, undo: [], tool: P.draft.some(([, f]) => f.parts.length) ? '' : 'draw', part: -1, spot: null, picking: null, side: null });
@@ -59,11 +66,14 @@ export function startEdit() {
   hold();
   emit();
 }
-export function endEdit() {
+function stopEdit() {
   Object.assign(P, { edit: false, tool: '', part: -1, ghost: null, undo: [], side: null });
   store.ui.mapPick = null;
-  saving.then(() => { if (!P.edit && store.saved.plan?.state !== 'error') { P.draft = null; emit(); } });
   refit();
+}
+export function endEdit() {
+  stopEdit();
+  saving.then(() => { if (!P.edit) { P.draft = null; emit(); } });
   emit();
 }
 export const clearPicks = () => Object.assign(P, { part: -1, spot: null, picking: null, mark: null });
@@ -239,11 +249,11 @@ export function signalPick(st, value, onPick, none) {
   return h('label', { class: 'inl sm' }, 'Signal ', choose({ id: 'plansig', label: 'Signal', view: true, value, onPick, options: [...(none ? [['', 'Not shown']] : []), ['best', 'Best node at each spot'], ...nodes.map((n) => [n.serial, nodeLabel(n)])] }));
 }
 export function planTools(st) {
-  if (!P.edit) return [!floors(st).length || !isAdmin() ? null : btn('Edit plan', startEdit), floorPick(st), (st.coverage || []).length ? signalPick(st, P.signal, (v) => { P.signal = v; P.spot = null; redraw(); }, true) : null];
+  if (!P.edit) return [!floors(st).length || !isAdmin() ? null : btn('Edit plan', startEdit, { 'data-view': null }), floorPick(st), (st.coverage || []).length ? signalPick(st, P.signal, (v) => { P.signal = v; P.spot = null; redraw(); }, true) : null];
   return [btn('Draw a room', () => { P.tool = P.tool ? '' : 'draw'; P.part = -1; store.ui.mapPick = null; redraw(); }, { 'aria-pressed': P.tool === 'draw' }),
     btn('Undo', () => { const was = P.undo.pop(); if (!was) return; P.draft = was; P.part = -1; store.ui.mapPick = null; floorNow(st); save(); }, { disabled: !P.undo.length }),
     floorPick(st),
-    btn('Add a floor', () => { keep(); const id = newId(); P.draft.push([id, { name: 'Floor ' + (P.draft.length + 1), parts: [], at: {} }]); Object.assign(P, { floor: id, part: -1, tool: 'draw' }); store.ui.mapPick = null; refit(); hold(); save(); }),
+    btn('Add a floor', () => { keep(); const id = newId(); P.draft.push([id, { name: 'Floor ' + (P.draft.length + 1), parts: [], at: {} }]); Object.assign(P, { floor: id, part: -1, tool: 'draw' }); store.ui.mapPick = null; refit(); hold(); save(); }, { disabled: P.draft.length >= 12 }),
     savedBadge(store, 'plan'), btn('Done', endEdit, { class: 'pri' })];
 }
 
@@ -267,7 +277,7 @@ export function planBox(st, picked) {
     const spot = P.signal && P.spot ? spotBox(st) : null;
     if (spot || picked) return spot || picked;
     if (hasPlan(st)) return sel(saveFailed(store, 'plan'), h('p', { class: 'muted nomar' }, 'Your home as you drew it. Choose anything to follow its path. Devices you didn’t place are drawn beside the node they’re on. Zoom in to read every name.'));
-    return sel(h('div', { class: 'grow0' }, h('p', { class: 'strong nomar' }, 'No floor plan yet'), h('p', { class: 'muted nomar' }, 'Draw your rooms, then drag your nodes, PCs, TVs and consoles to where they are. It’s saved for every server.')),
+    return sel(h('div', { class: 'grow0' }, saveFailed(store, 'plan'), h('p', { class: 'strong nomar' }, 'No floor plan yet'), h('p', { class: 'muted nomar' }, 'Draw your rooms, then drag your nodes, PCs, TVs and consoles to where they are. It’s saved for every server.')),
       isAdmin() ? btn('Draw your rooms', startEdit, { class: 'pri', 'data-view': null }) : null);
   }
   const f = floorNow(st)[1], r = f.parts[P.part], k = store.ui.mapPick, failed = saveFailed(store, 'plan');

@@ -936,7 +936,8 @@ pub fn local_only(path: &str) -> bool {
         || lower.ends_with("/borrow")
         || lower.ends_with("/borrow/keep")
         || lower.contains("signing")
-        || lower.contains("key")
+        // Link and signing keys; not the keys pressed on a PC ("sent-keys").
+        || (lower.contains("key") && !lower.starts_with("/api/v1/sent-keys"))
 }
 
 /// Whether `path` signs other devices in, or shows or ends their sessions:

@@ -22,11 +22,13 @@ const pick = (k) => { ui.mapPick = k; clearPicks(); if (k && ui.rebalance?.open)
 // Each device's number of inputs, asked from the servers a few times a second while the map shows them.
 const counts = new Map();
 let asking = null;
+// A limited account isn't told of input (service: web/lan.rs).
+const moveNow = () => (view.move === 'real' && isLimited() ? 'timer' : view.move);
 function listen() {
-  if (asking || view.move !== 'real') return;
+  if (asking || moveNow() !== 'real') return;
   const ask = async () => {
     asking = null;
-    if (view.move !== 'real' || !document.getElementById('gsvg') || !location.hash.startsWith('#/map')) { counts.clear(); return; }
+    if (moveNow() !== 'real' || !document.getElementById('gsvg') || !location.hash.startsWith('#/map')) { counts.clear(); return; }
     if (!document.hidden && store.live !== false) {
       const st = store.state, own = st.computers?.this?.id, pcs = new Set((st.computers?.cluster?.members || []).filter(isUp).map((m) => m.id)), from = new Set([own]);
       for (const d of st.devices) if (d.connected) for (const id of [playsAt(st, d), realNodes(st).find((n) => n.serial === nodeOf(d))?.held_by?.id]) if (pcs.has(id)) from.add(id);
@@ -69,7 +71,7 @@ function deviceBox(st, d, ways) {
 function pickBox(st, ways) {
   const k = ui.mapPick, id = k?.slice(2);
   if (!k) return box(h('p', { class: 'muted nomar' }, 'Choose anything to follow the paths through it.', looksOnly() || view.view === 'path' ? null : h('span', { class: 'dragsay' }, ' Drag a device onto a PC, TV or console to play it there.'),
-    view.move === 'real' && view.view !== 'path' ? ' A streak leaves when a device sends something. For keyboards and mice it says only that, never which key.' : null));
+    moveNow() === 'real' && view.view !== 'path' ? ' A streak leaves when a device sends something. For keyboards and mice it says only that, never which key.' : null));
   const d = k[0] === 'd' && st.devices.find((x) => x.address === id);
   if (d) return deviceBox(st, d, ways);
   const n = k[0] === 'n' && realNodes(st).find((x) => x.serial === id), m = k[0] === 's' && (st.computers?.cluster?.members || []).find((x) => x.id === id), e = k[0] === 'p' && ends(st).find((x) => x.id === id);
@@ -142,7 +144,7 @@ function options(st) {
   const picture = view.view !== 'path';
   return h('details', { class: 'mopts', 'data-key': 'mopts' }, h('summary', { class: 'act' }, 'Options', h('span', { class: 'shorttext' }, ' and key')),
     h('div', { class: 'moptbox' }, tick('asleep', 'Devices that are asleep', 'mapasleep'),
-      picture ? [h('label', { class: 'inl sm' }, 'Movement ', choose({ id: 'mapmove', label: 'Movement', view: true, value: view.move, options: [['off', 'Off'], ['timer', 'On a timer'], ['real', 'Real input']], onPick: (v) => { setView({ move: v }); emit(); } })), tick('simple', 'Simple lines', 'mapsimple')]
+      picture ? [h('label', { class: 'inl sm' }, 'Movement ', choose({ id: 'mapmove', label: 'Movement', view: true, value: moveNow(), options: [['off', 'Off'], ['timer', 'On a timer'], ...(isLimited() ? [] : [['real', 'Real input']])], onPick: (v) => { setView({ move: v }); emit(); } })), tick('simple', 'Simple lines', 'mapsimple')]
         : (st.rooms || []).length ? h('label', { class: 'inl sm' }, 'Room ', choose({ id: 'maproom', label: 'Room', view: true, value: view.room, options: [['', 'Any room'], ...roomChoices(st)], onPick: (v) => { setView({ room: v }); pick(null); } })) : null,
       picture ? tick('one', 'PCs and their own nodes as one', 'mapone') : null));
 }
@@ -153,7 +155,7 @@ addEventListener('hashchange', () => { if (!location.hash.startsWith('#/map')) u
 function scene(st, reb) {
   const planned = view.view === 'plan', moved = reb?.after ? new Map([...reb.moves, ...reb.later].map((m) => [m.serial, m.to])) : null, data = graphData(st, moved);
   const device = (k) => st.devices.find((d) => 'd:' + d.address === k);
-  return { id: planned ? planKey() : view.view + (view.one ? '1' : ''), rev: planned ? plan.rev : 0, still: plan.edit, data, plan: planned, simple: view.simple, move: plan.edit ? 'off' : view.move, sel: ui.mapPick, pick, after: !!reb?.after,
+  return { id: planned ? planKey() : view.view + (view.one ? '1' : ''), rev: planned ? plan.rev : 0, still: plan.edit, data, plan: planned, simple: view.simple, move: plan.edit ? 'off' : moveNow(), sel: ui.mapPick, pick, after: !!reb?.after,
     cls: planned && plan.signal && !ui.mapPick ? 'sigon' : plan.tool || plan.picking ? 'aiming' : '',
     layout: planned ? (d, tall, svg) => planLayout(st, tall, svg, d) : (d, tall) => arrange(d, tall, view.view === 'room' ? (k) => roomName(st, roomOf(st, k)) : null),
     under: planned ? () => planUnder(store.state, plan.signal) : null,

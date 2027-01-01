@@ -15,6 +15,7 @@
 use serde_json::{json, Map, Value};
 
 use super::lan::{role_allows, Role};
+use super::plays;
 
 // =============================================================================
 // Constants
@@ -77,7 +78,8 @@ const NODE: &[&str] = &[
     "any_console",
     "tv",
     "held_by",
-    "room",
+    "room_id",
+    "room_name",
 ];
 
 /// What it has of a TV box: not its address.
@@ -98,6 +100,9 @@ const COMPUTER: &[&str] = &[
     "version",
     "devices",
     "round_trip_ms",
+    "room_id",
+    "room_name",
+    "wifi",
 ];
 
 // =============================================================================
@@ -144,6 +149,11 @@ pub fn without_networks(state: &mut Value) {
     if let Some(own) = state.pointer_mut("/computers/cluster/per_server") {
         only_shared(own);
     }
+    for tv in state["tvs"].as_array_mut().into_iter().flatten() {
+        if let Some(network) = tv["network"].as_object_mut() {
+            network.remove("host");
+        }
+    }
     for node in state["nodes"].as_array_mut().into_iter().flatten() {
         if let Some(node) = node.as_object_mut() {
             node.remove("wifi_scan");
@@ -188,8 +198,13 @@ pub fn state(state: &Value) -> Value {
         }),
     );
     // A node's own fields the page reads into without asking first.
-    for node in shown["nodes"].as_array_mut().into_iter().flatten() {
-        node["settings"] = json!({});
+    // Whether it's a console's controller is no secret: the map shows it.
+    let nodes = shown["nodes"].as_array_mut().into_iter().flatten();
+    for (node, all) in nodes.zip(plays::list(&state["nodes"])) {
+        node["settings"] = one(&all["settings"], &["usb_port"]);
+        if all["pad"].is_object() {
+            node["pad"] = one(&all["pad"], &["link"]);
+        }
         node["pairing"] = json!(false);
     }
     shown.insert(
@@ -283,6 +298,8 @@ mod tests {
             "nodes": [{ "serial": "N1", "name": "Den", "any_console": true,
                 "wifi": { "ssid": "secret-net", "ip": "secret-ip" },
                 "wifi_scan": { "networks": [{ "ssid": "secret-net" }] },
+                "room_id": "r1", "settings": { "usb_port": "bluetooth", "status_page": "secret" },
+                "pad": { "link": "connected", "device": "secret" },
                 "last_seen": { "where": "secret-ip" } }],
             "computers": { "this": { "id": "RC1", "name": "desk" },
                 "join": { "address": "secret-ip" },
@@ -300,6 +317,9 @@ mod tests {
             shown["nodes"][0]["any_console"], true,
             "else: update it first"
         );
+        assert_eq!(shown["nodes"][0]["room_id"], "r1");
+        assert_eq!(shown["nodes"][0]["settings"]["usb_port"], "bluetooth");
+        assert_eq!(shown["nodes"][0]["pad"]["link"], "connected");
         assert_eq!(shown["computers"]["cluster"]["members"][0]["name"], "tv");
         assert_eq!(shown["lan"]["role"], "limited");
         assert!(!shown.to_string().contains("secret"), "{shown}");
@@ -310,6 +330,7 @@ mod tests {
         let mut state = json!({
             "nodes": [{ "serial": "A1", "wifi": { "ssid": "secret", "ip": "secret", "rssi": -60 },
                 "via": { "server": "tv", "where": "secret" }, "wifi_scan": ["secret"] }],
+            "tvs": [{ "id": "t1", "network": { "host": "secret", "ready": true } }, { "network": null }],
             "computers": {
                 "this": { "name": "den", "address": "secret" },
                 "joined": [{ "name": "tv", "host": "secret" }],

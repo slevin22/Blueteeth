@@ -20,7 +20,7 @@ window.addEventListener('hashchange', () => {
 
 function viewOf(id, start) {
   if (!views[id]) {
-    const v = views[id] = { filter: {}, sort: null, down: false, by: '', hidden: [], search: '', open: false, cols: false, ...start };
+    const v = views[id] = { filter: {}, sort: '', down: false, by: '', hidden: [], search: '', open: false, cols: false, ...start };
     try {
       const kept = JSON.parse(localStorage.getItem(KEPT + id) || '{}');
       for (const k of ['filter', 'sort', 'down', 'by', 'hidden']) if (k in kept && typeof kept[k] === typeof v[k]) v[k] = kept[k];

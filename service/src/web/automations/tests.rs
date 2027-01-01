@@ -470,6 +470,26 @@ fn moving_and_sending_back_change_the_settings() {
 }
 
 #[test]
+fn two_people_signed_in_dont_take_each_others_game_away() {
+    let shared = Shared::new(Config::default(), None, Arc::default());
+    let game = json!({"tray": 1, "running": ["game.exe"], "full_screen": ["game.exe"],
+                      "looked_for": ["game.exe"], "looked_full": true});
+    shared.programs_reported(&game);
+    shared.programs_reported(
+        &json!({"tray": 2, "running": ["game.exe"], "full_screen": [],
+                                     "looked_for": ["game.exe"], "looked_full": true}),
+    );
+    let said = shared.automations_status();
+    assert_eq!(said["programs"]["full_screen"], json!(["game.exe"]));
+    assert_eq!(said["programs"]["looked_full"], true);
+    let mut left = game;
+    left["full_screen"] = json!([]);
+    shared.programs_reported(&left);
+    let said = shared.automations_status();
+    assert_eq!(said["programs"]["full_screen"], json!([]));
+}
+
+#[test]
 fn the_tray_looks_only_for_what_automations_need() {
     let shared = Shared::new(Config::default(), None, Arc::default());
     assert_eq!(

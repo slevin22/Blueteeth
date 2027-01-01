@@ -186,6 +186,7 @@ function draw() {
   if (G.moved) look(); else fit();
   reveal();
   light(scene.sel);
+  flow(performance.now()); // what was drawn again has no place on its way yet
   if (!G.raf) G.raf = requestAnimationFrame(frame);
 }
 
@@ -271,6 +272,11 @@ function frame(now) {
   const { scene } = G;
   if (!svgNow() || !scene) { G.raf = 0; return; }
   if (G.began) place();
+  flow(now);
+  G.raf = requestAnimationFrame(frame);
+}
+function flow(now) {
+  const { scene } = G;
   const one = scene.sel?.[0] === 'd' ? 1.7 : 1;
   for (const g of G.flowEls) {
     if (g.classList.contains('dim')) continue;
@@ -282,7 +288,6 @@ function frame(now) {
       if (on) streak(run, p, g.len, at, one);
     });
   }
-  G.raf = requestAnimationFrame(frame);
 }
 function streak(run, p, len, at, big) {
   const [p1, p2, ...rest] = run.children, tip = rest.pop();

@@ -24,7 +24,7 @@ function networkText(st, t) {
   const n = t.network;
   if (!n) return null;
   const from = n.server && n.server !== st.computers?.this?.id ? ' from ' + (n.server_name || 'a removed server') : '';
-  return 'Home network' + from + ', ' + n.host + ': ' + (n.ready ? 'ready' : 'not connected' + (n.problem ? ' (' + n.problem + ')' : ''));
+  return 'Home network' + from + (n.host ? ', ' + n.host : '') + ': ' + (n.ready ? 'ready' : 'not connected' + (n.problem ? ' (' + n.problem + ')' : ''));
 }
 
 // ---------- adding one ----------
@@ -44,7 +44,8 @@ async function run(f, busy, what) {
   return store.ui.tvAdd === f ? r : null;
 }
 
-const newest = (st) => all(st).at(-1)?.id;
+// The box that was added: the network's answer names it; over Bluetooth it's the node's.
+const added = (st, f) => f.tv || f.made || all(st).find((t) => t.node === f.node)?.id;
 // Nodes that can be a remote, and aren't another box's. A console's node, which is rarely meant, comes last.
 const freeNodes = (st, f) => realNodes(st).filter((n) => n.plugged_in && n.tv && !all(st).some((t) => t.node === n.serial && t.id !== f.tv)).sort((a, b) => !!a.console - !!b.console);
 
@@ -55,7 +56,7 @@ function byNode(st, f) {
   const state = n?.tv?.state;
   if (f.sent && state === 'pairing') f.seen = true;
   if (f.seen && ['away', 'connected', 'ready'].includes(state)) { f.sent = false; f.done = true; }
-  if (f.done) return [notice('Paired. Now choose it under Plays on, for each device that should control it.', 'info'), h('div', null, h('button', { type: 'button', class: 'pri', onclick: () => { store.ui.tvAdd = null; emit(); const t = f.tv || newest(st); if (t) location.hash = '#/devices/tv:' + t; } }, 'Done'))];
+  if (f.done) return [notice('Paired. Now choose it under Plays on, for each device that should control it.', 'info'), h('div', null, h('button', { type: 'button', class: 'pri', onclick: () => { store.ui.tvAdd = null; emit(); const t = added(st, f); if (t) location.hash = '#/devices/tv:' + t; } }, 'Done'))];
   const start = async () => { f.node = serial; f.seen = false; if (await run(f, 'pair', () => pairTvNode(serial, { action: 'pair', ...(f.tv ? { tv: f.tv } : {}) }))) { f.sent = true; emit(); } };
   if (f.sent && !(f.seen && state !== 'pairing')) {
     return [h('div', { role: 'status' }, h('p', null, 'On the TV, open ', h('b', null, 'Settings → Remotes & Accessories → Pair accessory'), ' and choose ', h('b', null, n ? nodeLabel(n) : 'the node'), '. It waits for 3 minutes.')),
@@ -75,9 +76,10 @@ function byNetwork(st, f) {
   const ask = async (host, name) => { if (await run(f, 'pair', () => pairTvNet({ host }))) { f.code = ''; f.name = name || null; emit(); } };
   const finish = async (e) => {
     e.preventDefault();
-    if (await run(f, 'code', () => pairTvNet({ code: f.code, ...(f.tv ? { tv: f.tv } : f.name ? { name: f.name.slice(0, 40) } : {}) }))) { f.code = null; f.done = true; emit(); }
+    const made = await run(f, 'code', () => pairTvNet({ code: f.code, ...(f.tv ? { tv: f.tv } : f.name ? { name: f.name.slice(0, 40) } : {}) }));
+    if (made) { f.made = made.id; f.code = null; f.done = true; emit(); }
   };
-  if (f.done) return [notice('Paired. Now choose it under Plays on, for each device that should control it.', 'info'), h('div', null, h('button', { type: 'button', class: 'pri', onclick: () => { store.ui.tvAdd = null; emit(); const t = f.tv || newest(st); if (t) location.hash = '#/devices/tv:' + t; } }, 'Done'))];
+  if (f.done) return [notice('Paired. Now choose it under Plays on, for each device that should control it.', 'info'), h('div', null, h('button', { type: 'button', class: 'pri', onclick: () => { store.ui.tvAdd = null; emit(); const t = added(st, f); if (t) location.hash = '#/devices/tv:' + t; } }, 'Done'))];
   if (f.code != null) {
     return [h('form', { class: 'stack', onsubmit: finish }, h('div', null, h('label', { for: 'tv-code', class: 'lbl block' }, 'Code on the TV'),
       h('input', { id: 'tv-code', class: 'fld mono', 'data-focus': '', value: f.code, maxlength: 6, autocomplete: 'off', spellcheck: 'false', oninput: (e) => { f.code = e.target.value; } }),

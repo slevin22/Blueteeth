@@ -488,6 +488,11 @@ fn only_an_admin_sets_up_keys_pressed_on_a_pc() {
         assert!(!role_allows(role, "DELETE", one));
         assert_eq!(role_allows(role, "POST", run), role != Role::ReadOnly);
     }
+    // Each has to be let in from the network in the first place.
+    for path in ["/api/v1/sent-keys", one, run] {
+        assert!(!local_only(path), "{path}");
+    }
+    assert!(local_only("/api/v1/nodes/N1/key") && local_only("/api/v1/signing"));
     assert!(role_allows(Role::Admin, "POST", "/api/v1/sent-keys"));
 }
 

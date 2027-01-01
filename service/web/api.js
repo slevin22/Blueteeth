@@ -686,8 +686,9 @@ export const resetConsolePreset = (id) => act('consoles', 'POST', '/console-pres
 export const removeConsolePreset = (id) => act('consoles', 'DELETE', '/console-presets/' + id);
 // A console, TV or PC that nodes are controllers of, by the owner's name (service: web/console_names.rs).
 export const saveConsole = (id, body) => act('console', id ? 'PATCH' : 'POST', '/console-names' + (id ? '/' + id : ''), body);
-// The floor plan (service: web/floor_plan.rs): every floor as [id, { name, parts, at }], the lowest first.
-export const saveFloorPlan = (floors) => act('plan', 'POST', '/floor-plan', { floors });
+// The floor plan (service: web/floor_plan.rs): every floor as [id, { name, parts, at }], the lowest first. `from`: the
+// one it was made of; refused if the plan is another by now. Gives the plan as it's kept.
+export const saveFloorPlan = (floors, from) => act('plan', 'POST', '/floor-plan', { floors, from });
 export const placeSpot = (id, place) => act('coverage', 'PATCH', '/coverage/' + id, { place });
 // What a rebalance would do now, and how often each device that plays on a PC had input (service: web/rebalance.rs, model.rs).
 export const rebalancePlan = () => backend.get('/rebalance');
@@ -747,13 +748,13 @@ export async function runQuick(id) {
 let listenTimer = null;
 export function listenQuick(address, onPressed) {
   stopQuick();
-  const me = store.ui.quickListen = { address, held: [], error: null };
+  const me = store.ui.quickListen = { address, held: [], error: null }, page = location.hash;
   const ask = async (start) => {
     let r;
     try { r = await backend.send('POST', '/devices/' + address + '/buttons', start ? { start: true } : {}); }
     catch (e) { if (store.ui.quickListen === me) { me.error = failed(e); emit(); } return; }
     if (store.ui.quickListen !== me) return;
-    if (!/^#\/(quick|automations|tvs)\b/.test(location.hash)) { stopQuick(); return; }
+    if (location.hash !== page) { stopQuick(); return; }
     me.held = r.held;
     if (r.listening) listenTimer = setTimeout(ask, 200);
     else if (r.pressed.length) { stopQuick(); onPressed(r.pressed); }
