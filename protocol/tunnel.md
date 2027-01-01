@@ -1750,8 +1750,8 @@ connects again through any node that has its bond and can play sound.
 **As a device.** It is announced with `DEV_CONNECTED` like any other, so names, signal, rooms and where it plays work
 as for the rest. Its report descriptor is made up by the node: a collection of page `0xFFBA`, usage `0x01`, which says
 it is a sound device (the kind `audio`, §14), then a Consumer Control collection for its buttons. Their
-`INPUT_REPORT` is one byte: bit 0 play, 1 pause, 2 next, 3 previous, 4 stop, 5 play/pause. A device of this kind is
-never handed off (§14) and never dropped for a weak link: each move is a gap of seconds, and many don't come back alone.
+`INPUT_REPORT` is one byte: bit 0 play/pause, 1 next, 2 previous, 3 stop, 4 volume up, 5 volume down. The node says a
+button was let go at once, as many devices never do. A device of this kind is never handed off (§14) and never dropped for a weak link: each move is a gap of seconds, and many don't come back alone.
 
 **`AUDIO_FORMAT`** (`0xC0`, node → service): it is ready for sound, in this format. After its `DEV_CONNECTED`, again
 after every `SYNC`, and when the format changes.

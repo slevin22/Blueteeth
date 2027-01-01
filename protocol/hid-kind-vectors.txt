@@ -61,8 +61,8 @@ kind steam_lizard_no_ids keyboard 0 28de 05010906a1018501050719e029e715002501750
 kind nintendo_sig controller 1 057e 0600ff0901a101c0
 kind other_vendor_pad controller 2 045e 05010905a101c0
 # Headphones, as the node announces them: the audio collection, then the buttons (Consumer Control)
-kind headphones audio 0 0000 06baff0901a101c0050c0901a101150025017501950609b009b109b509b609b709cd810295028103c0
-kind headphones_by_a_controller_maker audio 2 057e 06baff0901a101c0050c0901a101150025017501950609b009b109b509b609b709cd810295028103c0
+kind headphones audio 0 0000 06baff0901a101c0050c0901a101150025017501950609cd09b509b609b709e909ea810295028103c0
+kind headphones_by_a_controller_maker audio 2 057e 06baff0901a101c0050c0901a101150025017501950609cd09b509b609b709e909ea810295028103c0
 
 # Whether a connected device may be handed off (key 0x06 on): key 0x0E bits 0 mouse, 1 keyboard,
 # 2 controller, 3 other; its own choice overrides its kind's bit; a kind not known yet never moves.

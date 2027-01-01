@@ -96,6 +96,15 @@ static inline void tunnel_node_device_got_report(uint8_t transport, uint16_t id,
 
 #endif
 
+#if BLUETEETH_AUDIO
+// From audio.c, about the device AUDIO_DEVICE_ID: how its sound goes
+// (`status->dev` not set), its volume changed on it, and its stream started
+// or ended.
+void tunnel_node_audio_status(const tunnel_audio_status_t *status);
+void tunnel_node_audio_volume(uint8_t volume);
+void tunnel_node_audio_changed(void);
+#endif
+
 // =============================================================================
 // Public API: link (from usb_link)
 // =============================================================================

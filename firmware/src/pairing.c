@@ -70,6 +70,7 @@ typedef struct {
     uint8_t                prompt; // TUNNEL_PROMPT_* waiting for PAIR_INPUT, or 0
     uint8_t                origin; // PAIRING_FROM_*
     btstack_timer_source_t timer;
+    bool                   audio; // it plays sound (audio.h)
     // Its old links are being dropped: it is connected to once they're gone.
     bool                   letting_go;
     btstack_timer_source_t let_go_timer;
@@ -289,6 +290,7 @@ static void pairing_session_start(uint8_t transport, uint8_t address_type,
     pairing_new_bond.valid = false;
     pairing.active         = true;
     pairing.letting_go     = false;
+    pairing.audio          = false;
     pairing.transport      = transport;
     pairing.address_type = transport == TUNNEL_TRANSPORT_LE ? address_type : 0;
     memcpy(pairing.address, address, BD_ADDR_LEN);
@@ -366,8 +368,9 @@ static uint8_t pairing_refusal(bool is_le, uint8_t address_type, const uint8_t a
 static uint8_t pairing_connect(void)
 {
     return pairing.transport == TUNNEL_TRANSPORT_LE
-               ? hid_le_pair(pairing.address_type, pairing.address)
-               : hid_classic_pair(pairing.address);
+           ? hid_le_pair(pairing.address_type, pairing.address)
+           : pairing.audio ? hid_classic_pair_audio(pairing.address)
+                           : hid_classic_pair(pairing.address);
 }
 
 static void pairing_on_let_go(btstack_timer_source_t *timer)
@@ -391,7 +394,7 @@ static void pairing_on_let_go(btstack_timer_source_t *timer)
 // pairs. One paired before gets new keys, and one connected here is let go
 // first. A refusal is answered with PAIR_RESULT. Returns whether it started.
 static bool pairing_begin(uint8_t transport, uint8_t address_type, const uint8_t address[6],
-                          uint8_t origin)
+                          uint8_t origin, bool audio)
 {
     bool    is_le  = transport == TUNNEL_TRANSPORT_LE;
     uint8_t status = pairing_refusal(is_le, address_type, address);
@@ -402,6 +405,7 @@ static bool pairing_begin(uint8_t transport, uint8_t address_type, const uint8_t
     discovery_stop(TUNNEL_SCAN_DONE_PAIRING);
 
     pairing_session_start(transport, address_type, address, origin, HCI_CON_HANDLE_INVALID);
+    pairing.audio = audio && !is_le;
     printf("[pair] pairing %s (%s), from %s\n", bd_addr_to_str(pairing.address),
            is_le ? "le" : "classic",
            origin == PAIRING_FROM_BUTTON  ? "the BOOTSEL button"
@@ -435,7 +439,8 @@ static bool pairing_begin(uint8_t transport, uint8_t address_type, const uint8_t
 
 static void pairing_on_pair(const tunnel_pair_t *pair)
 {
-    (void)pairing_begin(pair->transport, pair->address_type, pair->address, PAIRING_FROM_WINDOW);
+    (void)pairing_begin(pair->transport, pair->address_type, pair->address, PAIRING_FROM_WINDOW,
+                        pair->audio);
 }
 
 static void pairing_on_input(const tunnel_pair_prompt_t *input)
@@ -640,7 +645,7 @@ static void pairing_on_allowed(void)
             return;
         }
         pairing_ask_end(true);
-        if (!pairing_begin(transport, address_type, address, PAIRING_FROM_ASKED)) {
+        if (!pairing_begin(transport, address_type, address, PAIRING_FROM_ASKED, false)) {
             pairing_refuse_for_a_while(address);
         }
         return;
@@ -831,7 +836,7 @@ bool pairing_button_busy(void)
 void pairing_button_found(uint8_t transport, uint8_t address_type, const uint8_t address[6])
 {
     pairing_button_looking = false;
-    (void)pairing_begin(transport, address_type, address, PAIRING_FROM_BUTTON);
+    (void)pairing_begin(transport, address_type, address, PAIRING_FROM_BUTTON, false);
 }
 
 void pairing_button_ended(uint8_t status)

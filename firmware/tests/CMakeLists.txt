@@ -180,6 +180,11 @@ target_include_directories(test_out_queue PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURREN
 target_compile_options(test_out_queue PRIVATE ${TEST_WARNINGS})
 add_test(NAME out_queue COMMAND test_out_queue)
 
+add_executable(test_audio_queue test_audio_queue.c ${FIRMWARE_SRC}/audio_queue.c)
+target_include_directories(test_audio_queue PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
+target_compile_options(test_audio_queue PRIVATE ${TEST_WARNINGS})
+add_test(NAME audio_queue COMMAND test_audio_queue)
+
 # What a device sends is shown only on request. BLUETEETH_PC: the test is the
 # platform that provides the screen.
 add_executable(test_report_log test_report_log.c ${FIRMWARE_SRC}/report_log.c ${FIRMWARE_SRC}/report_stats.c)
@@ -351,6 +356,16 @@ if(NOT MSVC)
     target_compile_definitions(test_bluetooth_pc PRIVATE ENABLE_BLE ENABLE_CLASSIC BLUETEETH_USB_LINK=1
         HID_LE_SPARES_RADIO=1)
     add_test(NAME bluetooth_pc COMMAND test_bluetooth_pc)
+
+    # Headphones: the test plays them, and BTstack's A2DP and AVRCP.
+    add_executable(test_audio test_audio.c fake_btstack.c ${BTSTACK_PARTS}
+        ${FIRMWARE_SRC}/audio.c ${FIRMWARE_SRC}/audio_queue.c)
+    target_include_directories(test_audio PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
+    target_include_directories(test_audio SYSTEM PRIVATE ${BTSTACK_TEST_INCLUDES})
+    target_compile_options(test_audio PRIVATE ${TEST_WARNINGS})
+    target_compile_definitions(test_audio PRIVATE ENABLE_BLE ENABLE_CLASSIC BLUETEETH_USB_LINK=1
+        BLUETEETH_AUDIO=1)
+    add_test(NAME audio COMMAND test_audio)
 
     # The PC node's change of the adapter's address, with the radio switched
     # off in the middle of it.

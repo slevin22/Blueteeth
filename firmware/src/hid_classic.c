@@ -8,6 +8,10 @@
 
 #include "hid_classic.h"
 
+#if BLUETEETH_AUDIO
+#include "audio.h"
+#endif
+
 #include <inttypes.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -128,6 +132,7 @@ typedef struct {
     uint8_t                                 held;    // HID_CLASSIC_HELD_* waiting for the answer
     uint32_t                                held_value;
     uint32_t                                class_of_device; // from its connection request
+    bool                                    audio; // it's announced as what plays sound (audio.h)
     tunnel_node_ids_t                       ids;
     char                                    name[HID_CLASSIC_NAME_MAX + 1];
     btstack_context_callback_registration_t sdp_request;
@@ -238,6 +243,7 @@ static hid_classic_link_t *hid_classic_link_add(hci_con_handle_t handle, const b
             link->held             = HID_CLASSIC_HELD_NONE;
             link->held_value       = 0;
             link->class_of_device  = 0;
+            link->audio            = false;
             memset(&link->ids, 0, sizeof link->ids);
             link->name[0] = '\0';
             return link;
@@ -354,6 +360,15 @@ static void hid_classic_maybe_announce(hid_classic_link_t *link)
         call->used = false; // its way worked
     }
     btstack_run_loop_remove_timer(&link->name_timer);
+#if BLUETEETH_AUDIO
+    if (link->audio) {
+        uint16_t       length;
+        const uint8_t *descriptor = audio_descriptor(&length);
+        tunnel_node_device_up(TUNNEL_TRANSPORT_CLASSIC, AUDIO_DEVICE_ID, 0, link->address,
+                              &link->ids, link->name, descriptor, length);
+        return;
+    }
+#endif
     uint16_t cid = link->hid_cid;
     tunnel_node_device_up(TUNNEL_TRANSPORT_CLASSIC, cid, 0, link->address, &link->ids, link->name,
                           hid_descriptor_storage_get_descriptor_data(cid),
@@ -725,6 +740,12 @@ static int hid_classic_accept_connection(bd_addr_t address, hci_link_type_t link
     if (pairing_letting_go(address)) {
         return 0;
     }
+#if BLUETEETH_AUDIO
+    // Another one plays here: it may try another node.
+    if (audio_refuses(address)) {
+        return 0;
+    }
+#endif
     // Not paired here (§17): refused, unless the owner is to be asked, in
     // which case it's let in and held when it asks to pair.
     bool unknown = !hid_classic_is_bonded(address) && !hid_classic_expects(address);
@@ -761,6 +782,11 @@ static void hid_classic_on_encryption(const uint8_t *packet)
     link->encrypted = true;
     printf("[classic] %s: encrypted %s\n", bd_addr_to_str(link->address),
            link->paired_now ? "after a NEW pairing" : "with a STORED link key (no pairing)");
+#if BLUETEETH_AUDIO
+    if (audio_is_class(link->class_of_device) && !link->refused) {
+        audio_link_ready(link->address);
+    }
+#endif
 }
 
 static void hid_classic_on_mode_change(const uint8_t *packet)
@@ -860,7 +886,13 @@ static void hid_classic_on_hci_event(uint8_t packet_type, uint16_t channel, uint
                    bd_addr_to_str(address));
             gap_disconnect(handle);
         }
-        if (incoming && room_classic_check_start(handle, address)) {
+#if BLUETEETH_AUDIO
+        // Headphones turned away for their signal may not try again.
+        bool checked = !audio_is_class(link->class_of_device);
+#else
+        bool checked = true;
+#endif
+        if (incoming && checked && room_classic_check_start(handle, address)) {
             link->signal_ok = false;
         }
         pairing_connected(address, handle);
@@ -984,6 +1016,9 @@ static void hid_classic_on_hci_event(uint8_t packet_type, uint16_t channel, uint
         }
         if (link != NULL) {
             link->used = false;
+#if BLUETEETH_AUDIO
+            audio_link_gone(link->address);
+#endif
             btstack_run_loop_remove_timer(&link->name_timer);
             btstack_run_loop_remove_timer(&link->unknown_timer);
         }
@@ -1187,6 +1222,9 @@ static void hid_classic_offer_service_list(void)
     if (status != ERROR_CODE_SUCCESS) {
         printf("Device ID not offered: status 0x%02x\n", status);
     }
+#if BLUETEETH_AUDIO
+    audio_init();
+#endif
 }
 
 void hid_classic_init(void)
@@ -1234,7 +1272,7 @@ void hid_classic_init(void)
     hci_add_event_handler(&hid_classic_hci_registration);
 }
 
-uint8_t hid_classic_pair(const uint8_t address[6])
+static uint8_t hid_classic_start_pairing(const uint8_t address[6], bool audio)
 {
     bd_addr_t target;
     memcpy(target, address, BD_ADDR_LEN);
@@ -1250,7 +1288,15 @@ uint8_t hid_classic_pair(const uint8_t address[6])
 #endif
     hid_classic_fallback_tried = false;
     uint16_t cid               = 0;
-    uint8_t  status            = hid_host_connect(target, HID_CLASSIC_PROTOCOL, &cid);
+#if BLUETEETH_AUDIO
+    uint8_t status = audio ? audio_connect(target)
+                           : hid_host_connect(target, HID_CLASSIC_PROTOCOL, &cid);
+#else
+    if (audio) {
+        return ERROR_CODE_UNSUPPORTED_FEATURE_OR_PARAMETER_VALUE;
+    }
+    uint8_t status = hid_host_connect(target, HID_CLASSIC_PROTOCOL, &cid);
+#endif
     if (status != ERROR_CODE_SUCCESS) {
         printf("[classic] can't start connecting to %s (status 0x%02x)\n", bd_addr_to_str(target),
                status);
@@ -1267,6 +1313,47 @@ uint8_t hid_classic_pair(const uint8_t address[6])
     printf("[classic] connecting to %s (id %u)...\n", bd_addr_to_str(target), (unsigned)cid);
     return ERROR_CODE_SUCCESS;
 }
+
+uint8_t hid_classic_pair(const uint8_t address[6])
+{
+    return hid_classic_start_pairing(address, false);
+}
+
+uint8_t hid_classic_pair_audio(const uint8_t address[6])
+{
+    return hid_classic_start_pairing(address, true);
+}
+
+#if BLUETEETH_AUDIO
+void hid_classic_audio_up(const uint8_t address[6])
+{
+    hid_classic_link_t *link = hid_classic_link_by_address(address);
+    if (link != NULL) {
+        link->audio = true;
+        hid_classic_descriptor_ready(link);
+    }
+}
+
+void hid_classic_audio_down(const uint8_t address[6])
+{
+    tunnel_node_device_down(TUNNEL_TRANSPORT_CLASSIC, AUDIO_DEVICE_ID, 0);
+    hid_classic_link_t *link = hid_classic_link_by_address(address);
+    if (link != NULL) {
+        link->audio            = false;
+        link->descriptor_ready = false;
+        link->announced        = false;
+        btstack_run_loop_remove_timer(&link->name_timer);
+    }
+}
+
+void hid_classic_audio_drop(const uint8_t address[6])
+{
+    const hid_classic_link_t *link = hid_classic_link_by_address(address);
+    if (link != NULL) {
+        gap_disconnect(link->handle);
+    }
+}
+#endif
 
 void hid_classic_cancel_pair(const uint8_t address[6])
 {

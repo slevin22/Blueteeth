@@ -72,9 +72,18 @@
 // connection, which ends like any failed connection.
 #define MAX_NR_HCI_CONNECTIONS      9
 #define MAX_NR_GATT_CLIENTS         9
+#if BLUETEETH_AUDIO // one set of headphones, and another being turned away (audio.c)
+#define MAX_NR_L2CAP_SERVICES         6
+#define MAX_NR_SERVICE_RECORD_ITEMS   4 // the node's own device ID, A2DP, AVRCP twice
+#define MAX_NR_L2CAP_CHANNELS         26
+#define MAX_NR_AVDTP_STREAM_ENDPOINTS 1
+#define MAX_NR_AVDTP_CONNECTIONS      2
+#define MAX_NR_AVRCP_CONNECTIONS      4
+#else
 #define MAX_NR_L2CAP_SERVICES       4
 #define MAX_NR_SERVICE_RECORD_ITEMS 1  // the node's own device ID (hid_classic.c)
 #define MAX_NR_L2CAP_CHANNELS       20 // HID Classic: control + interrupt per device, + SDP
+#endif
 #define MAX_NR_SM_LOOKUP_ENTRIES    8  // private addresses being resolved (room choosing)
 #define MAX_NR_WHITELIST_ENTRIES    16
 #define MAX_NR_LE_DEVICE_DB_ENTRIES 16

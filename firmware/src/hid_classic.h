@@ -23,6 +23,15 @@ void hid_classic_init(void);
 // the Bluetooth status of starting it (0: connecting).
 uint8_t hid_classic_pair(const uint8_t address[6]);
 
+// The same for one that plays sound (audio.h).
+uint8_t hid_classic_pair_audio(const uint8_t address[6]);
+
+// From audio.c: its stream is ready, so it can be announced; its stream is
+// gone; end its link.
+void hid_classic_audio_up(const uint8_t address[6]);
+void hid_classic_audio_down(const uint8_t address[6]);
+void hid_classic_audio_drop(const uint8_t address[6]);
+
 // Stops what hid_classic_pair() started for `address`, if it hasn't connected
 // yet: its old bond then stays as it was.
 void hid_classic_cancel_pair(const uint8_t address[6]);

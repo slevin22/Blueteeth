@@ -131,7 +131,9 @@ if(BLUETEETH_PC_TUNNEL)
         ${SHARED}/switch2_wake.c
         ${SHARED}/pairing.c
         ${SHARED}/room.c
-        ${SHARED}/hid_kind.c)
+        ${SHARED}/hid_kind.c
+        ${SHARED}/audio.c
+        ${SHARED}/audio_queue.c)
     list(APPEND PC_SOURCES ${PLATFORM_LINK_SOURCE})
     # The firmware's version, reported to the service: one number, kept in ../CMakeLists.txt.
     file(STRINGS ${CMAKE_CURRENT_LIST_DIR}/../CMakeLists.txt VERSION_LINES REGEX "^set\\(BLUETEETH_VERSION_")
@@ -156,6 +158,7 @@ target_compile_definitions(blueteeth-pc PRIVATE
     BLUETEETH_BOARD_NAME="pc")
 if(BLUETEETH_PC_TUNNEL)
     target_compile_definitions(blueteeth-pc PRIVATE
+        BLUETEETH_AUDIO=1 # headphones and speakers (protocol/tunnel.md §25)
         BLUETEETH_USB_LINK=1 # the tunnel code is compiled in; the link under it is pc_link_windows.c or linux/pc_link_linux.c
         BLUETEETH_VERSION_MAJOR=${BLUETEETH_VERSION_MAJOR}
         BLUETEETH_VERSION_MINOR=${BLUETEETH_VERSION_MINOR}

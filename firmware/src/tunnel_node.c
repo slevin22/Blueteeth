@@ -17,6 +17,9 @@
 #if BLUETEETH_CONSOLE_USB
 #include "console_node.h"
 #endif
+#if BLUETEETH_AUDIO
+#include "audio.h"
+#endif
 #include "btstack.h"
 #include "hid_classic.h"
 #include "hardware/watchdog.h"
@@ -245,6 +248,9 @@ static void tunnel_node_send_board(void)
 #if BLUETEETH_CONSOLE_USB
     features |= TUNNEL_BOARD_CONSOLE;
 #endif
+#if BLUETEETH_AUDIO
+    features |= TUNNEL_BOARD_AUDIO;
+#endif
     // The serial number too: a node on a USB-serial chip (ESP32) can't give
     // it in its USB descriptor, so the service learns it here.
     char serial[2 * PICO_UNIQUE_BOARD_ID_SIZE_BYTES + 1];
@@ -259,6 +265,11 @@ static void tunnel_node_send_board(void)
 // so a pointer kept from connection time can go stale.
 static const uint8_t *tunnel_node_descriptor(const tunnel_node_device_t *device, uint16_t *length)
 {
+#if BLUETEETH_AUDIO
+    if (device->id == AUDIO_DEVICE_ID && device->transport == TUNNEL_TRANSPORT_CLASSIC) {
+        return audio_descriptor(length);
+    }
+#endif
     if (device->transport == TUNNEL_TRANSPORT_CLASSIC) {
         *length = hid_descriptor_storage_get_descriptor_len(device->id);
         return hid_descriptor_storage_get_descriptor_data(device->id);
@@ -279,6 +290,21 @@ static uint8_t tunnel_node_name_length(const char *name)
     }
     return (uint8_t)name_cut(name, strnlen(name, TUNNEL_MAX_NAME + 1), TUNNEL_MAX_NAME);
 }
+
+#if BLUETEETH_AUDIO
+// The sound this device takes, after its DEV_CONNECTED (§25).
+static void tunnel_node_send_audio_format(uint8_t dev)
+{
+    tunnel_audio_format_t format;
+    if (tunnel_node_devices[dev].kind != HID_KIND_AUDIO || !audio_format(&format)) {
+        return;
+    }
+    format.dev = dev;
+    size_t length =
+        tunnel_audio_format_encode(&format, tunnel_node_payload, sizeof tunnel_node_payload);
+    tunnel_node_send(TUNNEL_TYPE_AUDIO_FORMAT, length, time_us_32());
+}
+#endif
 
 static void tunnel_node_send_connected(uint8_t dev)
 {
@@ -315,6 +341,9 @@ static void tunnel_node_send_connected(uint8_t dev)
         tunnel_node_payload[length++] = device->generation;
     }
     tunnel_node_send(TUNNEL_TYPE_DEV_CONNECTED, length, time_us_32());
+#if BLUETEETH_AUDIO
+    tunnel_node_send_audio_format(dev);
+#endif
 }
 
 #if BLUETEETH_WIFI
@@ -354,7 +383,12 @@ static void tunnel_node_share_antenna(void)
 #endif
     bool playing = (any || console) && net_link_ready();
     bool looking = discovery_active() || pairing_busy() || pairing_button_busy();
-    bool rare    = (tunnel_node_flow_left > 0 || console) && !looking;
+#if BLUETEETH_AUDIO
+    bool sound = audio_playing();
+#else
+    bool sound = false;
+#endif
+    bool rare    = (tunnel_node_flow_left > 0 || console || sound) && !looking;
     hid_le_scan_at(!playing ? HID_LE_SCAN_FULL : rare ? HID_LE_SCAN_RARE : HID_LE_SCAN_LIGHT);
 #if BLUETEETH_ESP32
     // Off, it lets a Bluetooth LE controller's reports through sooner. A Classic
@@ -1084,6 +1118,9 @@ static void tunnel_node_on_slot_change(const tunnel_frame_t *frame, bool disable
 static void tunnel_node_on_sync(void)
 {
     room_on_sync(); // first come until the service sends ARBITRATION
+#if BLUETEETH_AUDIO
+    audio_play(false, 0); // its packets are numbered anew
+#endif
 #if BLUETEETH_WIFI
     radio_rest_check(true); // Bluetooth on again if it rested
 #endif
@@ -1143,6 +1180,67 @@ static void tunnel_node_on_sync(void)
         }
     }
 }
+
+#if BLUETEETH_AUDIO
+static void tunnel_node_on_audio(const tunnel_frame_t *frame)
+{
+    uint8_t             dev = frame->length > 0 ? frame->payload[0] : TUNNEL_NODE_MAX_DEVICES;
+    bool                playing;
+    uint16_t            keep_ms;
+    tunnel_audio_data_t data;
+    if (dev >= TUNNEL_NODE_MAX_DEVICES || !tunnel_node_devices[dev].used ||
+        tunnel_node_devices[dev].kind != HID_KIND_AUDIO) {
+        // Sound for one that has just gone is nothing to report.
+        if (frame->type != TUNNEL_TYPE_AUDIO_DATA) {
+            tunnel_node_send_error(TUNNEL_ERROR_NO_DEVICE, frame);
+        }
+        return;
+    }
+    if (frame->type == TUNNEL_TYPE_AUDIO_DATA &&
+        tunnel_audio_data_decode(frame->payload, frame->length, &data)) {
+        audio_data(&data);
+    } else if (frame->type == TUNNEL_TYPE_AUDIO_PLAY &&
+               tunnel_audio_play_decode(frame->payload, frame->length, &dev, &playing, &keep_ms)) {
+        audio_play(playing, keep_ms);
+    } else if (frame->type == TUNNEL_TYPE_AUDIO_VOLUME &&
+               frame->length >= TUNNEL_AUDIO_VOLUME_LEN) {
+        audio_set_volume(frame->payload[1]);
+    } else {
+        tunnel_node_send_error(TUNNEL_ERROR_TOO_SHORT, frame);
+    }
+}
+
+void tunnel_node_audio_status(const tunnel_audio_status_t *status)
+{
+    int dev = tunnel_node_find(TUNNEL_TRANSPORT_CLASSIC, AUDIO_DEVICE_ID);
+    if (dev < 0) {
+        return;
+    }
+    tunnel_audio_status_t filled = *status;
+    filled.dev                   = (uint8_t)dev;
+    size_t length =
+        tunnel_audio_status_encode(&filled, tunnel_node_payload, sizeof tunnel_node_payload);
+    tunnel_node_send(TUNNEL_TYPE_AUDIO_STATUS, length, time_us_32());
+}
+
+void tunnel_node_audio_volume(uint8_t volume)
+{
+    int dev = tunnel_node_find(TUNNEL_TRANSPORT_CLASSIC, AUDIO_DEVICE_ID);
+    if (dev < 0) {
+        return;
+    }
+    tunnel_node_payload[0] = (uint8_t)dev;
+    tunnel_node_payload[1] = volume;
+    tunnel_node_send(TUNNEL_TYPE_AUDIO_VOLUME, TUNNEL_AUDIO_VOLUME_LEN, time_us_32());
+}
+
+void tunnel_node_audio_changed(void)
+{
+#if BLUETEETH_WIFI
+    tunnel_node_share_antenna();
+#endif
+}
+#endif
 
 static void tunnel_node_on_ping(const tunnel_frame_t *frame)
 {
@@ -1520,6 +1618,13 @@ void tunnel_node_on_frame(const tunnel_frame_t *frame)
             tunnel_node_send_error(TUNNEL_ERROR_TOO_SHORT, frame);
         }
         break;
+#if BLUETEETH_AUDIO
+    case TUNNEL_TYPE_AUDIO_PLAY:
+    case TUNNEL_TYPE_AUDIO_DATA:
+    case TUNNEL_TYPE_AUDIO_VOLUME:
+        tunnel_node_on_audio(frame);
+        break;
+#endif
     case TUNNEL_TYPE_SCAN_START:
     case TUNNEL_TYPE_SCAN_STOP:
     case TUNNEL_TYPE_PAIR:
