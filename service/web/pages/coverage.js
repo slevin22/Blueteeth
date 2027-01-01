@@ -78,7 +78,7 @@ function measuring() {
 }
 
 function start(st) {
-  const all = [...new Set(visibleDevices(st).flatMap((d) => halves(st, d)))].filter((d) => d.connected && !d.synthetic);
+  const all = [...new Set(visibleDevices(st).flatMap((d) => halves(st, d)))].filter((d) => d.connected && !d.synthetic && !d.phone);
   const list = all.filter(isPad).concat(all.filter((d) => !isPad(d)));
   const ui = store.ui;
   // One that every node can measure, unless another is chosen.

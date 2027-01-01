@@ -309,6 +309,9 @@ fn count(day: &mut Day, state: &Value, online: &BTreeSet<String>, own: &str, nod
         let (Some(node), Some(at)) = (node_of(device), plays::plays_at(device, own)) else {
             continue;
         };
+        if is_computer_id(node) {
+            continue; // a phone: no node to move
+        }
         let find = |serial: &str| nodes.iter().find(|n| n.serial == serial);
         let (node, at) = match crate::console::node_of(&at) {
             None => (node, Some(&at)),

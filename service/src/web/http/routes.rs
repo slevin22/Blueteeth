@@ -274,7 +274,10 @@ pub(super) fn passed_on_about(route: &Route) -> Option<About<'_>> {
 
 /// What a guest's phone asks, without being signed in.
 pub(super) fn is_guests(path: &str) -> bool {
-    matches!(path, guests::INPUT | guests::JOIN | guests::LEAVE)
+    matches!(
+        path,
+        guests::INPUT | guests::JOIN | guests::PLACE | guests::LEAVE
+    )
 }
 
 /// `/api/v1/automations/asks/<id>`.

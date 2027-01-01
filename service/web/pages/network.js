@@ -1,7 +1,9 @@
 // Network → Servers: the cluster (docs/clustering.md).
 import { store, patchSettings, emit, addComputer, removeComputer, openJoinCode, cancelJoinCode, pauseServer, setServerPlays, bringBack, leaveCluster, lostServer, newKeys, setServerAddress, setServerName, LAN, ONLY_HERE } from '../api.js';
 import { openPopup, closePopup } from '../popup.js';
-import { h, mark, group, badInput, inputNote, savedBadge, notice, num, mmss, confirmBox, errorLine, realNodes, clockNotice } from '../dom.js';
+import { h, mark, group, badInput, inputNote, savedBadge, notice, num, mmss, confirmBox, errorLine, realNodes, clockNotice, note } from '../dom.js';
+import { ON_OFF } from '../rooms.js';
+import { scopePicker, scoped } from '../scope.js';
 
 // A server's ⋯ menu closes when something else is clicked or tabbed to.
 const closeMenu = (e) => { if (store.ui.serverMenu && !e.target.closest?.('.srvmenu')) { store.ui.serverMenu = null; emit(); } };
@@ -30,7 +32,26 @@ export default function network({ chip, route }) {
   if (route.arg === 'join' && store.ui.popup?.id !== 'join' && !st.computers?.cluster?.in_cluster) openJoin();
   const head = h('header', { class: 'panel head' }, h('h1', { class: 'h1' }, 'Servers'), chip(),
     h('span', { class: 'muted' }, 'The PCs that share your nodes and controllers.'));
-  return h('main', { class: 'main' }, head, st.features?.computers && st.computers ? computers(st, store.settings) : null);
+  return h('main', { class: 'main' }, head, st.features?.computers && st.computers ? computers(st, store.settings) : null, phones(st, store.settings));
+}
+
+// ---------- phones that play as controllers (docs/phone-controller.md) ----------
+function phones(st, set) {
+  const n = set?.network;
+  if (!st.guests || n?.phone_controllers === undefined) return null;
+  const S = (key) => scoped('network/' + key, n[key], (v) => patchSettings({ network: { [key]: v } }, 'network'));
+  const on = S('phone_controllers'), operators = S('operators_add_phones');
+  return h('section', { class: 'panel c-br stackg', 'aria-labelledby': 'phc-h' },
+    h('div', { class: 'between wrap gap12' }, h('h2', { id: 'phc-h', class: 'h2' }, 'Phones as controllers'), savedBadge(store, 'network')),
+    scopePicker('phones'),
+    h('div', { class: 'cols' },
+      h('div', { class: 'colc' }, h('p', { class: 'lbl' }, 'Phones can play'),
+        group({ label: 'Phones can play', value: on.value, onPick: on.onPick, options: ON_OFF }), on.tag,
+        note('A guest’s phone plays in its browser after scanning a code. Off: no code can be shown, and phones that play are disconnected at once.')),
+      h('div', { class: 'colc' }, h('p', { class: 'lbl' }, 'Who can add phones'),
+        group({ label: 'Who can add phones', value: operators.value, onPick: operators.onPick, disabled: on.value === false, options: [[false, 'Admins'], [true, 'Admins and operators']] }), operators.tag,
+        note('Only an admin’s code can also allow a keyboard and mouse, or choosing where to play.'))),
+    h('a', { class: 'link self', href: st.service?.role === 'client' ? '#/phones' : '#/playphone' }, 'Add a phone →'));
 }
 
 // ---------- servers in a cluster (docs/clustering.md) ----------

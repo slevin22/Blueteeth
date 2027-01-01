@@ -91,6 +91,11 @@ pub fn add_rooms(state: &mut Value, config: &Config) {
     });
     each(&mut state["nodes"], &|n| {
         let chosen = config.node_room(n["serial"].as_str()?);
+        let serial = n["serial"].as_str()?;
+        if crate::computers::is_computer_id(serial) {
+            // What is connected through a computer itself is where that is.
+            return config.server_room(serial).map(str::to_owned);
+        }
         let software = n["board"]["software"] == true;
         let holder = n["held_by"]["id"].as_str().unwrap_or(&own_id);
         chosen

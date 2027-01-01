@@ -39,7 +39,7 @@ const editsRooms = () => !looksOnly() && !isLimited();
 
 export function throughPick(st, d, after) {
   const nodes = realNodes(st);
-  if (nodes.length < 2) return null;
+  if (nodes.length < 2 || d.phone) return null;
   return [h('p', { class: 'lbl nomar' }, 'Connect through'),
     h('div', { class: 'picklist', 'data-limited': '' }, nodes.map((n) => {
       const now = d.connected && nodeOf(d) === n.serial;
@@ -145,13 +145,13 @@ function deviceCard(st, d, weakDbm, many) {
   const at = choices(st).concat(members(st)).find((m) => m.id === playsAt(st, d));
   const where = !d.connected ? 'Asleep' : seatWait(d) ? seatWait(d) : d.waiting ? 'Waiting for ' + (d.plays_on_name || 'its PC')
     : members(st).length > 1 || d.plays_on || consoles(st).length ? 'Plays on ' + (at ? (at.this ? 'this PC' : placeName(at)) : d.plays_on_name || 'another PC') : 'Connected';
-  const via = many && d.connected ? nodeName(st, nodeOf(d)) : null;
+  const via = many && d.connected && !d.phone ? nodeName(st, nodeOf(d)) : null;
   const inside = [
     // A player's number; anything that has none shows what it is.
     slot ? h('span', { class: 'disc ' + (weak ? 'weak' : 'on'), 'aria-hidden': 'true' }, slot) : h('span', { class: 'discicon' + (d.connected ? '' : ' off'), 'aria-hidden': 'true' }, deviceIcon(d, 24)),
     h('span', { class: 'devbody' },
-      h('span', { class: 'between' }, h('span', { class: 'devname' }, slot ? h('span', { class: 'sr' }, 'Player ' + slot + ': ') : null, devLabel(d)), d.connected ? h('span', { class: 'sm ' + (weak ? 'changed' : 'muted'), title: 'Signal' }, signalText(rssi, weakDbm)) : null),
-      d.connected ? signalBar(rssi, weakDbm) : null,
+      h('span', { class: 'between' }, h('span', { class: 'devname' }, slot ? h('span', { class: 'sr' }, 'Player ' + slot + ': ') : null, devLabel(d)), d.connected && !d.phone ? h('span', { class: 'sm ' + (weak ? 'changed' : 'muted'), title: 'Signal' }, signalText(rssi, weakDbm)) : null),
+      d.connected && !d.phone ? signalBar(rssi, weakDbm) : null,
       h('span', { class: 'between sm muted' }, h('span', null, where + (via ? ' · through ' + via : '')), h('span', null, extra.join(' · '))), wishLine(d), playSaved(st, d))];
   // Where nothing can be changed, its cards open the device's page.
   if (looksOnly()) return h('a', { class: 'dev', href: '#/devices/' + d.address }, inside);
@@ -189,7 +189,7 @@ function nodeRow(st, n, bluetoothInfo) {
   const takes = (x) => {
     const d = x.kind === 'device' && st.devices.find((y) => y.address === x.id);
     if (d && place) return !cantPlayOn(st, d, place) && playsAt(st, d) !== place.id;
-    return !!d && nodeReady(n) && !(d.connected && nodeOf(d) === n.serial);
+    return !!d && !d.phone && nodeReady(n) && !(d.connected && nodeOf(d) === n.serial);
   };
   const drop = (x) => { if (place) playOn(st, st.devices.find((y) => y.address === x.id), place); else connectThrough(x.id, n.serial); };
   return h('a', { class: 'pcrow' + (over === key ? ' dropping' : ''), ...(can ? target(key, takes, drop) : {}), href: '#/nodes/' + encodeURIComponent(n.serial), 'data-key': 'node-' + n.serial, ...(editsRooms() ? drag('node', n.serial) : {}) },

@@ -269,7 +269,8 @@ impl Snapshot {
             .unwrap_or(&[])
             .iter()
             .filter_map(|d| {
-                let address = text(&d["address"])?;
+                // A guest's phone comes and goes: each would leave a device behind.
+                let address = text(&d["address"]).filter(|_| d["phone"] != true)?;
                 let connected = d["connected"].as_bool().unwrap_or(false);
                 let node = text(&d["node"]).filter(|_| connected);
                 // Each half of a Joy-Con pair is a device of its own there,

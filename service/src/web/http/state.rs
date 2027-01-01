@@ -115,6 +115,7 @@ impl Window {
         };
         state["coverage"] = self.shared.coverage_json();
         state["guests"] = self.shared.guests().json(Instant::now());
+        state["guests"]["may_add"] = json!(self.may_add_phones(role));
         let admin = role == lan::Role::Admin;
         if !admin {
             limited::without_networks(&mut state);

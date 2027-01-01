@@ -15,7 +15,9 @@ const B = { Up: 1, Down: 2, Left: 4, Right: 8, Start: 16, Back: 32, LS: 64, RS: 
 
 const app = document.getElementById('app');
 const state = {
-  me: null,              // {key, keyboard, name}
+  me: null,              // {key, keyboard, choose, name}
+  places: [],            // [{id, name}]: where it can play, if it may choose
+  at: null,              // the one it plays on
   mode: 'pad',
   player: null,
   lost: false,
@@ -375,15 +377,48 @@ function letGo() {
   keySteps = state.me?.keyboard ? [keysNow()] : []; mouseSteps = state.me?.keyboard ? [[0, 0, 0, 0]] : [];
   touch();
 }
-function head() {
-  const old = app.querySelector('.top');
-  if (!old) return;
-  old.replaceWith(top());
+function head() { app.querySelector('.who')?.replaceWith(who()); }
+function who() {
+  return h('span', { class: 'who' + (state.lost ? ' lost' : ''), role: 'status' }, state.lost ? (state.lost === true ? 'Connecting again…' : state.lost) : state.me.name + (state.mode === 'pad' && state.player ? ', player ' + state.player : ''));
+}
+
+// Where the controller plays, for a guest who may choose. An open list isn't drawn again under the finger.
+const PLACES_MS = 5000;
+function where() {
+  if (state.places.length < 2) return h('span', { class: 'where', hidden: true });
+  return h('select', { class: 'where', 'aria-label': 'Play on', onchange: (e) => { const to = e.target.value; e.target.blur(); playOn(to); } },
+    state.at ? null : h('option', { value: '', selected: true }, 'Play on…'),
+    state.places.map((p) => h('option', { value: p.id, selected: p.id === state.at }, p.name)));
+}
+function drawWhere() { const el = app.querySelector('.where'); if (el && el !== document.activeElement) el.replaceWith(where()); }
+async function askPlaces(place) {
+  if (DEMO) return { places: [{ id: 'this', name: 'GAMING-PC' }, { id: 'desk', name: 'DESK-PC' }, { id: 'node:1', name: 'Switch' }], at: place || state.at || 'this' };
+  return post('place', place ? { key: state.me.key, place } : { key: state.me.key });
+}
+async function playOn(place) {
+  const me = state.me;
+  letGo();
+  try { const said = await askPlaces(place); if (state.me !== me) return; state.at = said.at; } catch (e) {
+    if (state.me !== me) return;
+    state.lost = e.status ? e.message : true; head(); // until the next answer
+  }
+  drawWhere();
+}
+async function followPlaces() {
+  const me = state.me;
+  while (me.choose && state.me === me) {
+    try {
+      const said = await askPlaces();
+      if (state.me !== me) return;
+      if (JSON.stringify([said.places, said.at]) !== JSON.stringify([state.places, state.at])) { state.places = said.places; state.at = said.at; drawWhere(); }
+    } catch (e) { /* not connected yet, or the connection is gone: input says so */ }
+    await new Promise((done) => setTimeout(done, state.places.length ? PLACES_MS : 1000));
+  }
 }
 function top() {
   const mode = (id, label) => h('button', { type: 'button', 'aria-pressed': String(state.mode === id), onclick: () => { if (state.mode === id) return; letGo(); leavePad(); state.mode = id; draw(); } }, label);
   return h('div', { class: 'top' },
-    h('span', { class: 'who' + (state.lost ? ' lost' : ''), role: 'status' }, state.lost ? (state.lost === true ? 'Connecting again…' : state.lost) : state.me.name + (state.mode === 'pad' && state.player ? ', player ' + state.player : '')),
+    who(), where(),
     state.me.keyboard ? [mode('pad', 'Controller'), mode('keys', 'Keyboard')] : null,
     document.documentElement.requestFullscreen ? h('button', { type: 'button', 'aria-label': 'Full screen', onclick: full }, '⛶') : null,
     h('button', { type: 'button', onclick: () => { if (!DEMO) post('leave', { key: state.me.key }).catch(() => {}); end('You’ve left the game.'); } }, 'Leave'));
@@ -404,7 +439,8 @@ async function stayAwake() {
 }
 function begin(me) {
   state.me = me; remember(me);
-  letGo(); draw(); stayAwake(); pump();
+  state.places = []; state.at = null;
+  letGo(); draw(); stayAwake(); pump(); followPlaces();
 }
 
 function joinForm(code) {
@@ -414,10 +450,10 @@ function joinForm(code) {
   app.replaceChildren(h('form', { onsubmit: async (e) => {
     e.preventDefault(); go.disabled = true; say.textContent = '';
     try {
-      const said = DEMO ? { key: '', keyboard: true } : await post('join', { code, name: name.value });
+      const said = DEMO ? { key: '', keyboard: true, choose: true } : await post('join', { code, name: name.value });
       begin({ ...said, name: name.value.trim() || 'Guest' });
     } catch (x) { say.textContent = x.status ? x.message : 'The PC doesn’t answer. Is the phone on the same network?'; go.disabled = false; }
-  } }, h('h1', null, 'Play on this PC'), h('p', { class: 'muted' }, 'Your phone becomes a controller. It reacts a little later than a real one.'), h('label', null, 'Your name', name), go, say));
+  } }, h('h1', null, 'Play with your phone'), h('p', { class: 'muted' }, 'Your phone becomes a controller. It reacts a little later than a real one.'), h('label', null, 'Your name', name), go, say));
 }
 
 document.addEventListener('visibilitychange', () => { if (!state.me) return; letGo(); if (!document.hidden) { paintPad(); paintKeys(); stayAwake(); } });

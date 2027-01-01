@@ -29,6 +29,7 @@ function computerBox(st, d, set) {
   const c = st.computers;
   const value = set.computer || 'default';
   const def = store.settings?.computers?.default || 'this';
+  const byDefault = d.phone ? 'where it joined' : null;
   const nameOf = (id) => (id === 'this' ? 'This PC' : (c.joined.find((x) => x.id === id) || {}).name || 'a removed PC');
   // A server that plays no devices is no choice, but shows if an older server chose it.
   const idle = idleServers(st).filter((id) => id !== value);
@@ -42,7 +43,7 @@ function computerBox(st, d, set) {
   return h('div', { class: 'colc' },
     h('label', { for: 'pc', class: 'lbl block' }, 'Plays on'),
     h('select', { id: 'pc', class: 'fld', 'data-limited': '', onchange: (e) => patchDevice(d.address, { computer: e.target.value }) },
-      h('option', { value: 'default', selected: value === 'default' }, 'Default (' + nameOf(def) + ')'),
+      h('option', { value: 'default', selected: value === 'default' }, 'Default (' + (byDefault || nameOf(def)) + ')'),
       idle.includes('this') ? null : h('option', { value: 'this', selected: value === 'this' }, 'This PC (' + c.this.name + ')'),
       c.joined.filter((x) => !idle.includes(x.id)).map((x) => h('option', { value: x.id, selected: value === x.id }, x.name)),
       places.map((m) => { const why = cantPlayOn(st, d, m); return h('option', { value: m.id, selected: value === m.id, disabled: !!why && value !== m.id }, placeName(m) + (why ? ', ' + why : '')); }),
@@ -139,6 +140,7 @@ function xboxOption(d) {
 function presentation(d, set, single) {
   const kind = xboxOption(d);
   if (kind === 'none') return { kind, options: null, value: 'native', note: PRES_NOTE.none };
+  if (d.phone) return { kind, options: null, value: 'native', note: PRES_NOTE.already };
   if (kind === 'native') {
     const value = set.presentation === 'passthrough' ? 'passthrough' : 'native';
     return { kind, value, note: value === 'native' ? PRES_NOTE.already : PRES_NOTE.passthrough,
@@ -248,7 +250,7 @@ function tuningBox(st, d, set, pres) {
   return [
     h('div', { class: 'cols' },
       part('Sticks and rumble', tune('deadzone'), tune('rumble'), nintendo ? layoutRow(d, set, save, ctl) : null),
-      part('Battery', batteryRow(d, set, save, ctl), tune('idle_minutes')),
+      d.phone ? null : part('Battery', batteryRow(d, set, save, ctl), tune('idle_minutes')),
       isSony(d) ? part('Touchpad', touchpadTune(set, save, ctl)) : null),
     h('p', { class: 'note nomar' }, through ? 'Passed through unchanged, so only the battery warning applies to it now.' : ['Each applies at once. Default follows ', h('a', { class: 'link', href: '#/settings/controllers' }, 'Settings'), '.', both.unknown ? ' ' + RIGHT_HALF : null]),
   ];
@@ -362,13 +364,13 @@ function detail(st, d, features, weakDbm) {
   const nm = mate ? devLabel(d) : set.name == null ? own : set.name;
   const nodeN = nodeName(st, nodeOf(d));
   const ownPcs = ownChoicePcs(st, set.player_on);
-  const status = d.connected
-    ? 'Connected through ' + (nodeN || 'a node') + (d.room_name && d.room_name !== nodeN ? ' in ' + d.room_name : '') + viaServer(st, d) + ' · ' + (d.family || '—') + ' · ' + (d.transport === 'le' ? 'Bluetooth LE' : 'Classic Bluetooth') + playsOn(st, d)
+  const status = d.phone ? 'A phone’s browser, through ' + (nodeN || 'this PC') + playsOn(st, d)
+    : d.connected ? 'Connected through ' + (nodeN || 'a node') + (d.room_name && d.room_name !== nodeN ? ' in ' + d.room_name : '') + viaServer(st, d) + ' · ' + (d.family || '—') + ' · ' + (d.transport === 'le' ? 'Bluetooth LE' : 'Classic Bluetooth') + playsOn(st, d)
     : 'Asleep. It connects again when you wake it.';
   const pres = presentation(d, set, single);
   // The technical facts, for a bug report or a curious owner: folded away.
   const tech = [
-    ['Address', d.address], ['Transport', d.transport === 'le' ? 'Bluetooth LE' : d.transport ? 'Classic Bluetooth' : '—'],
+    ['Address', d.address], ['Transport', d.phone ? 'Network' : d.transport === 'le' ? 'Bluetooth LE' : d.transport ? 'Classic Bluetooth' : '—'],
     ['USB/IP bus id', d.busid || '—'], ['Reports', num(d.reports_per_s, '/s', 0)],
     ['Paired on', d.paired ? d.paired.on + ' of ' + d.paired.of + (d.paired.of === 1 ? ' node' : ' nodes') : '—'],
     ['VID:PID', d.vendor_id || d.product_id ? d.vendor_id.toString(16).toUpperCase().padStart(4, '0') + ':' + d.product_id.toString(16).toUpperCase().padStart(4, '0') : '—'],
@@ -412,7 +414,7 @@ function detail(st, d, features, weakDbm) {
         roomLine(d) ? h('p', { class: 'sm nomar' }, roomLine(d)) : null,
         roomEvents(d).map((t) => h('p', { class: 'sm muted nomar' }, t))),
       savedBadge(store, key), closeButton()),
-    h('div', { class: 'readouts' },
+    d.phone ? note('It’s in this list while it plays. Its settings go when it leaves. ', h('a', { class: 'link', href: '#/playphone' }, 'Phone controller →')) : h('div', { class: 'readouts' },
       h('div', null, h('span', { class: 'lbl' }, 'Signal'), h('span', { class: 'strong500' + (d.connected && d.rssi != null && d.rssi <= weakDbm ? ' changed' : '') }, d.connected ? signalText(d.rssi, weakDbm) : '—'),
         d.connected ? sp || h('span', { class: 'sm muted' }, d.rssi == null ? 'No readings yet. They need node firmware 0.9.5.' : 'Its last minutes show here soon.') : null),
       h('div', null, h('span', { class: 'lbl' }, 'Battery'), h('span', { class: 'strong500' }, batteryText(st, d))),
@@ -438,8 +440,8 @@ function detail(st, d, features, weakDbm) {
           ownPcs.map((m) => h('div', { class: 'between sm srow' }, h('label', { for: 'pn-' + m.id }, m.name),
             choose({ id: 'pn-' + m.id, label: 'Player on ' + m.name, value: set.player_on?.[m.id] || '', onPick: (v) => patchDevice(d.address, { player_on: { [m.id]: v } }), options: [['', 'Same as usual'], ['auto', 'Auto'], ...numbers] })))) : null,
         note(playerNote(st, d, set, pres.kind)))),
-    h('h3', { class: 'h3 part' }, 'How it connects'),
-    h('div', { class: 'cols' },
+    d.phone ? null : h('h3', { class: 'h3 part' }, 'How it connects'),
+    d.phone ? null : h('div', { class: 'cols' },
       !looksOnly() && realNodes(st).length > 1 ? h('div', { class: 'colc' }, throughPick(st, d), wishLine(d)) : null,
       moveBox(d, set),
       (st.rooms || []).length ? h('div', { class: 'colc' }, h('label', { for: 'hroom', class: 'lbl block' }, 'Home room'),
@@ -471,11 +473,11 @@ function detail(st, d, features, weakDbm) {
     h('div', { class: 'actions' },
       h('button', { type: 'button', class: 'act', 'data-limited': '', disabled: !canRc || rcBusy, title: canRc ? RECONNECT_HINT : rcWhy,
         onclick: () => deviceAction(d.address, 'reconnect') }, 'Replug'),
-      h('button', { type: 'button', class: 'act', 'data-limited': '', disabled: !canRb || rbBusy, title: canRb ? RECONNECT_BT_HINT : rbWhy,
+      d.phone ? null : h('button', { type: 'button', class: 'act', 'data-limited': '', disabled: !canRb || rbBusy, title: canRb ? RECONNECT_BT_HINT : rbWhy,
         onclick: () => deviceAction(d.address, 'reconnect-bluetooth') }, 'Reconnect Bluetooth'),
-      h('button', { type: 'button', class: 'act', disabled: !canRb || dbBusy, title: canRb ? DISCONNECT_BT_HINT : rbWhy,
+      d.phone ? null : h('button', { type: 'button', class: 'act', disabled: !canRb || dbBusy, title: canRb ? DISCONNECT_BT_HINT : rbWhy,
         onclick: () => deviceAction(d.address, 'disconnect-bluetooth') }, 'Disconnect Bluetooth'),
-      askForget
+      d.phone ? null : askForget
         ? h('div', { class: 'confirm', role: 'alertdialog', 'aria-label': 'Forget ' + devLabel(d) + '?', 'aria-describedby': 'fg-why' },
           h('span', { id: 'fg-why' }, h('b', null, 'Forget ' + devLabel(d) + '? '), 'It will need pairing mode to connect again. Removed from every node on every server; one that’s off now is told when it’s back. Forget keeps its name, icon and settings, so it comes back as it was if you pair it again; Forget completely removes them too.'),
           h('button', { type: 'button', class: 'act danger', disabled: busy, onclick: async () => { const r = await forgetDevice(d.address); store.ui.confirmForget = null; if (r) location.hash = '#/devices'; else emit(); } }, 'Forget'),
@@ -488,9 +490,9 @@ function detail(st, d, features, weakDbm) {
         reconnectStatus(d),
         !d.connected ? h('p', { class: 'note nomar' }, 'Asleep: Replug and the Bluetooth buttons need it connected. Wake it, and it connects again.') : null,
         d.connected && !features.reconnect ? h('p', { class: 'note nomar' }, 'Replug and the Bluetooth buttons: ' + rcWhy + '.') : null,
-        d.connected && canRc && !canRb ? h('p', { class: 'note nomar' }, 'Reconnect and Disconnect Bluetooth: ' + rbWhy + '.') : null,
-        !canForget ? h('p', { class: 'note nomar' }, h('b', null, 'Forget: '), 'needs a newer Blueteeth service.') : null,
-        h('details', { class: 'techbox', 'data-key': 'rchelp-' + d.address }, h('summary', null, 'What Replug, Reconnect and Disconnect do'),
+        d.connected && canRc && !canRb && !d.phone ? h('p', { class: 'note nomar' }, 'Reconnect and Disconnect Bluetooth: ' + rbWhy + '.') : null,
+        !canForget && !d.phone ? h('p', { class: 'note nomar' }, h('b', null, 'Forget: '), 'needs a newer Blueteeth service.') : null,
+        d.phone ? note(RECONNECT_HINT.replace('Bluetooth stays connected', 'The phone stays connected')) : h('details', { class: 'techbox', 'data-key': 'rchelp-' + d.address }, h('summary', null, 'What Replug, Reconnect and Disconnect do'),
           h('p', { class: 'note nomar' }, h('b', null, 'Replug: '), RECONNECT_HINT),
           h('p', { class: 'note nomar' }, h('b', null, 'Reconnect Bluetooth: '), RECONNECT_BT_HINT),
           h('p', { class: 'note nomar' }, h('b', null, 'Disconnect Bluetooth: '), DISCONNECT_BT_HINT)))));

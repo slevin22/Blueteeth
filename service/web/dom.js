@@ -436,7 +436,9 @@ export const nodeLabel = (n) => n.name || '…' + String(n.serial || '').slice(-
 export function nodeName(st, serial) {
   if (!serial) return null;
   const n = nodeBySerial(st, serial);
-  return n ? nodeLabel(n) : '…' + String(serial).slice(-4);
+  // A phone is connected to a server itself, which is no node.
+  const server = n ? null : (st.computers?.cluster?.members || []).find((m) => m.id === serial);
+  return n ? nodeLabel(n) : server ? server.name : '…' + String(serial).slice(-4);
 }
 // Below this a signal shows as weak (settings.roaming.weak_dbm; 0, "never dropped", still shows weak below −80).
 export const weakLevel = (settings) => { const w = settings?.roaming?.weak_dbm; return w < 0 ? w : -80; };

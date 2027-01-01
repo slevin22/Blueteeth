@@ -402,6 +402,13 @@ impl Shared {
         computers::is_computer_id(serial) && self.computers.is_used_by(serial)
     }
 
+    /// Whether `serial` is this computer's own id, which the phones that play
+    /// as controllers are connected through as if it were a node.
+    #[must_use]
+    pub fn is_phones_link(&self, serial: &str) -> bool {
+        computers::is_computer_id(serial) && self.computers.own_id() == serial
+    }
+
     /// `POST /api/v1/computers`.
     fn add_computer(&self, body: &[u8]) -> Result<Value, Refused> {
         #[derive(serde::Deserialize)]
@@ -553,13 +560,18 @@ impl Shared {
                     .collect()
             })
             .unwrap_or_default();
+        let own_id = self.computers.own_id();
         let serials: Vec<&Value> = nodes.iter().map(|n| &n["serial"]).collect();
         let devices: Vec<Value> = state["devices"]
             .as_array()
             .map(|devices| {
                 devices
                     .iter()
-                    .filter(|d| d["connected"] == true && serials.contains(&&d["node"]))
+                    .filter(|d| {
+                        // Its phones have no node to show.
+                        let held = serials.contains(&&d["node"]) || d["node"] == own_id.as_str();
+                        d["connected"] == true && held
+                    })
                     .cloned()
                     .collect()
             })
@@ -570,7 +582,8 @@ impl Shared {
             .iter()
             .filter(|d| {
                 let node = d["node"].as_str();
-                d["connected"] == true && node.is_some_and(computers::is_computer_id)
+                let link = node.filter(|node| *node != own_id);
+                d["connected"] == true && link.is_some_and(computers::is_computer_id)
             })
             .map(|d| {
                 let known = PLAYER_KNOWS.iter().map(|key| (*key, &d[*key]));
@@ -891,7 +904,12 @@ impl Shared {
                 let is_computer = computers::is_computer_id(&serial);
                 node["computer"] = json!(is_computer);
                 if is_computer {
-                    if let Some(name) = self.computers.name_of(&serial) {
+                    let name = if self.is_phones_link(&serial) {
+                        Some(self.computers.this_shown())
+                    } else {
+                        self.computers.name_of(&serial)
+                    };
+                    if let Some(name) = name {
                         node["name"] = json!(name);
                     }
                     node["pairing"] = json!(false);

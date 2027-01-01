@@ -458,6 +458,9 @@ impl Shared {
     /// Remembers a connected device's own name, and saves the names file
     /// only when the name is new or changed.
     pub fn remember_device_name(&self, address: &str, name: &str) {
+        if crate::phone::is_phone_text(address) {
+            return; // not here to stay
+        }
         let saved = {
             let mut model = self.model();
             model

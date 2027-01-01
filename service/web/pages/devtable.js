@@ -56,7 +56,7 @@ function pcOf(st, d) {
 function row(st, d, weakDbm) {
   const pc = pcOf(st, d);
   const room = roomOf(st, d);
-  const node = d.connected && nodeOf(d) ? nodeName(st, nodeOf(d)) : '';
+  const node = d.phone ? 'Phone’s browser' : d.connected && nodeOf(d) ? nodeName(st, nodeOf(d)) : '';
   const server = d.connected && st.computers?.cluster?.in_cluster ? d.via?.server || d.held_by?.name || '' : '';
   const rssi = d.connected ? weakest(st, d)?.rssi ?? null : null;
   const weak = rssi != null && rssi <= weakDbm;
@@ -137,7 +137,7 @@ function line(st, r, cur, weakDbm, withPcs) {
       h('span', { class: 'dphone sm muted' }, [r.node || (r.room ? r.room.name : ''), r.weak ? 'weak signal' : ''].filter(Boolean).map((t) => ' · ' + t).join(''))),
     h('td', { class: 'dc-battery' }, batteryMark(st, d) || h('span', { class: 'muted' }, '—')),
     withPcs ? h('td', { class: 'dc-pc' }, playCell(st, r)) : null,
-    h('td', { class: 'dc-node' }, r.node ? [h('span', { class: 'iconrow' }, nodeIcon(nodeOf(r.d), 16), h('span', { class: 'wrapany' }, r.node)), place ? h('span', { class: 'block sm muted wrapany' }, place) : null]
+    h('td', { class: 'dc-node' }, r.node ? [h('span', { class: 'iconrow' }, d.phone ? null : nodeIcon(nodeOf(r.d), 16), h('span', { class: 'wrapany' }, r.node)), place ? h('span', { class: 'block sm muted wrapany' }, place) : null]
       : r.room ? h('span', { class: 'muted wrapany', title: 'Its home room' }, r.room.name) : h('span', { class: 'muted' }, '—')),
     h('td', { class: 'dc-signal' }, r.rssi != null
       ? [signalBar(r.rssi, weakDbm, ' thin'), h('span', { class: 'sm nowrap ' + (r.weak ? 'changed' : 'muted') }, signalText(r.rssi, weakDbm))]

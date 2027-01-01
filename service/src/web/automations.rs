@@ -969,7 +969,8 @@ impl Shared {
             world.rooms.insert(id.clone(), room);
         }
         for n in plays::list(&state["nodes"]) {
-            if let Some(serial) = text(&n["serial"]) {
+            let board = |serial: &String| !crate::computers::is_computer_id(serial);
+            if let Some(serial) = text(&n["serial"]).filter(board) {
                 let on = config.node_bluetooth(&serial);
                 let name = text(&n["name"]).unwrap_or_else(|| serial.clone());
                 world.nodes.insert(serial, (name, on));

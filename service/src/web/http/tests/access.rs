@@ -284,6 +284,15 @@ fn no_cookie_is_ever_set() {
 struct NoPads;
 
 impl guests::PadHost for NoPads {
+    fn allowed(&self) -> bool {
+        true
+    }
+    fn types(&self) -> Result<(), String> {
+        Ok(())
+    }
+    fn places(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
     fn ready(&self) -> Result<(), String> {
         Ok(())
     }
@@ -314,7 +323,22 @@ fn a_guest_only_plays_and_only_an_admin_lets_it_type() {
     let reader = signed_in_as(&w, lan::Role::ReadOnly);
     assert_eq!(ask(&reader, "POST", INVITE, "").status, 403);
     let operator = signed_in_as(&w, lan::Role::Operator);
-    assert_eq!(ask(&operator, "POST", INVITE, typing).status, 403);
+    assert_eq!(
+        ask(&operator, "POST", INVITE, "").status,
+        403,
+        "not by default"
+    );
+    let may_add = || body(&ask(&operator, "GET", "/api/v1/state", ""))["guests"]["may_add"].clone();
+    assert_eq!(may_add(), false);
+    let let_operators = |c: &mut crate::web::settings::Config| {
+        c.settings.network.operators_add_phones = true;
+        Ok(())
+    };
+    assert!(w.shared().edit_settings(let_operators).is_ok());
+    assert_eq!(may_add(), true);
+    for more in [typing, r#"{"choose": true}"#] {
+        assert_eq!(ask(&operator, "POST", INVITE, more).status, 403);
+    }
     let invite = ask(&operator, "POST", INVITE, "");
     assert_eq!(invite.status, 200);
     let link = body(&invite)["links"][0]["url"]
@@ -331,6 +355,7 @@ fn a_guest_only_plays_and_only_an_admin_lets_it_type() {
     let key = joined["key"].as_str().unwrap();
     let input = json!({ "key": key }).to_string();
     assert_eq!(ask("", "POST", guests::INPUT, &input).status, 200);
+    assert_eq!(ask("", "POST", guests::PLACE, &input).status, 403);
     // Its key signs in to nothing.
     for cookie in [String::new(), format!("blueteeth_session={key}")] {
         assert_eq!(ask(&cookie, "GET", "/api/v1/state", "").status, 401);

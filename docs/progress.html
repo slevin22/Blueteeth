@@ -138,6 +138,9 @@ const todo=[
 ["low", "2026-12-17", "RGB and dimmable lights on ESP32 boards"]];
 // [day, 1 if it waits to be tried, what]
 const done=[
+["2026-12-31", 1, "A phone is a controller like any other: a player number, its own settings, and moving to another PC or a console. It goes through the PC whose code it scanned, so that PC has to stay on, and its settings go when it leaves. In the next dev build"],
+["2026-12-31", 1, "An admin’s code can let a guest choose on the phone where to play. In the next dev build"],
+["2026-12-31", 1, "Phones as controllers can be turned off under Network → Servers, and only admins can add one unless you let operators too. In the next dev build"],
 ["2026-12-31", 1, "A thorough bug check of everything: firmware, service, window, tray and installers. The worst finds: updating a cluster’s servers one by one could undo new settings, devices could stay shown as connected after a node’s Bluetooth was turned off, and rumble could go on after a PC let go of a controller"],
 ["2026-12-31", 1, "A server of the cluster that gets a new address on another subnet still gets in"],
 ["2026-12-31", 1, "Going back to an older version keeps the settings it knows, from this version on. Before, it set them all aside"],
@@ -150,7 +153,7 @@ const done=[
 ["2026-12-31", 0, "The service’s code is in smaller, clearly named files, with diagrams of its crates and how they work together"],
 ["2026-12-31", 1, "Coverage: walk around with a controller and see which node hears it best in each spot. Only Bluetooth LE devices can measure every node, and they disconnect for some seconds"],
 ["2026-12-31", 1, "Only devices on a server’s own subnets may connect, until you let other subnets in under Network → Who may connect. Tailscale and other VLANs need letting in after updating"],
-["2026-12-31", 1, "A phone as a controller, or as a keyboard and mouse with the keys phones lack. It lags a little, plays only on the PC that invited it, and an iPhone can’t vibrate"],
+["2026-12-31", 1, "A phone as a controller, or as a keyboard and mouse with the keys phones lack. It lags a little, and an iPhone can’t vibrate"],
 ["2026-12-31", 1, "Turbo and macros in button profiles, a stick check-up that suggests a dead zone, and a battery forecast for the evening you usually play"],
 ["2026-12-31", 1, "A PC’s own Bluetooth adapter hears devices that call sooner while it serves others: two connected devices left it a tenth of its hearing. An idle mouse or keyboard now gets a slower connection after 30 seconds, until it’s used again"],
 ["2026-12-31", 0, "The service is split into five crates: testing one part after a change builds in about 2 seconds instead of 10, building all tests in 7"],
@@ -662,6 +665,7 @@ const tests=[
 {"id": "node-page-0-9-8-dev-76", "title": "Node pages and pop-ups (0.9.8-dev.80)", "how": "Open a node from the Nodes page and change its room or light. On Home, click a controller and move it to another PC or node in the pop-up. Everything you used before should be there; tell Claude what you can’t find"},
 {"id": "subnets-0-9-8-dev-76", "title": "Who may connect (0.9.8-dev.80)", "how": "After updating, check that every node, server and browser still connects. Anything on another subnet or Tailscale is refused until you let its subnet in: Network → Who may connect lists it with a button"},
 {"id": "phone-controller-0-9-8-dev-76", "title": "Phone as a controller (0.9.8-dev.80)", "how": "Turn on remote access, open Play → Phone controller and scan the code with a phone. Play something for a minute, then let it type and use the mouse"},
+{"id": "phone-moves-0-9-8-dev-82", "title": "Moving a phone between PCs (0.9.8-dev.82)", "how": "On Play → Phone controller, tick “Let them choose” and scan the code. Play, then pick another PC or a console on the phone, and move it back from Home. Then turn phones off under Network → Servers: it should be disconnected"},
 {"id": "coverage-0-9-8-dev-76", "title": "Coverage (0.9.8-dev.80)", "how": "On Nodes → Coverage, measure with an Xbox controller in two or three spots. The controller disconnects for some seconds at each"},
 {"id": "turbo-checkup-0-9-8-dev-76", "title": "Turbo, macros and the stick check-up (0.9.8-dev.80)", "how": "Give a button turbo in a button profile and hold it in a game. Then run Check the sticks on Diagnose → Test"},
 {"id": "busy-adapter-0-9-8-dev-63", "title": "A busy adapter hears sooner (0.9.8-dev.80)", "how": "On the PC whose own adapter is the node, leave the mouse and keyboard alone for a minute, then press a button on a controller beside it: it should connect quickly. Then move the mouse: the first moment may be slightly less smooth, after that it should be as always. Tell Claude if the mouse lags or drops out"},

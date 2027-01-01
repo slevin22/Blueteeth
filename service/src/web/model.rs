@@ -1269,6 +1269,11 @@ impl Model {
 
     /// Works out every player's slot again from the devices there are now.
     fn settle_players(&mut self) {
+        // A phone that left isn't asleep: it's gone.
+        let parked = &self.parked;
+        self.devices.retain(|d| {
+            d.connected || parked.contains(&d.address) || !crate::phone::is_phone_text(&d.address)
+        });
         let live = self.player_groups();
         if self.players.update(&live) {
             self.players_epoch.fetch_add(1, Ordering::Relaxed);
@@ -1419,6 +1424,7 @@ impl Model {
             "connected": device.connected,
             "node": device.node,
             "transport": device.transport,
+            "phone": crate::phone::is_phone_text(&device.address),
             "kind": device.kind,
             "vendor_id": device.vendor_id,
             "product_id": device.product_id,

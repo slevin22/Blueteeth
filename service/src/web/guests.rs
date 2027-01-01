@@ -9,7 +9,12 @@
 //!   can press buttons ([`INPUT`]) and leave, and nothing else: it's no
 //!   sign-in, and gets no state.
 //! - **Keyboard and mouse.** Only if the invite allows them, which only an
-//!   admin's can: a keyboard can do anything on the computer.
+//!   admin's can: a keyboard can do anything on the computer. They stay on
+//!   this computer, wherever the controller plays.
+//! - **Where it plays.** Chosen in the window as any controller's. A guest can
+//!   choose it on the phone only if an admin's invite says so ([`PLACE`]).
+//! - **Who invites.** Admins, and operators if `network.operators_add_phones`
+//!   says so. `network.phone_controllers` turns phones off here.
 //! - **Silence.** The page speaks several times a second. After [`LET_GO`]
 //!   without a word everything is let go, so a lost phone can't leave a stick
 //!   pushed; after [`GONE`] its controller is unplugged.
@@ -44,6 +49,8 @@ use crate::xbox360::State;
 pub const INPUT: &str = "/api/v1/guest/input";
 /// Where it joins.
 pub const JOIN: &str = "/api/v1/guest/join";
+/// Where it asks where it can play, and chooses.
+pub const PLACE: &str = "/api/v1/guest/place";
 /// Where it leaves.
 pub const LEAVE: &str = "/api/v1/guest/leave";
 
@@ -68,13 +75,26 @@ const MAX_NAME: usize = 24;
 // Types
 // =============================================================================
 
-/// Plugs guests' controllers into this computer.
+/// Connects guests' controllers, and plugs in their keyboards.
 pub trait PadHost: Send + Sync {
-    /// Whether this computer takes controllers.
+    /// Whether the settings let phones play here.
+    fn allowed(&self) -> bool;
+
+    /// Whether a guest's controller can play anywhere now.
     ///
     /// # Errors
     /// Why not, for the window.
     fn ready(&self) -> Result<(), String>;
+
+    /// Whether this computer takes a guest's keyboard and mouse.
+    ///
+    /// # Errors
+    /// Why not, for the window.
+    fn types(&self) -> Result<(), String>;
+
+    /// Where controllers can play now: each place as the device setting
+    /// `computer` has it, and its name.
+    fn places(&self) -> Vec<(String, String)>;
 
     /// A new controller for the guest called `name`.
     ///
@@ -97,14 +117,41 @@ pub trait KeysAndMouse: Send {
     fn mouse(&self, moved: MouseMove);
 }
 
-/// A guest's controller, unplugged when it's dropped.
-pub trait Pad: Send {
+/// A guest's controller, disconnected when it's dropped.
+pub trait Pad: Send + Sync {
     /// Sends what is held.
     fn send(&self, state: &State);
     /// How strongly it's to rumble now: the strong and the weak motor.
     fn rumble(&self) -> (u8, u8);
-    /// The player number the computer gave it.
+    /// Its player number.
     fn player(&self) -> Option<u8>;
+    /// The address it has among the devices.
+    fn address(&self) -> String;
+    /// Where it plays, as in [`PadHost::places`].
+    fn place(&self) -> Option<String>;
+    /// Has it play at `place`.
+    ///
+    /// # Errors
+    /// Why it can't.
+    fn play_at(&self, place: &str) -> Result<(), Refused>;
+}
+
+/// What an invite lets its guests do besides playing. Only an admin's can.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Allows {
+    /// Use a keyboard and mouse on this computer.
+    pub keyboard: bool,
+    /// Choose on the phone where it plays.
+    pub choose: bool,
+}
+
+impl Allows {
+    /// Whether it lets them do any of it.
+    #[must_use]
+    pub fn any(self) -> bool {
+        self != Self::default()
+    }
 }
 
 /// What a guest's page sends, several times a second.
@@ -139,8 +186,8 @@ struct PadInput {
 pub struct Joined {
     /// What it says it's that guest with.
     pub key: String,
-    /// Whether it may use a keyboard and mouse.
-    pub keyboard: bool,
+    /// What it may do.
+    pub allows: Allows,
 }
 
 /// An open invite.
@@ -149,8 +196,7 @@ struct Invite {
     id: String,
     code: String,
     opened: Instant,
-    /// Guests may use a keyboard and mouse.
-    keyboard: bool,
+    allows: Allows,
 }
 
 struct Guest {
@@ -160,8 +206,9 @@ struct Guest {
     name: String,
     /// Such as "Safari on iPhone".
     agent: String,
-    /// Plugged in when it's first used: a guest who only types is no player.
-    pad: Option<Box<dyn Pad>>,
+    allows: Allows,
+    /// Connected when it's first used: a guest who only types is no player.
+    pad: Option<Arc<dyn Pad>>,
     /// If it may have them.
     keys: Option<Box<dyn KeysAndMouse>>,
     joined: Instant,
@@ -208,19 +255,22 @@ impl Guests {
         }
     }
 
-    /// Opens an invite, in place of any before; `keyboard` lets guests type
-    /// and use the mouse too. Returns its code and its public id.
+    /// Opens an invite, in place of any before, that lets guests do what
+    /// `allows` says. Returns its code and its public id.
     ///
     /// # Errors
     /// 409 if this computer can't take guests; 500 without random numbers.
-    pub fn invite(&self, keyboard: bool, now: Instant) -> Result<(String, String), Refused> {
-        self.ready()?;
+    pub fn invite(&self, allows: Allows, now: Instant) -> Result<(String, String), Refused> {
+        let host = self.ready()?;
+        if allows.keyboard {
+            host.types().map_err(|why| refused(409, why))?;
+        }
         let (code, id) = (random::<16>()?, random::<8>()?);
         self.inner().invite = Some(Invite {
             id: id.clone(),
             code: code.clone(),
             opened: now,
-            keyboard,
+            allows,
         });
         Ok((code, id))
     }
@@ -247,7 +297,7 @@ impl Guests {
             now.saturating_duration_since(invite.opened) < INVITE_VALID
                 && token::matches(code, &invite.code)
         });
-        let Some(keyboard) = open.map(|invite| invite.keyboard) else {
+        let Some(allows) = open.map(|invite| invite.allows) else {
             return Err(refused(403, "This code has expired. Scan a new one."));
         };
         if inner.guests.len() >= MAX_GUESTS {
@@ -261,7 +311,7 @@ impl Guests {
             name
         };
         let (key, id) = (random::<32>()?, random::<8>()?);
-        let keys = keyboard.then(|| host.plug_keys(&name)).transpose();
+        let keys = allows.keyboard.then(|| host.plug_keys(&name)).transpose();
         let keys = keys.map_err(|why| refused(409, why))?;
         info!("guests: \"{name}\" joined with {agent}");
         inner.guests.push(Guest {
@@ -269,13 +319,14 @@ impl Guests {
             key: key.clone(),
             name,
             agent,
+            allows,
             pad: None,
             keys,
             joined: now,
             heard: now,
             let_go: false,
         });
-        Ok(Joined { key, keyboard })
+        Ok(Joined { key, allows })
     }
 
     /// A guest's page says what is held. Returns what it shows: how strongly
@@ -314,7 +365,7 @@ impl Guests {
                 Some(pad) => pad,
                 none => {
                     let pad = self.ready()?.plug_pad(&guest.name);
-                    none.insert(pad.map_err(|why| refused(409, why))?)
+                    none.insert(Arc::from(pad.map_err(|why| refused(409, why))?))
                 }
             };
             pad.send(&held.state());
@@ -327,6 +378,35 @@ impl Guests {
         let (strong, weak) = pad.map_or((0, 0), |p| p.rumble());
         let player = pad.and_then(|p| p.player());
         Ok(json!({ "rumble": [strong, weak], "player": player, "let_go": let_go }))
+    }
+
+    /// Where the guest with `key` can play and plays; with `place`, it plays
+    /// there from now on.
+    ///
+    /// # Errors
+    /// 403 if it's no guest or its invite doesn't let it choose; 409 if it
+    /// can't play there now.
+    pub fn place(&self, key: &str, place: Option<&str>) -> Result<Value, Refused> {
+        let pad = {
+            let inner = self.inner();
+            let guest = inner.guests.iter().find(|g| token::matches(key, &g.key));
+            let guest = guest.filter(|g| g.allows.choose);
+            let guest = guest.ok_or_else(|| refused(403, "You can't choose where you play"))?;
+            guest.pad.clone()
+        };
+        let pad = pad.ok_or_else(|| refused(409, "Your controller isn't connected yet"))?;
+        let places = self.ready()?.places();
+        if let Some(place) = place {
+            if !places.iter().any(|(id, _)| id == place) {
+                return Err(refused(409, "You can't play there now"));
+            }
+            pad.play_at(place)?;
+        }
+        let at = place.map(str::to_owned).or_else(|| pad.place());
+        let places = places
+            .iter()
+            .map(|(id, name)| json!({ "id": id, "name": name }));
+        Ok(json!({ "at": at, "places": places.collect::<Vec<_>>() }))
     }
 
     /// The guest with `key` leaves.
@@ -343,6 +423,8 @@ impl Guests {
     /// For the state: how long the invite is open, and who plays.
     #[must_use]
     pub fn json(&self, now: Instant) -> Value {
+        let host = self.host.get();
+        let ready = self.ready();
         let inner = self.inner();
         let open_s = inner.invite.as_ref().and_then(|invite| {
             let passed = now.saturating_duration_since(invite.opened);
@@ -356,11 +438,16 @@ impl Guests {
                 "agent": g.agent,
                 "player": g.pad.as_ref().and_then(|p| p.player()),
                 "keyboard": g.keys.is_some(),
+                "choose": g.allows.choose,
+                "device": g.pad.as_ref().map(|p| p.address()),
                 "silent": g.let_go,
             })
         });
         json!({
-            "can": self.ready().is_ok(),
+            "on": host.is_some_and(|h| h.allowed()),
+            "can": ready.is_ok(),
+            "why": ready.err().map(|why| why.text),
+            "types": host.is_some_and(|h| h.types().is_ok()),
             "most": MAX_GUESTS,
             "open_s": open_s,
             "invite": open_s.and(inner.invite.as_ref()).map(|invite| &invite.id),
@@ -378,16 +465,24 @@ impl Guests {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// What plugs controllers in, if this computer takes any.
+    /// What connects controllers, if phones can play.
     fn ready(&self) -> Result<&dyn PadHost, Refused> {
         let host = self.host.get();
         let host = host.ok_or_else(|| refused(409, "This PC can't plug in controllers"))?;
+        if !host.allowed() {
+            return Err(refused(409, "Phones as controllers are turned off"));
+        }
         host.ready().map_err(|why| refused(409, why))?;
         Ok(host.as_ref())
     }
 
     /// Lets go for silent guests, and ends those who are gone.
     fn tidy(&self, now: Instant) {
+        if self.host.get().is_some_and(|host| !host.allowed()) {
+            self.close_invite();
+            self.end(|_| true, "goes: phones as controllers were turned off");
+            return;
+        }
         let silent = |g: &Guest| now.saturating_duration_since(g.heard);
         for guest in &mut self.inner().guests {
             if !guest.let_go && silent(guest) >= LET_GO {
@@ -417,7 +512,7 @@ impl Guests {
             guest.release();
             info!("guests: \"{}\" {why}", guest.name);
         }
-        any // their controllers are unplugged as each is dropped
+        any // their controllers go as each is dropped
     }
 }
 
@@ -471,20 +566,42 @@ fn clean(name: &str) -> String {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)] // tests fail loudly by design
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     use super::*;
     use crate::xbox360::button;
 
     type Sent = Arc<Mutex<Vec<Option<State>>>>;
 
-    struct Host(Sent, Arc<Mutex<Vec<(u8, u8)>>>);
-    struct Plugged(Sent);
+    struct Host(Sent, Arc<Mutex<Vec<(u8, u8)>>>, Arc<AtomicBool>);
+    struct Plugged(Sent, Mutex<String>);
+
+    const TYPES: Allows = Allows {
+        keyboard: true,
+        choose: false,
+    };
+    const PLAYS: Allows = Allows {
+        keyboard: false,
+        choose: false,
+    };
 
     impl PadHost for Host {
+        fn allowed(&self) -> bool {
+            !self.2.load(Ordering::Relaxed)
+        }
+        fn types(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn places(&self) -> Vec<(String, String)> {
+            [("this", "GAMING-PC"), ("node:N1", "Switch")]
+                .map(|(id, name)| (id.to_owned(), name.to_owned()))
+                .into()
+        }
         fn ready(&self) -> Result<(), String> {
             Ok(())
         }
         fn plug_pad(&self, _name: &str) -> Result<Box<dyn Pad>, String> {
-            Ok(Box::new(Plugged(self.0.clone())))
+            Ok(Box::new(Plugged(self.0.clone(), Mutex::new("this".into()))))
         }
         fn plug_keys(&self, _name: &str) -> Result<Box<dyn KeysAndMouse>, String> {
             Ok(Box::new(Typed(self.1.clone())))
@@ -510,6 +627,16 @@ mod tests {
         fn player(&self) -> Option<u8> {
             Some(2)
         }
+        fn address(&self) -> String {
+            "0E:50:48:00:00:00".into()
+        }
+        fn place(&self) -> Option<String> {
+            Some(self.1.lock().unwrap().clone())
+        }
+        fn play_at(&self, place: &str) -> Result<(), Refused> {
+            *self.1.lock().unwrap() = place.to_owned();
+            Ok(())
+        }
     }
 
     impl Drop for Plugged {
@@ -522,7 +649,7 @@ mod tests {
         let (guests, sent) = (Guests::default(), Sent::default());
         assert!(guests
             .host
-            .set(Box::new(Host(sent.clone(), Arc::default())))
+            .set(Box::new(Host(sent.clone(), Arc::default(), Arc::default())))
             .is_ok());
         (guests, sent)
     }
@@ -544,21 +671,21 @@ mod tests {
     fn only_an_invite_with_a_keyboard_lets_guests_type() {
         let guests = Guests::default();
         let typed: Arc<Mutex<Vec<(u8, u8)>>> = Arc::default();
-        let host = Host(Sent::default(), typed.clone());
+        let host = Host(Sent::default(), typed.clone(), Arc::default());
         assert!(guests.host.set(Box::new(host)).is_ok());
         let now = Instant::now();
         let text = |key: &str| {
             let keys = json!([[2, [4, 0, 0, 0, 0, 0]], [0, [0, 0, 0, 0, 0, 0]]]);
             serde_json::from_value(json!({"key": key, "keys": keys})).unwrap()
         };
-        for keyboard in [false, true] {
-            let code = guests.invite(keyboard, now).unwrap().0;
+        for allows in [PLAYS, TYPES] {
+            let code = guests.invite(allows, now).unwrap().0;
             let joined = guests.join(&code, "", String::new(), now).unwrap();
-            assert_eq!(joined.keyboard, keyboard);
+            assert_eq!(joined.allows, allows);
             let said = guests.input(&text(&joined.key), now).unwrap();
             assert_eq!(said["player"], Value::Null, "no controller for it");
             let typed = typed.lock().unwrap();
-            assert_eq!(typed.len(), if keyboard { 2 } else { 0 });
+            assert_eq!(typed.len(), if allows.keyboard { 2 } else { 0 });
         }
         guests.tidy(now + LET_GO);
         assert_eq!(typed.lock().unwrap()[..], [(2, 4), (0, 0), (0, 0)]);
@@ -570,7 +697,7 @@ mod tests {
         let now = Instant::now();
         let join = |code: &str, at| guests.join(code, " Ana\n ", "Safari".into(), at);
         assert_eq!(join("", now).unwrap_err().status, 403, "none is open");
-        let code = guests.invite(false, now).unwrap().0;
+        let code = guests.invite(PLAYS, now).unwrap().0;
         assert_eq!(join("0123", now).unwrap_err().status, 403);
         assert_eq!(join(&code, now + INVITE_VALID).unwrap_err().status, 403);
         let keys: Vec<String> = (0..MAX_GUESTS)
@@ -597,7 +724,7 @@ mod tests {
     fn a_phone_that_shows_the_keyboard_holds_nothing_on_the_controller() {
         let (guests, sent) = guests();
         let now = Instant::now();
-        let code = guests.invite(false, now).unwrap().0;
+        let code = guests.invite(PLAYS, now).unwrap().0;
         let key = guests.join(&code, "", String::new(), now).unwrap().key;
         guests.input(&holding(&key, button::A), now).unwrap();
         let mut typing = holding(&key, 0);
@@ -610,10 +737,57 @@ mod tests {
     }
 
     #[test]
+    fn a_phone_chooses_where_it_plays_only_if_its_invite_says_so() {
+        let (guests, _) = guests();
+        let now = Instant::now();
+        let join = |choose| {
+            let allows = Allows { choose, ..PLAYS };
+            let code = guests.invite(allows, now).unwrap().0;
+            let key = guests.join(&code, "", String::new(), now).unwrap().key;
+            (guests.place(&key, None).map_err(|e| e.status), key)
+        };
+        let (said, key) = join(false);
+        assert_eq!(said, Err(403));
+        guests.input(&holding(&key, 0), now).unwrap();
+        assert_eq!(guests.place(&key, Some("this")).unwrap_err().status, 403);
+        let (said, key) = join(true);
+        assert_eq!(said, Err(409), "no controller yet");
+        guests.input(&holding(&key, 0), now).unwrap();
+        let said = guests.place(&key, None).unwrap();
+        assert_eq!(said["at"], "this");
+        assert_eq!(
+            said["places"][1],
+            json!({"id": "node:N1", "name": "Switch"})
+        );
+        assert_eq!(guests.place(&key, Some("gone")).unwrap_err().status, 409);
+        guests.place(&key, Some("node:N1")).unwrap();
+        assert_eq!(guests.place(&key, None).unwrap()["at"], "node:N1");
+        assert_eq!(guests.place("", None).unwrap_err().status, 403);
+    }
+
+    #[test]
+    fn turned_off_everyone_goes() {
+        let (guests, off) = (Guests::default(), Arc::new(AtomicBool::new(false)));
+        let host = Host(Sent::default(), Arc::default(), off.clone());
+        assert!(guests.host.set(Box::new(host)).is_ok());
+        let now = Instant::now();
+        let code = guests.invite(PLAYS, now).unwrap().0;
+        guests.join(&code, "", String::new(), now).unwrap();
+        guests.tidy(now);
+        assert_eq!(guests.json(now)["playing"].as_array().unwrap().len(), 1);
+        off.store(true, Ordering::Relaxed);
+        guests.tidy(now);
+        let json = guests.json(now);
+        assert_eq!(json["playing"], json!([]));
+        assert!(json["on"] == false && json["can"] == false && json["open_s"].is_null());
+        assert_eq!(guests.invite(PLAYS, now).unwrap_err().status, 409);
+    }
+
+    #[test]
     fn a_silent_phone_lets_go_and_then_leaves() {
         let (guests, sent) = guests();
         let now = Instant::now();
-        let code = guests.invite(false, now).unwrap().0;
+        let code = guests.invite(PLAYS, now).unwrap().0;
         let key = guests.join(&code, "", String::new(), now).unwrap().key;
         let said = guests
             .input(&holding(&key, button::A | button::SHARE), now)

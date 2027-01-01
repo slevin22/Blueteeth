@@ -320,11 +320,7 @@ pub(crate) fn serve(logs: Arc<LogRing>) -> Result<(), Box<dyn Error>> {
 
     Guests::start(
         shared.guests(),
-        Box::new(guest_pads::GuestPads {
-            server: server.clone(),
-            attach: options.attach.clone(),
-            shared: shared.clone(),
-        }),
+        Box::new(guest_pads::GuestPads::new(&server, &options)),
     );
 
     options.attach.clear_leftovers();

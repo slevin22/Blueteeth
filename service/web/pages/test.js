@@ -194,15 +194,15 @@ function connection(st, d) {
   const holder = d.via?.server || d.held_by?.name || n?.held_by?.name || null;
   const link = n?.link === 'wifi' ? 'Wi-Fi' : n?.link === 'usb' ? 'USB' : null;
   const facts = [
-    ['Node', (nodeName(st, node) || '—') + (link ? ', on ' + link : '')],
-    cluster ? ['Node’s server', holder || st.computers.this.name + ' (this PC)'] : null,
-    ['Connection', d.transport === 'le' ? 'Bluetooth LE' : 'Classic Bluetooth'],
+    d.phone ? null : ['Node', (nodeName(st, node) || '—') + (link ? ', on ' + link : '')],
+    cluster ? [d.phone ? 'Its server' : 'Node’s server', holder || st.computers.this.name + ' (this PC)'] : null,
+    ['Connection', d.phone ? 'Phone’s browser' : d.transport === 'le' ? 'Bluetooth LE' : 'Classic Bluetooth'],
     cluster ? ['Plays on', d.plays_on_name ? (d.waiting ? 'Waiting for ' : '') + d.plays_on_name : d.held_by?.name || st.computers.this.name + ' (this PC)'] : null,
-    ['Battery', batteryText(st, d)],
+    d.phone ? null : ['Battery', batteryText(st, d)],
     ['Reports', num(d.reports_per_s, '/s', 0)],
   ].filter(Boolean);
   return h('div', { class: 'pd-conn', role: 'group', 'aria-label': 'How ' + devLabel(d) + ' is connected' },
-    h('div', { class: 'pd-signal' },
+    d.phone ? null : h('div', { class: 'pd-signal' },
       h('div', { class: 'between sm' }, h('span', { class: 'inl' }, mark(d.rssi == null ? 'asleep' : weak ? 'weak' : 'live'), 'Signal'),
         h('span', { class: 'mono' }, signalText(d.rssi, weakAt))),
       signalBar(d.rssi, weakAt)),

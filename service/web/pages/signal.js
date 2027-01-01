@@ -133,7 +133,7 @@ export default function signal({ chip }) {
   const r = set?.roaming;
   // Every connected device can be picked, controllers first: keyboards and mice roam too.
   // Each half of a Joy-Con pair has its own signal, so each can be picked.
-  const all = [...new Set(visibleDevices(st).flatMap((d) => halves(st, d)))].filter((d) => d.connected);
+  const all = [...new Set(visibleDevices(st).flatMap((d) => halves(st, d)))].filter((d) => d.connected && !d.phone);
   const list = all.filter(isPad).concat(all.filter((d) => !isPad(d)));
   const d = list.find((x) => x.address === store.ui.signalDev) || list[0];
   const weak = weakLevel({ roaming: r });

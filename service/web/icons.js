@@ -86,6 +86,7 @@ export const DEVICE_COLORS = [
 // What a device is, as src/mqtt/snapshot.rs device_icon judges it: by USB vendor, else its name. (Home Assistant has no
 // icon for one Joy-Con: it gets the Switch's.)
 export function autoIcon(d) {
+  if (d.phone) return 'phone';
   if (d.kind === 'keyboard') return 'keyboard';
   if (d.kind === 'mouse') return 'mouse';
   if (d.kind === 'other') return 'bluetooth';

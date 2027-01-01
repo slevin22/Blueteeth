@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 
-use blueteeth::computers::{Route, Target};
+use blueteeth::computers::{Route, Target, DEFAULT, THIS};
 use blueteeth::hex::address_text as address;
 use blueteeth::profile::switch::Role;
 use blueteeth::profile::{self, Choices};
@@ -70,6 +70,13 @@ pub(crate) fn target_for(
     }
     let owner = routing_owner(options, dev, choices);
     let config = options.shared.config();
+    // A phone plays where its code was shown, until somebody chooses otherwise.
+    if options.shared.is_phones_link(node)
+        && config.device(&address(&owner)).computer == DEFAULT
+        && options.shared.computers().plays_devices(THIS)
+    {
+        return Target::Here;
+    }
     options
         .shared
         .computers()

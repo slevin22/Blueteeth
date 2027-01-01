@@ -35,6 +35,7 @@ pub mod latency;
 pub mod linux_attach;
 pub mod local_time;
 pub mod ota;
+pub mod phone;
 pub mod private_files;
 pub mod report_requests;
 pub mod signing;

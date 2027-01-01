@@ -211,6 +211,9 @@ fn check(
         if device["connected"] != true {
             continue;
         }
+        if device["phone"] == true {
+            return Err(refused(409, "A phone has no Bluetooth node to move to"));
+        }
         if device["node"] == node || device["via"]["node"] == node {
             there += 1;
             continue;

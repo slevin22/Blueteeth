@@ -15,6 +15,8 @@ input{padding:12px;border-radius:10px;border:1px solid var(--edge);background:va
 
 .top{flex:none;display:flex;align-items:center;gap:8px;min-height:44px;padding:4px 0}
 .top button{min-height:36px;padding:0 12px;border:1px solid var(--edge);border-radius:9px;background:none}
+.where{min-height:36px;max-width:11em;padding:0 8px;border:1px solid var(--edge);border-radius:9px;background:var(--panel);color:var(--text);font:inherit;text-overflow:ellipsis}
+.where[hidden]{display:none}
 .top [aria-pressed=true]{background:var(--text);color:var(--page)}
 .who{margin-right:auto;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .lost{color:var(--on)}
@@ -59,5 +61,5 @@ input{padding:12px;border-radius:10px;border:1px solid var(--edge);background:va
 .tight .keys>.krow:last-child{display:none}
 .tight .krow>*{height:30px}
 @media (orientation:portrait){.krow>*{height:46px}}
-@media (max-width:480px){.top{flex-wrap:wrap}.who{flex:1 0 100%;margin:0}}
+@media (max-width:480px){.top{flex-wrap:wrap}.who{flex:1 0 100%;margin:0}.who:has(+.where:not([hidden])){flex:1 0 40%}}
 @media (max-width:340px){.krow>*{font-size:11px}}

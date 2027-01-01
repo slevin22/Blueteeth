@@ -106,6 +106,8 @@ pub const LOCAL: &[&str] = &[
     "network/discovery",
     "network/port",
     "network/lan_window",
+    "network/phone_controllers",
+    "network/operators_add_phones",
     "network/only_local",
     "network/allow_subnets",
     "network/block_subnets",

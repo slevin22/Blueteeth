@@ -360,6 +360,11 @@ pub struct Network {
     /// Open the window to other devices on the network, over HTTPS with
     /// a sign-in (`super::lan_tls`; docs/lan-window.md).
     pub lan_window: bool,
+    /// Phones may play here as controllers (`crate::web::guests`;
+    /// docs/phone-controller.md). Needs `lan_window` too.
+    pub phone_controllers: bool,
+    /// Operators may add such phones, not only admins.
+    pub operators_add_phones: bool,
     /// Let in only connections from the subnets this PC is on
     /// (`crate::subnets`; docs/network-access.md), else from any private
     /// address.
@@ -1325,6 +1330,8 @@ impl Default for Network {
             keep_devices_s: 5,
             latency_warn_ms: 15,
             lan_window: false,
+            phone_controllers: true,
+            operators_add_phones: false,
             only_local: true,
             allow_subnets: Vec::new(),
             block_subnets: Vec::new(),
@@ -2939,8 +2946,17 @@ fn settings_applies(patch: &Value) -> Applies {
                     )
                     | (
                         "network",
-                        "wifi_nodes" | "port" | "discovery" | "lan_window" | "quiet_wifi"
-                        | "only_local" | "allow_subnets" | "block_subnets" | "rebalance",
+                        "wifi_nodes"
+                        | "port"
+                        | "discovery"
+                        | "lan_window"
+                        | "quiet_wifi"
+                        | "only_local"
+                        | "allow_subnets"
+                        | "block_subnets"
+                        | "rebalance"
+                        | "phone_controllers"
+                        | "operators_add_phones",
                     )
                     | (
                         "roaming",

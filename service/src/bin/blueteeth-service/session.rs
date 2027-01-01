@@ -180,7 +180,9 @@ fn may_play(
 ) -> bool {
     let choices = choices_for(options, dev);
     let as_is = profile::passes_through(dev, &choices);
-    let trusted = if options.shared.is_computer_link(node) {
+    let trusted = if options.shared.is_phones_link(node) {
+        true // made here
+    } else if options.shared.is_computer_link(node) {
         // The server that holds the node asks. A client can't be relied on.
         !options.shared.computers().is_client(node)
     } else {
@@ -208,6 +210,7 @@ fn run_session(
     let writer_failed = failed.clone();
     thread::spawn(move || run_writer(writer_node, writer, outputs_rx, writer_sync, writer_failed));
 
+    let phones = options.shared.is_phones_link(node);
     let computer = options.shared.is_computer_link(node);
     if computer {
         // A new connection: its share messages start afresh.
@@ -224,8 +227,9 @@ fn run_session(
         failed,
         sync,
         wifi,
-        computer,
-        cable: !wifi && !computer && !options.shared.on_serial_port(node),
+        computer: computer || phones,
+        phones,
+        cable: !wifi && !computer && !phones && !options.shared.on_serial_port(node),
         firmware: [0; 3],
         can_get_reports: false,
         last_frame: now,
@@ -294,8 +298,11 @@ struct Session<'a> {
     sync: Arc<Mutex<ClockSync>>,
 
     wifi: bool,
-    /// A main computer connected as a node: no node actions for it.
+    /// A main computer connected as a node, or this one's phones: no node
+    /// actions for it.
     computer: bool,
+    /// The phones that play as controllers ([`crate::guest_pads`]).
+    phones: bool,
     /// On this PC's USB. A serial port's chip can't be a keyboard, whatever
     /// the node behind it is.
     cable: bool,
@@ -395,6 +402,11 @@ impl Session<'_> {
         if self.stop.load(Ordering::Relaxed) {
             info!("node {node}: closing its Wi-Fi link");
             return Some(Ok(()));
+        }
+        if self.phones {
+            // This computer's id is a new one: they're connected again as that.
+            let renamed = !options.shared.is_phones_link(node);
+            return renamed.then_some(Ok(()));
         }
         if self.computer && !options.shared.computers().is_used_by(node) {
             info!("node {node}: that computer was removed; closing its link");
@@ -670,14 +682,16 @@ impl Session<'_> {
             cookie: self.cookie,
         });
         self.next_ping = now + PING_INTERVAL;
-        disconnect_idle(
-            node,
-            &self.presenting,
-            &mut self.idle,
-            &self.outputs,
-            &options.shared,
-            now,
-        );
+        if !self.phones {
+            disconnect_idle(
+                node,
+                &self.presenting,
+                &mut self.idle,
+                &self.outputs,
+                &options.shared,
+                now,
+            );
+        }
         for (dev, since) in self.waiting.values() {
             let held_for = Some(now.duration_since(*since));
             if may_play(options, (node, self.cable), dev, held_for) {

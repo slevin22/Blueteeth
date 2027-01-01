@@ -110,7 +110,7 @@ Signal, Network next; Settings and Log last. Home is the default page.
 
 **Where things are** (audit of every page, 2026-12-31): a page holds one subject, and a setting is beside
 what it changes. So **Play → Phone controller** is its own page, not a panel between the players and their
-rules; **Network → Who may connect** is its own page, as it covers nodes and servers too, not only Remote
+rules. Whether phones may play and who adds them is set on **Network → Servers**, per server. **Network → Who may connect** is its own page, as it covers nodes and servers too, not only Remote
 access; **Settings → Updates** has the check, the channel, the upgrade and the Update address, which were in
 General and Advanced. A client, which has no Play pages, has the phone controller under Remote access.
 How servers listen for nodes (Allow nodes over Wi-Fi, the port, Hold off Wi-Fi scans) is on **Network → Wi-Fi**.

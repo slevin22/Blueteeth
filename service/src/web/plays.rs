@@ -100,6 +100,7 @@ fn elsewhere(device: &Value, own_id: &str) -> Option<String> {
 fn status_of(state: &Value, own_id: &str, may_play: bool) -> Value {
     let nodes: Vec<Value> = list(&state["nodes"])
         .iter()
+        .filter(|n| n["serial"] != own_id) // its phones
         .map(|n| json!({"serial": n["serial"], "name": n["name"], "plugged_in": n["plugged_in"]}))
         .collect();
     let devices: Vec<Value> = list(&state["devices"])
@@ -177,6 +178,86 @@ impl Shared {
         }
         self.add_automations_status(&mut status);
         status
+    }
+
+    /// Where a phone can play now, as (setting, name): the computers that play
+    /// devices and are connected, then the consoles. A client changes no
+    /// settings, so a phone that joined there stays there.
+    #[must_use]
+    pub fn phone_places(&self) -> Vec<(String, String)> {
+        let state = self.recent_state();
+        let named = |v: &Value| v["name"].as_str().unwrap_or_default().to_owned();
+        let client = crate::role::is_client();
+        let members = list(&state["computers"]["cluster"]["members"]).iter();
+        let members = members
+            .filter(|m| m["plays_devices"] != false)
+            .filter_map(|m| match m["state"].as_str()? {
+                "this" => Some((crate::computers::THIS.to_owned(), named(m))),
+                "connected" if !client => Some((m["id"].as_str()?.to_owned(), named(m))),
+                _ => None,
+            });
+        let nodes = list(&state["nodes"]).iter().filter(|_| !client);
+        let consoles = nodes
+            .filter(|n| n["console"]["connected"] == true)
+            .filter_map(|n| Some((format!("node:{}", n["serial"].as_str()?), named(n))));
+        members.chain(consoles).collect()
+    }
+
+    /// Where the connected device at `address` plays, as
+    /// [`Self::phone_places`] names it, and its player number there.
+    #[must_use]
+    pub fn phone_plays(&self, address: &str) -> (Option<String>, Option<u8>) {
+        let state = self.recent_state();
+        let device = list(&state["devices"])
+            .iter()
+            .find(|d| d["address"] == address);
+        let Some(device) = device else {
+            return (None, None);
+        };
+        let own = self.computers().own_id();
+        let at = plays_at(device, &own).map(|at| {
+            if at == own {
+                crate::computers::THIS.to_owned()
+            } else {
+                at
+            }
+        });
+        let slot = device["player_slot"].as_u64();
+        let slot = slot.and_then(|slot| u8::try_from(slot).ok());
+        (at, slot.filter(|slot| *slot > 0))
+    }
+
+    /// A phone left: nothing is kept of what was set for it.
+    pub fn phone_left(&self, address: &str) {
+        if !self.config().devices.contains_key(address) {
+            return;
+        }
+        let forgotten = self.edit_settings(|c| {
+            c.forget_device(address, true, None);
+            Ok(())
+        });
+        if let Err(e) = forgotten {
+            log::warn!(
+                "guests: can't forget the settings of {address}: {}",
+                Refused::from(e).text
+            );
+        }
+    }
+
+    /// Forgets what was set for phones of this computer that are gone without
+    /// a word, as when the service was stopped. `here`: those that play now.
+    pub fn forget_old_phones(&self, here: &[String]) {
+        let own = self.computers().own_id();
+        let old: Vec<String> = {
+            let config = self.config();
+            let phones = config.devices.keys().filter(|a| {
+                crate::hex::address(a).is_some_and(|a| crate::phone::is_phone_of(&a, &own))
+            });
+            phones.filter(|a| !here.contains(a)).cloned().collect()
+        };
+        for address in &old {
+            self.phone_left(address);
+        }
     }
 
     /// Refuses `computer` (a server's id, `this` or `default`) as a place to

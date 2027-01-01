@@ -3,6 +3,7 @@
 
 mod cluster;
 mod consoles;
+mod phones;
 mod presenting;
 mod servers;
 

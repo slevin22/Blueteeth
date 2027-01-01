@@ -60,6 +60,8 @@ function demoCapture(seconds, node, address) {
     { node, address, at_ms: at(9800), called: true, le: false, outcome: 'connected', good: true }] };
 }
 
+const PHONE = '0E:50:48:00:00:01';
+
 export function createBackend() {
   const started = new Date(Date.now() - 3 * 3600 * 1000).toISOString();
   const asked = new URLSearchParams(location.search);
@@ -116,7 +118,7 @@ export function createBackend() {
       { id: '0c0c0c02', name: 'Kitchen table', device: 'Xbox Wireless Controller', at: Date.now() / 1000 - 7100, all_nodes: true, readings: { [A]: -74, [B]: -81 } },
       { id: '0c0c0c03', name: 'Balcony', device: 'Xbox Wireless Controller', at: Date.now() / 1000 - 7000, all_nodes: true, readings: { [A]: -90 } },
     ],
-    guests: { can: !fresh, most: 4, open_s: null, playing: [] },
+    guests: { on: true, can: !fresh, why: fresh ? 'This PC plays no devices, and there’s no other to play on now' : null, types: !fresh, may_add: !asked.has('operator') && !asked.has('readonly') && !asked.has('limited'), most: 4, open_s: null, playing: [] },
     reach: { local: ['192.168.1.0/24'], refused: fresh ? [] : [{ ip: '192.168.20.31', subnet: '192.168.20.0/24', window: false, blocked: false, times: 14, ago_s: 75 }] },
     rebalance: { moving: null, checking: false, last: null, too_old: [] },
     node_wifi: { saved: { ssid: 'HomeNet', open: false }, client: false, change: null },
@@ -165,7 +167,7 @@ export function createBackend() {
     pairing: { scan_seconds: 20, bootsel_pairing: true, unknown: 'refuse', search_node: '' },
     roaming: { by_signal: true, window_ms: 150, weak_wait_ms: 1500, weak_wait_dbm: -75, margin_db: 6, prefer_last: true, weak_dbm: -85, check_ms: 1500, deny_s: 10, handoff: false, handoff_dbm: -80, handoff_s: 3, handoff_cooldown_s: 30, handoff_mice: true, handoff_keyboards: true, handoff_controllers: true, handoff_other: true, grace_s: 5, wired_controllers: false, wired_controllers_dbm: -75, wired_mice: false, wired_mice_dbm: -75, wired_keyboards: false, wired_keyboards_dbm: -75, wired_other: false, wired_other_dbm: -75 },
     computers: { default: 'this', when_away: 'fallback' },
-    network: { wifi_nodes: false, discovery: 'mdns', port: 47130, keep_devices_s: 5, latency_warn_ms: 15, lan_window: false, only_local: true, allow_subnets: [], block_subnets: [], quiet_wifi: false, rebalance: false },
+    network: { wifi_nodes: false, discovery: 'mdns', port: 47130, keep_devices_s: 5, latency_warn_ms: 15, lan_window: false, only_local: true, allow_subnets: [], block_subnets: [], quiet_wifi: false, rebalance: false, phone_controllers: true, operators_add_phones: false },
     advanced: { usbip_port: 3240, window_port: 47800, passthrough: ['054C:0CE6'], read_reports: true, log_detail: 'normal', keep_logs_days: 7, firmware_file: '', update_url: '', tray_only: true, window_files: '', developer: false, progress_url: '' },
     mqtt: { enabled: true, host: 'homeassistant.local', port: 1883, tls: false, ca_file: '', username: 'blueteeth', base_topic: 'blueteeth', discovery: true, discovery_prefix: 'homeassistant' },
     access: { local: { on: false }, oidc: { on: false, name: '', issuer: '', client_id: '', allowed: [] }, ldap: { on: false, name: '', url: '', user_dn: '', search_base: '', ca_file: '', allowed: [] }, roles: { admins: [], operators: [] } },
@@ -306,7 +308,7 @@ export function createBackend() {
     const c = state.computers;
     for (const d of state.devices) {
       if (!('computer' in d.settings)) d.settings.computer = 'default';
-      const want = d.settings.computer === 'default' ? settings.computers.default : d.settings.computer;
+      const want = d.settings.computer === 'default' ? (d.phone ? 'this' : settings.computers.default) : d.settings.computer;
       const peer = want !== 'this' && c.joined.find((x) => x.id === want);
       d.plays_on = null; d.waiting = false; d.plays_on_name = null;
       const box = state.nodes.find((n) => want === 'node:' + n.serial && n.console?.connected && !d.held_by);
@@ -364,7 +366,7 @@ export function createBackend() {
   }
   // Clusters: settings that can differ per server (sharing.rs LOCAL): a cluster default, and each server's own.
   const PER_SERVER = ['general/autostart', 'general/open_on_start', 'general/window', 'general/reuse_window', 'general/theme', 'general/notifications/on', 'general/notifications/connections', 'general/notifications/battery', 'general/notifications/update_failed', 'general/notifications/service_stopped', 'general/notifications/sign_ins', 'general/notifications/new_version', 'general/check_updates', 'general/update_channel',
-    'network/wifi_nodes', 'network/discovery', 'network/port', 'network/lan_window', 'network/only_local', 'network/allow_subnets', 'network/block_subnets', 'network/quiet_wifi', 'advanced/usbip_port', 'advanced/window_port',
+    'network/wifi_nodes', 'network/discovery', 'network/port', 'network/lan_window', 'network/only_local', 'network/allow_subnets', 'network/block_subnets', 'network/quiet_wifi', 'network/phone_controllers', 'network/operators_add_phones', 'advanced/usbip_port', 'advanced/window_port',
     'advanced/log_detail', 'advanced/keep_logs_days', 'advanced/update_url', 'advanced/tray_only'];
   const perServer = { defaults: {}, servers: { [DESK]: { 'general/theme': 'light', 'advanced/keep_logs_days': 30 } } };
   const at = (path) => path.split('/').reduce((o, k) => o?.[k], settings);
@@ -377,6 +379,9 @@ export function createBackend() {
 
   function recompute() {
     // Over Settings' latency warning (devtools.rs latency_warning).
+    state.guests.on = settings.network.phone_controllers;
+    state.guests.may_add = state.lan?.role === 'operator' ? settings.network.operators_add_phones : state.guests.may_add;
+    if (!state.guests.on) { state.guests.playing = []; state.guests.open_s = null; state.devices = state.devices.filter((d) => !d.phone); }
     state.wifi_quiet = { state: settings.network.quiet_wifi ? 'holding' : 'off', error: null };
     for (const n of state.nodes) n.latency_warning = n.round_trip_ms != null && n.round_trip_ms > settings.network.latency_warn_ms;
     pairJoycons();
@@ -653,7 +658,7 @@ export function createBackend() {
     players: { slots: 4, on_leave: 'keep', pinned_away: 'hold' },
     pairing: { scan_seconds: 20, bootsel_pairing: true, unknown: 'refuse', search_node: '' },
     roaming: { by_signal: true, window_ms: 150, weak_wait_ms: 1500, weak_wait_dbm: -75, margin_db: 6, prefer_last: true, weak_dbm: -85, check_ms: 1500, deny_s: 10, handoff: false, handoff_dbm: -80, handoff_s: 3, handoff_cooldown_s: 30, handoff_mice: true, handoff_keyboards: true, handoff_controllers: true, handoff_other: true, grace_s: 5, wired_controllers: false, wired_controllers_dbm: -75, wired_mice: false, wired_mice_dbm: -75, wired_keyboards: false, wired_keyboards_dbm: -75, wired_other: false, wired_other_dbm: -75 },
-    network: { wifi_nodes: false, discovery: 'mdns', port: 47130, keep_devices_s: 5, latency_warn_ms: 15, lan_window: false, only_local: true, allow_subnets: [], block_subnets: [], quiet_wifi: false, rebalance: false },
+    network: { wifi_nodes: false, discovery: 'mdns', port: 47130, keep_devices_s: 5, latency_warn_ms: 15, lan_window: false, only_local: true, allow_subnets: [], block_subnets: [], quiet_wifi: false, rebalance: false, phone_controllers: true, operators_add_phones: false },
     advanced: { usbip_port: 3240, window_port: 47800, passthrough: [], read_reports: false, log_detail: 'normal', keep_logs_days: 7, firmware_file: '', update_url: '', tray_only: true, window_files: '', developer: false, progress_url: '' },
     mqtt: { enabled: false, host: '', port: 1883, tls: false, ca_file: '', username: '', base_topic: 'blueteeth', discovery: true, discovery_prefix: 'homeassistant' },
   });
@@ -1242,12 +1247,13 @@ export function createBackend() {
       if (path === '/guests/invite') {
         state.guests.open_s = method === 'POST' ? 600 : null;
         if (method !== 'POST') return {};
-        setTimeout(() => { if (state.guests.open_s && !state.guests.playing.length) state.guests.playing.push({ id: 'g1', name: 'Ana', agent: 'Safari on iPhone', player: 2, keyboard: !!body.keyboard, silent: false }); }, 4000);
+        setTimeout(() => { if (state.guests.open_s && !state.guests.playing.length) state.guests.playing.push({ id: 'g1', name: 'Ana', agent: 'Safari on iPhone', player: 3, keyboard: !!body.keyboard, choose: !!body.choose, device: PHONE, silent: false });
+          if (state.guests.playing.length && !state.devices.some((d) => d.address === PHONE)) state.devices.push(dev(PHONE, 'Ana’s phone', { phone: true, node: state.computers.this.id, family: 'Xbox', vendor_id: 0x045e, product_id: 0x0b13, transport: 'le', busid: '1-7', xbox360: 'native', paired: null, settings: { name: null, presentation: 'native', player: 'auto', joycon: 'pair', computer: 'default' } })); }, 4000);
         const box = (x, y) => '<path d="M' + x + ' ' + y + 'h7v7h-7zM' + (x + 1) + ' ' + (y + 1) + 'v5h5v-5zM' + (x + 2) + ' ' + (y + 2) + 'h3v3h-3z" fill-rule="evenodd"/>';
         const qr = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 25 25">' + box(0, 0) + box(18, 0) + box(0, 18) + '</svg>';
         return { id: state.guests.invite = 'i' + Date.now(), links: (state.lan?.urls || []).map((u) => ({ url: u + '/play.html#demo', qr })) };
       }
-      if (path.startsWith('/guests/') && method === 'DELETE') { state.guests.playing = state.guests.playing.filter((g) => g.id !== path.slice(8)); return {}; }
+      if (path.startsWith('/guests/') && method === 'DELETE') { state.guests.playing = state.guests.playing.filter((g) => g.id !== path.slice(8)); state.devices = state.devices.filter((d) => !d.phone); return {}; }
       if (path === '/rebalance' && method === 'POST') {
         const nd = state.nodes.find((x) => x.plugged_in && x.link === 'wifi' && !x.home && x.settings.usb_port !== 'console');
         const r = state.rebalance;

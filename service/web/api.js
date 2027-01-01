@@ -1308,10 +1308,10 @@ export async function cancelLanCode() {
 }
 
 // Phones that play as a controller (pages/playphone.js). The invite is held only in this page's memory, as a code is.
-export async function inviteGuests(keyboard) {
+export async function inviteGuests(allows) {
   store.ui.guestError = null;
   try {
-    store.ui.invite = { ...await backend.send('POST', '/guests/invite', { keyboard }), keyboard, at: Date.now() };
+    store.ui.invite = { ...await backend.send('POST', '/guests/invite', allows), ...allows, at: Date.now() };
     store.ui.inviteAt = 0;
     await refreshState();
   } catch (e) {
