@@ -5,6 +5,7 @@ use blueteeth::tunnel::message::{
     tv_report, DevConnected, IdSource, Message, Transport, TvState, NODE_BOARD_TV,
 };
 use blueteeth::tvs::tv_choice;
+use blueteeth::web::Shared;
 use serde_json::json;
 
 use super::pad;
@@ -40,14 +41,19 @@ fn ds4(dev: u8, buttons: u8) -> Message {
     }
 }
 
+/// Waits until the node `serial` has said hello to `server`.
+fn connected(server: &Computer, serial: &str) {
+    wait_until("the node", || {
+        let link = server.shared().model().node_link(serial);
+        link.is_some_and(|(_, firmware)| firmware.is_some())
+    });
+}
+
 /// A node on `server` whose box is ready. Returns the box's id.
 fn tv_node(server: &Computer) -> (FakeNode, String) {
     let key = server.keys.key_or_new(NODE_SERIAL).unwrap();
     let node = FakeNode::connect(server.listener.local_addr(), &key);
-    wait_until("the node", || {
-        let link = server.shared().model().node_link(NODE_SERIAL);
-        link.is_some_and(|(_, firmware)| firmware.is_some())
-    });
+    connected(server, NODE_SERIAL);
     node.give(Message::NodeBoard {
         features: NODE_BOARD_TV,
         serial: Some(NODE_SERIAL.into()),
@@ -132,6 +138,9 @@ fn a_controller_reaches_a_box_through_another_servers_node() {
     hub.join(main.listener.local_addr(), &code).unwrap();
     let (tv, id) = tv_node(&desk);
     wait_until("the main server knows the box", || {
+        // As the service does each second: taking over the cluster's settings
+        // may drop the box.
+        Shared::tvs_tick(&desk.options.shared);
         main.shared().config().tvs.contains_key(&id)
             && main
                 .shared()
@@ -141,6 +150,7 @@ fn a_controller_reaches_a_box_through_another_servers_node() {
     });
     let key = main.keys.key_or_new("E6614C311B7A8B2D").unwrap();
     let node = FakeNode::connect_as(main.listener.local_addr(), "E6614C311B7A8B2D", &key);
+    connected(&main, "E6614C311B7A8B2D");
     let controller = pad(2, 0x09CC, "Pad");
     plays_on(&main, &controller, &tv_choice(&id));
     node.give(Message::DevConnected(controller));
