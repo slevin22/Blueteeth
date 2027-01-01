@@ -280,15 +280,12 @@ fn no_cookie_is_ever_set() {
     assert!(state.headers.iter().all(|(n, _)| *n != "Set-Cookie"));
 }
 
-/// Takes controllers and keyboards, and does nothing with them.
+/// Has no controllers to plug in.
 struct NoPads;
 
 impl guests::PadHost for NoPads {
     fn allowed(&self) -> bool {
         true
-    }
-    fn types(&self, _every_pc: bool) -> Result<(), String> {
-        Ok(())
     }
     fn places(&self) -> Vec<(String, String)> {
         Vec::new()
@@ -296,28 +293,13 @@ impl guests::PadHost for NoPads {
     fn ready(&self) -> Result<(), String> {
         Ok(())
     }
-    fn plug_pad(&self, _name: &str, _number: Option<u8>) -> Result<Box<dyn guests::Pad>, String> {
+    fn plug_pad(&self, _name: &str) -> Result<Box<dyn guests::Pad>, String> {
         Err("no controllers here".into())
     }
-    fn plug_keys(
-        &self,
-        _name: &str,
-        _every_pc: bool,
-    ) -> Result<Box<dyn guests::KeysAndMouse>, String> {
-        Ok(Box::new(Self))
-    }
-}
-
-impl guests::KeysAndMouse for NoPads {
-    fn number(&self) -> Option<u8> {
-        None
-    }
-    fn keys(&self, _held: crate::phone_keys::Keys) {}
-    fn mouse(&self, _moved: crate::touchpad::MouseMove) {}
 }
 
 #[test]
-fn a_guest_only_plays_and_only_an_admin_lets_it_type() {
+fn a_guest_only_plays_and_only_an_admin_lets_it_choose_where() {
     const INVITE: &str = "/api/v1/guests/invite";
     let w = lan_window();
     guests::Guests::start(w.shared().guests(), Box::new(NoPads));
@@ -326,7 +308,7 @@ fn a_guest_only_plays_and_only_an_admin_lets_it_type() {
         let headers = [LAN_ORIGIN, ("Cookie", cookie)];
         answer(w.handle_lan(&lan_request(method, url, &headers, body), peer))
     };
-    let typing = r#"{"keyboard": true}"#;
+    let choosing = r#"{"choose": true}"#;
     let reader = signed_in_as(&w, lan::Role::ReadOnly);
     assert_eq!(ask(&reader, "POST", INVITE, "").status, 403);
     let operator = signed_in_as(&w, lan::Role::Operator);
@@ -343,9 +325,7 @@ fn a_guest_only_plays_and_only_an_admin_lets_it_type() {
     };
     assert!(w.shared().edit_settings(let_operators).is_ok());
     assert_eq!(may_add(), true);
-    for more in [typing, r#"{"choose": true}"#] {
-        assert_eq!(ask(&operator, "POST", INVITE, more).status, 403);
-    }
+    assert_eq!(ask(&operator, "POST", INVITE, choosing).status, 403);
     let invite = ask(&operator, "POST", INVITE, "");
     assert_eq!(invite.status, 200);
     let link = body(&invite)["links"][0]["url"]
@@ -358,19 +338,26 @@ fn a_guest_only_plays_and_only_an_admin_lets_it_type() {
 
     let join = json!({ "code": code, "name": "Ana" }).to_string();
     let joined = body(&ask("", "POST", guests::JOIN, &join));
-    assert_eq!(joined["keyboard"], false);
+    assert_eq!(joined["choose"], false);
     let key = joined["key"].as_str().unwrap();
-    let input = json!({ "key": key }).to_string();
-    assert_eq!(ask("", "POST", guests::INPUT, &input).status, 200);
-    assert_eq!(ask("", "POST", guests::PLACE, &input).status, 403);
+    let pad = json!({ "buttons": 0, "triggers": [0, 0], "sticks": [0, 0, 0, 0] });
+    let input = json!({ "key": key, "pad": pad }).to_string();
+    let played = ask("", "POST", guests::INPUT, &input);
+    assert_eq!(played.status, 409, "known, but there's no controller");
+    let typed = json!({ "key": key, "pad": pad, "keys": [[0, [4, 0, 0, 0, 0, 0]]] });
+    let typed = ask("", "POST", guests::INPUT, &typed.to_string());
+    assert_eq!(typed.status, 400, "no phone types");
+    let place = json!({ "key": key }).to_string();
+    assert_eq!(ask("", "POST", guests::PLACE, &place).status, 403);
     // Its key signs in to nothing.
     for cookie in [String::new(), format!("blueteeth_session={key}")] {
         assert_eq!(ask(&cookie, "GET", "/api/v1/state", "").status, 401);
         assert_eq!(ask(&cookie, "POST", INVITE, "").status, 401);
     }
     let admin = signed_in(&w);
-    let invite = ask(&admin, "POST", INVITE, typing);
-    assert_eq!(invite.status, 200);
+    assert_eq!(ask(&admin, "POST", INVITE, choosing).status, 200);
+    let typing = ask(&admin, "POST", INVITE, r#"{"keyboard": true}"#);
+    assert_eq!(typing.status, 400, "nobody's invite does that");
 }
 
 #[test]

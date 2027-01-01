@@ -17,13 +17,12 @@ input{padding:12px;border-radius:10px;border:1px solid var(--edge);background:va
 .top button{min-height:36px;padding:0 12px;border:1px solid var(--edge);border-radius:9px;background:none}
 .where{min-height:36px;max-width:11em;padding:0 8px;border:1px solid var(--edge);border-radius:9px;background:var(--panel);color:var(--text);font:inherit;text-overflow:ellipsis}
 .where[hidden]{display:none}
-.top [aria-pressed=true]{background:var(--text);color:var(--page)}
 .who{margin-right:auto;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .lost{color:var(--on)}
 
 /* What is played on: no scrolling, zooming or selecting under the fingers. */
 .play{flex:1;min-height:0;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
-.play [data-b],.play [data-k]{display:grid;place-items:center;border:1px solid var(--edge);border-radius:10px;background:var(--panel);font-weight:600}
+.play [data-b]{display:grid;place-items:center;border:1px solid var(--edge);border-radius:10px;background:var(--panel);font-weight:600}
 .play .on{background:var(--on);color:#04050c;border-color:var(--on)}
 
 .pad{display:grid;gap:10px;grid-template:"row row row row" auto "ls dp rs abxy" minmax(0,1fr)/1.15fr 1fr 1fr 1.15fr}
@@ -43,23 +42,4 @@ input{padding:12px;border-radius:10px;border:1px solid var(--edge);background:va
   .stick,.dpad,.abxy{width:min(100%,30dvh,220px)}
 }
 
-.desk{display:flex;flex-direction:column;gap:6px}
-.touch{flex:1;min-height:60px;display:grid;place-items:center;border:1px solid var(--edge);border-radius:12px;background:var(--panel);color:var(--muted);font-size:13px;text-align:center;padding:4px}
-.touch.held{border-color:var(--live)}
-.keys{flex:none;display:grid;gap:4px;position:relative}
-.krow{display:flex;gap:4px}
-.krow>*{flex:1 1 0;min-width:0;display:grid;place-items:center;height:40px;padding:0;border:1px solid var(--edge);border-radius:8px;background:none;font-size:13px;font-weight:500;white-space:nowrap}
-.krow>[data-k]{background:var(--panel)}
-.krow>.write{flex-grow:2;border-color:var(--on);color:var(--on)}
-.krow>[data-k="44"]{flex-grow:2}
-.krow>[aria-pressed=true]{background:var(--text);color:var(--page);border-color:var(--text)}
-.krow>.latched{background:var(--live);color:#04050c;border-color:var(--live)}
-.tell{position:absolute;bottom:100%;left:0;right:0;text-align:center;font-size:13px;color:var(--on);pointer-events:none}
-/* Where the phone's keyboard writes: there, but not seen. 16px, or an iPhone zooms in. */
-.writing{position:fixed;top:0;left:0;width:1px;height:1px;padding:0;border:0;opacity:0;font-size:16px;resize:none}
-.tight .touch,.tight .touch+.krow{display:none}
-.tight .keys>.krow:last-child{display:none}
-.tight .krow>*{height:30px}
-@media (orientation:portrait){.krow>*{height:46px}}
 @media (max-width:480px){.top{flex-wrap:wrap}.who{flex:1 0 100%;margin:0}.who:has(+.where:not([hidden])){flex:1 0 40%}}
-@media (max-width:340px){.krow>*{font-size:11px}}

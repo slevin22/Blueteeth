@@ -23,7 +23,6 @@ use super::time::rfc3339;
 use crate::computers::is_computer_id;
 use crate::computers::last_seen::Via;
 pub use crate::hex::address_text;
-use crate::phone::phone_of_keys;
 use crate::players::{PinnedAway, Rules, SlotTable};
 use crate::profile::switch::gen2;
 use crate::profile::xbox360_option;
@@ -1524,11 +1523,9 @@ impl Model {
             .iter()
             .map(|n| node_json(n, config, now))
             .collect();
-        let keys = |address| crate::hex::address(address).and_then(|a| phone_of_keys(&a));
         let devices: Vec<Value> = self
             .devices
             .iter()
-            .filter(|d| keys(&d.address).is_none()) // they go with their phone
             .map(|d| self.device_json(d, config, now))
             .collect();
         json!({

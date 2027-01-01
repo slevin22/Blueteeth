@@ -22,8 +22,8 @@ Network → Remote access). Built 2026-12-31; not yet tried with real games.
 | Part | Where |
 |---|---|
 | Invites, guests, silence | `service/src/web/guests.rs` |
-| The phones as a node, keyboards | `service/src/bin/blueteeth-service/guest_pads.rs` |
-| What they look like | `service/core/src/phone.rs`, `service/devices/src/phone_pad.rs`, `phone_keys.rs` |
+| The phones as a node | `service/src/bin/blueteeth-service/guest_pads.rs` |
+| What they look like | `service/core/src/phone.rs`, `service/devices/src/phone_pad.rs` |
 | The phone's page | `service/web/play.html`, `play.css`, `play.js` |
 | The panel | `service/web/pages/playphone.js` |
 
@@ -57,24 +57,10 @@ Network → Servers → **Phones as controllers**, for the cluster or per server
 | `network.operators_add_phones` | off | Operators may show a code too, not only admins |
 
 An operator's code never allows more than playing. Only an admin's can let guests choose where they
-play, or use a keyboard and mouse. Operators can close a code and send a phone away either way.
+play. Operators can close a code and send a phone away either way.
 
-## Keyboard and mouse
+## No keyboard or mouse
 
-An admin can also let a guest type and use the mouse, per invite and off by default: **it gives full
-control of the PC**. The invite says where: on the server it joined (`keyboard`), or also on every PC
-the controller is moved to (`every_pc`), whoever moves it: an admin, an operator, a quick switch, an
-automation, or the guest if it may choose. Then they're a second device of the phones' node, at
-`0E:50:4B` and the rest of the phone's address, which always follows the controller and isn't listed. A
-console takes no keyboard: while the controller plays on one, they're on the server it joined. An operator can't (`403`), and input of this kind from a guest without it is
-dropped.
-
-The page has a touchpad (one finger moves, two scroll, a tap clicks, two fingers right-click) and the
-keys a phone's keyboard lacks: Esc, Tab, Ctrl, Shift, Super, Alt, AltGr, arrows, Del, Home, End, Page
-Up and Down, and under Fn F1–F12, Insert, Print Screen, Caps Lock and Menu. A modifier tapped alone
-waits for the next key; held, it works as on a keyboard. **Type** opens the phone's own keyboard.
-
-Virtual keyboards send keys, not letters. Text is turned into the keys a US keyboard has it on, so:
-
-- a PC set to another layout types what it has on those keys;
-- letters a US keyboard lacks (é, ß, emoji) can't be typed, and the page says so.
+A phone could also type and use the mouse in 0.9.8-dev.80. Taken out on 2026-12-31 (owner): anyone
+signed in as an admin, or holding such a code, could have typed on the PC over the network. Input of
+that kind is refused (`400`), and so is an invite that asks for it.

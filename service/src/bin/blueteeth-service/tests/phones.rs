@@ -4,7 +4,6 @@
 use std::time::Instant;
 
 use blueteeth::hex::address as bytes;
-use blueteeth::phone::keys_address;
 use blueteeth::server::Server;
 use blueteeth::web::guests::{Allows, Guests, Pad, PadHost};
 use blueteeth::xbox360::{button, State};
@@ -29,60 +28,6 @@ fn plays_on(c: &Computer, address: &str) -> bool {
     device.is_some_and(|d| d.connected && d.plays_on.is_none() && d.controls == Some(HELD))
 }
 
-/// Where the keyboard of the phone at `phone` is a device now.
-fn types_on(c: &Computer, phone: &str) -> bool {
-    let keys = c.device(&keys_address(&bytes(phone).unwrap()));
-    keys.is_some_and(|d| d.connected && d.plays_on.is_none())
-}
-
-#[test]
-fn a_phone_s_keyboard_goes_where_its_controller_does_but_to_no_console() {
-    let main = Computer::new("pkmain", true);
-    let desk = Computer::new("pkdesk", true);
-    let hub = |c: &Computer| c.shared().computers().clone();
-    let (code, _) = hub(&main).open_code().unwrap();
-    hub(&desk).join(main.listener.local_addr(), &code).unwrap();
-    let desk_id = hub(&desk).this().0;
-    for c in [&main, &desk] {
-        c.shared().approve_known();
-    }
-    let host = GuestPads::new(&Server::new(), &main.options);
-    wait_until("the desk can be played on", || host.places().len() == 2);
-    assert!(host.types(true).is_ok());
-    let keys = host.plug_keys("Ana", true).unwrap();
-    let pad = host.plug_pad("Ana", keys.number()).unwrap();
-    let phone = pad.address();
-    wait_until("both are here", || {
-        pad.send(&HELD);
-        types_on(&main, &phone) && plays_on(&main, &phone)
-    });
-    pad.play_at(&desk_id).unwrap();
-    wait_until("both are on the desk, and nobody is asked", || {
-        pad.send(&HELD);
-        types_on(&desk, &phone) && plays_on(&desk, &phone)
-    });
-    assert!(!types_on(&main, &phone));
-    let desk_state = desk.shared().state_now();
-    let listed = desk_state["devices"].as_array().unwrap();
-    assert!(listed.iter().all(|d| d["kind"] != "keyboard"), "not listed");
-    // No such console is connected, which is all the keyboard goes by.
-    pad.play_at("node:E6614C311B7A8B2C").unwrap();
-    wait_until("the keyboard is back where it began", || {
-        types_on(&main, &phone)
-    });
-    pad.play_at(&desk_id).unwrap();
-    wait_until("and on the desk again", || types_on(&desk, &phone));
-    drop((keys, pad));
-    wait_until("nothing is left of them", || {
-        [&main, &desk].iter().all(|c| {
-            let model = c.shared().model();
-            model.devices.is_empty() && model.remembered.is_empty()
-        })
-    });
-    main.close();
-    desk.close();
-}
-
 #[test]
 fn a_phone_is_a_controller_like_any_other_and_gone_when_it_leaves() {
     let main = Computer::new("phmain", true);
@@ -98,7 +43,7 @@ fn a_phone_is_a_controller_like_any_other_and_gone_when_it_leaves() {
     let host = GuestPads::new(&Server::new(), &main.options);
     wait_until("the desk can be played on", || host.places().len() == 2);
     assert!(host.ready().is_ok() && host.allowed());
-    let pad: Box<dyn Pad> = host.plug_pad("Ana", None).unwrap();
+    let pad: Box<dyn Pad> = host.plug_pad("Ana").unwrap();
     let address = pad.address();
     wait_until("it plays here", || {
         pad.send(&HELD);

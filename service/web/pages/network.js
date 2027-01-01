@@ -50,7 +50,7 @@ function phones(st, set) {
         note('A guest’s phone plays in its browser after scanning a code. Off: no code can be shown, and phones that play are disconnected at once.')),
       h('div', { class: 'colc' }, h('p', { class: 'lbl' }, 'Who can add phones'),
         group({ label: 'Who can add phones', value: operators.value, onPick: operators.onPick, disabled: on.value === false, options: [[false, 'Admins'], [true, 'Admins and operators']] }), operators.tag,
-        note('Only an admin’s code can also allow a keyboard and mouse, or choosing where to play.'))),
+        note('Only an admin’s code can also let them choose where to play.'))),
     h('a', { class: 'link self', href: st.service?.role === 'client' ? '#/phones' : '#/playphone' }, 'Add a phone →'));
 }
 

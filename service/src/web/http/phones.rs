@@ -46,7 +46,6 @@ impl Window {
                 let said = joined.map(|j| {
                     json!({
                         "key": j.key,
-                        "keyboard": j.allows.keyboard,
                         "choose": j.allows.choose,
                     })
                 });
@@ -88,7 +87,7 @@ impl Window {
                 if allows.any() && role != lan::Role::Admin {
                     return Some(error(
                         403,
-                        "Only an admin can let guests type, or choose where they play",
+                        "Only an admin can let guests choose where they play",
                     ));
                 }
                 if !self.lan.status().running {
