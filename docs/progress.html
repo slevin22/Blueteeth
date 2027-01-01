@@ -140,6 +140,7 @@ const todo=[
 // [day, 1 if it waits to be tried, what]
 const done=[
 ["2026-12-31", 1, "An ESP32 node keeps time for Wi-Fi while a PlayStation or Switch controller plays through it. In 0.9.8-dev.52 it lost its server every few seconds with a DualSense (firmware 0.23.1)"],
+["2026-12-31", 1, "Every controller default can be set for one controller on its device page: also the Nintendo button layout, the battery warning, and the touchpad’s sensitivity, glide, corners and swipes"],
 ["2026-12-31", 1, "Glide at edge: a finger held at the edge of the touchpad keeps the pointer or the right stick going. Off until set"],
 ["2026-12-31", 1, "Sensitivity for the touchpad as a mouse, as the right stick and for swipes, each 5 to 100 %; 50 % is as it was"],
 ["2026-12-31", 1, "The touchpad of a DualSense or DualShock 4 shown as Xbox 360 or on a console: a mouse on a computer, the right stick on a console, or buttons in its corners or by swiping. A two-finger swipe can be a quick switch. A mouse on a node that is a PC’s controllers needs firmware 0.23.0"],
@@ -641,6 +642,7 @@ addEventListener('hashchange',tab);tab();
 // Newest first. An id never changes: the log and deletions are kept under it. why: what Claude is needed for; claude: Claude
 // can do it without the owner, and how.
 const tests=[
+{"id": "own-controller-settings-0-9-8-dev-58", "title": "A controller’s own settings (0.9.8-dev.58)", "how": "On the DualSense’s device page, under Tuning, give it another right stick sensitivity than in Settings and play on the Switch: only that controller should change. Set it back to Default: it follows Settings again"},
 {"id": "touchpad-glide-0-9-8-dev-56", "title": "Glide at edge (0.9.8-dev.56)", "how": "Settings → Controller defaults: set Glide at edge to 10 %. On the Switch, slide to the edge of the DualSense’s touchpad and hold: the camera should keep turning until you lift or slide back. Tell Claude if it goes on too fast or too slow"},
 {"id": "dualsense-on-esp32-0-9-8-dev-55", "title": "DualSense on the ESP32 node (0.9.8-dev.55)", "how": "Update the ESP32 node to firmware 0.23.1, choose it as the node for the DualSense on its device page, and play for a minute. The node should stay online and the controller should respond. If not, keep controllers off that node"},
 {"id": "touchpad-0-9-8-dev-52", "title": "Touchpad as a mouse and a stick (0.9.8-dev.52)", "how": "On the Switch, slide a finger on the DualSense’s touchpad in a game with a camera: it should turn and stop with the finger. On a PC, show the DualSense as Xbox 360 on its device page: slide moves the pointer, a tap clicks, two fingers scroll. Tell Claude if either is too fast or too slow at 50 % sensitivity"},

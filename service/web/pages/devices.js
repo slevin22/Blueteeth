@@ -121,13 +121,16 @@ const PRES_NOTE = {
 const SONY_PADS = { 0x05c4: 'DualShock 4', 0x09cc: 'DualShock 4', 0x0ce6: 'DualSense', 0x0df2: 'DualSense Edge' };
 const SWITCH_PADS = [0x2006, 0x2007, 0x2009, 0x2066, 0x2067, 0x2069, 0x2073];
 
+// A PlayStation controller, by its IDs, or by name while it's asleep and they aren't known.
+const isSony = (d) => (d.vendor_id ? d.vendor_id === 0x054c && !!SONY_PADS[d.product_id] : /DualSense|DualShock 4/.test((d.family || '') + ' ' + (d.name || '')));
+
 // What Xbox 360 means for a device, as the service says ('available': PlayStation and Switch
 // controllers; 'native': already an Xbox 360 controller; 'none': not a game controller).
 // Guessed from its IDs and name if it hasn't connected since the service started.
 function xboxOption(d) {
   if (d.xbox360 && d.xbox360 !== 'unknown') return d.xbox360;
-  if (d.vendor_id === 0x054c && SONY_PADS[d.product_id]) return 'available';
-  if (isJoyCon(d) || d.name === 'Pro Controller' || (d.vendor_id === 0x057e && SWITCH_PADS.includes(d.product_id))) return 'available';
+  if (isSony(d)) return 'available';
+  if (isJoyCon(d) || /^(Switch.* )?Pro Controller$/.test(d.name || '') || (d.vendor_id === 0x057e && SWITCH_PADS.includes(d.product_id))) return 'available';
   if (/^Xbox/.test(d.family || '') || /Xbox|Steam|Wii U/.test(d.name || '')) return 'native';
   return 'none';
 }
@@ -215,30 +218,37 @@ function tuneSelect(d, set, save, ctl, [key, label, values, fmt]) {
   opts.map((v) => h('option', { value: String(v), selected: own === v }, fmt(v))));
 }
 
-// The tray's battery warning, as the tray works it out (tray/src/settings.rs battery_threshold).
-function batteryWarning(ctl) {
+// The tray's battery warning: the device's own, or as the tray works it out (tray/src/settings.rs battery_threshold).
+function batteryRow(d, set, save, ctl) {
   const n = store.settings?.general?.notifications || {};
-  if (!n.on || !n.battery) return 'Off (Settings → General)';
-  return (ctl.battery_warning || 15) + ' %';
+  return [h('div', { class: 'trow' }, h('span', null, 'Warn when battery is below'),
+    tuneSelect(d, set, save, { battery_warning: ctl.battery_warning || 15 }, ['battery_warning', 'Warn when battery is below', [0, 10, 15, 20, 30, 40, 50], (v) => (v ? v + ' %' : 'never')])),
+  n.on && n.battery ? null : h('p', { class: 'note' }, 'Battery notifications are off on this PC (Settings → General), so nothing warns now.')];
+}
+
+function layoutRow(d, set, save, ctl) {
+  const name = (v) => (v === 'label' ? 'by label' : 'by position');
+  const label = 'Nintendo buttons on an Xbox layout';
+  return h('div', { class: 'trow' }, h('span', null, label),
+    h('select', { class: 'fld tsel', 'aria-label': label + ' for ' + devLabel(d), onchange: (e) => save({ nintendo_layout: e.target.value || null }) },
+      h('option', { value: '', selected: !set.nintendo_layout }, 'Default (' + name(ctl.nintendo_layout) + ')'),
+      ['label', 'position'].map((v) => h('option', { value: v, selected: set.nintendo_layout === v }, name(v)))));
 }
 
 function tuningBox(st, d, set, pres) {
   const ctl = store.settings?.controllers;
   if (!ctl) return [h('p', { class: 'note' }, 'The service didn’t send its settings.')];
-  if (pres.kind === 'none') return [h('p', { class: 'note' }, 'Keyboards, mice and other devices that aren’t game controllers are passed on as they are: no dead zone, rumble or idle disconnect.')];
-  const through = set.presentation === 'passthrough';
   const both = halves(st, d, set);
   const save = (patch) => { for (const a of both.all) patchDevice(a, patch); };
+  if (pres.kind === 'none') return [batteryRow(d, set, save, ctl), h('p', { class: 'note' }, 'Keyboards, mice and other devices that aren’t game controllers are passed on as they are: no dead zone, rumble or idle disconnect.')];
+  const through = set.presentation === 'passthrough';
   const nintendo = /Switch|Joy-Con|Wii U/i.test((d.family || '') + ' ' + (d.name || ''));
   return [
     TUNE.map((t) => h('div', { class: 'trow' }, h('span', null, t[1]), tuneSelect(d, set, save, ctl, t))),
-    d.vendor_id === 0x054c && SONY_PADS[d.product_id] ? touchpadTune(d, set, save, ctl) : null,
-    nintendo ? h('div', { class: 'trow muted' }, h('span', null, 'Face buttons as Xbox 360'), h('span', null, ctl.nintendo_layout === 'label' ? 'by label' : 'by position')) : null,
-    h('div', { class: 'trow muted' }, h('span', null, 'Warn at battery'), h('span', null, batteryWarning(ctl))),
-    through
-      ? h('p', { class: 'note' }, 'Passed through unchanged, so none of these apply to it now.')
-      : h('p', { class: 'note' }, 'Each applies at once. Default follows ', h('a', { class: 'link', href: '#/settings/controllers' }, 'Settings'),
-        nintendo ? ', where face buttons and the battery warning are set for every controller.' : ', where the battery warning is set for every controller.', both.unknown ? ' ' + RIGHT_HALF : null),
+    isSony(d) ? touchpadTune(set, save, ctl) : null,
+    nintendo ? layoutRow(d, set, save, ctl) : null,
+    batteryRow(d, set, save, ctl),
+    h('p', { class: 'note' }, through ? 'Passed through unchanged, so only the battery warning applies to it now.' : ['Each applies at once. Default follows ', h('a', { class: 'link', href: '#/settings/controllers' }, 'Settings'), '.', both.unknown ? ' ' + RIGHT_HALF : null]),
   ];
 }
 

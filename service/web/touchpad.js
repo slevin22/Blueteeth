@@ -36,14 +36,31 @@ export function touchpadRows(t, save) {
   ];
 }
 
-// A device's own, on its page. `save` patches the device.
-export function touchpadTune(d, set, save, ctl) {
+// A device's own, on its page: every row of the above. `save` patches the device; null or '' follows Settings again.
+const steps = (from, to) => Array.from({ length: (to - from) / 5 + 1 }, (_, i) => from + 5 * i);
+export function touchpadTune(set, save, ctl) {
   const t = ctl.touchpad;
   if (!t) return null;
-  const one = (key, label, usual, options) => h('div', { class: 'trow' }, h('span', null, label),
-    h('select', { class: 'fld tsel', 'aria-label': label, onchange: (e) => save({ [key]: e.target.value || null }) },
-      h('option', { value: '', selected: !set[key] }, 'Default (' + useName(usual) + ')'),
-      options.map(([v, name]) => h('option', { value: v, selected: set[key] === v }, name))));
-  return [one('touchpad', 'Touchpad on a computer', t.computer, USES), one('touchpad_console', 'Touchpad on a console', t.console, onConsole),
-    set.presentation === 'native' ? h('p', { class: 'note' }, 'On a computer it’s shown as itself now, so games get the touchpad as it is. The first choice counts when it’s shown as Xbox 360.') : null];
+  const own = set.touchpad_own || {}, used = (v) => (set.touchpad || t.computer) === v || (set.touchpad_console || t.console) === v;
+  const line = (label, mine, usual, options, onPick) => h('div', { class: 'trow' }, h('span', null, label),
+    h('select', { class: 'fld tsel', 'aria-label': label, onchange: (e) => onPick(e.target.value) },
+      h('option', { value: '', selected: mine == null }, 'Default (' + usual + ')'),
+      options.map(([v, name]) => h('option', { value: String(v), selected: mine === v }, name))));
+  const use = (key, label, usual, options) => line(label, set[key], useName(usual), options, (v) => save({ [key]: v || null }));
+  const mine = (o) => save({ touchpad_own: o });
+  const number = (v) => (v === '' ? null : Number(v));
+  const pct = (v) => v + ' %', edge = (v) => (v ? v + ' %' : 'Off');
+  const felt = (key, label) => (used(key) && t.sensitivity
+    ? line(label, own.sensitivity?.[key], pct(t.sensitivity[key]), steps(5, 100).map((v) => [v, pct(v)]), (v) => mine({ sensitivity: { [key]: number(v) } })) : null);
+  const target = (v) => (targets().find(([b]) => b === v) || [v, v])[1];
+  const buttons = (key, names, title) => (used(key)
+    ? names.map(([k, name]) => line(title + ' ' + name, own[key]?.[k], target(t[key][k] || 'none'), targets(), (v) => mine({ [key]: { [k]: v } }))) : null);
+  return [
+    use('touchpad', 'Touchpad on a computer', t.computer, USES),
+    use('touchpad_console', 'Touchpad on a console', t.console, onConsole),
+    felt('mouse', 'Mouse sensitivity'), felt('stick', 'Right stick sensitivity'),
+    t.glide !== undefined && (used('mouse') || used('stick')) ? line('Glide at edge', own.glide, edge(t.glide), steps(0, 40).map((v) => [v, edge(v)]), (v) => mine({ glide: number(v) })) : null,
+    buttons('corners', CORNERS, 'Corner'), buttons('swipes', WAYS, 'Swipe'), felt('swipes', 'Swipe sensitivity'),
+    set.presentation === 'native' ? h('p', { class: 'note' }, 'On a computer it’s shown as itself now, so games get the touchpad as it is. The choice for a computer counts when it’s shown as Xbox 360.') : null,
+  ];
 }

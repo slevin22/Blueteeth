@@ -178,6 +178,38 @@ pub struct Sensitivity {
     pub swipes: u8,
 }
 
+/// What of [`Touchpad`] one device has of its own, besides its uses; what
+/// isn't set follows the settings.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TouchpadOwn {
+    /// How sensitive it is.
+    #[serde(skip_serializing_if = "SensitivityOwn::is_empty")]
+    pub sensitivity: SensitivityOwn,
+    /// Percent of the pad that is its edge.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub glide: Option<u8>,
+    /// The buttons of some corners.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub corners: BTreeMap<String, String>,
+    /// The buttons of some swipes.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub swipes: BTreeMap<String, String>,
+}
+
+/// What of [`Sensitivity`] one device has of its own.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[allow(missing_docs)] // as Sensitivity's
+pub struct SensitivityOwn {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mouse: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stick: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub swipes: Option<u8>,
+}
+
 /// [`Touchpad`] as it's read: 0.9.8-dev.52 had a `speed` of 1 to 10 for the
 /// mouse and the stick together.
 #[derive(Deserialize)]
@@ -561,6 +593,18 @@ pub struct DeviceSettings {
     /// What it does on a console, overriding `controllers.touchpad.console`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub touchpad_console: Option<String>,
+    /// The rest of its touchpad's settings, overriding those of
+    /// `controllers.touchpad`. Only written when set.
+    #[serde(skip_serializing_if = "TouchpadOwn::is_empty")]
+    pub touchpad_own: TouchpadOwn,
+    /// Nintendo face buttons by `position` or by `label`, overriding
+    /// `controllers.nintendo_layout`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nintendo_layout: Option<String>,
+    /// Battery warning level, percent (0: none for it), overriding
+    /// `controllers.battery_warning`. The tray reads it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub battery_warning: Option<u8>,
     /// Where it plays: `default` (`computers.default`), `this`, or a
     /// joined computer's id. Only written when not `default`.
     #[serde(skip_serializing_if = "is_default_computer")]
@@ -1032,6 +1076,40 @@ impl From<TouchpadRead> for Touchpad {
     }
 }
 
+impl SensitivityOwn {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl TouchpadOwn {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl DeviceSettings {
+    /// Its touchpad's settings: its own, and `usual` for the rest.
+    fn touchpad_over(&self, usual: &Touchpad) -> Touchpad {
+        let own = &self.touchpad_own;
+        let (felt, usually) = (&own.sensitivity, &usual.sensitivity);
+        let mut all = usual.clone();
+        all.corners.extend(own.corners.clone());
+        all.swipes.extend(own.swipes.clone());
+        Touchpad {
+            computer: self.touchpad.clone().unwrap_or(all.computer),
+            console: self.touchpad_console.clone().unwrap_or(all.console),
+            sensitivity: Sensitivity {
+                mouse: felt.mouse.unwrap_or(usually.mouse),
+                stick: felt.stick.unwrap_or(usually.stick),
+                swipes: felt.swipes.unwrap_or(usually.swipes),
+            },
+            glide: own.glide.unwrap_or(usual.glide),
+            ..all
+        }
+    }
+}
+
 impl Touchpad {
     fn check(&self) -> Result<(), SettingsError> {
         one_of(
@@ -1216,6 +1294,9 @@ impl Default for DeviceSettings {
             idle_minutes: None,
             touchpad: None,
             touchpad_console: None,
+            touchpad_own: TouchpadOwn::default(),
+            nintendo_layout: None,
+            battery_warning: None,
             computer: crate::computers::DEFAULT.into(),
             handoff: "default".into(),
             room: None,
@@ -1260,16 +1341,18 @@ impl Config {
         let c = &self.settings.controllers;
         let own = self.devices.get(address);
         let idle = own.and_then(|d| d.idle_minutes).unwrap_or(c.idle_minutes);
+        let layout = own.and_then(|d| d.nintendo_layout.as_ref());
+        let by_label = layout.unwrap_or(&c.nintendo_layout) == "label";
         let node = own.and_then(|d| crate::console::node_of(&d.computer));
         let console = self.console_options(node.unwrap_or_default());
         Tuning {
             deadzone: own.and_then(|d| d.deadzone).unwrap_or(c.deadzone),
             rumble: own.and_then(|d| d.rumble).unwrap_or(c.rumble),
-            by_label: c.nintendo_layout == "label",
+            by_label,
             console_by_label: match console.faces.as_str() {
                 "label" => true,
                 "position" => false,
-                _ => c.nintendo_layout == "label",
+                _ => by_label,
             },
             console: console.kind,
             idle_minutes: u8::try_from(idle).unwrap_or(u8::MAX),
@@ -1282,13 +1365,11 @@ impl Config {
                 .map(|p| ButtonMap::new(&p.buttons))
                 .unwrap_or_default(),
             touch: {
-                let t = &c.touchpad;
-                let chosen = |own: Option<&String>, usual: &String| {
-                    Use::of_name(own.unwrap_or(usual)).unwrap_or_default()
-                };
+                let t = own.map_or_else(|| c.touchpad.clone(), |d| d.touchpad_over(&c.touchpad));
+                let named = |does: &str| Use::of_name(does).unwrap_or_default();
                 TouchTuning {
-                    computer: chosen(own.and_then(|d| d.touchpad.as_ref()), &t.computer),
-                    console: chosen(own.and_then(|d| d.touchpad_console.as_ref()), &t.console),
+                    computer: named(&t.computer),
+                    console: named(&t.console),
                     mouse: t.sensitivity.mouse,
                     stick: t.sensitivity.stick,
                     swipe: t.sensitivity.swipes,
@@ -1399,6 +1480,9 @@ impl Config {
         next.color = next.color.to_ascii_lowercase();
         next.buttons_on.retain(|_, profile| !profile.is_empty());
         next.player_on.retain(|_, player| !player.is_empty());
+        let touch = &mut next.touchpad_own;
+        touch.corners.retain(|_, button| !button.is_empty());
+        touch.swipes.retain(|_, button| !button.is_empty());
         if patch.get("buttons").is_some() || patch.get("buttons_on").is_some() {
             next.buttons_now.clear(); // chosen by hand
         }
@@ -2406,6 +2490,13 @@ impl DeviceSettings {
         if let Some(does) = &self.touchpad_console {
             one_of("touchpad_console", does, TOUCHPAD_USES)?;
         }
+        self.touchpad_over(&Touchpad::default()).check()?;
+        if let Some(layout) = &self.nintendo_layout {
+            one_of("nintendo_layout", layout, &["position", "label"])?;
+        }
+        if let Some(warning) = self.battery_warning {
+            within("battery_warning", warning, 0, 50)?;
+        }
         if self.computer != crate::computers::THIS
             && crate::console::node_of(&self.computer).is_none()
         {
@@ -3066,6 +3157,60 @@ mod tests {
         assert_eq!((now.mouse, now.stick, now.swipes), (70, 70, 50));
         let bad = json!({"touchpad_console": "mouse"});
         assert!(config.patch_device(me, &bad).is_err());
+    }
+
+    #[test]
+    fn a_device_can_have_its_own_of_every_controller_default() {
+        let mut config = Config::default();
+        let me = "AA:BB:CC:DD:EE:FF";
+        let usual = config.tuning(me, "");
+        config
+            .patch_device(
+                me,
+                &json!({"nintendo_layout": "position", "battery_warning": 10, "touchpad_own": {
+                    "sensitivity": {"stick": 80}, "glide": 15, "corners": {"top_right": "RT"}}}),
+            )
+            .unwrap();
+        config
+            .patch_device(
+                me,
+                &json!({"touchpad_own": {"sensitivity": {"mouse": 30}, "swipes": {"up": "A"}}}),
+            )
+            .unwrap();
+        let own = config.tuning(me, "");
+        assert!(usual.by_label && !own.by_label && !own.console_by_label);
+        let felt = (own.touch.mouse, own.touch.stick, own.touch.swipe);
+        assert_eq!((felt, own.touch.glide), ((30, 80, 50), 15));
+        assert_eq!(
+            own.touch.corners.map(Some),
+            ["Back", "RT", "Back", "Share"].map(Target::of_name)
+        );
+        assert_eq!(Target::of_name("A"), Some(own.touch.swipes[0]));
+        let other = config.tuning("11:22:33:44:55:66", "");
+        assert_eq!(other, usual);
+        let text = toml::to_string_pretty(&config).unwrap();
+        assert_eq!(Config::from_toml(&text).unwrap(), config);
+        for bad in [
+            json!({"battery_warning": 51}),
+            json!({"nintendo_layout": "sideways"}),
+            json!({"touchpad_own": {"glide": 7}}),
+            json!({"touchpad_own": {"sensitivity": {"mouse": 0}}}),
+            json!({"touchpad_own": {"corners": {"middle": "A"}}}),
+        ] {
+            assert!(config.patch_device(me, &bad).is_err(), "{bad}");
+        }
+        // Back to the defaults, one by one.
+        config
+            .patch_device(
+                me,
+                &json!({"nintendo_layout": null, "battery_warning": null, "touchpad_own": {
+                    "sensitivity": {"stick": null, "mouse": null}, "glide": null,
+                    "corners": {"top_right": ""}, "swipes": {"up": ""}}}),
+            )
+            .unwrap();
+        assert_eq!(config.tuning(me, ""), usual);
+        let text = toml::to_string_pretty(&config).unwrap();
+        assert!(!text.contains("touchpad_own"), "{text}");
     }
 
     #[test]

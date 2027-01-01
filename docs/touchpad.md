@@ -55,4 +55,5 @@ message loses no movement, and its buttons as two button bits no other controlle
 In the settings: `[controllers.touchpad]` with `computer`, `console`, the table `sensitivity` (`mouse`, `stick` and
 `swipes`, 5 to 100 percent in steps of 5; 50 is usual), `glide` (0 to 40, in steps of 5), and the tables `corners`
 (`top_left`, `top_right`, `bottom_left`, `bottom_right`) and `swipes` (`up`, `down`, `left`, `right`), whose values are
-button names (docs/button-profiles.md), `Share` for Capture, or `none`. Per device: `touchpad` and `touchpad_console`.
+button names (docs/button-profiles.md), `Share` for Capture, or `none`. Per device: `touchpad`, `touchpad_console`, and the table
+`touchpad_own` with any of `sensitivity`, `glide`, `corners` and `swipes`; what it lacks follows the settings.

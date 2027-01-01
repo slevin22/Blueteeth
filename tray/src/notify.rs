@@ -103,6 +103,17 @@ pub struct StateDevice {
     /// Battery, percent, where known.
     #[serde(default)]
     pub battery: Option<u8>,
+    /// What the owner set for it.
+    #[serde(default)]
+    pub settings: OwnSettings,
+}
+
+/// A device's own settings, as far as notifications need them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct OwnSettings {
+    /// "Warn at battery", percent, instead of the one for all; 0 is never.
+    #[serde(default)]
+    pub battery_warning: Option<u8>,
 }
 
 /// A device signed in to the window from the network.
@@ -208,6 +219,16 @@ pub struct Notifier {
 impl StateDevice {
     fn display_name(&self) -> &str {
         self.label.as_deref().unwrap_or(&self.name)
+    }
+
+    /// Below what it's warned about, if `usual` is that of all devices: none
+    /// while such notifications are off.
+    fn warned_below(&self, usual: Option<u8>) -> Option<u8> {
+        let own = self.settings.battery_warning;
+        usual.and_then(|usual| match own {
+            Some(0) => None,
+            own => Some(own.unwrap_or(usual)),
+        })
     }
 }
 
@@ -424,11 +445,13 @@ impl Notifier {
             return Vec::new(); // compare the next one with the last good one
         };
         let threshold = rules.level.battery_threshold(rules.battery_warning);
-        if let Some(t) = threshold {
-            let rearm = t.saturating_add(BATTERY_REARM);
+        if threshold.is_some() {
             self.warned_low.retain(|address| {
-                next.device(address)
-                    .is_some_and(|d| d.battery.is_none_or(|b| b < rearm))
+                next.device(address).is_some_and(|d| {
+                    let rearm = d.warned_below(threshold);
+                    let rearm = rearm.map(|t| t.saturating_add(BATTERY_REARM));
+                    rearm.is_some_and(|t| d.battery.is_none_or(|b| b < t))
+                })
             });
         }
 
@@ -438,22 +461,22 @@ impl Notifier {
                 if rules.level.connections() {
                     connection_notices(prev, next, &mut out);
                 }
-                if let Some(t) = threshold {
-                    for device in next.devices.iter().filter(|d| d.connected) {
-                        let Some(battery) = device.battery.filter(|b| *b < t) else {
-                            continue;
-                        };
-                        // Counted as warned only if it will be shown: the
-                        // device may have just had another notification.
-                        let free = due(&self.shown, &device.address, now)
-                            && !out.iter().any(|n| n.source == device.address);
-                        if free && self.warned_low.insert(device.address.clone()) {
-                            out.push(notice(
-                                &device.address,
-                                format!("{} battery low", device.display_name()),
-                                format!("{battery} % left."),
-                            ));
-                        }
+                for device in next.devices.iter().filter(|d| d.connected) {
+                    let low = device.warned_below(threshold);
+                    let Some(battery) = device.battery.filter(|b| low.is_some_and(|t| *b < t))
+                    else {
+                        continue;
+                    };
+                    // Counted as warned only if it will be shown: the
+                    // device may have just had another notification.
+                    let free = due(&self.shown, &device.address, now)
+                        && !out.iter().any(|n| n.source == device.address);
+                    if free && self.warned_low.insert(device.address.clone()) {
+                        out.push(notice(
+                            &device.address,
+                            format!("{} battery low", device.display_name()),
+                            format!("{battery} % left."),
+                        ));
                     }
                 }
                 if rules.level.update_failed() {
@@ -468,11 +491,10 @@ impl Notifier {
             }
             None => {
                 // The starting point: what is already low isn't news.
-                if let Some(t) = threshold {
-                    for device in &next.devices {
-                        if device.battery.is_some_and(|b| b < t) {
-                            self.warned_low.insert(device.address.clone());
-                        }
+                for device in &next.devices {
+                    let low = device.warned_below(threshold);
+                    if device.battery.is_some_and(|b| low.is_some_and(|t| b < t)) {
+                        self.warned_low.insert(device.address.clone());
                     }
                 }
             }
@@ -537,6 +559,7 @@ mod tests {
             connected: node.is_some(),
             node: node.map(str::to_owned),
             battery,
+            settings: OwnSettings::default(),
         }
     }
 
@@ -916,6 +939,38 @@ mod tests {
         // A state without `lan` (an older service) still reads.
         let old: Detail = serde_json::from_str(r#"{"nodes": [], "devices": []}"#).unwrap();
         assert!(old.lan.sessions.is_empty());
+    }
+
+    #[test]
+    fn a_device_is_warned_about_at_its_own_level() {
+        let with = |own: Option<u8>, battery: u8| {
+            let mut pad = device("A", Some("N"), Some(battery));
+            pad.settings.battery_warning = own;
+            detail(vec![node("N", true, "idle")], vec![pad])
+        };
+        let rules = Rules {
+            level: battery(),
+            battery_warning: 20,
+        };
+        for (own, left, shown) in [
+            (None, 19, 1),
+            (Some(40), 39, 1),
+            (Some(10), 19, 0),
+            (Some(10), 9, 1),
+            (Some(0), 1, 0),
+        ] {
+            let notices = diff(&with(own, 90), &with(own, left), rules);
+            assert_eq!(notices.len(), shown, "{own:?} {left}");
+        }
+        let off = Rules {
+            level: problems(),
+            ..rules
+        };
+        assert!(diff(&with(Some(40), 90), &with(Some(40), 5), off).is_empty());
+        let read = r#"{"address": "A", "name": "Pad", "connected": true,
+            "settings": {"player": "auto", "battery_warning": 30}}"#;
+        let read: StateDevice = serde_json::from_str(read).unwrap();
+        assert_eq!(read.warned_below(Some(20)), Some(30));
     }
 
     #[test]

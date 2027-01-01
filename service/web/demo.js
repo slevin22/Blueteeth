@@ -843,9 +843,10 @@ export function createBackend() {
       if (method === 'PATCH' && m) {
         const d = state.devices.find((x) => x.address === m[1]);
         if (!d) throw Object.assign(new Error('No such device'), { status: 404 });
-        const tune = { deadzone: 30, rumble: 100, idle_minutes: 120 };
+        const tune = { battery_warning: 50, deadzone: 30, rumble: 100, idle_minutes: 120 };
         for (const [k, v] of Object.entries(body)) {
-          if (k === 'touchpad' || k === 'touchpad_console') { if (v === null) delete d.settings[k]; else d.settings[k] = v; continue; }
+          if (k === 'touchpad_own') { const put = (dst, src) => { for (const [a, b] of Object.entries(src)) { if (b === null || b === '') delete dst[a]; else if (typeof b === 'object') put(dst[a] = dst[a] || {}, b); else dst[a] = b; } }; put(d.settings[k] = d.settings[k] || {}, v); continue; }
+          if (k === 'touchpad' || k === 'touchpad_console' || k === 'nintendo_layout') { if (v === null) delete d.settings[k]; else d.settings[k] = v; continue; }
           if (k in tune) {
             // Per-device tuning: unset (null) follows Settings, as the service leaves it out.
             if (v !== null && !(Number.isInteger(v) && v >= 0 && v <= tune[k])) throw Object.assign(new Error(k + ': must be 0 to ' + tune[k]), { status: 400 });

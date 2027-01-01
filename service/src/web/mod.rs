@@ -1205,7 +1205,9 @@ pub fn node_name(config: &Config, serial: &str) -> String {
 /// pair: all but its name and partner, and a player number is one half's
 /// only, as no two devices have the same.
 fn mates_patch(patch: &serde_json::Value) -> serde_json::Value {
-    const BOTH: [&str; 13] = [
+    const BOTH: [&str; 15] = [
+        "nintendo_layout",
+        "battery_warning",
         "presentation",
         "deadzone",
         "rumble",
