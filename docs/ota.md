@@ -110,7 +110,7 @@ Every message is a normal tunnel frame; over Wi-Fi it's inside the encrypted rec
 ## 6. First install (once per node, by USB)
 
 Each node needs one last ordinary flash to set up the partition table. From the window (the
-usual way): hold BOOTSEL, plug the board in, open the Firmware page and press **Flash Blueteeth**.
+usual way): hold BOOTSEL, plug the board in, open Nodes → Set up and update and press **Flash Blueteeth**.
 The service does it through the board's USB drive (`RP2350`), no picotool needed
 (`service/src/web/boards.rs`, gui-plan §9):
 
@@ -351,8 +351,8 @@ signature. Vectors: `fwsig` lines in
 key for nodes on 0.12.0 or later and the release key for ones on 0.11.13 or later. Nodes before 0.11.13 take only the
 39-byte unsigned `UPDATE_BEGIN`, so they get that. A node on 0.11.13+ with no key on this PC:
 the update is refused up front ("Make a signing key first: run `blueteeth-service
---make-signing-key` on this PC"), and the Firmware page and the node's Firmware box say so.
-With a key, the Firmware page shows "Signed by this PC" and the key's fingerprint.
+--make-signing-key` on this PC"), and Nodes → Set up and update and the node's Firmware box say so.
+With a key, Nodes → Set up and update shows "Signed by this PC" and the key's fingerprint.
 
 **Node checks** (`src/ota.c`, `src/fw_sign.c`, mbedtls ECDSA/ECP/bignum, about 26 KB of flash):
 
@@ -390,7 +390,7 @@ restart (the images carry no bootrom version, so the bootrom doesn't prefer the 
 `blueteeth_m4.uf2` onto the `RP2350` drive (or use **Flash Blueteeth**). That needs the board in
 hand, and works below 0.11.13 too. When that image confirms, the minimum follows it down. The same goes for a node whose
 firmware was built with another PC's key (or a lost key): flash it over USB once, a Pico by BOOTSEL,
-an ESP32 with **Reflash** on the Firmware page (docs/esp32.md).
+an ESP32 with **Reflash** on Nodes → Set up and update (docs/esp32.md).
 
 **Transition (once).** Nodes on 0.11.12 and earlier accept unsigned images, so the first signed
 firmware is installed the old way:

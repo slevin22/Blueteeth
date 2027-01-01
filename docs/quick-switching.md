@@ -9,7 +9,7 @@ pause the TV box, or turn one PC's volume, wherever the device plays.
 
 ## Set one up
 
-1. In the window of any server, open **Play → Quick switches → Add a quick switch**.
+1. In the window of any server, open **Play → Controls → Add a quick switch**.
 2. **Pressed on**: the device with the buttons, or **Any of a kind**: every controller, keyboard or mouse, a
    console's controllers, one model, or one maker's devices. Untick the ones to leave out.
 3. **Set the buttons**: press up to 4 together on it, then let go.
@@ -25,7 +25,7 @@ pause the TV box, or turn one PC's volume, wherever the device plays.
 
 ## Keys that always go to one place
 
-1. **Play → Quick switches → Add a quick switch**, then **Press a key in one place**.
+1. **Play → Controls → Add a one-place key**.
 2. **Pressed on**, **Buttons** and **Hold** are as above. With **Any of a kind**, the same buttons work on every
    controller, say.
 3. **Always on**: the PC or TV box it goes to.
@@ -53,7 +53,7 @@ Know before you rely on it:
 ## The pop-up
 
 A quick switch shows a small list of the PCs it goes through, with the one the devices went to lit, for two
-seconds. Press again while it shows and the next one lights up. Under **Play → Quick switches → Pop-up**
+seconds. Press again while it shows and the next one lights up. Under **Play → Controls → Quick switches → Pop-up**
 choose where it shows: every PC that plays devices (the default), the PC they leave and the one they go to,
 only one of those, only PCs you choose, or none. Also choose the corner.
 

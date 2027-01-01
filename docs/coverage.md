@@ -5,6 +5,10 @@ Nodes → **Coverage**: how well each node hears a controller in each place, and
 
 Stand where you play, name the spot, press **Measure here**. The same name again replaces the spot.
 
+With rooms drawn on Home → Map → **Floor plan**, **Show it on the plan** puts the spot where you stand. The
+plan then shows the signal there, of the best node or of one you choose, here and on the map. The colour round
+a spot is a guess: only the spots were measured.
+
 ## What can be measured
 
 A connected device is heard only by the node it's connected to, so the map can't simply listen with
@@ -25,4 +29,4 @@ measured with the same one.
 `service/web/pages/coverage.js` measures (live readings from `GET /api/v1/signal`, then
 `reconnect-bluetooth` and the device's `room` choice) and gives the advice. `service/src/web/coverage.rs`
 keeps up to 64 spots in `coverage.toml` beside the settings, on the server they were measured with:
-`POST /api/v1/coverage`, `DELETE /api/v1/coverage[/<id>]`, `state.coverage`. Operators may measure.
+`POST /api/v1/coverage`, `PATCH /api/v1/coverage/<id>` (`{"place": {"floor", "x", "y"}}`, or null), `DELETE /api/v1/coverage[/<id>]`, `state.coverage`. Operators may measure.

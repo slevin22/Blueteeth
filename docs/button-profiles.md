@@ -4,7 +4,7 @@ A button profile says what a controller's buttons do. Each of the 17 (A, B, X, Y
 Guide, both stick clicks, the D-pad) can do another one's work, or nothing. Names are the Xbox ones, by position:
 A is Cross on a PlayStation controller and B on a Nintendo one.
 
-- **Make one** under Play → Buttons, then **choose it** on the device's page: for every PC, or a certain one.
+- **Make one** under Play → Controls, then **choose it** on the device's page: for every PC, or a certain one.
   Automations can set one while a game runs (docs/automations.md).
 - **Triggers** stay analog when they do each other's work. A trigger doing a button's work presses it from half
   way; a button doing a trigger's work pulls it all the way.
@@ -17,7 +17,7 @@ A is Cross on a PlayStation controller and B on a Nintendo one.
 - **Quick switches** and automations go by the buttons as they are pressed, before the profile.
 - **Used together, Joy-Cons** share one profile.
 - **On a TV box** a controller is a remote, and each device has its own list of what its buttons do there
-  (`tv_keys` in its settings, such as `"pad:LB" = "media:009C"`; Play → TV boxes). The profile counts first. It works
+  (`tv_keys` in its settings, such as `"pad:LB" = "media:009C"`; the TV box's page under Devices). The profile counts first. It works
   for Bluetooth remotes and keyboards too, whose buttons are found by pressing them.
 
 In the settings: `[button_profiles.<id>]` with `name`, `buttons` (`A = "B"`, `Guide = "none"`), `turbo` (`RT = 10`)

@@ -32,7 +32,7 @@ tested every day.
 | Found by the service on its USB-serial port, under its own serial number (`E532…`) | yes |
 | Takes the shared Bluetooth address from the window | yes |
 | Update from the window over USB, signed, restart, kept | yes: 1 MB in 2.5 minutes |
-| First flash from the Firmware page (ROM loader) | yes: 2 minutes; pairings and settings kept |
+| First flash from Nodes → Set up and update (ROM loader) | yes: 2 minutes; pairings and settings kept |
 | Wi-Fi scan from the window | yes; joining was checked on the test firmware |
 | A controller relayed to the PC | an LE controller paired and played on the test firmware. On the node firmware up to 0.11.28 an Xbox controller connected and then dropped about a second after encrypting, every time; 0.11.29 scans less (below) and **hasn't been tried with a controller yet** |
 | Classic controllers (PlayStation, Switch) | **not yet** |
@@ -140,7 +140,7 @@ ESP32 nodes keep both (the owner's decision, 2026-12-16).
   patterns as a Pico's light. The window's On, Off and Quiet work the same.
 - **The button** is the board's own (G39 on the ATOM U, under the LED) with BOOTSEL's
   gestures: press to pair, hold 5 s with no Wi-Fi set for the setup network.
-- **It can't be bricked by a bad flash:** the ROM loader is in the chip, so the Firmware page
+- **It can't be bricked by a bad flash:** the ROM loader is in the chip, so Nodes → Set up and update
   can always flash it again.
 
 ### BTstack's licence
@@ -160,7 +160,7 @@ most. A port another program has open is looked at again after 30 s; nothing is 
 `BLUETEETH_SERIAL_NODES` (an environment variable for the service) can list the ports to try
 instead (`COM9,COM12`), tried every 2 s, or be `off`.
 
-**First install, or a board whose firmware won't run:** plug it in and open the Firmware page.
+**First install, or a board whose firmware won't run:** plug it in and open Nodes → Set up and update.
 Under **Set up a node**, on the **ESP32** tab, each USB-serial port is listed with **Flash Blueteeth
 **. The service resets the board into its ROM loader, checks the chip, writes the bootloader,
 partition table, update data and the app (checking each region's MD5), and restarts it. The

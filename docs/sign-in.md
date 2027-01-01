@@ -10,13 +10,13 @@ replaces nothing.
 - On another device, the sign-in page shows "Enter the code shown on the PC" as now, and under
   it one button per account sign-in that is set up: "Sign in with <name>" (OIDC or SAML, the name
   set by the owner, such as "Authentik"), or a user name and password form (LDAP).
-- On this PC, nothing changes unless **Settings → Access → "Sign in on this PC too"** is turned
+- On this PC, nothing changes unless **Network → Access → "Sign in on this PC too"** is turned
   on (off by default). Then the window on `127.0.0.1` asks for the same sign-in as other devices,
   as well as coming from the tray icon (it adds to the tray check, never replaces it).
-- Network → "Signed-in devices" lists account sessions with the account's name ("ana@home via
+- Network → Access → "Signed-in devices" lists account sessions with the account's name ("ana@home via
   Authentik") next to code sessions, each removable as now.
 
-## Settings (Settings → Access, this PC only, like `mqtt`)
+## Settings (Network → Access, this PC only, like `mqtt`)
 
 Shared across the cluster (one way to sign in for every server), secrets in the shared secret
 items (`secret/access/...`), never shown back:
@@ -72,7 +72,7 @@ and the installer would have to carry.
 
 - `service/src/web/oidc.rs`; settings `access.oidc` (`on`, `name`, `issuer`, `client_id`,
   `allowed`), changed only on this PC (403 from other devices, as `advanced` and `mqtt`) and
-  shared with the cluster. Settings → **Sign-in** shows the address to give the provider.
+  shared with the cluster. **Network → Access** shows the address to give the provider.
 - A **public client** with PKCE: no client secret to keep or share. Confidential clients (a
   secret) are not built; every provider named above offers public clients.
 - `GET /api/v1/lan/oidc/start` and `/back`, network only, before a session (404 while off). The
@@ -82,7 +82,7 @@ and the installer would have to carry.
 - Starting a sign-in counts as a try: 10 per device per 10 minutes, as with codes, and none
   while signing in is paused. Refused sign-ins (a code or token the provider or the service
   turns down, an account not let in) count with wrong codes towards the pause; a provider that
-  can't be reached doesn't. A session remembers "account via provider", shown under Network → Signed-in devices.
+  can't be reached doesn't. A session remembers "account via provider", shown under Network → Access → Signed-in devices.
 - Not yet: "Sign in on this PC too" (`access.here`).
 
 **E-mail addresses must be verified** (owner, 2026-12-24). To let people in by e-mail address,
@@ -139,7 +139,7 @@ The owner wanted local accounts too, not only LDAP and OpenID Connect.
 - Kept as shared secret items `secret/accounts/<user>`: the same on every server of a cluster,
   in the owner-only secrets file.
 - Managed only on the PC (`/api/v1/accounts`: list, add or change a password, remove), under
-  Settings → Sign-in → Blueteeth accounts, with `access.local.on` to offer them.
+  Network → Access → Blueteeth accounts, with `access.local.on` to offer them.
 - The sign-in page's user name and password form posts to `/api/v1/lan/password/sign-in`
   (renamed from `/lan/ldap/sign-in`): a Blueteeth account with that name first, else LDAP if
   it's on. Tries count with codes, as with LDAP. Removing an account or changing its password

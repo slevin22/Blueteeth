@@ -32,7 +32,7 @@ Network page shows its SHA-256 fingerprint to compare with the phone's warning p
 
 **Sign-in** (`service/src/web/lan.rs`). A browser on the network without a session sees "Enter
 the code shown on the PC". On the PC, or in a browser already signed in as an admin (from 0.6.2),
-Network → Remote access → "Sign in another device" shows a 6-digit code
+Network → Access → "Sign in another device" shows a 6-digit code
 (`POST /api/v1/lan/code`; only that answer holds it): valid 2 minutes, single use,
 void after 5 wrong tries. Each address may try 10 codes per 10 minutes (right or wrong), then
 gets 429. 30 failed tries from all addresses within 10 minutes pause signing in for 10 minutes,
@@ -45,7 +45,7 @@ the server the code was typed at. A right code (`POST /api/v1/lan/sign-in`) sets
 `secrets\lan-sessions.json`, with a summary of the browser ("Safari on iPhone"; never the full
 user agent), its address and last-seen time (written at most every 5 minutes). Sessions end 30
 days after sign-in (not renewed), on "Sign out" in the bar beside the pages (under More on a phone;
-only browsers signed in over the network have it), or on Remove under Network → Remote access →
+only browsers signed in over the network have it), or on Remove under Network → Access →
 "Signed-in devices" (its live page is cut off within a second). The tray shows "A device signed
 in to Blueteeth" when a new session appears, unless its notifications are off.
 
@@ -78,7 +78,7 @@ local until it is listed (`lan::lan_allowed`).
 
 ## Trying it from a phone
 
-1. On the PC: Network → Remote access → "Open this window from other devices" → On. The page then
+1. On the PC: Network → Access → "Open this window from other devices" → On. The page then
    shows the addresses (`https://<pc-name>:47801`, `https://<ip>:47801`) and the fingerprint.
 2. Windows Firewall: the installer's rule covers this port ([packaging.md](packaging.md)). Without
    the installer, the service needs an inbound rule for TCP 47801 on the Private profile (Windows
@@ -86,7 +86,7 @@ local until it is listed (`lan::lan_allowed`).
    `netsh advfirewall firewall add rule name="Blueteeth window (HTTPS)" dir=in action=allow protocol=TCP localport=47801 profile=private`
 3. On the phone, open the address. The browser warns the connection isn't private; open the
    certificate's details, check the SHA-256 fingerprint matches the PC's, then go on.
-4. On the PC: Network → Remote access → "Show a sign-in code"; type it on the phone.
+4. On the PC: Network → Access → "Show a sign-in code"; type it on the phone.
 
 A server without a desktop does steps 1, 3 and 4 from a terminal: `blueteeth-setup phone-access on`,
 then `blueteeth-setup sign-in-code` ([headless.md](headless.md)).

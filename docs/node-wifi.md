@@ -1,6 +1,6 @@
 # Wi-Fi for many nodes
 
-Network → Wi-Fi in the window has two things for an administrator: a **saved Wi-Fi** that new nodes are given,
+Nodes → Wi-Fi in the window has two things for an administrator: a **saved Wi-Fi** that new nodes are given,
 and a **change** sent to several nodes at once. Code: `service/src/web/node_wifi.rs` (API and state),
 `firmware/src/wifi_change.c` (the test on the node), protocol/tunnel.md §8.
 

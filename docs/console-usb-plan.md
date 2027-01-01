@@ -271,7 +271,7 @@ Playing through it is still to be tried.
   read from old files but not used any more.
 - **One controller per node** for the DualShock 3, the first Xbox and the PlayStation Classic; four for the others.
 - **Player lights and rumble** work for every kind that has them; the PlayStation Classic has neither.
-- **In the window:** Play → Consoles, and "Console" on the node's page, under USB port.
+- **In the window:** Devices → Console presets, and "Console" on the node's page, under USB port.
 
 **Delay** is measured in step 3: from a report's arrival at its node to the console node's next USB report.
 A first guess is 20–30 ms: Wi-Fi twice at about 8 ms, and up to 8 ms for the Switch to ask. If the typical

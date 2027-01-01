@@ -57,9 +57,9 @@ showing node names.
 
 ## Pages (owner, 2026-12-24)
 
-Home; Devices (with Pair); Play (Players, Quick switches, Automations); Nodes (Nodes, Firmware); Diagnose (What
-happened, Test, Signal, Log); Network; Settings; Guide. A client has Home, Devices, Diagnose, Network and Guide.
-Old links open the matching tab.
+Arranged anew on 2027-01-01: [gui-plan.md](gui-plan.md) §3 and §3.2. Rooms are changed on Home only; wherever else
+something is put in a room, the list ends with "New room…". Home shows a room's TVs and consoles too: they're where
+the node they're reached through is. Home → Map draws the rooms, also as a floor plan.
 
 ## Connecting through a chosen node
 

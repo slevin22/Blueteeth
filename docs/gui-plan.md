@@ -91,29 +91,18 @@ Desktop, following the standards: a 72 px **slim bar** on the left, panels float
 gaps, three to five large curved corners per screen. Phone width (later, for LAN access) turns
 the slim bar into a bottom row.
 
-| Slim bar | Answers | Dominant form |
+| Slim bar | Its tabs | What it's for |
 |---|---|---|
-| **Home** | Is everything working, and where is each device? | **Room map**: one column per node, devices as discs inside, signal as rings; players marked |
-| **Devices** | What's paired, how is each presented, and its settings | A table with search, filters and sorting; a device's details open beside it and close again (`devtable.js`) |
-| **Players** | Who is player 1-8? | Eight slots on a baseline, device discs standing on them |
-| **Add** | Pair a new device | A step bar (put in pairing mode → find → pair → set up), scan results with live signal |
-| **Nodes** | The nodes (the boards): where, how connected, firmware, health | One card per node with its link and load; each opens the node's own page (`node-page.js`) |
-| **Firmware** | Flash a new node; update existing ones | One guide for a new board, with a tab for the Picos (first) and one for ESP32 boards; a closed tab says when a board waits there, then a list of nodes with their version (a node newer than this PC's firmware shows "Newer than this PC's"; the Nodes page offers **Go back to x.y.z**, always confirmed first, node firmware 0.11.25+, docs/ota.md §9) |
-| **Radio** | What does a node's radio do with its time, and what does it hear? | Nodes from firmware 0.15.0, reporting only while the page is open: an estimate of each second (LE, Classic, listening), adverts, silence, traffic, USB events, and the channels each connection avoids (owner, 2026-12-25; `service/web/pages/radio.js`) |
-| **Signal** | Why did that device connect there? Tune roaming | RSSI over time per device, per node, with the threshold drawn in (built, §6.3) |
-| **Network** | Nodes over Wi-Fi (next work) | Node links drawn as USB or Wi-Fi, latency per node |
-| **Settings** | Everything global: startup, look, presentation defaults, advanced | One-column form groups |
-| **Log** | What happened | Event log, filterable, linked to devices and nodes |
+| **Home** | Rooms (opens first), Map | What's going on now |
+| **Devices** | All devices, Pair | What you play with, and on |
+| **Play** | Players, Controls, Automations | How you play |
+| **Nodes** | Nodes, Coverage, Wi-Fi | What connects it all |
+| **Network** | Servers (opens first), Access | What connects it all |
+| **Diagnose** | What happened, Test, Signal, Radio, Capture, Log | What went wrong, and why |
+| **Settings** | General, Notifications, Updates, Home Assistant, Advanced | How Blueteeth itself behaves |
+| **Guide** | | How to do it |
 
-Order on the bar follows use: Home, Devices, Players, Add (most used) first; Nodes, Firmware,
-Signal, Network next; Settings and Log last. Home is the default page.
-
-**Where things are** (audit of every page, 2026-12-31): a page holds one subject, and a setting is beside
-what it changes. So **Play → Phone controller** is its own page, not a panel between the players and their
-rules. Whether phones may play and who adds them is set on **Network → Servers**, per server. **Network → Who may connect** is its own page, as it covers nodes and servers too, not only Remote
-access; **Settings → Updates** has the check, the channel, the upgrade and the Update address, which were in
-General and Advanced. A client, which has no Play pages, has the phone controller under Remote access.
-How servers listen for nodes (Allow nodes over Wi-Fi, the port, Hold off Wi-Fi scans) is on **Network → Wi-Fi**.
+On a phone: Home, Devices, Play, Nodes and More.
 
 **How values are shown** (owner, 2026-12-31):
 - **A word with the number:** "Good, −58 dBm", and one mark for weak in every signal bar (`signalText`, `signalBar`).
@@ -142,7 +131,7 @@ stored values don't change with them (`joycon: pair|single`, `players.pinned_awa
 | **asleep** | A paired device that isn't connected. Players: "held for DualSense (asleep)". | "away", "not connected" |
 | **offline: <reason>** | A node (or PC) that can't be reached: "Offline: not plugged in", "Offline: can't reach it over Wi-Fi" (from the node's last link, which a node known only from the cluster has too). | "unreachable", "not reachable", a bare "Not plugged in" |
 | **Bluetooth LE** / **Classic Bluetooth** | The two kinds of Bluetooth. | "LE", "Low Energy", "BLE", "classic" |
-| **Remote access** | Opening the window from another PC, a phone or a tablet on the network (owner, 2026-12-25: it isn't only phones): Network → Remote access, setting "Open this window from other PCs, phones and tablets", list "Signed-in devices". | "Phones", "Phone access" |
+| **Remote access** | Opening the window from another PC, a phone or a tablet on the network (owner, 2026-12-25: it isn't only phones): Network → Access, setting "Open this window from other PCs, phones and tablets", list "Signed-in devices". | "Phones", "Phone access" |
 | **PC** | Another PC running Blueteeth: "Plays on", "a removed PC". **This PC** is this one's name. | "computer", "machine" for another one |
 | **shared Bluetooth address** | The address every node uses, so "Your controllers see all nodes as one Bluetooth adapter." A node without it shows **Own address**, and Home a notice with a link to it. | "identity" |
 | **On / Off** | Every two-way setting. | "Yes / No" |
@@ -153,6 +142,48 @@ room it used last", "Drop a weak new Classic Bluetooth link", "Weak means below"
 for", "Move devices mid-session" (and under it "Mice", "Keyboards", "Controllers", "Other
 devices"), "Keep a dropped controller for". Each control's aria-label is its
 visible label. Home's logo is the page's look; a visually hidden h1 "Home" names the page.
+
+### 3.2 Where things go (owner, 2027-01-01)
+
+**Each thing has one home, and the other places link to it.** The table above is the test for a new page or
+setting: a button profile is how you play, so it's made under Play; a controller is what you play with, so the
+profile it uses is chosen on its page, with a link to the profile.
+
+- **Devices** also holds the TVs and consoles devices play on (`ends.js`): a TV box, and a console with every node
+  that is a controller of it. **Pair** has the four kinds: a controller, keyboard, mouse or sound; a console; a TV
+  box; a phone.
+- **Controls** has button profiles, quick switches and keys that always go to one place. They stay three things:
+  they look alike to set, and are used differently. "Macro" is only what a button profile presses.
+- **Nodes** is in the bar by itself because it's opened often; firmware and "Choosing a node" are reached from it.
+- **Rooms are changed on Home only.** Wherever something is put in a room, the list ends with "New room…"
+  (`places.js roomPicker`).
+- **Links go both ways** (`links.js linkTo`): if A's page links to B, B's links to A. Following one shows
+  "← Back to …" until another page is opened. Help, menus, tabs, and a list with its own items don't.
+- **Every list** is drawn by `listing.js`: search and filters from 8 rows, Group by and Columns always, kept in the
+  browser per list. On a phone those are under View, and a row's cells go below each other. The log and the
+  timeline keep their order.
+- **Old addresses** still open the right page (`MOVED` in `app.js`).
+
+### 3.3 The map (Home → Map)
+
+`graph.js` draws and moves it, `paths.js` works out what is connected to what, `plan.js` is the floor plan,
+`pages/map.js` the page.
+
+- **Views:** by connection, by room, floor plan, columns. Under **Options**: devices that are asleep, movement,
+  simple lines for a large home, and a PC and its own node as one (on by default; a ring and a small hexagon).
+- **Each device has a colour and a line of its own** along its whole way. The line says what carries it: long
+  dashes Bluetooth Classic, short ones Bluetooth LE, a whole line USB, a double line a network cable, dots Wi-Fi,
+  dash and dot a network of a kind Blueteeth can't tell (a TV box, a server of an older version). A weak signal is
+  yellow. Blueteeth sees only what a PC or node itself uses, not a Wi-Fi bridge further along.
+- **Choosing something** dims the rest, numbers the steps, and says "Network cable all the way", "Partly over
+  Wi-Fi" or "Never goes over your network".
+- **Movement:** on a timer (default), off, or **Real input**: `GET /api/v1/inputs` about 4 times a second, only while
+  such a map is open, as counts per device. No key or button is in it.
+- **Preview rebalance** (docs/clustering.md) shows before and after; nothing moves before **Begin rebalance**.
+- **Floor plan:** rooms are rectangles on a grid of half metres; parts of the same room that touch are one. Nodes,
+  PCs, TVs, consoles and devices are dragged in. Kept as `state.floor_plan`, shared by the cluster
+  (`POST /api/v1/floor-plan`), for administrators. What isn't placed is drawn beside what it's connected to, or in
+  a strip. The Coverage page uses the same plan (docs/coverage.md).
 
 ## 4. Workflows
 
@@ -297,7 +328,7 @@ A blank board is flashed first (§4.7). Plug it in → Nodes shows "New node, no
 identity (copies address, LE root keys and all bonds; takes a restart of the node) → done.
 Removing a node: **Retire node…** wipes the identity and bonds from it.
 
-### 4.7 Flash a new node (Firmware page)
+### 4.7 Flash a new node (Nodes → Set up and update)
 The service carries the node firmware (`blueteeth-node-<version>.uf2`, built for the Pimoroni Pico
 Plus 2 W) inside its install.
 1. **Check the board**: Pimoroni Pico Plus 2 W; others aren't supported yet.
@@ -483,7 +514,7 @@ From plan §3.4.
 | Grace period after a handoff or lost link | G | off · 2 · 5 · 10 s | 5 s |
 
 Built 2026-12-16 (service side of firmware 0.11, `docs/room-choosing.md` "Service 0.11
-side"): Settings → **Choosing a node** has all of these; the Signal page links there (its own panel went on
+side"): Nodes → **Choosing a node** has all of these; the Signal page links there (its own panel went on
 2026-12-31: the same settings in two places). Applies at once; keys 0x04–0x08 go to every 0.11 node.
 
 The Signal page draws each threshold on the chart it changes, so the effect is visible.
@@ -536,7 +567,7 @@ skips it isn't sent the same name again until it reconnects. Nodes before 0.11.1
 | Icon and colour | an icon (rooms, node kinds, some of the devices'), a colour (presets or any); shown wherever the node is, on every server | node, none | now |
 | Firmware updates (global) | ask me · when idle · never | ask me | — |
 
-Actions: **Identify** (blink), **Restart**, **Update firmware** (opens the Firmware page), **Use the shared address**, **Retire node…**.
+Actions: **Identify** (blink), **Restart**, **Update firmware** (opens Nodes → Set up and update), **Use the shared address**, **Retire node…**.
 
 Read-only: serial, firmware, protocol, uptime, devices, frames/s and drops, USB or Wi-Fi link
 quality, temperature if available.
@@ -555,7 +586,7 @@ quality, temperature if available.
 | Bluetooth/Wi-Fi coexistence priority | N | Bluetooth first · balanced | Bluetooth first |
 | Latency alarm | G | 5-50 ms | 15 ms (built 2026-12-16: a node whose best ping round trip is over it has `latency_warning` in the state, shown as slow on Network and Home; what inputs really take, and stutters, are in docs/wifi-latency.md) |
 | On network loss | G | keep devices for N seconds · drop at once | keep 5 s (the Network page points to Choosing a room's grace setting, which does this) |
-| Open this window from other PCs, phones and tablets (Network → Remote access) | G | off · on (with sign-in) | off (built 2026-12-16, docs/lan-window.md: HTTPS on port 47801 with a self-signed certificate whose fingerprint the Network page shows; a 6-digit code from Network → "Sign in a phone or tablet" gives a 30-day session; "Signed-in phones and tablets" listed with Remove; pairings files, reset, flashing boards, computers and signing keys stay on this PC) |
+| Open this window from other PCs, phones and tablets (Network → Access) | G | off · on (with sign-in) | off (built 2026-12-16, docs/lan-window.md: HTTPS on port 47801 with a self-signed certificate whose fingerprint the Network page shows; a 6-digit code from Network → "Sign in a phone or tablet" gives a 30-day session; "Signed-in phones and tablets" listed with Remove; pairings files, reset, flashing boards, computers and signing keys stay on this PC) |
 
 ### 5.7 General
 
@@ -655,15 +686,15 @@ window needs node firmware 0.8").
 - The state's `devices[].rssi` is the latest reading from the device's current node, if it's under
   5 s old (else `null`); other pages use it (Devices list and spark line, Home).
 - `features.signal` is `true`. For a device whose node is older than 0.9.5 the page says
-  "Node X needs firmware 0.9.5 for signal readings — update it from the Firmware page".
+  "Node X needs firmware 0.9.5 for signal readings — update it from Nodes → Set up and update".
 - Demo (`?demo`): readings for devices on the Living room node (0.9.5); the Xbox controller's
   history shows it leaving the Living room, then the Bedroom node (0.9.2) needs an update — updating
-  it from the Firmware page starts its readings.
+  it from Nodes → Set up and update starts its readings.
 
 ### 6.4 Pairing, bonds, forget and node settings (built 2026-12-16)
 
 Tunnel `protocol/tunnel.md` §12–13, node firmware 0.10. Older nodes answer `ERROR`; the window
-says "Needs node firmware 0.10 — update it from the Firmware page".
+says "Needs node firmware 0.10 — update it from Nodes → Set up and update".
 
 - **Pair page** (`#/pair`, nav "Pair"; `#/add` redirects). Start looking sends `SCAN_START` to
   the chosen nodes (all by default). Results merge by address with each node's signal (127 = no
@@ -815,7 +846,7 @@ The Network page and node "Connection" setting above are its UI.
   - Window: node cards are buttons, so the On/Off switch is in the selected node's settings
     panel (a "Bluetooth" box above Firmware and Wi-Fi); the card shows a "Bluetooth off" badge
     and is dimmed. "Waiting for the node…" while the wish and the node differ; "Needs node
-    firmware 0.9.2 — update it from the Firmware page" for older nodes. Devices connected
+    firmware 0.9.2 — update it from Nodes → Set up and update" for older nodes. Devices connected
     through a node switched off disconnect (the node drops them). Demo mode supports it.
 - **Several Blueteeth computers (2026-12-16, done).** Built as designed in `docs/multi-computer.md`
   (its "As built" section lists the changes; wire format `protocol/tunnel.md` §19): the joined
@@ -829,8 +860,8 @@ The Network page and node "Connection" setting above are its UI.
     others, or the node talks to several services.
   - Routing per device, chosen in the window, remembered, with a default computer.
   - What happens when the chosen computer is off or asleep (fall back, or wait).
-- **Flash a new board from the Firmware page (2026-12-16, done).** The owner's flow for adding a
-  node: hold BOOTSEL, plug the board into the PC by USB, open the Firmware page, press **Flash
+- **Flash a new board from Nodes → Set up and update (2026-12-16, done).** The owner's flow for adding a
+  node: hold BOOTSEL, plug the board into the PC by USB, open Nodes → Set up and update, press **Flash
   Blueteeth**; Blueteeth installs everything and the node appears. Also how an older node moves to OTA
   (put it in BOOTSEL and flash it the same way). How it works (`service/src/web/boards.rs`):
   - No picotool and no driver: the service uses the board's own USB drive. Every 1.5 s it looks
@@ -864,7 +895,7 @@ The Network page and node "Connection" setting above are its UI.
   file holds the Bluetooth keys, and on some PCs every local user can ask for one, so it stays
   on the PC: in `exports` in the service's data folder, which only an administrator can open,
   named with the UTC date, never over another file (` (2)`, ` (3)`, … added).
-  - **Export pairings** (Settings → Pairing): the page asks for a passphrase twice (8+
+  - **Export pairings** (Devices → Pair): the page asks for a passphrase twice (8+
     characters) and shows the file name; `POST /api/v1/pairings/export {passphrase}` →
     `{path, count, identity}` (409 when there's nothing to export). The service writes
     `Blueteeth pairings YYYY-MM-DD.blueteeth`: `RoambaPF` (the old name, kept: docs/rename.md), version 1, u32 PBKDF2 iterations (600 000
@@ -930,7 +961,7 @@ The Network page and node "Connection" setting above are its UI.
     warning, and Home shows a notice), imported, keys_ready, own_bonds, pushing, push:
     {status: applied|stored|refused|busy, text}}`, null for nodes before 0.10.1;
     `features.identity`. The Nodes page shows the address on the card ("Own address" when it isn't the shared one) and a
-    "Bluetooth address" box; the Firmware page's step 5 is now "It joins automatically".
+    "Bluetooth address" box; Nodes → Set up and update's step 5 is now "It joins automatically".
 - **Small setup and status page on each node (2026-12-16). Built in firmware 0.11.15**, not
   yet tried on hardware (`src/node_page.c`, `src/web_text.c`, `src/setup_net.c`). Not the full
   window (its data lives in the service), but a page the node serves itself:

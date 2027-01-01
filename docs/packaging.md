@@ -146,10 +146,10 @@ from `packaging/build-release.ps1` and `packaging/test-release.sh`. Nothing that
     separate programs in one installer, so each keeps its own licence.
   - Size: the setup is about 30 MB, of which usbip-win2's is 25 MB (stored as is).
 - **Firmware**: every board's UF2 files the release built go to `firmware\<board>\` beside the
-  service; the Firmware page offers `firmware\pimoroni\blueteeth_m4.uf2` when no development build
+  service; Nodes → Set up and update offers `firmware\pimoroni\blueteeth_m4.uf2` when no development build
   exists. ESP32 boards get `firmware\esp32_<board>\`: the app image (`roambt_esp32_<board>.bin`,
   for updates) plus `flasher_args.json` and the files it names (bootloader, partition table,
-  update data), which the Firmware page writes to a new board (`docs/esp32.md`).
+  update data), which Nodes → Set up and update writes to a new board (`docs/esp32.md`).
 - **Shortcuts**: Start menu "Blueteeth" runs `blueteeth-tray.exe --open` (opens the window) and "Blueteeth
   tray". The uninstaller stops both programs, removes the `Run` value and the program folder;
   settings and keys in `%ProgramData%\Blueteeth` stay (as with the Linux packages), and the

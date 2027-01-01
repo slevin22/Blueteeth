@@ -42,7 +42,7 @@ service looks there, or in the development build folder first.
 ## Installing and updating
 
 **First install, all boards:** hold BOOTSEL, plug the board into the PC and press **Flash
-Blueteeth** on the Firmware page. The drive says only which chip it is, so for an RP2350 the page
+Blueteeth** on Nodes → Set up and update. The drive says only which chip it is, so for an RP2350 the page
 asks whether it's a Pimoroni Pico Plus 2 W or a Pico 2 W (their builds differ: flash size, so
 partition table and where pairings are stored). An RP2040 drive (`RPI-RP2`) is a Pico W. RP2350
 boards get the partition table first, then the firmware (`docs/ota.md` §6); the Pico W gets the

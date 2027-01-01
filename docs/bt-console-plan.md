@@ -79,7 +79,7 @@ Free range `0xB8`–`0xBC`; converted uses §23's messages.
 Also asked for on 2027-01-01: a combination that mutes a certain PC, one that pauses the TV box on any controller of a
 kind, a keyboard's volume knob that always turns one PC's volume.
 
-**Where:** Play → Quick switches. Those already have "pressed on a device, or any of a kind", the buttons, and a hold;
+**Where:** Play → Controls. Those already have "pressed on a device, or any of a kind", the buttons, and a hold;
 what they do becomes a choice: **Move devices**, as now, or **Press a key in one place**: a place (a PC or a TV
 box) and what is pressed there (mute, play or pause, volume, ... or the same key).
 

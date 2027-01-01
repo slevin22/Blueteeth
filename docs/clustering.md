@@ -142,7 +142,7 @@ manage every slot.
   clearer steps in the window:
   1. On **any server already in the cluster**: Network → Servers → "Add a server"
      shows a code.
-  2. On the **new server**: Network → "Join a cluster", type the code and that server's
+  2. On the **new server**: Network → Servers → "Join a cluster", type the code and that server's
      name (looked up by DNS, then mDNS as `<name>.local`), or its address if the name isn't
      found (built 2026-12-17: the code card shows the server's name first, its address as the
      fallback). A name typed here is kept as that server's address, so it's found again by
@@ -155,7 +155,7 @@ manage every slot.
   disabled and its slot-mates are rotated to a fresh one.
 - **Compromised:** the same as removing, from the window's "This server was lost or
   compromised" action, which also rotates every slot-mate at once.
-- **Rotating** any slot on demand (Network → Servers → a server → "New keys"), for routine
+- **Rotating** any slot on demand (Network → Servers → a server → "New keys…"), for routine
   key changes.
 
 ## Pausing a server (owner, 2026-12-23)
@@ -565,7 +565,8 @@ refuses to set one while the node is on USB.
 ### Rebalance (built 2026-12-30, not tried on hardware)
 
 Asked for by the owner: Wi-Fi nodes without a home server move now and then, while nothing is connected to them.
-Off by default (Network → Wi-Fi → Rebalance nodes, one setting for the cluster), with "Rebalance now". Code:
+Off by default (Nodes → Wi-Fi → Rebalance nodes, one setting for the cluster), with "Preview rebalance" there and on the map, and
+"Begin rebalance" in the preview. Code:
 `service/src/web/rebalance.rs`.
 
 - The server that chooses rooms does it. It counts every minute where each node's devices play and which servers are
@@ -573,14 +574,19 @@ Off by default (Network → Wi-Fi → Rebalance nodes, one setting for the clust
 - A server whose only network connection is Wi-Fi is left out while any other can take the node, also if the node's
   devices play there most (owner, 2027-01-01): what a node sends would go through the air twice. Each server says so of
   itself; one with a cable as well counts as wired. One before 0.9.8-dev.103 doesn't say, and counts as wired.
+- **The most direct and stable way comes first** (owner, 2027-01-01): the fewest hops over a network and least of them
+  over Wi-Fi, for what plays there. What counts after that, and in which order, can be changed
+  (`network.rebalance_by`): a server on a cable, where its devices play, which is online more, an even spread.
 - Each question keeps only the servers nearly as good as the best: where the node's devices played most (an hour,
   and a fifth of all its play, count as clearly more), which are online more (by a fifth of the time, once a day was
   watched), which has the fewest nodes (by two). A node moves only if its server isn't among them.
 - By itself it looks every hour, moves a node after 15 minutes without a device, one at a time, at most once a day,
-  and not for a week to a server the node couldn't reach. "Rebalance now" leaves those waits out, but not a node in use.
+  and not for a week to a server the node couldn't reach. "Begin rebalance" leaves those waits out, but not a node in use.
 - A console's node goes to the server holding the nodes its players' controllers connect through (owner, 2026-12-30),
   only while no device plays on the console. Those nodes follow the console instead only if it has a home server:
   otherwise each would go where the other was. A controller connected straight to the console's node says nothing.
+- `GET /api/v1/rebalance` says what it would do and moves nothing. Each of `state.computers.cluster.members` has
+  `wifi`: true, false, or null where nobody knows; the map draws its line from that.
 - Left alone: nodes on USB, with a home server, or being updated. Clients are never chosen.
 - A node moves as to a home server, and is taken back if it doesn't arrive. Nothing moves until every connected
   server has a version that knows this.

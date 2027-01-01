@@ -52,7 +52,7 @@ It is text, with 0xFF where nothing was written. Rumble (0x10) isn't in it.
 
 ## Afterwards
 
-Put the node's firmware back with **Flash Blueteeth** on the Firmware page, with the board in BOOTSEL.
+Put the node's firmware back with **Flash Blueteeth** on Nodes → Set up and update, with the board in BOOTSEL.
 
 ## Results
 

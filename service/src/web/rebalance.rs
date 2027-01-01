@@ -39,6 +39,8 @@
 //! - The state's `rebalance`, for an administrator: `{"moving": {"serial",
 //!   "to"}, "checking", "last": {"at", "by_hand", "moved": [{"serial", "to",
 //!   "ok"}]}, "too_old": [name, …], "on_wifi": [name, …]}`.
+//! - Each of the state's `computers.cluster.members` has `wifi`: whether its
+//!   only network connection is Wi-Fi; null where it doesn't say.
 
 // =============================================================================
 // Imports

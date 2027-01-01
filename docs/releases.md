@@ -17,7 +17,7 @@ it when asked from the window (`service/src/upgrade/`).
   HTTP also after a redirect (at most 5), reads at most 64 KiB and gives up after 30 s.
 - The manifest counts only when its signature is by a Blueteeth release key (below) and its version
   is newer than the running service. Then the window shows "Blueteeth X is available" on Home and
-  the Firmware page, with a link to its release notes, and the tray icon shows a notification
+  Nodes → Set up and update, with a link to its release notes, and the tray icon shows a notification
   once per version (at every Notifications level but Off).
 - **The check itself installs nothing.** It only says that a version exists. Installing it takes
   somebody's press of a button in the window (below), or the installer by hand.

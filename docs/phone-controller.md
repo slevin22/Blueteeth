@@ -1,8 +1,8 @@
 # Play with a phone
 
 A guest's phone as a controller on a PC that runs Blueteeth: it scans a code and plays in its
-browser. From then on it's a controller like any other. Play → **Phone controller** (on a client:
-Network → Remote access). Built 2026-12-31; not yet tried with real games.
+browser. From then on it's a controller like any other. Devices → Pair → **Phone** (on a client:
+Network → Access). Built 2026-12-31; not yet tried with real games.
 
 ## What it can't do
 
@@ -15,7 +15,7 @@ Network → Remote access). Built 2026-12-31; not yet tried with real games.
 - On a client nobody can choose another place for it, as a client changes no settings of devices.
 - An iPhone can't vibrate, and can't show the page in full screen.
 - The browser warns about the certificate the first time, as it does for the window.
-- It needs Network → Remote access turned on. Guests can't open Blueteeth itself with it.
+- It needs Network → Access turned on. Guests can't open Blueteeth itself with it.
 
 ## How it works
 
@@ -49,7 +49,7 @@ Network → Remote access). Built 2026-12-31; not yet tried with real games.
 
 ## Settings
 
-Network → Servers → **Phones as controllers**, for the cluster or per server:
+Devices → Pair → Phone → **Phones as controllers**, for the cluster or per server:
 
 | Setting | Default | What it does |
 |---|---|---|

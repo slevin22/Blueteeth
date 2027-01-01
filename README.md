@@ -196,7 +196,7 @@ runs as a systemd system service, started at boot. It needs no desktop: see
 [Headless server](docs/headless.md).
 
 **Phones and tablets** open the window over HTTPS on port 47801. Turn on **Open this window from
-phones and tablets** under **Network → Phones**. On Windows, allow the port on private networks:
+phones and tablets** under **Network → Access**. On Windows, allow the port on private networks:
 
 ```powershell
 netsh advfirewall firewall add rule name="Blueteeth window (HTTPS)" dir=in action=allow protocol=TCP localport=47801 profile=private

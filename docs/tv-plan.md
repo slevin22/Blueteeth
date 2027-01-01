@@ -5,7 +5,7 @@ TV box since the same day; which of the details below hold isn't written down ye
 Bluetooth first, through a normal node that keeps its controllers, and both in the end. Steps 1 to 4 of §6 are
 written; what they say about when each is done is still to be seen on the owner's Google TV Streamer. Step 5, voice, is
 not started. Where it is: `firmware/src/tv_node.c`, `protocol/tunnel.md` §26, `service/src/tv_net/`,
-`service/src/web/tvs.rs`, and **Play → TV boxes** in the window. ESP32 nodes can't do it.
+`service/src/web/tvs.rs`, and **Devices** (TVs and consoles) in the window. ESP32 nodes can't do it.
 
 Asked for by the owner: control a Chromecast with Google TV or a Google
 TV Streamer, without USB, from remotes, controllers, keyboards and mice that connect through any node.

@@ -59,12 +59,24 @@ connections, never mid-session.
 - Log each decision at info level: device, each node's reading, which nodes didn't hear it and in
   how long, the choice and why; then each node that first hears it after the choice, and how late. The Log
   page and the device's detail show "Connected through Living room (−58 dBm; Bedroom −71)".
-- Settings (Settings page, "Choosing a room"): window length, margin, Classic weak-link
+- Settings (Nodes → Choosing a node): window length, margin, Classic weak-link
   threshold and refuse time (sent to nodes as §13 keys 4 and 5).
+
+## Crowded nodes (owner, 2027-01-01; not tried on hardware)
+
+A node that carries a lot has little time left to listen, and input through it can stutter. Nodes → Choosing a node →
+**When a node is crowded** (`roaming.less_busy`, on by default): if the node that would be chosen is busier than
+`roaming.crowded_percent` (20 to 95, default 50), the usual rules choose among the nodes that aren't, as long as one
+hears the device better than "Weak means below". The crowded ones follow in order if a connect fails. If every other
+node is crowded or hears it weakly, nothing changes.
+
+`busy` of a node in the state is an estimate of how much of its radio time its devices use, from what they send; the
+node doesn't measure it. Only Bluetooth LE devices can be steered: a Classic one joins whichever node answers first.
+A connected device stays where it is.
 
 ## Prefer plugged-in nodes (owner request 2026-12-18)
 
-Under Settings → Choosing a node, per kind of device (controllers, mice, keyboards, other: `roaming.wired_<kind>`,
+Under Nodes → Choosing a node, per kind of device (controllers, mice, keyboards, other: `roaming.wired_<kind>`,
 off by default): a node plugged into a computer by USB wins over Wi-Fi nodes, even ones that hear
 the device better, while it hears the device at `roaming.wired_<kind>_dbm` or better (after its
 signal correction; −100 to −30, default −75). The usual rules (margin, the last room) choose among
@@ -121,7 +133,7 @@ hears it advertise.
 - **Classic devices** reconnect by paging, first answer wins, so after a handoff the old
   node refuses the device for the cooldown (like `LINK_WEAK`); LE devices go through the
   service's choice.
-- **Window:** Settings → "Choosing a room" → "Move devices mid-session (experimental)":
+- **Window:** Nodes → Choosing a node → "Move devices mid-session (experimental)":
   off/on, threshold, duration, cooldown. The device's detail shows recent handoffs.
 
 ### By device type, and each device's own choice (owner request 2026-12-16, firmware 0.11.18)
@@ -223,7 +235,7 @@ where this hardware or BTstack forced something close but different:
   handed-off Classic link with 0x13 from the node's side; such a device is held only if the
   `HANDOFF` came first (a `LINK_WEAK` drop happens before the device is announced, so there's
   nothing to hold).
-- **Window:** Settings → "Choosing a node" has every setting; the Signal page links there. A device's detail (Devices and Signal pages) shows its last choice, e.g. "Connected
+- **Window:** Nodes → Choosing a node has every setting; the Signal page links there. A device's detail (Devices and Signal pages) shows its last choice, e.g. "Connected
   through Bedroom (−58 dBm; Living room −71): strongest signal.", and recent handoffs,
   weak-link drops and failed connects. State: `devices[].room {node, node_name, why,
   readings: [{node, node_name, dbm, corrected, skipped}], ago_s}` (null if none) and
