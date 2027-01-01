@@ -17,6 +17,7 @@
 #include <stdint.h>
 
 #include "light_plan.h"
+#include "pro_pad.h"
 
 // Reads the setting and gets the controllers ready. Call once, before USB
 // starts. Returns whether the port is a console's.
@@ -31,6 +32,22 @@ bool console_node_in_use(void);
 // Whether somebody plays on the console, whichever node their controller is
 // connected to.
 bool console_node_played(void);
+
+// What is at the console's end: the USB port, or a Bluetooth link (pad_node.c). For controller
+// `pad`, as console_usb.h has it.
+typedef struct {
+    bool (*attached)(void);
+    bool (*asleep)(void);
+    bool (*asked)(uint8_t pad);
+    uint8_t (*lights)(uint8_t pad);
+    bool (*rumble)(uint8_t pad, uint8_t rumble[PRO_RUMBLE_SIZE], uint8_t motors[2]);
+} console_side_t;
+
+// Has `side` in place of the USB port, which stays a computer's: console_node_on() is false.
+// `side` must stay, and calls console_node_task(), and these for each report.
+void console_node_use(const console_side_t *side);
+bool console_node_load(uint8_t pad, pro_pad_state_t *state); // what is held; whether somebody plays
+void console_node_sent(uint8_t pad);                         // the console has it
 
 // Services USB, and tells the service what has changed. usb_link.c calls it
 // at every USB interrupt and every 10 ms at least.

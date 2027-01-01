@@ -15,6 +15,7 @@
 #include "btstack.h"
 #if BLUETEETH_CONSOLE_USB
 #include "console_node.h"
+#include "pad_node.h"
 #endif
 #include "pairing.h"
 #if BLUETEETH_WIFI
@@ -37,8 +38,8 @@ enum {
 // =============================================================================
 
 static btstack_timer_source_t bootsel_timer;
-static bool                   bootsel_down;      // pressed at the last read
-static bool                   bootsel_long_done; // this press already cancelled
+static bool                   bootsel_down;       // pressed at the last read
+static bool                   bootsel_long_done;  // this press already cancelled
 static bool                   bootsel_setup_done; // ...and asked for Wi-Fi setup
 #if BLUETEETH_CONSOLE_USB
 static bool bootsel_switch_done; // ...and switched the USB port
@@ -65,7 +66,12 @@ static void bootsel_on_timer(btstack_timer_source_t *timer)
         } else if (pressed && !bootsel_long_done && now - bootsel_down_ms >= BOOTSEL_LONG_MS) {
             // Acts while still held, so the light shows it at once.
             bootsel_long_done = true;
-            if (!pairing_button_cancel()) {
+#if BLUETEETH_CONSOLE_USB
+            if (pad_node_on()) {
+                pad_node_button(false);
+            } else
+#endif
+                if (!pairing_button_cancel()) {
                 printf("[bootsel] long press: nothing to cancel\n");
             }
 #if BLUETEETH_WIFI
@@ -81,7 +87,12 @@ static void bootsel_on_timer(btstack_timer_source_t *timer)
         } else if (!pressed && bootsel_down) {
             bootsel_down = false;
             if (!bootsel_long_done) {
-                pairing_button_start(); // short press
+#if BLUETEETH_CONSOLE_USB
+                if (pad_node_on()) {
+                    pad_node_button(true);
+                } else
+#endif
+                    pairing_button_start(); // short press
             }
         }
     }

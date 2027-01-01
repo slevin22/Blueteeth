@@ -55,6 +55,7 @@
 #include "bootsel.h"
 #if BLUETEETH_CONSOLE_USB
 #include "console_node.h"
+#include "pad_node.h"
 #include "tunnel_node.h"
 #if LIB_PICO_STDIO_UART
 #include "pico/stdio_uart.h"
@@ -152,6 +153,9 @@ static uint32_t m1_triple(bool quiet)
 // for.
 static light_show_t m1_console_show(void)
 {
+    if (pad_node_on() && pad_node_pairing()) {
+        return LIGHT_SHOW_PAIRING;
+    }
     if (tunnel_node_service_present()) {
         return console_node_in_use() ? LIGHT_SHOW_CONNECTED : LIGHT_SHOW_NO_CONSOLE;
     }
@@ -166,7 +170,7 @@ static light_look_t m1_look(uint8_t light)
         look.level = node_settings_light_level();
     }
 #if BLUETEETH_CONSOLE_USB
-    look.console = console_node_on();
+    look.console = console_node_on() || pad_node_on();
 #endif
     return look;
 }
@@ -193,7 +197,7 @@ static uint32_t m1_fitted_light(uint8_t light)
     } else if (light == TUNNEL_LIGHT_OFF) {
         show = LIGHT_SHOW_OFF;
 #if BLUETEETH_CONSOLE_USB
-    } else if (console_node_on()) {
+    } else if (console_node_on() || pad_node_on()) {
         show = m1_console_show();
 #endif
     } else if (!radio_running()) {
@@ -261,7 +265,7 @@ static void m1_on_led(btstack_timer_source_t *timer)
         m1_led_on = false;
         next_ms   = M1_LED_CHECK_MS;
 #if BLUETEETH_CONSOLE_USB
-    } else if (console_node_on()) {
+    } else if (console_node_on() || pad_node_on()) {
         light_rgb_t frame = light_frame(m1_console_show(), m1_look(light),
                                         btstack_run_loop_get_time_ms(), &next_ms);
         m1_led_on = frame.red > 0; // one colour: all three are the same
@@ -374,15 +378,24 @@ int main(void)
     // every node looks the same to a device (plan §3.1).
     gap_random_address_set_mode(GAP_RANDOM_ADDRESS_TYPE_OFF);
 
-    hid_classic_init();
-    hid_le_init();
+    bool as_pad = false; // it is a controller, and takes none (pad_node.h)
+#if BLUETEETH_CONSOLE_USB
+    as_pad = pad_node_on();
+    if (as_pad) {
+        pad_node_init();
+    }
+#endif
+    if (!as_pad) {
+        hid_classic_init();
+        hid_le_init();
 #if BLUETEETH_USB_LINK
-    switch2_wake_init();
+        switch2_wake_init();
 #if BLUETEETH_TV
-    tv_node_init();
+        tv_node_init();
 #endif
 #endif
-    discovery_init();
+        discovery_init();
+    }
 
     m1_hci_registration.callback = &m1_on_hci_event;
     hci_add_event_handler(&m1_hci_registration);

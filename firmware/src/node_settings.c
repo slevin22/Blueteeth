@@ -188,7 +188,7 @@ static void node_settings_load(void)
 #endif
 #if BLUETEETH_CONSOLE_USB
     if (storage_get(NODE_SETTINGS_USB_PORT_TAG, &value, 1) == 1 &&
-        value <= TUNNEL_USB_PORT_CONSOLE) {
+        value <= TUNNEL_USB_PORT_BLUETOOTH) {
         node_settings_port = value;
     }
     uint8_t kinds[CONSOLE_KINDS_VALUE_SIZE];
@@ -349,7 +349,7 @@ uint8_t node_settings_usb_port(void)
 
 bool node_settings_set_usb_port(uint8_t port)
 {
-    if (port > TUNNEL_USB_PORT_CONSOLE) {
+    if (port > TUNNEL_USB_PORT_BLUETOOTH) {
         return false;
     }
     node_settings_load();
@@ -357,7 +357,9 @@ bool node_settings_set_usb_port(uint8_t port)
         node_settings_port = port;
         node_settings_store(NODE_SETTINGS_USB_PORT_TAG, port);
         printf("[settings] USB port: %s, from the next start\n",
-               port == TUNNEL_USB_PORT_CONSOLE ? "a game console" : "a computer");
+               port == TUNNEL_USB_PORT_CONSOLE     ? "a game console"
+               : port == TUNNEL_USB_PORT_BLUETOOTH ? "a computer; it's a Bluetooth controller"
+                                                   : "a computer");
     }
     return true;
 }

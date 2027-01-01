@@ -9,6 +9,7 @@
 #include "bootsel.h"
 #include "btstack_run_loop.h"
 #include "console_node.h"
+#include "pad_node.h"
 #include "node_page.h"
 #include "pairing.h"
 #include "test_harness.h"
@@ -75,6 +76,16 @@ bool node_page_setup_start(bool forced)
     CHECK(!forced); // only if Wi-Fi needs setting up
     test_setups++;
     return true;
+}
+
+bool pad_node_on(void)
+{
+    return false;
+}
+
+void pad_node_button(bool pair)
+{
+    (void)pair;
 }
 
 void console_node_switch(void)

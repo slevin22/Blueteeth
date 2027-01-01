@@ -32,6 +32,7 @@
 #endif
 #include "name_cut.h"
 #include "node_settings.h"
+#include "pad_node.h"
 #include "pairing.h"
 #include "pico/time.h"
 #include "pico/unique_id.h"
@@ -247,13 +248,17 @@ static void tunnel_node_send_board(void)
     }
 #endif
 #if BLUETEETH_CONSOLE_USB
-    features |= TUNNEL_BOARD_CONSOLE;
+    features |= TUNNEL_BOARD_CONSOLE | TUNNEL_BOARD_PAD;
 #endif
 #if BLUETEETH_AUDIO
-    features |= TUNNEL_BOARD_AUDIO;
+    if (!pad_node_on()) {
+        features |= TUNNEL_BOARD_AUDIO;
+    }
 #endif
 #if BLUETEETH_TV
-    features |= TUNNEL_BOARD_TV;
+    if (!pad_node_on()) {
+        features |= TUNNEL_BOARD_TV;
+    }
 #endif
     // The serial number too: a node on a USB-serial chip (ESP32) can't give
     // it in its USB descriptor, so the service learns it here.
@@ -393,6 +398,9 @@ static void tunnel_node_share_antenna(void)
     bool sound = false;
 #endif
     bool rare    = (tunnel_node_flow_left > 0 || console || sound) && !looking;
+    if (pad_node_on()) {
+        return; // it looks for nobody
+    }
     hid_le_scan_at(!playing ? HID_LE_SCAN_FULL : rare ? HID_LE_SCAN_RARE : HID_LE_SCAN_LIGHT);
 #if BLUETEETH_ESP32
     // Off, it lets a Bluetooth LE controller's reports through sooner. A Classic
@@ -763,7 +771,8 @@ static bool tunnel_node_set_usb_port(uint8_t port)
                              "the USB port stays a computer's: it isn't connected to Wi-Fi");
         return false;
     }
-    return node_settings_set_usb_port(port) && console_node_on();
+    bool pad = pad_node_on() || port == TUNNEL_USB_PORT_BLUETOOTH;
+    return node_settings_set_usb_port(port) && (console_node_on() || pad);
 }
 #endif
 
@@ -1142,10 +1151,15 @@ static void tunnel_node_on_sync(void)
 #endif
     tunnel_node_send_storage_report();
 #if BLUETEETH_TV
-    tv_node_on_sync();
+    if (!pad_node_on()) {
+        tv_node_on_sync();
+    }
 #endif
 #if BLUETEETH_CONSOLE_USB
     console_node_on_sync();
+    if (pad_node_on()) {
+        pad_node_on_sync();
+    }
 #endif
 #if BLUETEETH_WIFI
     char net_report[200];
@@ -1515,9 +1529,29 @@ void tunnel_node_device_got_report(uint8_t transport, uint16_t id, uint8_t statu
 // Public API: link
 // =============================================================================
 
+#if BLUETEETH_CONSOLE_USB
+// What only a node that controllers connect to can do (pad_node.h).
+static bool tunnel_node_needs_host(uint8_t type)
+{
+    return type == TUNNEL_TYPE_SCAN_START || type == TUNNEL_TYPE_PAIR ||
+           type == TUNNEL_TYPE_PAIR_INPUT || type == TUNNEL_TYPE_CONNECT ||
+           type == TUNNEL_TYPE_SWITCH2_WAKE || type == TUNNEL_TYPE_TV_SET ||
+           type == TUNNEL_TYPE_TV_INPUT || type == TUNNEL_TYPE_AUDIO_PLAY;
+}
+#endif
+
 void tunnel_node_on_frame(const tunnel_frame_t *frame)
 {
     tunnel_node_frames_received++;
+#if BLUETEETH_CONSOLE_USB
+    if (pad_node_on()) {
+        pad_node_heard();
+        if (tunnel_node_needs_host(frame->type)) {
+            tunnel_node_send_error(TUNNEL_ERROR_REPORT_REFUSED, frame);
+            return;
+        }
+    }
+#endif
     switch (frame->type) {
     case TUNNEL_TYPE_SYNC:
         tunnel_node_on_sync();
@@ -1681,6 +1715,15 @@ void tunnel_node_on_frame(const tunnel_frame_t *frame)
             tunnel_node_send_error(TUNNEL_ERROR_TOO_SHORT, frame);
         }
         break;
+    case TUNNEL_TYPE_PAD_SET:
+    case TUNNEL_TYPE_PAD_IDENTITY:
+    case TUNNEL_TYPE_PAD_REPORT: {
+        uint8_t error = pad_node_on() ? pad_node_on_frame(frame) : TUNNEL_ERROR_UNKNOWN_TYPE;
+        if (error != 0) {
+            tunnel_node_send_error(error, frame);
+        }
+        break;
+    }
 #endif
     case TUNNEL_TYPE_PONG:
     case TUNNEL_TYPE_ERROR:

@@ -37,6 +37,12 @@ target_include_directories(test_pro_pad PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_
 target_compile_options(test_pro_pad PRIVATE ${TEST_WARNINGS})
 add_test(NAME pro_pad COMMAND test_pro_pad)
 
+# What a node that is a Bluetooth controller says and hears.
+add_executable(test_pad_hid test_pad_hid.c ${FIRMWARE_SRC}/pad_hid.c)
+target_include_directories(test_pad_hid PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
+target_compile_options(test_pad_hid PRIVATE ${TEST_WARNINGS})
+add_test(NAME pad_hid COMMAND test_pad_hid)
+
 # The rumble a console sends it.
 add_executable(test_pro_rumble test_pro_rumble.c ${FIRMWARE_SRC}/pro_rumble.c)
 target_include_directories(test_pro_rumble PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})

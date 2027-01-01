@@ -155,6 +155,11 @@ than its layout is an error.
 | `0xB4` | `SWITCH2_WAKE` | service → node | 1 (firmware 0.22.0, §24) |
 | `0xB5` | `SWITCH2_WAKE_DONE` | node → service | 1 (firmware 0.22.0, §24) |
 | `0xB6` | `SWITCH2_HEARD` | node → service | 1 (firmware 0.22.0, §24) |
+| `0xB8` | `PAD_SET` | service → node | 1 (firmware 0.26.0, §27) |
+| `0xB9` | `PAD_IDENTITY` | service → node | 1 (firmware 0.26.0, §27) |
+| `0xBA` | `PAD_STATUS` | node → service | 1 (firmware 0.26.0, §27) |
+| `0xBB` | `PAD_REPORT` | either | 1 (firmware 0.26.0, §27) |
+| `0xBC` | `PAD_ASK` | node → service | 1 (firmware 0.26.0, §27) |
 | `0xC0` | `AUDIO_FORMAT` | node → service | 1 (firmware 0.24.0, §25) |
 | `0xC1` | `AUDIO_PLAY` | service → node | 1 (firmware 0.24.0, §25) |
 | `0xC2` | `AUDIO_DATA` | service → node | 1 (firmware 0.24.0, §25) |
@@ -192,6 +197,7 @@ do. Sent after every `HELLO`.
                     firmware 0.17.0)
                     bit 2: plays sound on Bluetooth headphones (§25, firmware 0.24.0)
                     bit 3: can be a TV box's remote (§26, firmware 0.25.0)
+                    bit 4: can be a Bluetooth controller (§27, firmware 0.26.0)
 1  1  name_len      at most 64
 2  …  name          the Pico SDK's board name (PICO_BOARD), ASCII:
                     pimoroni_pico_plus2_w_rp2350, pico2_w or pico_w; on an ESP32
@@ -778,7 +784,7 @@ says the node needs firmware 0.10.
 | `0x0F` | Light fitted | 5 bytes: kind u8 (0 the board's own LED, 1 one LED on a GPIO, 2 red/green/blue LEDs on three GPIOs, 3 a WS2812/SK6812 on one GPIO), GPIO u8 ×3 (in order red, green, blue for kind 2; unused `0xFF`), flags u8 (bit 0: lit when low, kinds 1–2; bit 1: red-green-blue byte order, kind 3; else green-red-blue). Default kind 0. Pico firmware 0.13.0 (ESP32 nodes don't list it). Skipped if this board can't use it: a pin the board uses (the console's GPIO 0–1, the radio chip's 23, 24, 25, 29; the Pimoroni's PSRAM 47), a pin past the chip's last, the same pin twice, two colours on one PWM output (GPIO n and n+16 below 32; on the RP2350B 32–47 share slices 8–11 in pairs), or no PIO state machine free. Applies at once. A fitted light shows the ATOM U's states (`firmware/src/light_plan.h`): a slow blue pulse standing by, flashing blue pairing (white for Identify), steady blue connected (dim green before firmware 0.17.3), three amber flashes with Bluetooth off; purple instead of blue on a console's node (§23); Quiet as key `0x02`. Firmware: `light.c` (PWM at 2 kHz; WS2812 by a PIO program built with the SDK's encoders). |
 | `0x10` | Brightness of a fitted light | u8 %, 5–100 (default 100). Pico firmware 0.13.0. Scales the levels above, which are already dim at 100 % (the ATOM U's). |
 | `0x11` | Bluetooth off without a server | u16 LE seconds, 5–3600 (default 30); 0 never. Firmware 0.14.0, Wi-Fi nodes. When no server has been linked, over USB or Wi-Fi, for this long (from start-up too), the node turns its Bluetooth off, so its devices connect in another room, and on again as soon as a server is (at its `SYNC`). It isn't the switch of §10: `BLUETOOTH_STATE` stays as it is, and flash isn't written. Pairing from the BOOTSEL button needs a server then. |
-| `0x12` | USB port | u8: 0 a computer (default), 1 a game console (the controllers key `0x13` says, §23). Firmware 0.17.0; listed only by boards with feature bit 1 (§4.1). Counts from the next start. From 1 to 0 the node restarts 300 ms after answering. From 0 to 1 it doesn't (firmware 0.17.2; before, it did): a Switch 2 that has seen it as a computer's node ignores it until it's unplugged, so it's to be unplugged and plugged into the console anyway. A console's node has no tunnel or serial console on USB, so 1 is refused (`LOG` warning, value unchanged) unless the node is on Wi-Fi (before 0.17.2: unless the setting came that way). Other values are skipped. |
+| `0x12` | USB port | u8: 0 a computer (default), 1 a game console (the controllers key `0x13` says, §23), 2 a computer, and the node is a Bluetooth controller (§27; firmware 0.26.0, the node restarts to and from it). Firmware 0.17.0; listed only by boards with feature bit 1 (§4.1). Counts from the next start. From 1 to 0 the node restarts 300 ms after answering. From 0 to 1 it doesn't (firmware 0.17.2; before, it did): a Switch 2 that has seen it as a computer's node ignores it until it's unplugged, so it's to be unplugged and plugged into the console anyway. A console's node has no tunnel or serial console on USB, so 1 is refused (`LOG` warning, value unchanged) unless the node is on Wi-Fi (before 0.17.2: unless the setting came that way). Other values are skipped. |
 | `0x13` | A console's controllers | 14 bytes, firmware 0.20.0; listed where `0x12` is. What the USB port of a console's node shows (§23): u8 kind, u8 how many, then red, green and blue for each of four (only Pro Controllers have colours). Kinds: 0 wired Pro Controller (default, four), 1 Xbox 360 controller, 2 DualShock 3, 3 the Wii U's GameCube adapter, 4 the original Xbox's controller, 5 PlayStation Classic controller. At most four of 0, 1 and 3, and one of the others. A value out of range or an unknown kind is skipped. Counts from the next start: a change restarts a console's node 300 ms after it answers. |
 | `0x80` | Identify | u8 seconds (1–30): blink the light fast |
 | `0x81` | Restart | — : restart in 300 ms (after the answer is sent) |
@@ -1844,3 +1850,62 @@ while anything is held the service sends it again every 300 ms, and the node let
 0  1  state  0 no box; 1 pairing; 2 has a box, which isn't connected; 3 connected, not ready; 4 ready
 1  1  leds   what the box lights on a keyboard (bit 0 Num Lock, 1 Caps Lock, 2 Scroll Lock)
 ```
+
+## 27. A Bluetooth controller (firmware 0.26.0)
+
+A node that sets bit 4 of `NODE_BOARD`'s features can be **one** Bluetooth Classic HID device to one receiver: a game
+console, or anything else that takes such a device. Setting `0x12` (§13) set to 2 makes it one from its next start. It
+is nothing else then: it looks for no device, and refuses `SCAN_START`, `PAIR`, `PAIR_INPUT`, `CONNECT`, `SWITCH2_WAKE`,
+`TV_*` and `AUDIO_PLAY` (`ERROR`, report refused). Its USB port stays a computer's.
+
+**Its address** is the radio's own with the locally administered bit, not the shared identity (§15). The receiver's key
+stays on the node: it is never synced (§12).
+
+**`PAD_IDENTITY`** (`0xB9`, service → node), after `SYNC`, before anything else of this section: what it is to the receiver.
+The radio is off until then.
+
+```text
+0   1  kind        0 a Nintendo Switch Pro Controller, made from CONSOLE_INPUT (§23.1), slot 0 only;
+                   1 the device that follows, passed on as it is
+then only for 1:
+1   3  class       class of device
+4   1  id_source   1 Bluetooth SIG, 2 USB-IF
+5   2  vendor_id
+7   2  product_id
+9   2  version
+11  1  n           the name's length, 1 to 32
+12  n  name        UTF-8
+..  1  m           the neutral report's length, 0 to 128 (0: not known)
+..  m  neutral     the input report that says nothing is held, its ID first
+..  .. descriptor  the report descriptor, 1 to 1024 bytes
+```
+
+Another identity than before (`neutral` doesn't count) restarts Bluetooth, and the node forgets its receiver.
+
+**`PAD_SET`** (`0xB8`, service → node):
+
+```text
+0  1  action   1 pair: forget the receiver it has, and let a new one pair; 2 stop pairing; 3 forget the receiver;
+               4 somebody plays: call the receiver for 10 s if it isn't connected
+then only for 1:
+1  2  seconds  how long a receiver may pair, 10 to 600
+```
+
+It can be found only while it pairs. Otherwise only its receiver may connect.
+
+**`PAD_STATUS`** (`0xBA`, node → service), after `SYNC` and when it changes: state u8: 0 it hasn't been told what it is;
+1 no receiver; 2 pairing; 3 has a receiver, which isn't connected; 4 connected.
+
+**Converted**, §23's messages say the rest: `CONSOLE_STATUS` (attached: the receiver is connected), `CONSOLE_OUTPUT`,
+`CONSOLE_INPUT` and its `ACK`.
+
+**As it is:**
+
+- **`PAD_REPORT`** (`0xBB`): type u8, then the report, its ID first if it has one, at most 560 bytes. Service → node:
+  1 input. Node → service: 2 output, 3 feature. Up to 8 input reports wait for the radio; then the oldest goes.
+- **`PAD_ASK`** (`0xBC`, node → service): the receiver wants a report: type u8 (1 to 3), ID u8. The service answers with a
+  `PAD_REPORT` of that type with bit 4 set, or an empty one if there is no such report. Without an answer in 1.5 s the
+  receiver is told "not ready".
+
+**Nothing sticks:** the service sends the neutral report when the device goes. If nothing at all comes from the service for
+1 s (it pings, §4.3), the node sends it itself.

@@ -7,6 +7,7 @@
 // =============================================================================
 
 #include "identity.h"
+#include "pad_node.h"
 #include "radio.h"
 
 #include <stdio.h>
@@ -95,6 +96,11 @@ bool identity_current(bond_identity_t *out)
 
 void identity_power_on(void)
 {
+#if BLUETEETH_CONSOLE_USB
+    if (pad_node_on() && !pad_node_known()) {
+        return; // pad_node.c has it start once it knows what it is
+    }
+#endif
     // hci_power_control() opens the CYW43 transport, whose open() calls
     // hci_set_bd_addr(factory address). Setting ours straight afterwards
     // replaces it before the HCI init sequence sends the vendor
@@ -106,6 +112,14 @@ void identity_power_on(void)
     radio_tx_power_apply(true);
 #endif
 
+#if BLUETEETH_CONSOLE_USB
+    if (pad_node_on()) {
+        bd_addr_t own;
+        pad_node_address(own);
+        hci_set_bd_addr(own);
+        return;
+    }
+#endif
     bd_addr_t shared;
     if (identity_stored_address(shared)) {
         hci_set_bd_addr(shared);

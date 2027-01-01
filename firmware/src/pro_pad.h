@@ -84,6 +84,7 @@ typedef struct {
     uint8_t         address[PRO_PAD_ADDRESS_LEN]; // as written, first byte first
     uint8_t         grip_colour[3];               // red, green, blue
     pro_pad_state_t state;
+    bool            wireless;  // over Bluetooth, on its battery
     bool            streaming; // the console asked for input
     bool            motion;    // ...and for motion in it
     uint8_t         lights;    // the player lights it set, as it wrote them

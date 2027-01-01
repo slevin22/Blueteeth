@@ -128,6 +128,11 @@ pub mod kind {
     pub const AUDIO_DATA: u8 = 0xC2;
     pub const AUDIO_VOLUME: u8 = 0xC3;
     pub const AUDIO_STATUS: u8 = 0xC4;
+    pub const PAD_SET: u8 = 0xB8;
+    pub const PAD_IDENTITY: u8 = 0xB9;
+    pub const PAD_STATUS: u8 = 0xBA;
+    pub const PAD_REPORT: u8 = 0xBB;
+    pub const PAD_ASK: u8 = 0xBC;
     pub const TV_SET: u8 = 0xC8;
     pub const TV_INPUT: u8 = 0xC9;
     pub const TV_STATUS: u8 = 0xCA;
@@ -188,6 +193,8 @@ pub mod usb_port {
     pub const COMPUTER: u8 = 0;
     /// Four wired Pro Controllers (§23), from the node's next start.
     pub const CONSOLE: u8 = 1;
+    /// A computer's; the node is a Bluetooth controller (§27, firmware 0.26.0).
+    pub const BLUETOOTH: u8 = 2;
 }
 
 /// Status light values (`setting::STATUS_LIGHT`, §13).
@@ -217,6 +224,19 @@ pub const NODE_BOARD_UPDATES: u8 = 0x01;
 pub const NODE_BOARD_AUDIO: u8 = 0x04;
 /// [`Message::NodeBoard`]: it can be a TV box's remote (§26).
 pub const NODE_BOARD_TV: u8 = 0x08;
+/// [`Message::NodeBoard`]: it can be a Bluetooth controller (§27).
+pub const NODE_BOARD_PAD: u8 = 0x10;
+/// The longest name, neutral report and descriptor a [`PadDevice`] takes,
+/// and the longest report [`Message::PadReport`] does, bytes.
+pub const MAX_PAD_NAME: usize = 32;
+/// See [`MAX_PAD_NAME`].
+pub const MAX_PAD_NEUTRAL: usize = 128;
+/// See [`MAX_PAD_NAME`].
+pub const MAX_PAD_DESCRIPTOR: usize = 1024;
+/// See [`MAX_PAD_NAME`].
+pub const MAX_PAD_REPORT: usize = 560;
+/// [`Message::PadReport`]'s type bit for the answer to [`Message::PadAsk`].
+pub const PAD_ANSWER: u8 = 0x10;
 /// The longest name [`TvSet::Pair`] takes, bytes.
 pub const MAX_TV_NAME: usize = 20;
 /// [`Message::Pair`]'s flag for a device that plays sound.
@@ -676,6 +696,126 @@ pub mod tv_report {
             PAD => Some(13),
             _ => None,
         }
+    }
+}
+
+/// What a node that is a Bluetooth controller does about its receiver (§27).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PadSet {
+    /// Forget the one it has, and let a new one pair for so many seconds (10
+    /// to 600).
+    Pair(u16),
+    /// No longer.
+    StopPairing,
+    /// Forget the one it has.
+    Forget,
+    /// Call it for some seconds: somebody plays.
+    Call,
+}
+
+/// A device as a receiver sees it (§27).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PadDevice {
+    /// Its class of device, 24 bits.
+    pub class: u32,
+    /// Whose IDs these are: 1 the Bluetooth SIG's, 2 the USB-IF's.
+    pub id_source: u8,
+    /// Vendor ID.
+    pub vendor_id: u16,
+    /// Product ID.
+    pub product_id: u16,
+    /// Product version.
+    pub version: u16,
+    /// Its name, 1 to [`MAX_PAD_NAME`] bytes.
+    pub name: String,
+    /// The input report that says nothing is held; empty: not known.
+    pub neutral: Vec<u8>,
+    /// Its report descriptor.
+    pub descriptor: Vec<u8>,
+}
+
+/// What a node that is a Bluetooth controller is to its receiver (§27).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PadIdentity {
+    /// A Pro Controller, made from what `CONSOLE_INPUT` says is held.
+    Converted,
+    /// This device, passed on as it is.
+    AsIs(Box<PadDevice>),
+}
+
+/// How a node that is a Bluetooth controller is with its receiver (§27).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PadLink {
+    /// The node hasn't been told what it is.
+    Unknown,
+    /// It has no receiver.
+    None,
+    /// One may pair now.
+    Pairing,
+    /// It has one, which isn't connected.
+    Away,
+    /// Connected.
+    Connected,
+}
+
+impl PadLink {
+    fn of(byte: u8) -> Option<Self> {
+        let all = [
+            Self::Unknown,
+            Self::None,
+            Self::Pairing,
+            Self::Away,
+            Self::Connected,
+        ];
+        all.get(usize::from(byte)).copied()
+    }
+}
+
+impl PadDevice {
+    fn encode(&self, kind: u8, out: &mut Vec<u8>) -> Result<(), MessageError> {
+        let (name, neutral) = (self.name.as_bytes(), &self.neutral);
+        if name.is_empty() || name.len() > MAX_PAD_NAME || name.contains(&0) {
+            return Err(invalid(kind, "name not 1 to 32 bytes"));
+        }
+        if neutral.len() > MAX_PAD_NEUTRAL
+            || self.descriptor.is_empty()
+            || self.descriptor.len() > MAX_PAD_DESCRIPTOR
+        {
+            return Err(invalid(kind, "a report or descriptor too long"));
+        }
+        out.extend_from_slice(&self.class.to_le_bytes()[..3]);
+        out.push(self.id_source);
+        for id in [self.vendor_id, self.product_id, self.version] {
+            out.extend_from_slice(&id.to_le_bytes());
+        }
+        for bytes in [name, neutral] {
+            out.push(u8::try_from(bytes.len()).unwrap_or_default()); // checked above
+            out.extend_from_slice(bytes);
+        }
+        out.extend_from_slice(&self.descriptor);
+        Ok(())
+    }
+
+    fn decode(c: &mut Cursor<'_>) -> Result<Self, MessageError> {
+        let class: [u8; 3] = c.array()?;
+        let device = Self {
+            class: u32::from_le_bytes([class[0], class[1], class[2], 0]),
+            id_source: c.u8()?,
+            vendor_id: c.u16()?,
+            product_id: c.u16()?,
+            version: c.u16()?,
+            ..Self::default()
+        };
+        let length = usize::from(c.u8()?);
+        let name = String::from_utf8_lossy(c.take(length)?).into_owned();
+        let length = usize::from(c.u8()?);
+        let neutral = c.take(length)?.to_vec();
+        Ok(Self {
+            name,
+            neutral,
+            descriptor: c.rest_nonempty()?,
+            ..device
+        })
     }
 }
 
@@ -1295,6 +1435,29 @@ pub enum Message {
     },
     /// Node → service: how the sound goes.
     AudioStatus(AudioStatus),
+    /// Service → node: about its receiver, for a node that is a Bluetooth
+    /// controller (firmware 0.26.0, §27).
+    PadSet(PadSet),
+    /// Service → node: what such a node is to its receiver.
+    PadIdentity(PadIdentity),
+    /// Node → service: how it is with its receiver.
+    PadStatus(PadLink),
+    /// Either way: a report as it is.
+    PadReport {
+        /// 1 input (service → node), 2 output, 3 feature (node → service),
+        /// or with [`PAD_ANSWER`] the answer to [`Message::PadAsk`].
+        report_type: u8,
+        /// Its bytes, the ID first if it has one; empty in an answer: there
+        /// is no such report.
+        report: Vec<u8>,
+    },
+    /// Node → service: the receiver wants this report.
+    PadAsk {
+        /// 1 input, 2 output, 3 feature.
+        report_type: u8,
+        /// Its ID.
+        id: u8,
+    },
     /// Service → node: pair or forget a TV box (firmware 0.25.0, §26).
     TvSet(TvSet),
     /// Service → node: what its TV box's remote holds.
@@ -1649,6 +1812,11 @@ impl<'a> Cursor<'a> {
 
     fn u32(&mut self) -> Result<u32, MessageError> {
         Ok(u32::from_le_bytes(self.array()?))
+    }
+
+    /// Everything left.
+    fn rest(&mut self) -> &'a [u8] {
+        std::mem::take(&mut self.bytes)
     }
 
     /// Everything left; at least one byte.
@@ -2145,6 +2313,11 @@ impl Message {
             Self::AudioData { .. } => kind::AUDIO_DATA,
             Self::AudioVolume { .. } => kind::AUDIO_VOLUME,
             Self::AudioStatus(_) => kind::AUDIO_STATUS,
+            Self::PadSet(_) => kind::PAD_SET,
+            Self::PadIdentity(_) => kind::PAD_IDENTITY,
+            Self::PadStatus(_) => kind::PAD_STATUS,
+            Self::PadReport { .. } => kind::PAD_REPORT,
+            Self::PadAsk { .. } => kind::PAD_ASK,
             Self::TvSet(_) => kind::TV_SET,
             Self::TvInput { .. } => kind::TV_INPUT,
             Self::TvStatus { .. } => kind::TV_STATUS,
@@ -2521,6 +2694,29 @@ impl Message {
                 volume: c.u8()?.min(127),
             },
             kind::AUDIO_STATUS => Self::AudioStatus(AudioStatus::decode(&mut c)?),
+            kind::PAD_SET => Self::PadSet(match c.u8()? {
+                1 => PadSet::Pair(c.u16()?),
+                2 => PadSet::StopPairing,
+                3 => PadSet::Forget,
+                4 => PadSet::Call,
+                _ => return Err(invalid(kind, "unknown action")),
+            }),
+            kind::PAD_IDENTITY => Self::PadIdentity(match c.u8()? {
+                0 => PadIdentity::Converted,
+                1 => PadIdentity::AsIs(Box::new(PadDevice::decode(&mut c)?)),
+                _ => return Err(invalid(kind, "unknown kind")),
+            }),
+            kind::PAD_STATUS => {
+                Self::PadStatus(PadLink::of(c.u8()?).ok_or(invalid(kind, "unknown state"))?)
+            }
+            kind::PAD_REPORT => Self::PadReport {
+                report_type: c.u8()?,
+                report: c.rest().to_vec(),
+            },
+            kind::PAD_ASK => Self::PadAsk {
+                report_type: c.u8()?,
+                id: c.u8()?,
+            },
             kind::TV_SET => Self::TvSet(match c.u8()? {
                 1 => TvSet::Pair {
                     seconds: c.u16()?,
@@ -3143,6 +3339,30 @@ impl Message {
             }
             Self::AudioVolume { dev, volume } => out.extend_from_slice(&[*dev, *volume]),
             Self::AudioStatus(status) => status.encode(&mut out),
+            Self::PadSet(PadSet::Pair(seconds)) => {
+                out.push(1);
+                out.extend_from_slice(&seconds.to_le_bytes());
+            }
+            Self::PadSet(PadSet::StopPairing) => out.push(2),
+            Self::PadSet(PadSet::Forget) => out.push(3),
+            Self::PadSet(PadSet::Call) => out.push(4),
+            Self::PadIdentity(PadIdentity::Converted) => out.push(0),
+            Self::PadIdentity(PadIdentity::AsIs(device)) => {
+                out.push(1);
+                device.encode(kind, &mut out)?;
+            }
+            Self::PadStatus(link) => out.push(*link as u8),
+            Self::PadReport {
+                report_type,
+                report,
+            } => {
+                if report.len() > MAX_PAD_REPORT {
+                    return Err(invalid(kind, "the report is too long"));
+                }
+                out.push(*report_type);
+                out.extend_from_slice(report);
+            }
+            Self::PadAsk { report_type, id } => out.extend_from_slice(&[*report_type, *id]),
             Self::TvSet(TvSet::Pair { seconds, name }) => {
                 if name.is_empty() || name.len() > MAX_TV_NAME {
                     return Err(invalid(kind, "name not 1 to 20 bytes"));

@@ -69,6 +69,7 @@ enum {
 
     TYPE_PRO         = 0x03,
     POWER_FULL_WIRED = 0x81, // battery full, a Pro Controller, powered
+    POWER_FULL       = 0x80, // ...on its battery
     VIBRATOR_READY   = 0x09,
     SPI_READ_MAX     = 0x1D, // the most one read returns (research §2.5)
     TIMER_STEP_MS    = 5,
@@ -160,9 +161,9 @@ static void pro_pad_put_stick(uint8_t *out, uint16_t x, uint16_t y)
 // Bytes 1 to 12, the same in 0x21 and 0x30.
 static void pro_pad_put_state(const pro_pad_t *pad, uint32_t now_ms, uint8_t *report)
 {
-    uint32_t buttons       = pad->state.buttons | PRO_PAD_WIRED;
+    uint32_t buttons       = pad->state.buttons | (pad->wireless ? 0 : PRO_PAD_WIRED);
     report[IN_TIMER]       = (uint8_t)(now_ms / TIMER_STEP_MS);
-    report[IN_POWER]       = POWER_FULL_WIRED;
+    report[IN_POWER]       = pad->wireless ? POWER_FULL : POWER_FULL_WIRED;
     report[IN_BUTTONS]     = (uint8_t)buttons;
     report[IN_BUTTONS + 1] = (uint8_t)(buttons >> 8);
     report[IN_BUTTONS + 2] = (uint8_t)(buttons >> 16);
@@ -242,6 +243,11 @@ static void pro_pad_on_subcommand(pro_pad_t *pad, uint8_t sub, const uint8_t *ar
         break;
     case SUB_TRIGGERS:
         ack = 0x83;
+        if (pad->wireless) {
+            // L and R were held for 3 s, in 10 ms: what the pairing screen waits for.
+            le_wr16(&data[0], 300);
+            le_wr16(&data[2], 300);
+        }
         break;
     case SUB_SPI_READ: {
         uint32_t address = le_rd32(args);

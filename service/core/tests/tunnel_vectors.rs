@@ -7,8 +7,8 @@
 use blueteeth_core::tunnel::frame::{Frame, Reader};
 use blueteeth_core::tunnel::message::{
     light, setting, DevConnected, HandoffOverride, Hello, IdSource, Message, NodeIdentity,
-    NodeSetting, ReplyStatus, ScanResult, Transport, TvSet, TvState, UnknownDevice,
-    MAX_HANDOFF_OVERRIDES,
+    NodeSetting, PadIdentity, PadLink, PadSet, ReplyStatus, ScanResult, Transport, TvSet, TvState,
+    UnknownDevice, MAX_HANDOFF_OVERRIDES, PAD_ANSWER,
 };
 
 const VECTORS: &str = include_str!("../../../protocol/vectors.txt");
@@ -467,6 +467,30 @@ fn sound_vectors_decode_to_the_documented_fields() {
     for wrong in [&[1, 0][..], &[9, 0, 0, 0, 0, 0, 0, 0, 0]] {
         assert!(Message::decode(0xC9, wrong).is_err());
     }
+
+    let set = |set| Message::PadSet(set);
+    assert_eq!(decode("pad_set_pair"), set(PadSet::Pair(120)));
+    assert_eq!(decode("pad_set_call"), set(PadSet::Call));
+    let converted = Message::PadIdentity(PadIdentity::Converted);
+    assert_eq!(decode("pad_identity_converted"), converted);
+    let Message::PadIdentity(PadIdentity::AsIs(device)) = decode("pad_identity_as_is") else {
+        panic!("another message");
+    };
+    assert_eq!((device.class, device.name.as_str()), (0x00_2508, "Pad"));
+    assert_eq!((device.neutral.len(), device.descriptor.len()), (2, 3));
+    assert_eq!(decode("pad_status"), Message::PadStatus(PadLink::Connected));
+    let report = |report_type, report| Message::PadReport {
+        report_type,
+        report,
+    };
+    assert_eq!(decode("pad_report"), report(2, vec![0x10, 1, 2, 3]));
+    assert_eq!(decode("pad_report_none"), report(3 | PAD_ANSWER, vec![]));
+    let asked = Message::PadAsk {
+        report_type: 3,
+        id: 5,
+    };
+    assert_eq!(decode("pad_ask"), asked);
+    assert!(Message::decode(0xB9, &[1, 8, 0x25, 0, 2]).is_err());
 }
 
 /// The room-choosing vectors (§14), from the firmware's codec.

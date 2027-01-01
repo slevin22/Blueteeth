@@ -141,6 +141,13 @@ enum {
     TUNNEL_TYPE_SWITCH2_WAKE_DONE = 0xB5, // node → service: status u8 (TUNNEL_WAKE_*)
     TUNNEL_TYPE_SWITCH2_HEARD     = 0xB6, // node → service: as SWITCH2_WAKE, then rssi i8
 
+    // A Bluetooth controller (§27, firmware 0.26.0, pad_node.h).
+    TUNNEL_TYPE_PAD_SET      = 0xB8, // service → node: action u8 (TUNNEL_PAD_*), for pair: seconds u16
+    TUNNEL_TYPE_PAD_IDENTITY = 0xB9, // service → node: what it is (pad_hid.h)
+    TUNNEL_TYPE_PAD_STATUS   = 0xBA, // node → service: state u8 (TUNNEL_PAD_STATE_*)
+    TUNNEL_TYPE_PAD_REPORT   = 0xBB, // either: type u8, the report, its ID first
+    TUNNEL_TYPE_PAD_ASK      = 0xBC, // node → service: type u8, id u8
+
     // Sound (§25).
     TUNNEL_TYPE_AUDIO_FORMAT = 0xC0, // node → service
     TUNNEL_TYPE_AUDIO_PLAY   = 0xC1, // service → node
@@ -417,6 +424,7 @@ enum {
     TUNNEL_BOARD_CONSOLE = 0x02, // its USB port can be controllers for a console (§23)
     TUNNEL_BOARD_AUDIO   = 0x04, // plays sound on Bluetooth headphones (§25)
     TUNNEL_BOARD_TV      = 0x08, // can be a TV box's remote (§26)
+    TUNNEL_BOARD_PAD     = 0x10, // can be a Bluetooth controller (§27)
 };
 
 // TV_SET and TV_STATUS.
@@ -436,10 +444,26 @@ enum {
     TUNNEL_TV_STATE_READY     = 4,
 };
 
+// PAD_SET and PAD_STATUS.
+enum {
+    TUNNEL_PAD_PAIR   = 1,
+    TUNNEL_PAD_STOP   = 2,
+    TUNNEL_PAD_FORGET = 3,
+    TUNNEL_PAD_CALL   = 4,
+
+    TUNNEL_PAD_STATE_UNKNOWN   = 0, // it hasn't been told what it is
+    TUNNEL_PAD_STATE_NONE      = 1,
+    TUNNEL_PAD_STATE_PAIRING   = 2,
+    TUNNEL_PAD_STATE_AWAY      = 3,
+    TUNNEL_PAD_STATE_CONNECTED = 4,
+};
+
 // Setting 0x12.
 enum {
     TUNNEL_USB_PORT_COMPUTER = 0, // the default
     TUNNEL_USB_PORT_CONSOLE  = 1,
+    // The port is a computer's; the node is a Bluetooth controller (§27, firmware 0.26.0).
+    TUNNEL_USB_PORT_BLUETOOTH = 2,
 };
 
 enum {

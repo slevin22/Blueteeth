@@ -159,6 +159,16 @@ static void test_malformed(void)
     CHECK(pad.reply_count == PRO_PAD_REPLIES);
 }
 
+static void test_over_bluetooth(void)
+{
+    pro_pad_init(&pad, ADDRESS, COLOUR);
+    pad.wireless = true;
+    subcommand(0x04, NULL, 0); // how long L and R were held
+    CHECK(pro_pad_next_report(&pad, 0, report));
+    CHECK(report[13] == 0x83 && report[15] == 0x2C && report[16] == 0x01 && report[17] == 0x2C);
+    CHECK(report[2] == 0x80 && (report[4] & 0x80) == 0); // on its battery, in no cable
+}
+
 int main(void)
 {
     RUN_TEST(test_plugging_in);
@@ -166,6 +176,7 @@ int main(void)
     RUN_TEST(test_controls);
     RUN_TEST(test_motion_goes_three_times_once_asked_for);
     RUN_TEST(test_rumble_comes_in_both_reports);
+    RUN_TEST(test_over_bluetooth);
     RUN_TEST(test_malformed);
     return test_harness_summary();
 }

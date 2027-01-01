@@ -47,6 +47,7 @@ _Static_assert((int)CONSOLE_USB_PADS == (int)CONSOLE_SLOTS, "one controller per 
 // =============================================================================
 
 static bool            console_on;
+static const console_side_t *console_side; // NULL: nobody is a console's controller here
 static console_slots_t console_slots;
 static uint32_t        console_loaded[CONSOLE_USB_PADS]; // state in the report being sent
 static uint32_t        console_sent[CONSOLE_USB_PADS];   // ...and in the last one the console took
@@ -79,7 +80,7 @@ static uint32_t console_now_ms(void)
     return to_ms_since_boot(get_absolute_time());
 }
 
-static bool console_on_load(uint8_t pad, pro_pad_state_t *state)
+bool console_node_load(uint8_t pad, pro_pad_state_t *state)
 {
     console_loaded[pad] = console_slots_show(&console_slots, pad, console_now_ms(), state);
     return console_slots.slot[pad].used;
@@ -90,7 +91,7 @@ static bool console_on_mouse(int16_t *x, int16_t *y, int8_t *wheel)
     return console_slots_mouse(&console_slots, x, y, wheel);
 }
 
-static void console_on_sent(uint8_t pad)
+void console_node_sent(uint8_t pad)
 {
     uint32_t number = console_loaded[pad];
     if (number != 0 && number != console_sent[pad]) {
@@ -103,11 +104,11 @@ static void console_on_sent(uint8_t pad)
 static tunnel_console_status_t console_status(void)
 {
     tunnel_console_status_t status = {
-        .attached = tud_mounted(),
-        .asleep   = tud_suspended(),
+        .attached = console_side->attached(),
+        .asleep   = console_side->asleep(),
     };
     for (uint8_t i = 0; i < CONSOLE_USB_PADS; i++) {
-        status.asked |= (uint8_t)(console_usb_in_use(i) ? 1u << i : 0);
+        status.asked |= (uint8_t)(console_side->asked(i) ? 1u << i : 0);
     }
     return status;
 }
@@ -123,11 +124,12 @@ static void console_log_status(void)
 {
     char text[96];
     if (!console_said.attached) {
-        snprintf(text, sizeof text, "console: nothing on the USB port");
+        snprintf(text, sizeof text, console_on ? "console: nothing on the USB port" : "console: not connected");
     } else {
         snprintf(
             text, sizeof text,
-            "console: on the USB port%s (first %lu ms after start), controllers asked for 0x%x",
+            "console: %s%s (first %lu ms after start), controllers asked for 0x%x",
+            console_on ? "on the USB port" : "connected over Bluetooth",
             console_said.asleep ? ", asleep" : "", (unsigned long)console_usb_up_ms,
             console_said.asked);
     }
@@ -189,8 +191,8 @@ static void console_send_output(uint32_t now_ms)
     bool    rumbles                      = false;
     for (uint8_t i = 0; i < CONSOLE_SLOTS; i++) {
         uint8_t *slot         = &payload[1 + i * TUNNEL_CONSOLE_OUTPUT_SLOT];
-        slot[PRO_RUMBLE_SIZE] = console_usb_lights(i);
-        rumbles = console_usb_rumble(i, slot, &slot[PRO_RUMBLE_SIZE + 1]) || rumbles;
+        slot[PRO_RUMBLE_SIZE] = console_side->lights(i);
+        rumbles = console_side->rumble(i, slot, &slot[PRO_RUMBLE_SIZE + 1]) || rumbles;
     }
     bool same = memcmp(payload, console_output, sizeof payload) == 0;
     if (same && !(rumbles && now_ms - console_output_ms >= CONSOLE_OUTPUT_REPEAT_MS)) {
@@ -205,21 +207,46 @@ static void console_send_output(uint32_t now_ms)
 // Public API
 // =============================================================================
 
+static bool console_usb_attached(void)
+{
+    return tud_mounted();
+}
+
+static bool console_usb_asleep(void)
+{
+    return tud_suspended();
+}
+
+static const console_side_t CONSOLE_USB_SIDE = {
+    .attached = &console_usb_attached,
+    .asleep   = &console_usb_asleep,
+    .asked    = &console_usb_in_use,
+    .lights   = &console_usb_lights,
+    .rumble   = &console_usb_rumble,
+};
+
 bool console_node_init(void)
 {
     storage_open_early();
     console_on = node_settings_usb_port() == TUNNEL_USB_PORT_CONSOLE;
     if (console_on) {
         static const console_usb_events_t EVENTS = {
-            .on_load = &console_on_load,
-            .on_sent = &console_on_sent,
+            .on_load = &console_node_load,
+            .on_sent = &console_node_sent,
             .on_mouse = &console_on_mouse,
         };
         console_slots_init(&console_slots);
         const console_kinds_t kinds = node_settings_console_kinds();
         console_usb_init(&kinds, &EVENTS);
+        console_side = &CONSOLE_USB_SIDE;
     }
     return console_on;
+}
+
+void console_node_use(const console_side_t *side)
+{
+    console_slots_init(&console_slots);
+    console_side = side;
 }
 
 bool console_node_on(void)
@@ -229,17 +256,19 @@ bool console_node_on(void)
 
 bool console_node_in_use(void)
 {
-    return tud_mounted() && !tud_suspended();
+    return console_side != NULL && console_side->attached() && !console_side->asleep();
 }
 
 bool console_node_played(void)
 {
-    return console_on && console_slots_used(&console_slots);
+    return console_side != NULL && console_slots_used(&console_slots);
 }
 
 void console_node_task(void)
 {
-    console_usb_task();
+    if (console_on) {
+        console_usb_task();
+    }
     if (!console_node_in_use()) {
         console_slots_let_pass(&console_slots); // not to be pressed when it wakes
     }
@@ -251,7 +280,7 @@ void console_node_task(void)
 
 bool console_node_on_input(const uint8_t *payload, size_t length)
 {
-    if (!console_on) {
+    if (console_side == NULL) {
         return false;
     }
     if (!console_slots_take(&console_slots, payload, length, console_now_ms())) {
@@ -268,7 +297,7 @@ bool console_node_on_input(const uint8_t *payload, size_t length)
 
 void console_node_on_sync(void)
 {
-    if (!console_on) {
+    if (console_side == NULL) {
         return;
     }
     console_slots_init(&console_slots);
@@ -286,7 +315,7 @@ void console_node_on_sync(void)
 
 void console_node_switch(void)
 {
-    bool to_console = node_settings_usb_port() != TUNNEL_USB_PORT_CONSOLE;
+    bool to_console = node_settings_usb_port() == TUNNEL_USB_PORT_COMPUTER;
     if (to_console && !(net_link_configured() && wifi_sta_link_up())) {
         tunnel_node_log(TUNNEL_LOG_WARNING, "the button was held; the USB port stays a computer's: "
                                             "a console's node needs Wi-Fi, and it isn't connected");
@@ -301,7 +330,7 @@ void console_node_switch(void)
                         ? "the button was held; the USB port is a console's from the next start"
                         : "the button was held; the USB port is a computer's again");
     tunnel_node_tell_settings();
-    if (console_on) {
+    if (console_side != NULL) {
         tunnel_node_restart_in(LIGHT_CONFIRM_MS);
     }
 }
