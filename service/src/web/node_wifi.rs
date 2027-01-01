@@ -814,6 +814,15 @@ mod tests {
             (&ssid[..], password.text()),
             (&b"Home"[..], Some("abcdefgh"))
         );
+        // Noted on the thread that sent it, just after.
+        let noted = || {
+            let sharing = shared.computers().sharing();
+            sharing.get(&format!("{GIVEN}B2")).is_some()
+        };
+        while !noted() {
+            assert!(start.elapsed() < Duration::from_secs(30), "never noted");
+            thread::sleep(Duration::from_millis(5));
+        }
         // Told to forget it: it isn't given it again, until it's removed.
         let later = start + GIVE_AGAIN * 2;
         assert!(given(&new, later).is_none());
