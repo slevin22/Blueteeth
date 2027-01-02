@@ -202,9 +202,32 @@ impl Snapshot {
                 computers.push((id.to_owned(), name.to_owned()));
             }
         }
-        // Consoles, by the node plugged into each.
+        // Consoles reached two ways, by their players.
+        let mut both = Vec::new();
+        for c in state["console_names"].as_array().into_iter().flatten() {
+            let serials = |of: &str| {
+                let all = c[of].as_array().into_iter().flatten();
+                all.filter_map(Value::as_str).collect::<Vec<_>>()
+            };
+            let (usb, players) = (serials("usb"), serials("nodes"));
+            let name = c["name"].as_str().filter(|_| !usb.is_empty());
+            let Some(name) = name else { continue };
+            for (i, serial) in players.iter().enumerate() {
+                let one = players.len() == 1;
+                let name = if one {
+                    name.to_owned()
+                } else {
+                    format!("{name}, player {}", i + 1)
+                };
+                computers.push((format!("node:{serial}"), name));
+            }
+            both.extend(usb);
+            both.extend(players);
+        }
+        // The others, by the node plugged into each.
         for n in state["nodes"].as_array().into_iter().flatten() {
-            if n["settings"]["usb_port"] != "console" {
+            let listed = n["serial"].as_str().is_some_and(|s| both.contains(&s));
+            if listed || n["settings"]["usb_port"] != "console" {
                 continue;
             }
             if let (Some(serial), Some(name)) = (n["serial"].as_str(), n["name"].as_str()) {

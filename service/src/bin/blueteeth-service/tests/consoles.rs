@@ -556,6 +556,11 @@ fn a_node_passes_a_device_on_as_it_is() {
     let input = |want: &Vec<u8>, m: &Message| matches!(m, Message::PadReport { report_type: 1, report } if report == want);
     got("the press", &|| give(&cross), &|m| input(&cross, m));
 
+    // It takes no devices, and says so rather than blame its firmware.
+    let look = shared.start_scan(Some(vec![NODE_SERIAL.into()]), None);
+    let why = look.unwrap_err().text;
+    assert_eq!(why, blueteeth::web::pairing::IS_A_CONTROLLER);
+
     // The receiver rumbles it, and asks it something.
     node.give(Message::PadReport {
         report_type: 2,
@@ -599,4 +604,72 @@ fn a_node_passes_a_device_on_as_it_is() {
     give(&cross);
     node.give(Message::DevDisconnected { dev: 2, reason: 0 });
     got("the release", &|| {}, &|m| input(&still, m));
+}
+
+/// A Switch with a node in its dock and one by Bluetooth: who plays there goes
+/// through whichever it is on, and is one player in the window.
+#[test]
+fn a_player_follows_the_console_out_of_its_dock() {
+    use blueteeth::tunnel::message::PadLink;
+    const PAD: &str = "E6614C311B7A8B2D";
+    const DOCK: &str = "E6614C311B7A8B2E";
+    let main = Computer::new("ways", true);
+    let shared = main.shared();
+    let [node, by_pad, by_dock] = [NODE_SERIAL, PAD, DOCK].map(|serial| {
+        let key = main.keys.key_or_new(serial).unwrap();
+        FakeNode::connect_as(main.listener.local_addr(), serial, &key)
+    });
+    let there = |serial: &str| {
+        let link = shared.model().node_link(serial);
+        link.is_some_and(|(_, firmware)| firmware.is_some())
+    };
+    wait_until("the nodes", || {
+        [NODE_SERIAL, PAD, DOCK].into_iter().all(there)
+    });
+    let controller = pad(2, 0x09CC, "Pad");
+    let text = address(&controller.address);
+    let docked = json!({ "computer": format!("node:{DOCK}") });
+    patch_device(&main.options, &controller, &docked);
+    let both = json!({"name": "Switch", "kind": "switch2", "nodes": [PAD], "usb": [DOCK]});
+    shared.add_console_name(&both).unwrap();
+    let place = format!("node:{PAD}");
+    assert_eq!(shared.config().device(&text).computer, place);
+
+    let status = |attached: bool| Message::ConsoleStatus {
+        attached,
+        asleep: false,
+        asked: u8::from(attached),
+    };
+    by_pad.give(status(false));
+    by_pad.give(Message::PadStatus(PadLink::Away));
+    by_dock.give(status(true));
+    node.give(Message::DevConnected(controller));
+    let plays = |at: &FakeNode| {
+        node.give(Message::InputReport {
+            dev: 2,
+            report: vec![1, 0x80, 0x80, 0x80, 0x80, 0x28, 0, 0, 0, 0],
+        });
+        let inputs = at.got.try_iter().filter_map(|message| match message {
+            Message::ConsoleInput(input) => input.slots[0],
+            _ => None,
+        });
+        let last = inputs.last();
+        last.is_some_and(|pad| pad.buttons == blueteeth::console::pro_button::A)
+    };
+    let shown = || {
+        let state = shared.state_now();
+        let device = &state["devices"][0];
+        (device["plays_on"].clone(), device["console_node"].clone())
+    };
+    wait_until("A through the dock", || plays(&by_dock));
+    wait_until("the window", || shown() == (json!(place), json!(DOCK)));
+
+    // Taken out of the dock, and put back.
+    by_dock.give(status(false));
+    wait_until("A by Bluetooth", || plays(&by_pad));
+    wait_until("the window", || shown() == (json!(place), json!(PAD)));
+    by_dock.give(status(true));
+    wait_until("A through the dock again", || plays(&by_dock));
+    drop((node, by_pad, by_dock));
+    main.close();
 }

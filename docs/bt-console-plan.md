@@ -74,6 +74,21 @@ Free range `0xB8`–`0xBC`; converted uses §23's messages.
   which device), then pair.
 - It's a choice under **Plays on**, like a console by USB.
 
+### One console, by USB and by Bluetooth
+
+Asked for on 2027-01-02: a Switch in its dock has a node on its USB, and out of it one by Bluetooth. Built with firmware
+0.27.0 (`web/console_ways.rs`, `config/src/console_names.rs`), not tried on a console yet.
+
+- **One console in the window,** with the way to **use first** on its page (USB unless changed), as a TV box has. Its players
+  are its Bluetooth nodes; `usb` in its saved entry lists the nodes plugged into it. A device set to either way is set to a player.
+- **The order:** the first way, if the console is on there; else the other. With neither, the player's own Bluetooth node, as it
+  can call the console. A way counts as gone after 2 seconds without it.
+- **The way not in use lets go** (`PAD_SET` 5, 5 seconds after): the Switch would keep an idle controller as player 1. A node
+  with older firmware stays connected.
+- **With Bluetooth first,** a player's node calls the console every 30 seconds while it's on USB and somebody is set to play there.
+- **Limits:** the console may ask for the controller again at each change, and it takes some seconds. A node that passes one
+  device on as it is keeps to Bluetooth. Every server needs this version.
+
 ## 6. Buttons that always go to one place
 
 Also asked for on 2027-01-01: a combination that mutes a certain PC, one that pauses the TV box on any controller of a

@@ -6,7 +6,7 @@ import { visibleDevices, realNodes, nodeOf, nodeLabel, playsAt, devLabel, weakLe
 import { members, playOn } from './places.js';
 import { isSoftware } from './wifi.js';
 import { isCrowded } from './pages/nodes.js';
-import { ends, endOf } from './ends.js';
+import { ends, endOf, wayLive } from './ends.js';
 
 export const HUB = 'h:net';
 const LAN = 'n:lan', OUT = 'o:lan'; // in Columns: over the network, without a node
@@ -14,7 +14,7 @@ const LAN = 'n:lan', OUT = 'o:lan'; // in Columns: over the network, without a n
 // How the map is shown, kept in this browser.
 const KEPT = 'blueteeth-map';
 export const view = (() => {
-  const usual = { view: 'net', asleep: false, move: 'timer', simple: false, one: true, room: '' };
+  const usual = { view: 'net', asleep: false, move: 'timer', simple: false, one: true, usb: false, room: '' };
   try { return { ...usual, ...JSON.parse(localStorage.getItem(KEPT)) }; } catch { return usual; }
 })();
 export function setView(change) {
@@ -42,8 +42,9 @@ const computers = (st) => { const all = members(st); return all.length ? all : [
 export const isUp = (m) => m.state === 'this' || m.state === 'connected';
 // `moved`: servers of nodes where a rebalance would put them.
 const serverOf = (st, n, moved) => moved?.get(n.serial) || n.held_by?.id || here(st);
-// A PC's own Bluetooth is part of it, shown as one unless asked otherwise.
-const inPc = (n) => view.one && isSoftware(n);
+// A PC's own Bluetooth is part of it, shown as one unless asked otherwise; the nodes on its USB ports only if asked.
+const inPc = (n) => (isSoftware(n) ? view.one : view.usb && n.plugged_in && n.link !== 'wifi');
+export const nodesIn = (st, k, moved) => realNodes(st).filter((n) => n.plugged_in && inPc(n) && nodeKey(st, n, moved) === k);
 export const nodeKey = (st, n, moved) => (inPc(n) ? 's:' + serverOf(st, n, moved) : 'n:' + n.serial);
 const nodeBy = (st, serial) => realNodes(st).find((n) => n.serial === serial);
 // Its own link to the network: a cable, Wi-Fi, or one it doesn't say (an older version).
@@ -57,7 +58,7 @@ export function wayOf(st, d, moved) {
   if (d.connected) return wayNow(st, d, moved);
   const l = d.last_path, n = l && nodeBy(st, l.node);
   if (!n) return null;
-  const was = { ...d, connected: true, via: null, node: l.node, held_by: { id: l.server }, plays_on: l.plays_on, transport: l.transport, waiting: false, console_full: false };
+  const was = { ...d, connected: true, via: null, node: l.node, held_by: { id: l.server }, plays_on: l.plays_on, transport: l.transport, waiting: false, console_full: false, console_node: null };
   return { ...wayNow(st, was, n.plugged_in ? moved : new Map([[l.node, l.server]])), d, last: l.ago_s };
 }
 function wayNow(st, d, moved) {
@@ -79,7 +80,7 @@ function wayNow(st, d, moved) {
   if (!isTv(to) && !isConsole(to)) { if (all.some((m) => m.id === to)) go(to); return { d, stops, hops, waits: !!d.waiting }; }
   const e = endOf(st, to);
   if (!e) return { d, stops, hops, waits: true };
-  const t = e.t, x = nodeBy(st, e.tv ? t.node : to.slice(5));
+  const t = e.t, x = nodeBy(st, e.tv ? t.node : d.console_node || to.slice(5));
   if (e.tv && (t.way === 'network' || !x)) {
     go(t.network?.server || at);
     stops.push(OUT, 'p:' + e.id);
@@ -88,7 +89,7 @@ function wayNow(st, d, moved) {
     go(serverOf(st, x, moved));
     const how = toNode(x);
     stops.push('o:' + x.serial, 'p:' + e.id);
-    hops.push(Array.isArray(how) ? [how[1], how[0]] : how, e.tv ? 'le' : e.pad ? 'bt' : 'usb');
+    hops.push(Array.isArray(how) ? [how[1], how[0]] : how, e.tv ? 'le' : e.usb.includes(x.serial) ? 'usb' : e.pad ? 'bt' : 'usb');
   }
   return { d, stops, hops, waits: !!(d.waiting || d.console_full), off: !e.on };
 }
@@ -141,7 +142,7 @@ export function nameOf(st, k) {
 export function steps(st, w) {
   const keep = w.stops.map((s, i) => [s, w.hops[i]]), out = [];
   keep.forEach(([s, hop], i) => {
-    const own = view.one && ((hop === 'in' && s[0] === 'n') || (w.hops[i - 1] === 'in' && s[0] === 'o'));
+    const n = /^[no]:/.test(s) && nodeBy(st, s.slice(2)), own = !!n && inPc(n);
     if (own && s[0] === 'n') return;          // its PC follows
     if (own) { out.at(-1)[1] = hop; return; } // its PC came before
     out.push([nameOf(st, s), hop]);
@@ -156,7 +157,7 @@ export function roomOf(st, k) {
   if (k[0] === 'n') return nodeBy(st, id)?.room_id || null;
   if (k[0] === 's') return computers(st).find((m) => m.id === id)?.room_id || null;
   if (k[0] !== 'p') return null;
-  const e = ends(st).find((x) => x.id === id), n = e && nodeBy(st, e.tv ? e.t.node : e.players[0].id.slice(5));
+  const e = ends(st).find((x) => x.id === id), n = e && nodeBy(st, e.tv ? e.t.node : e.usb[0] || e.players[0].id.slice(5)); // a dock stays put
   return n?.room_id || null;
 }
 export const roomName = (st, id) => (id ? roomById(st, id)?.name || 'No room' : 'No room');
@@ -182,9 +183,9 @@ export function graphData(st, moved) {
   };
   const nodes = realNodes(st), all = computers(st);
   for (const m of all) {
-    const own = view.one && nodes.some((n) => isSoftware(n) && n.plugged_in && serverOf(st, n, moved) === m.id);
-    items.push({ k: 's:' + m.id, kind: 'pc' + (own ? ' withnode' : '') + (isUp(m) ? '' : ' away'), name: m.name, of: m,
-      sub: !isUp(m) ? 'Offline' : (m.this ? 'This PC' : m.role === 'client' ? 'Client' : 'Server') + (own ? ' and node' : '') });
+    const own = nodesIn(st, 's:' + m.id, moved), busy = own.filter(isCrowded).length;
+    items.push({ k: 's:' + m.id, kind: 'pc' + (own.length ? ' withnode' : '') + (isUp(m) ? '' : ' away'), name: m.name, of: m,
+      sub: !isUp(m) ? 'Offline' : (m.this ? 'This PC' : m.role === 'client' ? 'Client' : 'Server') + (own.length > 1 ? ' and ' + own.length + ' nodes' : own.length ? ' and node' : '') + (busy ? ', crowded' : '') });
     if (isUp(m)) link(HUB, 's:' + m.id, lineOf(m));
   }
   for (const n of nodes) {
@@ -200,7 +201,11 @@ export function graphData(st, moved) {
     if (e.tv) {
       if (at(e.t.node)) link(at(e.t.node), k, 'le', e.t.way === 'network');
       if (e.t.network) link(HUB, k, 'net', !!at(e.t.node) && e.t.way !== 'network');
-    } else for (const p of e.players) if (at(p.id.slice(5))) link(at(p.id.slice(5)), k, e.pad ? 'bt' : 'usb');
+    } else {
+      const way = (serial, how) => { if (at(serial)) link(at(serial), k, how, e.usb.length > 0 && !wayLive(st, serial)); };
+      for (const s of e.usb) way(s, 'usb');
+      for (const p of e.players) way(p.id.slice(5), e.pad ? 'bt' : 'usb');
+    }
   }
   for (const d of devs) {
     const low = isWeak(d);

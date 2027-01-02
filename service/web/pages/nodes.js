@@ -96,7 +96,7 @@ export function usedFor(st, n) {
   for (const e of ends(st)) {
     if (e.tv) { if (e.t.node === n.serial) return { e, player: 0 }; continue; }
     const i = e.players.findIndex((p) => p.id === 'node:' + n.serial);
-    if (i >= 0) return { e, player: e.players.length > 1 ? i + 1 : 0 };
+    if (i >= 0 || e.usb.includes(n.serial)) return { e, player: i >= 0 && e.players.length > 1 ? i + 1 : 0 };
   }
   return null;
 }

@@ -869,6 +869,12 @@ static uint8_t pad_on_set(const tunnel_frame_t *frame)
     case TUNNEL_PAD_CALL:
         pad_call_until = (pad_now() + PAD_CALL_MS) | 1u; // never 0
         break;
+    case TUNNEL_PAD_LEAVE:
+        pad_call_until = 0;
+        if (!pad_pairs) {
+            pad_hang_up();
+        }
+        break;
     default:
         return TUNNEL_ERROR_TOO_SHORT;
     }

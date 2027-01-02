@@ -416,7 +416,7 @@ fn held(state: &Value, own: &str, homes: &BTreeSet<String>) -> Vec<Held> {
         let Some(at) = plays::plays_at(device, own) else {
             continue; // not connected
         };
-        in_use.extend(place_node(state, &at));
+        in_use.extend(console_node(state, device, &at));
         in_use.extend(node_of(device).map(str::to_owned));
     }
     // Looking for a device or pairing one: it would end with the link.
@@ -449,6 +449,13 @@ fn held(state: &Value, own: &str, homes: &BTreeSet<String>) -> Vec<Held> {
             })
         })
         .collect()
+}
+
+/// The node `device` plays through at `at`, its console or TV box: of a
+/// console's several, the one it goes through now.
+fn console_node(state: &Value, device: &Value, at: &str) -> Option<String> {
+    let now = device["console_node"].as_str().map(str::to_owned);
+    now.or_else(|| place_node(state, at))
 }
 
 /// The node of the console or TV box that `at` is ([`plays::plays_at`]).
@@ -487,7 +494,7 @@ fn count(day: &mut Day, state: &Value, online: &BTreeSet<String>, own: &str, nod
             continue; // a phone: no node to move
         }
         let find = |serial: &str| nodes.iter().find(|n| n.serial == serial);
-        let place = place_node(state, &at);
+        let place = console_node(state, device, &at);
         let (node, at) = match place.as_deref() {
             None => (node, Some(&at)),
             // Straight to the console's node: every server is as good.

@@ -19,6 +19,7 @@ globalThis.window ??= globalThis;
 const { joinSignal } = await import('../web/api.js');
 const { aboutTime, halves, sideOf } = await import('../web/dom.js');
 const { isOlder } = await import('../web/pages/nodes.js');
+const { ends, joined } = await import('../web/ends.js');
 const { createBackend } = await import('../web/demo.js');
 
 test('versions are compared by number', () => {
@@ -48,6 +49,19 @@ test('a pair of Joy-Cons is shown left first', () => {
   const right = { address: 'R', name: 'Joy-Con (R)', settings: { joycon: 'pair' }, pair_with: 'L' };
   assert.equal(sideOf(left), 'left');
   assert.deepEqual(halves({ devices: [left, right] }, right).map((d) => d.address), ['L', 'R']);
+});
+
+test('a console reached both ways is one, whichever it was joined from', () => {
+  const pad = { serial: 'P', name: 'Pad', plugged_in: true, settings: { usb_port: 'bluetooth' }, pad: { link: 'connected' }, console: { connected: true } };
+  const dock = { serial: 'D', name: 'Dock', plugged_in: true, settings: { usb_port: 'console' }, console: { connected: true, on: true } };
+  const st = { nodes: [pad, dock], devices: [], computers: {}, console_names: [] };
+  const apart = ends(st), by = (p) => apart.find((e) => e.pad === p);
+  assert.equal(apart.length, 2);
+  const want = { nodes: ['P'], usb: ['D'] };
+  assert.deepEqual(joined(by(true), ['D'], false), want);
+  assert.deepEqual(joined(by(false), ['P'], true), want);
+  const one = ends({ ...st, console_names: [{ id: 'c', name: 'Switch', kind: 'switch2', ...want }] });
+  assert.deepEqual(one.map((e) => [e.id, e.on, e.usb]), [['con:c', true, ['D']]]);
 });
 
 test('the demo answers what the window asks first', async () => {

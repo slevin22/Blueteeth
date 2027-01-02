@@ -73,11 +73,12 @@ impl Shared {
     /// cell every time, so a converter keeps following the settings.
     #[must_use]
     pub fn tuning_cell(&self, address: &str, config: &Config) -> TuningCell {
-        let tuning = config.tuning(address, &self.computers().own_id());
+        let own_id = self.computers().own_id();
+        let tuning = config.tuning_on(address, &own_id, |node| self.console_way(config, node));
         let mut tools = self.device_tools();
         let cell = tools.tunings.entry(address.to_owned()).or_default();
         cell.set(tuning);
-        cell.set_actions(config.actions(address, &self.computers().own_id()));
+        cell.set_actions(config.actions(address, &own_id));
         cell.clone()
     }
 
@@ -86,7 +87,7 @@ impl Shared {
     pub fn live_settings_changed(&self, config: &Config) {
         let own_id = self.computers().own_id();
         for (address, cell) in &self.device_tools().tunings {
-            cell.set(config.tuning(address, &own_id));
+            cell.set(config.tuning_on(address, &own_id, |node| self.console_way(config, node)));
             cell.set_actions(config.actions(address, &own_id));
         }
         self.tv_keys_changed(config);

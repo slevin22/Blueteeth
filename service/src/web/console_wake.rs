@@ -144,12 +144,29 @@ impl Shared {
         let Some(serial) = crate::console::node_of(plays_on) else {
             return;
         };
-        self.pads().call(serial, Instant::now());
-        let wake = self.config().console_wake.get(serial).cloned();
-        let Some(call) = wake.and_then(|wake| wake.call()) else {
+        let (ways, way) = {
+            let config = self.config();
+            let console = config.console_of_ways(serial);
+            let all = console.map(|c| c.all().cloned().collect());
+            (all, self.console_way(&config, serial))
+        };
+        self.pads().call(&way, Instant::now());
+        // However the console is reached, one of its nodes knows its call.
+        let ways: Vec<String> = ways.unwrap_or_else(|| vec![serial.to_owned()]);
+        let found = {
+            let config = self.config();
+            let mut calls = ways.iter().filter_map(|node| {
+                let call = config.console_wake.get(node)?.call()?;
+                Some((node.clone(), call))
+            });
+            calls.next()
+        };
+        let Some((serial, call)) = found else {
             return;
         };
-        if self.console_is_awake(serial) != Some(false) {
+        let serial = serial.as_str();
+        let awake = |node: &String| self.console_is_awake(node) == Some(true);
+        if self.console_is_awake(serial) != Some(false) || ways.iter().any(awake) {
             return;
         }
         {

@@ -161,8 +161,8 @@ profile it uses is chosen on its page, with a link to the profile.
   (`places.js roomPicker`).
 - **Links go both ways** (`links.js linkTo`): if A's page links to B, B's links to A. Following one shows
   "← Back to …" until another page is opened. Help, menus, tabs, and a list with its own items don't.
-- **A link takes no line of its own** (owner, 2027-01-01). What is chosen in a control opens from a button joined to it
-  (`joined`, `opens`); a readout opens where it's from (`tile`); a name in a sentence is the link; the map is an icon
+- **A link takes no line of its own** (owner, 2027-01-01). What is chosen in a control opens from a button beside it, with
+  a gap so that it isn't taken for a part of the control (`joined`, `opens`); a readout opens where it's from (`tile`); a name in a sentence is the link; the map is an icon
   beside the name (`onMap`). Rows of buttons are for what you do, not where you can go. Links to a page in general,
   which the menu has too, are left out.
 - **Every list** is drawn by `listing.js`: search and filters from 8 rows, Group by and Columns always, kept in the
@@ -176,7 +176,8 @@ profile it uses is chosen on its page, with a link to the profile.
 `pages/map.js` the page.
 
 - **Views:** by connection, by room, floor plan, columns. Under **Options**: devices that are asleep, movement,
-  simple lines for a large home, and a PC and its own node as one (on by default; a ring and a small hexagon).
+  simple lines for a large home, a PC and its own Bluetooth as one (on by default; a ring and a small hexagon), and a PC
+  and the nodes on its USB ports as one, drawn the same way (off by default).
 - **Each device has a colour and a line of its own** along its whole way. The line says what carries it: long
   dashes Bluetooth Classic, short ones Bluetooth LE, a whole line USB, a double line a network cable, dots Wi-Fi,
   dash and dot a network of a kind Blueteeth can't tell (a TV box, a server of an older version). A weak signal is

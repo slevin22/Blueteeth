@@ -1886,7 +1886,8 @@ Another identity than before (`neutral` doesn't count) restarts Bluetooth, and t
 
 ```text
 0  1  action   1 pair: forget the receiver it has, and let a new one pair; 2 stop pairing; 3 forget the receiver;
-               4 somebody plays: call the receiver for 10 s if it isn't connected
+               4 somebody plays: call the receiver for 10 s if it isn't connected;
+               5 disconnect from the receiver and keep it, as who plays there has another way (firmware 0.27.0)
 then only for 1:
 1  2  seconds  how long a receiver may pair, 10 to 600
 ```

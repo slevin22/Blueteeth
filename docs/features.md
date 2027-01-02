@@ -15,6 +15,8 @@ window. **New** means built and tested on a PC, but not yet tried on real hardwa
 - **Consoles:** a node plugged into a Nintendo Switch is up to four wired controllers
   ([how](console-usb-plan.md)). It can also show itself as controllers of some older consoles. *Those are new.*
 - **Consoles without a cable:** a node can be one Bluetooth controller ([how](bt-console-plan.md)). *New.*
+- **One console, two ways:** a Switch by USB in its dock and by Bluetooth out of it is one console, with the way to use
+  first. *New.*
 - **TVs and TV boxes:** Google TV or Android TV, through a node by Bluetooth, or over your network for keys
   only ([how](tv-plan.md)). Apple TV, Fire TV, and Samsung, LG, Hisense and Roku TVs too, *none of them tried on a
   real one yet*.

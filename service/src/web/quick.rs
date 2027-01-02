@@ -466,6 +466,8 @@ impl Shared {
         let consoles = self.consoles().connected().into_iter();
         let others = self.computers().remote_consoles().into_iter();
         let consoles = consoles.chain(others.map(|(serial, _)| serial));
+        // And players that reach theirs by another node.
+        let consoles = consoles.chain(self.ways.moved());
         online.extend(consoles.map(|serial| format!("node:{serial}")));
         let tvs = plays::list(&state["tvs"]).iter();
         let ready = tvs.filter(|tv| tv["ready"] == true);

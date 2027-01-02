@@ -152,6 +152,9 @@ const bugs=[
 ["low", "2027-01-01", "A Home Assistant command sent at the very moment its broker drops the connection can be lost"]];
 // [day, 1 if it waits to be tried, what]
 const done=[
+["2027-01-02", 1, "One console reached two ways, such as a Switch by USB in its dock and by Bluetooth out of it: one console in the window, with the way to use first. Blueteeth changes over by itself. Needs node firmware 0.27.0. Not in a release yet"],
+["2027-01-02", 0, "The map can draw a PC and the nodes on its USB ports as one (Options, off by default). Not in a release yet"],
+["2027-01-02", 0, "A node that is a console’s Bluetooth controller is no longer offered for pairing devices, nor blamed on its firmware: the window says what it’s used for. Not in a release yet"],
 ["2027-01-01", 0, "1.0.0 released: the same program as 0.9.8-dev.126, with node firmware 0.26.1"],
 ["2027-01-01", 1, "Samsung, LG, Hisense, Roku, Fire TV and Apple TV as places to play, as remotes only: no games or mouse, except on Fire TV, which goes over Bluetooth. None of them tried on a real TV. Newer Hisense TVs (VIDAA) can’t be added. In 0.9.8-dev.126"],
 ["2027-01-01", 1, "A phone as a TV’s remote: from the TV’s page, or Devices → Pair → Phone. It shows only the buttons that TV takes, and can press nothing else. In 0.9.8-dev.126"],
@@ -699,6 +702,7 @@ addEventListener('hashchange',tab);tab();
 // Newest first. An id never changes: the log and deletions are kept under it. why: what Claude is needed for; claude: Claude
 // can do it without the owner, and how.
 const tests=[
+{"id": "console-two-ways", "title": "A Switch in its dock and out of it (node firmware 0.27.0)", "how": "Not in a release yet. Needs a node in the dock’s USB, one paired with the Switch by Bluetooth, and a third for the controller. On the console’s page, choose the other one under Is it also one of these? Play docked, take the Switch out, press a button and wait some seconds, then put it back. Note how long each change takes, and whether the Switch asks for the controller again."},
 {"id": "phone-remote", "title": "A phone as the Google TV’s remote (0.9.8-dev.126)", "how": "Update every server first. On the phone, open Blueteeth, go to Devices, choose the TV and press Open its remote here. Move through the menus, hold an arrow, change the volume, then lock the phone for ten minutes and try again. Tell Claude about any button that does nothing"},
 {"id": "audit-0-9-8-dev-119", "title": "After the audit (0.9.8-dev.119)", "how": "Update every server from the window, then the nodes to firmware 0.26.1. Play a few minutes with a controller through a Wi-Fi node, on the TV box too, and wake a Joy-Con 2 in another room. Tell Claude about anything that worked before and doesn’t now"},
 {"id": "bt-console-0-26-0", "title": "Console mode over Bluetooth (0.9.8-dev.110)", "how": "Needs two nodes, one of them with firmware 0.26.0. On that node’s page, open Bluetooth controller and turn it on, then pair it on the Switch 2. Send a controller there with Plays on. Tell Claude whether it pairs, whether all buttons and sticks work, and whether it comes back after the console slept"},

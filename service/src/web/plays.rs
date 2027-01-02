@@ -207,8 +207,15 @@ impl Shared {
                 _ => None,
             });
         let nodes = list(&state["nodes"]).iter().filter(|_| !client);
+        // Of a console with two ways, its players.
+        let config = self.config().clone();
         let consoles = nodes
             .filter(|n| n["console"]["connected"] == true)
+            .filter(|n| {
+                n["serial"]
+                    .as_str()
+                    .is_some_and(|s| config.player_node(s) == s)
+            })
             .filter_map(|n| Some((format!("node:{}", n["serial"].as_str()?), named(n))));
         let tvs = list(&state["tvs"]).iter().filter(|_| !client);
         let tvs = tvs

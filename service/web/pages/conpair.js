@@ -4,7 +4,7 @@
 import { store, emit, setNodeSettings, askPad, saveConsole } from '../api.js';
 import { h, group, choose, note, notice, saveFailed, nodeLabel, nodeBySerial, realNodes, isPadNode, devLabel, visibleDevices, isSound } from '../dom.js';
 import { cant, cantPass, pairing } from '../pads.js';
-import { ends, endHref, endOf, KINDS } from '../ends.js';
+import { ends, endHref, endOf, joined, KINDS } from '../ends.js';
 import { linkTo } from '../links.js';
 import { presets, presetText, presetLimit } from './consoles.js';
 
@@ -34,9 +34,9 @@ async function start(st, f, serial) {
   const n = nodeBySerial(st, serial);
   const usb = f.way === 'usb';
   const ok = await setNodeSettings(serial, usb ? { usb_port: 'console', ...((n.settings?.keys || []).includes(PRESETS_KEY) && f.preset ? { console_preset: f.preset } : {}) } : { usb_port: 'bluetooth' });
-  const own = end ? end.players.map((p) => p.id.slice(5)) : [];
   const kind = usb ? (/^switch2?$/.test(f.preset || '') ? f.preset : 'other') : f.kind;
-  const saved = ok && await (end?.named ? saveConsole(end.named, { nodes: [...own, serial] }) : saveConsole(null, { name: end ? end.name.slice(0, 40) : name, kind: end ? end.kind : kind, nodes: [...own, serial] }));
+  const nodes = end ? joined(end, [serial], !usb) : { nodes: [serial] };
+  const saved = ok && await (end?.named ? saveConsole(end.named, nodes) : saveConsole(null, { name: end ? end.name.slice(0, 40) : name, kind: end ? end.kind : kind, ...nodes }));
   f.busy = false;
   if (saved && store.ui.conPair === f) { f.step = 'pair'; f.ask = true; }
   emit();
@@ -47,7 +47,7 @@ function waiting(st, f) {
   const n = nodeBySerial(st, f.node);
   const end = endOf(st, 'node:' + f.node);
   const title = h('h2', { id: 'cn-h', class: 'h2' }, 'Pair ' + (end?.name || f.name));
-  const done = (text) => [title, h('p', { class: 'nomar', role: 'status' }, text + ' Now choose it under Plays on, for each device that should play there.'),
+  const done = (text) => [title, h('p', { class: 'nomar', role: 'status' }, text + (end?.usb.length ? ' Which way goes first is on its page. Devices that play there already need nothing.' : ' Now choose it under Plays on, for each device that should play there.')),
     h('div', null, h('button', { type: 'button', class: 'pri', onclick: () => { stop(); location.hash = end ? endHref(end) : '#/devices'; } }, 'Done'))];
   const wait = (text) => [title, h('p', { class: 'inl nomar', role: 'status' }, h('span', { class: 'spin', 'aria-hidden': 'true' }), ' ' + text)];
   const leave = h('div', { class: 'wrap gap8' }, h('button', { type: 'button', class: 'act', onclick: () => { stop(); location.hash = end ? endHref(end) : '#/devices'; } }, 'Do this later'), h('span', { class: 'sm muted' }, 'It’s in Devices already, where you can go on or forget it.'));
@@ -60,6 +60,9 @@ function waiting(st, f) {
   const pad = n.pad;
   if (!n.plugged_in || !isPadNode(n) || !pad?.link || pad.link === 'starting') return [wait(nodeLabel(n) + ' restarts…'), leave];
   if (pad.link === 'connected') return done('It’s connected.');
+  // Reached by USB meanwhile, it leaves again soon.
+  if (pad.link === 'pairing') f.paired = true;
+  if (pad.link === 'away' && f.paired) return done('It’s paired.');
   // Each asked for once: the device it's to be, then pairing.
   if (f.as && pad.device !== f.as) {
     if (f.be !== f.as) { f.be = f.as; setTimeout(() => askPad(n.serial, { action: 'be', device: f.as })); }
@@ -80,9 +83,10 @@ export function conPair(st) {
   const nodes = choices(st, f.way);
   const able = nodes.filter(([, why]) => !why);
   const serial = able.some(([n]) => n.serial === f.node) ? f.node : able[0]?.[0].serial;
-  const same = ends(st).filter((e) => !e.tv && e.pad && e.players.length < 8);
-  const join = !usb && same.some((e) => e.id === f.join) ? f.join : f.join = 'new';
-  const joined = same.find((e) => e.id === join);
+  // Another player, or the other way to it.
+  const same = ends(st).filter((e) => !e.tv && (usb ? e.pad && e.usb.length < 4 : e.pad ? e.players.length < 8 : e.players.length <= 4));
+  const join = same.some((e) => e.id === f.join) ? f.join : f.join = 'new';
+  const to = same.find((e) => e.id === join);
   const all = presets(st);
   if (usb && !all.some((p) => p.id === f.preset)) f.preset = all[0]?.id || null;
   const preset = all.find((p) => p.id === f.preset);
@@ -91,16 +95,16 @@ export function conPair(st) {
   const there = st.devices.filter((d) => d.connected && d.node === serial).length;
   const col = (...x) => h('div', { class: 'colc' }, ...x);
   return box(
-    h('h2', { id: 'cn-h', class: 'h2' }, joined ? 'Add a player to ' + joined.name : 'Pair a console'),
+    h('h2', { id: 'cn-h', class: 'h2' }, to ? (to.pad && !usb ? 'Add a player to ' : usb ? 'Reach by USB too: ' : 'Reach by Bluetooth too: ') + to.name : 'Pair a console'),
     h('div', { class: 'cols' },
       col(h('p', { class: 'lbl' }, 'How'), group({ label: 'How', value: f.way, onPick: (way) => set({ way, join: 'new' }), options: [['bluetooth', 'Bluetooth'], ['usb', 'USB']] }),
         note(usb ? 'A node plugs into the console’s USB port. One node can be several players.' : 'No cable. One player per node. Also for a TV or another PC.')),
       usb ? col(h('label', { for: 'cn-preset', class: 'lbl block' }, 'What it is'), choose({ id: 'cn-preset', label: 'What it is', value: f.preset, onPick: (v) => set({ preset: v }), options: all.map((p) => [p.id, p.name]) }),
         note((preset ? 'The node shows itself as ' + presetText(preset) + '. ' : '') + 'Xbox and PlayStation 4 and 5 only take controllers with their maker’s chip.'), preset && presetLimit(preset) ? notice(presetLimit(preset)) : null)
-        : joined ? null : col(h('label', { for: 'cn-kind', class: 'lbl block' }, 'What it is'), choose({ id: 'cn-kind', label: 'What it is', value: f.kind, onPick: (kind) => set({ kind }), options: KINDS }), note('Blueteeth can’t tell, so you say.'))),
+        : to ? null : col(h('label', { for: 'cn-kind', class: 'lbl block' }, 'What it is'), choose({ id: 'cn-kind', label: 'What it is', value: f.kind, onPick: (kind) => set({ kind }), options: KINDS }), note('Blueteeth can’t tell, so you say.'))),
     h('div', { class: 'cols' },
-      !usb && same.length ? col(h('label', { for: 'cn-join', class: 'lbl block' }, 'Is it one you have already?'), choose({ id: 'cn-join', label: 'Is it one you have already?', value: join, onPick: (v) => set({ join: v }),
-        options: [['new', 'No, a new one'], ...same.map((e) => [e.id, e.name + ', another player'])] }), note('So two nodes on one console show as one console with two players.')) : null,
+      same.length ? col(h('label', { for: 'cn-join', class: 'lbl block' }, 'Is it one you have already?'), choose({ id: 'cn-join', label: 'Is it one you have already?', value: join, onPick: (v) => set({ join: v }),
+        options: [['new', 'No, a new one'], ...same.map((e) => [e.id, e.name + (usb ? ', by USB too' : e.pad ? ', another player' : ', by Bluetooth too')])] }), note(to?.pad && !usb ? 'So two nodes on one console show as one console with two players.' : usb || to ? 'Such as a Switch by USB in its dock, and by Bluetooth out of it. Blueteeth then changes over by itself.' : 'Choose it for another player, or if you reach it another way too.')) : null,
       col(h('label', { for: 'cn-node', class: 'lbl block' }, 'Node'), nodes.length ? choose({ id: 'cn-node', label: 'Node', value: serial, onPick: (v) => set({ node: v }), options: [...(serial ? [] : [['', 'No node can do it now']]), ...nodes.map(([n, why]) => [n.serial, nodeLabel(n), why])] }) : h('p', { class: 'nomar' }, 'No node is free.'),
         note(usb ? 'It needs Wi-Fi, which is then the only way to reach it.' : 'It takes no controllers itself meanwhile, so you need another node for those.'))),
     !usb ? h('div', null, h('p', { class: 'lbl' }, 'What it sees'),

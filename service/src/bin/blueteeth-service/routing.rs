@@ -5,6 +5,7 @@ use std::sync::mpsc::Sender;
 use std::time::Instant;
 
 use blueteeth::computers::{Route, Target, DEFAULT, THIS};
+use blueteeth::console::node_of;
 use blueteeth::hex::address_text as address;
 use blueteeth::profile::switch::Role;
 use blueteeth::profile::{self, Choices};
@@ -89,6 +90,14 @@ pub(crate) fn target_for(
         let config = options.shared.config();
         return match by {
             Some(server) => computers.target_on(&config, server, Instant::now()),
+            None => Target::Here,
+        };
+    }
+    // Of a console with two ways, the server whose node is the way now.
+    if let Some(serial) = node_of(&set).filter(|s| config.console_of_ways(s).is_some()) {
+        let way = options.shared.console_way(&config, serial);
+        return match computers.holder_of_console(&way) {
+            Some(holder) => computers.target_on(&config, holder, Instant::now()),
             None => Target::Here,
         };
     }

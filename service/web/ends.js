@@ -1,8 +1,9 @@
 // TVs and consoles: where devices can play besides the PCs, as the Devices page lists them and shows one
 // (docs/gui-plan.md §3.2). A TV box is its own thing (pages/tvs.js). A console is what one or more nodes are
-// controllers of, by USB or Bluetooth; nodes the owner said are on one console are one here.
+// controllers of, by USB or Bluetooth; nodes the owner said are on one console are one here. One can have both ways
+// (service: web/console_ways.rs): `players` are its Bluetooth nodes then, and `usb` the serials of those plugged in.
 import { store, emit, patchDevice, saveConsole, removeConsole, setNodeSettings, isAdmin } from './api.js';
-import { h, mark, choose, note, confirmBox, saveFailed, savedBadge, devLabel, visibleDevices, nodeBySerial, nodeLabel, consoles, consoleOf, cantPlayOn, isSound, icon } from './dom.js';
+import { h, mark, choose, group, note, confirmBox, saveFailed, savedBadge, devLabel, visibleDevices, nodeBySerial, nodeLabel, consoles, consoleOf, cantPlayOn, isPadNode, isSound, icon } from './dom.js';
 import { listing } from './listing.js';
 import { linkTo } from './links.js';
 import { padCard } from './pads.js';
@@ -18,18 +19,21 @@ const PICS = {
 };
 export const endIcon = (e, size = 22) => icon(PICS[e.tv ? 'tv' : e.kind] || PICS.console, size);
 
+// Whether a console is there by this node, and on.
+export const wayLive = (st, serial) => { const n = nodeBySerial(st, serial); return isPadNode(n) ? n.pad?.link === 'connected' : !!n?.console?.connected && (n.console.awake ?? n.console.on) !== false; };
+
 // Every TV and console: { id, name, tv | players: the nodes' places (dom.js consoles), kind, on }.
 export function ends(st) {
   const all = consoles(st);
   const one = (id, players, c) => {
-    const pad = players.some((p) => p.pad);
+    const pad = players.some((p) => p.pad), usb = (c?.usb || []).filter((s) => nodeBySerial(st, s));
     const n = nodeBySerial(st, players[0].id.slice(5));
     const preset = !pad && n ? presetOf(st, n) : null;
     const kind = c?.kind || (/^switch2?$/.test(preset?.id || '') ? preset.id : 'other');
-    return { id, named: c?.id || null, name: c?.name || players[0].name, kind, players, pad,
+    return { id, named: c?.id || null, name: c?.name || players[0].name, kind, players, pad, usb, first: c?.bluetooth_first ? 'bluetooth' : 'usb',
       label: c && kind !== 'other' ? KINDS.find(([k]) => k === kind)[1] : preset?.name || (pad ? 'Console, TV or PC' : 'Console'),
-      on: players.some((p) => (p.pad ? nodeBySerial(st, p.id.slice(5))?.pad?.link === 'connected' : p.state === 'connected')),
-      reached: (pad ? 'Bluetooth' : 'USB') + (players.length > 1 ? ', ' + players.length + ' players' : '') };
+      on: usb.some((s) => wayLive(st, s)) || players.some((p) => (p.pad || usb.length ? wayLive(st, p.id.slice(5)) : p.state === 'connected')),
+      reached: (usb.length ? (c.bluetooth_first ? 'Bluetooth first, then USB' : 'USB first, then Bluetooth') : pad ? 'Bluetooth' : 'USB') + (players.length > 1 ? ', ' + players.length + ' players' : '') };
   };
   const named = (st.console_names || []).map((c) => { const players = c.nodes.map((s) => all.find((p) => p.id === 'node:' + s)).filter(Boolean); return players.length ? one('con:' + c.id, players, c) : null; }).filter(Boolean);
   const alone = all.filter((p) => !consoleOf(st, p.id.slice(5))).map((p) => one(p.id, [p], null));
@@ -38,7 +42,7 @@ export function ends(st) {
   return boxes.concat(named, alone);
 }
 // The page of the TV or console that the place `id` (as "Plays on" has it) is, or null.
-export const endOf = (st, id) => ends(st).find((e) => e.id === id || (e.players || []).some((p) => p.id === id)) || null;
+export const endOf = (st, id) => ends(st).find((e) => e.id === id || (e.players || []).some((p) => p.id === id) || (e.usb || []).some((s) => 'node:' + s === id)) || null;
 export const endHref = (e) => '#/devices/' + encodeURIComponent(e.id);
 const placesOf = (e) => (e.tv ? [e.id] : e.players.map((p) => p.id));
 const setHere = (st, e) => { const ids = placesOf(e); return visibleDevices(st).filter((d) => ids.includes(d.settings?.computer)); };
@@ -93,12 +97,42 @@ export function playingThere(st, spots, label) {
 const keep = (e, change) => saveConsole(e.named, e.named ? change : { name: e.name.slice(0, 40), kind: e.kind, nodes: e.players.map((p) => p.id.slice(5)), ...change })
   .then((r) => { if (r?.id && !e.named) location.hash = '#/devices/con:' + r.id; });
 
-// A node stops being a console's, and the console goes with its last one.
+// A node stops being a console's.
 async function letGo(e, serial) {
-  const last = e.players.length < 2;
-  if (!await setNodeSettings(serial, { usb_port: 'computer' })) return;
-  if (e.named) await (last ? removeConsole(e.named) : saveConsole(e.named, { nodes: e.players.map((p) => p.id.slice(5)).filter((s) => s !== serial) }));
-  if (last) location.hash = '#/devices';
+  if (!await setNodeSettings(serial, { usb_port: 'computer' }) || !e.named) return;
+  const nodes = e.players.map((p) => p.id.slice(5)).filter((s) => s !== serial), usb = e.usb.filter((s) => s !== serial);
+  await saveConsole(e.named, nodes.length ? { nodes, usb } : { nodes: usb, usb: [] });
+}
+// The console is forgotten, with all its nodes.
+async function forget(e) {
+  for (const s of serialsOf(e)) if (!await setNodeSettings(s, { usb_port: 'computer' })) return;
+  if (e.named) await removeConsole(e.named);
+  location.hash = '#/devices';
+}
+const serialsOf = (e) => e.players.map((p) => p.id.slice(5)).concat(e.usb);
+
+// ---------- reached both ways ----------
+// What saving `e` and a console or node reached the other way as one takes.
+export const joined = (e, serials, pad) => {
+  const own = e.players.map((p) => p.id.slice(5));
+  return pad ? (e.pad ? { nodes: own.concat(serials), usb: e.usb } : { nodes: serials, usb: own }) : { nodes: own, usb: e.usb.concat(serials) };
+};
+// Which way goes first, or what it could be made one with.
+function waysPart(st, e, may) {
+  if (e.usb.length) {
+    const by = e.usb.some((s) => wayLive(st, s)) && !(e.first === 'bluetooth' && e.players.some((p) => wayLive(st, p.id.slice(5)))) ? 'USB' : e.players.some((p) => wayLive(st, p.id.slice(5))) ? 'Bluetooth' : null;
+    return h('div', null, h('p', { class: 'lbl' }, 'Use first'),
+      group({ label: 'Which way to use first', disabled: !may, value: e.first, onPick: (first) => saveConsole(e.named, { bluetooth_first: first === 'bluetooth' }), options: [['usb', 'USB'], ['bluetooth', 'Bluetooth']] }),
+      note((e.first === 'usb' ? 'Bluetooth is used only while the console isn’t on by USB, such as out of its dock.' : 'USB is used only while Bluetooth isn’t connected.') + (by ? ' Using ' + by + ' now.' : ' It’s off, asleep or out of reach now.')),
+      note('Blueteeth changes over by itself, which takes some seconds. The console may ask for the controller again then: press a button on it.'),
+      e.players.some((p) => p.only) ? note('A node that passes one device on as it is always uses Bluetooth.') : null);
+  }
+  const others = may ? ends(st).filter((o) => !o.tv && o.id !== e.id && o.pad !== e.pad && !o.usb.length && (e.pad ? o : e).players.length <= 4) : [];
+  if (!others.length) return null;
+  return h('div', null, h('label', { for: 'end-same', class: 'lbl block' }, 'Is it also one of these?'),
+    choose({ id: 'end-same', label: 'Is it also one of these?', value: '', options: [['', 'No'], ...others.map((o) => [o.id, o.name + ', by ' + (o.pad ? 'Bluetooth' : 'USB')])],
+      onPick: (id) => { const o = others.find((x) => x.id === id); if (o) keep(e, joined(e, serialsOf(o), o.pad)); } }),
+    note('For one console reached both ways, such as a Switch by USB in its dock and by Bluetooth out of it. They become one here, and you choose which way goes first.'));
 }
 
 function consolePage(st, e) {
@@ -106,8 +140,8 @@ function consolePage(st, e) {
   const asking = store.ui.endForget === e.id;
   const ask = (on) => { store.ui.endForget = on ? e.id : null; emit(); };
   const node = (p) => nodeBySerial(st, p.id.slice(5));
-  const offline = e.players.map(node).filter((n) => !n?.plugged_in);
-  const body = (n) => (e.pad ? padCard(st, n) : usbPort(st, n, n.settings || { keys: [] }, (o) => setNodeSettings(n.serial, o)));
+  const offline = serialsOf(e).filter((s) => !nodeBySerial(st, s)?.plugged_in);
+  const body = (n) => (isPadNode(n) ? padCard(st, n) : usbPort(st, n, n.settings || { keys: [] }, (o) => setNodeSettings(n.serial, o)));
   return h('section', { class: 'panel c-tr detail stackg', 'aria-labelledby': 'end-h', 'data-key': e.id },
     endTop({ ...e, own: e.name, may, kind: e.label, key: 'console', save: (name) => keep(e, { name }) }),
     playingThere(st, e.players, e.name),
@@ -115,17 +149,22 @@ function consolePage(st, e) {
     h('div', null, choose({ label: 'What it is', value: e.named ? e.kind : '', disabled: !may, onPick: (kind) => keep(e, { kind }), options: [...(e.named ? [] : [['', 'Not said yet']]), ...KINDS] }),
       note('For its picture and name here only.' + (e.pad ? ' Blueteeth can’t tell what is at the other end.' : ''))),
     h('h3', { class: 'h3 part' }, 'How it’s reached'),
-    e.pad ? note('By Bluetooth. Each player needs a node of its own.') : null,
+    waysPart(st, e, may),
+    e.usb.map((s) => { const n = nodeBySerial(st, s); return h('div', { class: 'raisedbox stackg', 'data-key': 'usb:' + s },
+      h('div', { class: 'between wrap gap8' }, h('p', { class: 'strong500 nomar' }, 'By USB: ', linkTo('#/nodes/' + encodeURIComponent(s), nodeLabel(n), e.name)),
+        may ? h('button', { type: 'button', class: 'act', title: 'It shows as a console of its own again', onclick: () => saveConsole(e.named, { usb: e.usb.filter((x) => x !== s) }) }, 'Separate') : null),
+      n.plugged_in ? may ? body(n) : null : h('p', { class: 'sm muted nomar' }, 'The node is offline. In a dock without power that’s normal.')); }),
+    e.pad ? note('By Bluetooth, each player needs a node of its own.') : null,
     e.players.map((p, i) => { const n = node(p); return n ? h('div', { class: 'raisedbox stackg', 'data-key': p.id },
-      h('div', { class: 'between wrap gap8' }, h('p', { class: 'strong500 nomar' }, e.players.length > 1 ? 'Player ' + (i + 1) + ': ' : 'Node: ', linkTo('#/nodes/' + encodeURIComponent(n.serial), nodeLabel(n), e.name)),
-        may && e.players.length > 1 ? h('button', { type: 'button', class: 'act danger', onclick: () => letGo(e, n.serial) }, 'Remove this player') : null),
+      h('div', { class: 'between wrap gap8' }, h('p', { class: 'strong500 nomar' }, e.players.length > 1 ? 'Player ' + (i + 1) + ': ' : e.usb.length ? 'By Bluetooth: ' : 'Node: ', linkTo('#/nodes/' + encodeURIComponent(n.serial), nodeLabel(n), e.name)),
+        may && (e.players.length > 1 || e.usb.length) ? h('button', { type: 'button', class: 'act danger', disabled: !n.plugged_in, onclick: () => letGo(e, n.serial) }, e.players.length > 1 ? 'Remove this player' : 'Remove') : null),
       n.plugged_in ? may ? body(n) : null : h('p', { class: 'sm muted nomar' }, 'The node is offline, so nothing plays there.')) : null; }),
     may && e.pad && e.players.length < 8 ? h('div', null, linkTo('#/pair/console', 'Add a player…', e.name, { cls: 'act', before: () => { store.ui.conPair = { way: 'bluetooth', join: e.id }; } })) : null,
     saveFailed(store, 'console'),
     may ? h('div', { class: 'actions' }, asking ? confirmBox({ id: 'fgcon', title: 'Forget ' + e.name + '?', yes: 'Forget',
-      why: (e.players.length > 1 ? 'Its nodes restart and are' : 'Its node restarts and is') + ' normal again, and devices that play there play on a PC, or wait.' + (e.pad ? ' Remove the controller from its own list too.' : ''),
-      onYes: async () => { ask(false); for (const p of e.players) await letGo({ ...e, players: e.players.length > 1 && p !== e.players.at(-1) ? e.players.slice(e.players.indexOf(p)) : [p] }, p.id.slice(5)); }, onNo: () => ask(false) })
-      : h('button', { type: 'button', class: 'act danger right', disabled: !!offline.length, title: offline.length ? 'Its node has to be connected' : null, onclick: () => ask(true) }, 'Forget…')) : null);
+      why: (serialsOf(e).length > 1 ? 'Its nodes restart and are' : 'Its node restarts and is') + ' normal again, and devices that play there play on a PC, or wait.' + (e.pad ? ' Remove the controller from its own list too.' : ''),
+      onYes: () => { ask(false); forget(e); }, onNo: () => ask(false) })
+      : h('button', { type: 'button', class: 'act danger right', disabled: !!offline.length, title: offline.length ? (serialsOf(e).length > 1 ? 'All its nodes have' : 'Its node has') + ' to be connected' : null, onclick: () => ask(true) }, 'Forget…')) : null);
 }
 
 export const endPage = (st, e) => (e.tv ? tvPage(st, e.t) : consolePage(st, e));

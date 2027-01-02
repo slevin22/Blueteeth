@@ -1540,13 +1540,20 @@ impl Config {
     /// profile is the one for this computer, `own_id`.
     #[must_use]
     pub fn tuning(&self, address: &str, own_id: &str) -> Tuning {
+        self.tuning_on(address, own_id, str::to_owned)
+    }
+
+    /// [`Self::tuning`], where the node that a device set to a console's node
+    /// goes through is the one that `way` names.
+    #[must_use]
+    pub fn tuning_on(&self, address: &str, own_id: &str, way: impl Fn(&str) -> String) -> Tuning {
         let c = &self.settings.controllers;
         let own = self.devices.get(address);
         let idle = own.and_then(|d| d.idle_minutes).unwrap_or(c.idle_minutes);
         let layout = own.and_then(|d| d.nintendo_layout.as_ref());
         let by_label = layout.unwrap_or(&c.nintendo_layout) == "label";
         let node = own.and_then(|d| crate::console::node_of(&d.computer));
-        let console = self.console_options(node.unwrap_or_default());
+        let console = self.console_options(&node.map(way).unwrap_or_default());
         Tuning {
             deadzone: own.and_then(|d| d.deadzone).unwrap_or(c.deadzone),
             rumble: own.and_then(|d| d.rumble).unwrap_or(c.rumble),

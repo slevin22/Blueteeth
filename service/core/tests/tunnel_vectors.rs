@@ -471,6 +471,7 @@ fn sound_vectors_decode_to_the_documented_fields() {
     let set = |set| Message::PadSet(set);
     assert_eq!(decode("pad_set_pair"), set(PadSet::Pair(120)));
     assert_eq!(decode("pad_set_call"), set(PadSet::Call));
+    assert_eq!(decode("pad_set_leave"), set(PadSet::Leave));
     let converted = Message::PadIdentity(PadIdentity::Converted);
     assert_eq!(decode("pad_identity_converted"), converted);
     let Message::PadIdentity(PadIdentity::AsIs(device)) = decode("pad_identity_as_is") else {

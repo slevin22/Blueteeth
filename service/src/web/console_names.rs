@@ -1,6 +1,6 @@
 //! What the nodes that are controllers play on, by name
 //! ([`crate::console_names`]): `POST /api/v1/console-names` `{"name", "kind",
-//! "nodes"}` adds one (answers `{"id"}`), `PATCH` and `DELETE
+//! "nodes", "usb", "bluetooth_first"}` adds one (answers `{"id"}`), `PATCH` and `DELETE
 //! /api/v1/console-names/<id>` change and remove it. Removing one only takes
 //! its name away: its nodes stay what they are.
 
@@ -20,8 +20,11 @@ fn no_such() -> Refused {
 /// The consoles, as the state lists them.
 pub(super) fn names_json(config: &Config) -> Value {
     let all = config.console_names.iter();
-    all.map(|(id, one)| json!({"id": id, "name": one.name, "kind": one.kind, "nodes": one.nodes}))
-        .collect()
+    all.map(|(id, one)| {
+        json!({"id": id, "name": one.name, "kind": one.kind, "nodes": one.nodes,
+        "usb": one.usb, "bluetooth_first": one.bluetooth_first})
+    })
+    .collect()
 }
 
 impl Shared {

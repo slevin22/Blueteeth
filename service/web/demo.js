@@ -329,14 +329,20 @@ export function createBackend() {
       const box = state.nodes.find((n) => want === 'node:' + n.serial && n.console?.connected && !d.held_by);
       const tv = state.tvs.find((t) => want === 'tv:' + t.id);
       if (d.connected && tv) { d.plays_on = want; d.plays_on_name = tv.name; d.waiting = !tv.ready; d.busid = null; }
-      if (d.connected && box) { d.plays_on = want; d.plays_on_name = box.name; }
+      d.console_node = null;
+      // A console reached both ways (service/src/web/console_ways.rs).
+      const both = state.console_names.find((c) => c.usb?.length && c.nodes.some((s) => want === 'node:' + s));
+      if (d.connected && both) {
+        const own = want.slice(5), pad = state.nodes.find((n) => n.serial === own), dock = state.nodes.find((n) => both.usb.includes(n.serial) && n.console?.connected);
+        Object.assign(d, { plays_on: want, plays_on_name: both.name, console_node: dock && !(both.bluetooth_first && pad?.pad?.link === 'connected') ? dock.serial : own });
+      } else if (d.connected && box) { d.plays_on = want; d.plays_on_name = box.name; }
       if (!d.connected || !peer) continue;
       if (peer.state === 'connected') d.plays_on = peer.id;
       else if (settings.computers.when_away === 'wait') { d.plays_on = peer.id; d.waiting = true; }
       if (d.plays_on) { d.plays_on_name = peer.name; d.busid = null; }
     }
     for (const n of state.nodes) {
-      const here = state.devices.filter((d) => d.plays_on === 'node:' + n.serial);
+      const here = state.devices.filter((d) => (d.console_node || (d.plays_on || '').slice(5)) === n.serial);
       n.console_shows = consoleShows(state.console_presets.find((p) => p.id === n.console_preset) || state.console_presets[0], n.console_own);
       const most = n.console_shows.controllers;
       here.forEach((d, i) => { d.console_full = i >= most; });
@@ -595,8 +601,9 @@ export function createBackend() {
     }
   }
   function startScan(body) {
-    const able = state.nodes.filter((n) => n.plugged_in && n.pairing);
-    const wanted = body && body.nodes ? body.nodes : state.nodes.filter((n) => n.plugged_in).map((n) => n.serial);
+    const isPad = (n) => n?.settings?.usb_port === 'bluetooth';
+    const able = state.nodes.filter((n) => n.plugged_in && n.pairing && !isPad(n));
+    const wanted = body && body.nodes ? body.nodes : state.nodes.filter((n) => n.plugged_in && !isPad(n)).map((n) => n.serial);
     const sent = wanted.filter((s) => able.some((n) => n.serial === s));
     const skipped = wanted.filter((s) => !sent.includes(s)).map((s) => ({ node: s, why: nodeOf(s)?.plugged_in ? 'Needs node firmware 0.10 — update it under Nodes → Set up and update' : "The node isn't connected" }));
     if (!sent.length) throw err(409, 'Needs node firmware 0.10 — update it under Nodes → Set up and update');
@@ -1108,9 +1115,15 @@ export function createBackend() {
         const all = state.console_names, one = all.find((x) => x.id === cnm[1]);
         if (cnm[1] && !one) throw err(404, 'There’s no such console');
         if (method === 'DELETE') { all.splice(all.indexOf(one), 1); return {}; }
-        if (one) { Object.assign(one, body); return { id: one.id }; }
+        const deal = (c) => {
+          for (const d of state.devices) if ((c.usb || []).some((s) => d.settings.computer === 'node:' + s)) d.settings.computer = 'node:' + c.nodes[0];
+          state.console_names = state.console_names.filter((x) => x === c || !x.nodes.some((s) => c.nodes.includes(s) || c.usb?.includes(s)));
+          recompute();
+        };
+        if (one) { Object.assign(one, body); deal(one); return { id: one.id }; }
         const id = Math.floor(Math.random() * 2 ** 32).toString(16).padStart(8, '0');
         all.push({ id, kind: 'other', nodes: [], ...body });
+        deal(all.at(-1));
         return { id };
       }
       if (path === '/floor-plan' && method === 'POST') {

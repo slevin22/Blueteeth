@@ -82,7 +82,10 @@ fn path_of(state: &Value, device: &Value, own_id: &str, at: u64) -> Option<LastP
             .as_str()
             .unwrap_or(own_id)
             .to_owned(),
-        plays_on: plays::plays_at(device, own_id)?,
+        plays_on: match device["console_node"].as_str() {
+            Some(node) => format!("node:{node}"),
+            None => plays::plays_at(device, own_id)?,
+        },
         transport: device["transport"].as_str()?.to_owned(),
         at,
     })

@@ -69,6 +69,7 @@ pub mod computers;
 pub mod console_names;
 pub mod console_presets;
 pub mod console_wake;
+pub mod console_ways;
 pub mod coverage;
 pub mod devtools;
 pub mod diagnostics;
@@ -290,6 +291,7 @@ pub struct Shared {
     pads: crate::pads::Pads,
     /// When HOME last woke each.
     woken: console_wake::Woken,
+    ways: console_ways::Ways,
     /// The TV boxes this server reaches.
     tv_tools: tvs::TvTools,
     quick: quick::QuickTools,
@@ -441,6 +443,7 @@ impl Shared {
             consoles: crate::console::Consoles::default(),
             pads: crate::pads::Pads::default(),
             woken: console_wake::Woken::default(),
+            ways: console_ways::Ways::default(),
             tv_tools: tvs::TvTools::default(),
             quick: quick::QuickTools::default(),
             sent: sent_keys::SentTools::default(),
@@ -652,7 +655,8 @@ impl Shared {
     fn console_for(&self, address: &str) -> Option<String> {
         let (serial, falls_back, passed_on) = {
             let config = self.config();
-            let serial = crate::console::node_of(&config.device(address).computer)?.to_owned();
+            let set = config.device(address).computer;
+            let serial = self.console_way(&config, crate::console::node_of(&set)?);
             let waits = config.settings.computers.when_away == "wait";
             (serial.clone(), !waits, config.passes_on(&serial, address))
         };
@@ -672,6 +676,7 @@ impl Shared {
     /// Has devices presented again whose console went away for good, or came
     /// back.
     pub fn consoles_tick(&self, now: Instant) {
+        self.console_ways_tick(now);
         if self.consoles.away_changed(self.grace_period(), now) {
             self.presentation_changed();
         }

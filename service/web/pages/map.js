@@ -1,14 +1,15 @@
 // Home → Map (docs/gui-plan.md §3.2): everything there is and the way each device's input takes, as a picture (graph.js),
 // by room, on the floor plan (plan.js), or in columns. What goes where is worked out in paths.js.
 import { store, emit, looksOnly, isLimited, inputsOf } from '../api.js';
-import { h, s, icon, group, choose, notice, num, savedBadge, saveFailed, playsAt, devLabel, cantPlayOn, placeName, isSound, seatWait, roomChoices, realNodes, nodeOf, agoText } from '../dom.js';
+import { h, s, icon, group, choose, notice, num, savedBadge, saveFailed, playsAt, devLabel, cantPlayOn, placeName, isSound, seatWait, roomChoices, realNodes, nodeOf, nodeLabel, agoText } from '../dom.js';
+import { isSoftware } from '../wifi.js';
 import { deviceIcon, nodeIcon } from '../icons.js';
 import { choices, playOn, wishLine } from '../places.js';
 import { linkTo } from '../links.js';
 import { ends, endHref, endIcon } from '../ends.js';
 import { isCrowded } from './nodes.js';
 import { openPreview, preview, previewBox } from '../rebalance.js';
-import { HUB, view, setView, graphData, shown, steps, hopText, hopLine, networkText, isWeak, nameOf, hueOf, roomOf, roomName, canDrop, dropOn, nodeKey, isUp, through } from '../paths.js';
+import { HUB, view, setView, graphData, shown, steps, hopText, hopLine, networkText, isWeak, nameOf, hueOf, roomOf, roomName, canDrop, dropOn, nodesIn, isUp, through } from '../paths.js';
 import { graphBox, arrange, zoom, refit, tidy, sent } from '../graph.js';
 import { plan, planKey, planLayout, planUnder, planTools, planBox, planClick, planKeys, edits, clearPicks, hasPlan } from '../plan.js';
 
@@ -75,14 +76,14 @@ function pickBox(st, ways) {
   const d = k[0] === 'd' && st.devices.find((x) => x.address === id);
   if (d) return deviceBox(st, d, ways);
   const n = k[0] === 'n' && realNodes(st).find((x) => x.serial === id), m = k[0] === 's' && (st.computers?.cluster?.members || []).find((x) => x.id === id), e = k[0] === 'p' && ends(st).find((x) => x.id === id);
-  const on = ways.filter((w) => through(st, w, k)).map((w) => devLabel(w.d) + (w.last != null ? ' (asleep)' : '')), own = m && view.one && realNodes(st).find((x) => nodeKey(st, x) === k);
+  const on = ways.filter((w) => through(st, w, k)).map((w) => devLabel(w.d) + (w.last != null ? ' (asleep)' : '')), own = m ? nodesIn(st, k) : [], soft = own.some(isSoftware), usb = own.filter((x) => !isSoftware(x)).length;
   const room = roomName(st, roomOf(st, k));
   const text = k === HUB ? 'Joins your PCs, the nodes on Wi-Fi, phones, and TV boxes reached without a node.'
     : n ? ['Node in ' + room + (n.plugged_in ? ', on ' + nameOf(st, 's:' + (n.held_by?.id || st.computers?.this?.id)) + ' by ' + (n.link === 'wifi' ? 'Wi-Fi' : 'USB') : ', offline') + '. ', isCrowded(n) ? [h('span', { class: 'warnv' }, 'Crowded: ' + n.busy + ' % busy. '), linkTo('#/choosing/crowded', 'How devices choose then', LABEL)] : null]
-      : m ? (m.role === 'client' ? 'Client' : 'Server') + ' in ' + room + (!isUp(m) ? ', offline' : m.wifi === true ? ', on Wi-Fi' : m.wifi === false ? ', on a network cable' : '') + '.' + (own ? ' Its own Bluetooth is a node too.' : '')
+      : m ? (m.role === 'client' ? 'Client' : 'Server') + ' in ' + room + (!isUp(m) ? ', offline' : m.wifi === true ? ', on Wi-Fi' : m.wifi === false ? ', on a network cable' : '') + '.' + (soft ? ' Its own Bluetooth is a node too.' : '') + (usb ? ' Shown with ' + (usb === 1 ? 'the node' : 'the ' + usb + ' nodes') + ' on its USB.' : '')
         : e ? 'Reached by ' + e.reached.replace(/^Home/, 'home').replace(/Home/g, 'home') + '.' + (e.tv && e.t.way === 'network' ? ' Blueteeth can’t see whether it’s on a cable or Wi-Fi.' : '') : 'It’s no longer here.';
   return box(h('div', { class: 'grow0' }, h('p', { class: 'strong nomar' }, nameOf(st, k)), h('p', { class: 'nomar' }, on.length ? on.join(', ') : 'No device goes through it now.'), h('p', { class: 'sm muted nomar' }, text)),
-    h('div', { class: 'wrap gap8' }, n ? openPage('#/nodes/' + encodeURIComponent(n.serial)) : m ? [isLimited() ? null : openPage('#/network/' + encodeURIComponent(m.id)), own ? openPage('#/nodes/' + encodeURIComponent(own.serial), 'Open its node') : null] : e ? openPage(endHref(e)) : null, clear()));
+    h('div', { class: 'wrap gap8' }, n ? openPage('#/nodes/' + encodeURIComponent(n.serial)) : m ? [isLimited() ? null : openPage('#/network/' + encodeURIComponent(m.id)), own.map((x) => openPage('#/nodes/' + encodeURIComponent(x.serial), own.length > 1 ? 'Open ' + nodeLabel(x) : 'Open its node'))] : e ? openPage(endHref(e)) : null, clear()));
 }
 
 // ---------- in columns ----------
@@ -147,7 +148,7 @@ function options(st) {
     h('div', { class: 'moptbox' }, tick('asleep', 'Devices that are asleep, with their last path', 'mapasleep'),
       picture ? [h('label', { class: 'inl sm' }, 'Movement ', choose({ id: 'mapmove', label: 'Movement', view: true, value: moveNow(), options: [['off', 'Off'], ['timer', 'On a timer'], ...(isLimited() ? [] : [['real', 'Real input']])], onPick: (v) => { setView({ move: v }); emit(); } })), tick('simple', 'Simple lines', 'mapsimple')]
         : (st.rooms || []).length ? h('label', { class: 'inl sm' }, 'Room ', choose({ id: 'maproom', label: 'Room', view: true, value: view.room, options: [['', 'Any room'], ...roomChoices(st)], onPick: (v) => { setView({ room: v }); pick(null); } })) : null,
-      picture ? tick('one', 'PCs and their own nodes as one', 'mapone') : null));
+      picture ? [tick('one', 'PCs and their own Bluetooth as one', 'mapone'), tick('usb', 'PCs and the nodes on their USB ports as one', 'mapusb')] : null));
 }
 addEventListener('pointerdown', (e) => { if (innerWidth > 860 && !e.target.closest?.('.mopts')) document.querySelector('.mopts[open]')?.removeAttribute('open'); });
 addEventListener('keydown', (e) => { if (e.key === 'Escape' && ui.mapFull) { ui.mapFull = false; emit(); } });
@@ -156,7 +157,7 @@ addEventListener('hashchange', () => { if (!location.hash.startsWith('#/map')) u
 function scene(st, reb) {
   const planned = view.view === 'plan', moved = reb?.after ? new Map([...reb.moves, ...reb.later].map((m) => [m.serial, m.to])) : null, data = graphData(st, moved);
   const device = (k) => st.devices.find((d) => 'd:' + d.address === k);
-  return { id: planned ? planKey() : view.view + (view.one ? '1' : ''), rev: planned ? plan.rev : 0, still: plan.edit, data, plan: planned, simple: view.simple, move: plan.edit ? 'off' : moveNow(), sel: ui.mapPick, pick, after: !!reb?.after,
+  return { id: planned ? planKey() : view.view + (view.one ? '1' : '') + (view.usb ? 'u' : ''), rev: planned ? plan.rev : 0, still: plan.edit, data, plan: planned, simple: view.simple, move: plan.edit ? 'off' : moveNow(), sel: ui.mapPick, pick, after: !!reb?.after,
     cls: planned && plan.signal && !ui.mapPick ? 'sigon' : plan.tool || plan.picking ? 'aiming' : '',
     layout: planned ? (d, tall, svg) => planLayout(st, tall, svg, d) : (d, tall) => arrange(d, tall, view.view === 'room' ? (k) => roomName(st, roomOf(st, k)) : null),
     under: planned ? () => planUnder(store.state, plan.signal) : null,

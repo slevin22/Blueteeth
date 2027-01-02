@@ -176,6 +176,7 @@ impl Shared {
         drop(config); // `console_for` reads it
         self.consoles
             .decorate(&mut state, |address| self.console_for(address));
+        self.name_players(&mut state);
         self.decorate_tv_players(&mut state);
         state["firmware_available"] = json!(files.offered);
         state

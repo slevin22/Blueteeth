@@ -726,6 +726,9 @@ pub enum PadSet {
     Forget,
     /// Call it for some seconds: somebody plays.
     Call,
+    /// Disconnect from it, and keep it: who plays there has another way
+    /// (firmware 0.27.0).
+    Leave,
 }
 
 /// A device as a receiver sees it (§27).
@@ -2714,6 +2717,7 @@ impl Message {
                 2 => PadSet::StopPairing,
                 3 => PadSet::Forget,
                 4 => PadSet::Call,
+                5 => PadSet::Leave,
                 _ => return Err(invalid(kind, "unknown action")),
             }),
             kind::PAD_IDENTITY => Self::PadIdentity(match c.u8()? {
@@ -3361,6 +3365,7 @@ impl Message {
             Self::PadSet(PadSet::StopPairing) => out.push(2),
             Self::PadSet(PadSet::Forget) => out.push(3),
             Self::PadSet(PadSet::Call) => out.push(4),
+            Self::PadSet(PadSet::Leave) => out.push(5),
             Self::PadIdentity(PadIdentity::Converted) => out.push(0),
             Self::PadIdentity(PadIdentity::AsIs(device)) => {
                 out.push(1);

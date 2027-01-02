@@ -450,6 +450,7 @@ enum {
     TUNNEL_PAD_STOP   = 2,
     TUNNEL_PAD_FORGET = 3,
     TUNNEL_PAD_CALL   = 4,
+    TUNNEL_PAD_LEAVE  = 5,
 
     TUNNEL_PAD_STATE_UNKNOWN   = 0, // it hasn't been told what it is
     TUNNEL_PAD_STATE_NONE      = 1,

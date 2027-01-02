@@ -143,6 +143,8 @@ frame tv_status 202 69 209 0402 524dca0045000200d1000000040259fb
 frame pad_set_pair 184 70 210 017800 524db80046000300d200000001780087ab
 # PAD_SET: call the receiver
 frame pad_set_call 184 71 211 04 524db80047000100d300000004233d
+# PAD_SET: leave the receiver, which has another way
+frame pad_set_leave 184 231 999 05 524db800e7000100e703000005782b
 # PAD_IDENTITY: a Pro Controller
 frame pad_identity_converted 185 72 212 00 524db90048000100d4000000006e5a
 # PAD_IDENTITY: a device as it is

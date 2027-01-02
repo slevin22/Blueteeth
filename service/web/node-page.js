@@ -387,7 +387,7 @@ function consolePreset(st, n, ns, save) {
 // one is needed once: any node that hears it call the Switch offers it here.
 const canWake = (n) => { const [a, b] = (n.firmware || '0.0').split('.').map(Number); return n.plugged_in && (a > 0 || b >= 22); };
 // The Switch can cut its node's power as it goes to sleep: that's when this is needed.
-const wakesWhileOff = (st, n) => !n.plugged_in && shownBy(st, n)?.shows_as === 'pro' && (!!n.console_wake || consoles(st).some((c) => c.id === 'node:' + n.serial));
+const wakesWhileOff = (st, n) => !n.plugged_in && shownBy(st, n)?.shows_as === 'pro' && (!!n.console_wake || consoles(st).some((c) => c.id === 'node:' + n.serial) || (st.console_names || []).some((c) => c.usb?.includes(n.serial)));
 function wakeBox(st, n) {
   const key = 'wake:' + n.serial;
   const setting = store.ui.wakeSet === n.serial;
@@ -444,7 +444,7 @@ export function usbPort(st, n, ns, save) {
   const value = pad ? 'computer' : ns.usb_port || 'computer';
   const onConsole = !!n.console?.connected; // what it started as: a change counts from its next start
   const wifi = n.link === 'wifi' || n.wifi?.state === 'connected';
-  const there = st.devices.filter((d) => d.connected && d.plays_on === 'node:' + n.serial).length;
+  const there = st.devices.filter((d) => d.connected && (d.console_node ? d.console_node === n.serial : d.plays_on === 'node:' + n.serial)).length;
   const pick = (v) => { if (v === value) return; if (v === 'computer' && there) { store.ui.usbAsk = n.serial; emit(); } else save({ usb_port: v }); };
   const done = () => { store.ui.usbAsk = null; emit(); };
   return h('div', { class: 'stack6' }, h('p', { class: 'lbl' }, 'What the USB port is for'),

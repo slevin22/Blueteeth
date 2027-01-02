@@ -454,7 +454,7 @@ export const playsAt = (st, d) => (!d.connected ? null : d.plays_on || d.held_by
 export function playsElsewhere(st, d) {
   const id = playsAt(st, d);
   if (!id || id === st.computers?.this?.id) return null;
-  if (isConsole(id)) return (d.plays_on_name || 'a removed node') + (isPadNode(nodeBySerial(st, id.slice(5))) ? ' (Bluetooth)' : ' (console)');
+  if (isConsole(id)) return (d.plays_on_name || 'a removed node') + (isPadNode(nodeBySerial(st, d.console_node || id.slice(5))) ? ' (Bluetooth)' : d.console_node ? ' (USB)' : ' (console)');
   if (isTv(id)) return (d.plays_on_name || 'a removed TV box') + ' (TV box)';
   return d.plays_on ? d.plays_on_name || 'another PC' : d.held_by.name || 'another PC';
 }
@@ -465,15 +465,18 @@ export const isConsole = (id) => String(id || '').startsWith('node:');
 export const isPadNode = (n) => n?.settings?.usb_port === 'bluetooth';
 // The consoles there are, listed as the cluster's PCs are: those a node is plugged into now, and those a device is set to.
 // The owner's name for the console at a node's other end (service/config/src/console_names.rs), or null.
-export const consoleOf = (st, serial) => (st.console_names || []).find((c) => c.nodes.includes(serial)) || null;
+export const consoleOf = (st, serial) => (st.console_names || []).find((c) => c.nodes.includes(serial) || c.usb?.includes(serial)) || null;
 function consoleName(st, n) {
   const c = consoleOf(st, n.serial);
-  return !c ? nodeLabel(n) : c.nodes.length > 1 ? c.name + ', player ' + (c.nodes.indexOf(n.serial) + 1) : c.name;
+  return !c ? nodeLabel(n) : c.nodes.length > 1 && c.nodes.includes(n.serial) ? c.name + ', player ' + (c.nodes.indexOf(n.serial) + 1) : c.name;
 }
+// One reached both ways is listed by its players, the Bluetooth nodes; those plugged into it are `usb` (ends.js).
 export function consoles(st) {
+  const usb = new Set((st.console_names || []).flatMap((c) => c.usb || []));
+  const there = (n) => [n.serial, ...(consoleOf(st, n.serial)?.usb || [])].some((s) => nodeBySerial(st, s)?.console?.connected);
   const set = new Set(st.devices.map((d) => d.settings?.computer).filter(isConsole));
-  return realNodes(st).filter((n) => n.console || consoleOf(st, n.serial) || (!n.plugged_in && n.settings?.usb_port === 'console') || isPadNode(n) || set.has('node:' + n.serial)).map((n) => ({
-    id: 'node:' + n.serial, name: consoleName(st, n), named: !!consoleOf(st, n.serial), console: true, pad: isPadNode(n), only: (isPadNode(n) && n.pad?.device) || null, state: n.console?.connected ? 'connected' : 'away',
+  return realNodes(st).filter((n) => !usb.has(n.serial) && (n.console || consoleOf(st, n.serial) || (!n.plugged_in && n.settings?.usb_port === 'console') || isPadNode(n) || set.has('node:' + n.serial))).map((n) => ({
+    id: 'node:' + n.serial, name: consoleName(st, n), named: !!consoleOf(st, n.serial), console: true, pad: isPadNode(n), only: (isPadNode(n) && n.pad?.device) || null, state: there(n) ? 'connected' : 'away',
     room_name: n.room_name, server: n.held_by?.id || null }));
 }
 // ---------- TV boxes (docs/tv-plan.md) ----------

@@ -5,6 +5,12 @@
 //! A device still plays on a node (`node:<serial>`, `crate::console`); this
 //! only says what is at its other end. A node in none of these is a console
 //! of its own, named after the node.
+//!
+//! One console can be reached both ways: a Switch has a node in its dock by
+//! USB, and others by Bluetooth for when it's out of it. Then `nodes` are the
+//! Bluetooth ones, each a player, and `usb` those plugged in. A device's
+//! setting names its player; which node it plays through is chosen as it goes
+//! (`crate::web::console_ways`).
 
 use std::collections::BTreeMap;
 
@@ -17,6 +23,8 @@ use crate::settings::{few, merged, problem, Config, SettingsError};
 pub const MAX_CONSOLES: usize = 32;
 /// The most nodes of one: a Switch takes 8 controllers.
 const MAX_NODES: usize = 8;
+/// The most that are plugged into one that is reached by Bluetooth too.
+const MAX_USB: usize = 4;
 /// The longest name, in characters.
 const MAX_NAME: usize = 40;
 /// What [`ConsoleName::kind`] can be.
@@ -32,6 +40,12 @@ pub struct ConsoleName {
     pub kind: String,
     /// The serials of its nodes, first player first.
     pub nodes: Vec<String>,
+    /// The serials of those plugged into it, if `nodes` reach it by Bluetooth.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub usb: Vec<String>,
+    /// Of the two ways, Bluetooth goes first.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub bluetooth_first: bool,
 }
 
 impl Default for ConsoleName {
@@ -40,6 +54,8 @@ impl Default for ConsoleName {
             name: String::new(),
             kind: "other".into(),
             nodes: Vec::new(),
+            usb: Vec::new(),
+            bluetooth_first: false,
         }
     }
 }
@@ -55,11 +71,17 @@ impl ConsoleName {
             return Err(problem("kind", "isn't a kind of console"));
         }
         few("nodes", &self.nodes, 1, MAX_NODES)?;
-        let twice = |(i, serial): (usize, &String)| self.nodes[..i].contains(serial);
-        if self.nodes.iter().enumerate().any(twice) {
+        few("usb", &self.usb, 0, MAX_USB)?;
+        let all: Vec<&String> = self.all().collect();
+        if (1..all.len()).any(|i| all[..i].contains(&all[i])) {
             return Err(problem("nodes", "has a node twice"));
         }
         Ok(self)
+    }
+
+    /// All its nodes, however they reach it.
+    pub fn all(&self) -> impl Iterator<Item = &String> {
+        self.nodes.iter().chain(&self.usb)
     }
 }
 
@@ -74,8 +96,22 @@ impl Config {
         let next: ConsoleName = merged(&current, patch)?;
         let next = next.checked()?;
         self.console_names.remove(id);
-        for serial in &next.nodes {
+        for serial in next.all() {
             self.leave_console(serial);
+        }
+        self.deal_players(&next);
+        // Players whose Bluetooth node is taken off go on by the other way.
+        if !current.usb.is_empty() {
+            let gone = current
+                .nodes
+                .iter()
+                .filter(|n| !next.all().any(|m| m == *n));
+            let gone: Vec<String> = gone.map(|n| format!("node:{n}")).collect();
+            for device in self.devices.values_mut() {
+                if gone.contains(&device.computer) {
+                    device.computer = format!("node:{}", next.nodes[0]);
+                }
+            }
         }
         self.console_names.insert(id.to_owned(), next);
         Ok(())
@@ -88,9 +124,81 @@ impl Config {
             let before = console.nodes.len();
             console.nodes.retain(|one| one != serial);
             left |= console.nodes.len() != before;
+            let before = console.usb.len();
+            console.usb.retain(|one| one != serial);
+            left |= console.usb.len() != before;
+            if console.nodes.is_empty() {
+                // By USB only, now.
+                console.nodes = std::mem::take(&mut console.usb);
+            }
             !console.nodes.is_empty()
         });
         left
+    }
+
+    /// Devices set to play through a node plugged into `console` become its
+    /// players, and quick switches follow.
+    fn deal_players(&mut self, console: &ConsoleName) {
+        let places = |serials: &[&String]| -> Vec<String> {
+            serials.iter().map(|s| format!("node:{s}")).collect()
+        };
+        let usb = places(&console.usb.iter().collect::<Vec<_>>());
+        // A node that passes one device on takes no other.
+        let open = console.nodes.iter();
+        let open: Vec<&String> = open.filter(|n| !self.pads.contains_key(*n)).collect();
+        let open = places(&open);
+        if usb.is_empty() || open.is_empty() {
+            return;
+        }
+        let taken = |place: &String| self.devices.values().any(|d| d.computer == *place);
+        let (used, mut next): (Vec<_>, Vec<_>) = open.iter().cloned().partition(taken);
+        next.extend(used); // those nobody has first
+        let set = self.devices.values_mut();
+        let set = set.filter(|d| usb.contains(&d.computer));
+        for (device, place) in set.zip(next.iter().cycle()) {
+            device.computer.clone_from(place);
+        }
+        for switch in self.quick_switches.values_mut() {
+            let mut to = switch.computers.clone();
+            for place in &mut to {
+                if usb.contains(place) {
+                    place.clone_from(&open[0]);
+                }
+            }
+            let mut seen = Vec::new();
+            to.retain(|place| {
+                !seen.contains(place) && {
+                    seen.push(place.clone());
+                    true
+                }
+            });
+            // One between two ways to the same console goes on as it was.
+            if switch.computers.is_empty() || to.len() > 1 {
+                switch.computers = to;
+            }
+        }
+    }
+
+    /// The console that node `serial` is one of several ways to.
+    #[must_use]
+    pub fn console_of_ways(&self, serial: &str) -> Option<&ConsoleName> {
+        let mut all = self.console_names.values().filter(|c| !c.usb.is_empty());
+        all.find(|c| c.all().any(|one| one == serial))
+    }
+
+    /// The node a device set to play on `serial` is a player of: itself, or
+    /// for one that is another way to a console that console's first.
+    #[must_use]
+    pub fn player_node<'a>(&'a self, serial: &'a str) -> &'a str {
+        let Some(console) = self.console_of_ways(serial) else {
+            return serial;
+        };
+        if !console.usb.iter().any(|one| one == serial) {
+            return serial;
+        }
+        let open = console.nodes.iter().find(|n| !self.pads.contains_key(*n));
+        open.or(console.nodes.first())
+            .map_or(serial, String::as_str)
     }
 
     /// What the node `serial` is a controller of, by name, with the player's
@@ -105,6 +213,9 @@ impl Config {
 #[must_use]
 pub fn name_in(all: &BTreeMap<String, ConsoleName>, serial: &str) -> Option<String> {
     all.values().find_map(|console| {
+        if console.usb.iter().any(|one| one == serial) {
+            return Some(console.name.clone());
+        }
         let at = console.nodes.iter().position(|one| one == serial)?;
         Some(if console.nodes.len() > 1 {
             format!("{}, player {}", console.name, at + 1)
@@ -149,5 +260,38 @@ mod tests {
         assert!(no(json!({"nodes": []})));
         assert!(no(json!({"nodes": ["E1", "E1"]})));
         assert_eq!(name(&config, "E2").unwrap(), "Living room Switch");
+    }
+
+    #[test]
+    fn a_console_reached_both_ways_is_one() {
+        let mut config = Config::default();
+        for (address, at) in [("A", "U1"), ("B", "U1"), ("C", "B1"), ("D", "N9")] {
+            let set = config.devices.entry(address.into()).or_default();
+            set.computer = format!("node:{at}");
+        }
+        let both = json!({"name": "Switch", "nodes": ["B1", "B2"], "usb": ["U1"]});
+        config.patch_console_name("a", &both).unwrap();
+        // Those on the cable are players now, the free one's first.
+        let at = |config: &Config, device: &str| config.devices[device].computer.clone();
+        assert_eq!(at(&config, "A"), "node:B2");
+        assert_eq!(at(&config, "B"), "node:B1");
+        assert_eq!(at(&config, "C"), "node:B1");
+        assert_eq!(at(&config, "D"), "node:N9");
+        assert_eq!(config.player_node("U1"), "B1");
+        assert_eq!(config.player_node("B2"), "B2");
+        assert_eq!(config.player_node("N9"), "N9");
+        assert_eq!(config.console_name("U1").unwrap(), "Switch");
+
+        let mut by_usb = config.clone();
+        let usb = json!({"nodes": ["U1"], "usb": []});
+        by_usb.patch_console_name("a", &usb).unwrap();
+        assert_eq!(at(&by_usb, "C"), "node:U1", "its node was taken off");
+
+        let mut no = |patch| config.patch_console_name("a", &patch).is_err();
+        assert!(no(json!({"usb": ["B1"]})), "twice");
+        // Without its Bluetooth nodes it's one by USB.
+        assert!(config.leave_console("B1") && config.leave_console("B2"));
+        assert_eq!(config.console_names["a"].nodes, ["U1"]);
+        assert!(config.console_of_ways("U1").is_none());
     }
 }
