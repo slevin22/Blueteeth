@@ -73,7 +73,7 @@ function editSent(q, back) {
   edit(null, 'keys', { back });
   const f = store.ui.quick;
   const mods = q.keys.filter(isModifier);
-  Object.assign(f, { does: 'keys', id: q.id, name: q.name, device: q.device, rule: q.device_match || '', except: (q.device_except || []).slice(), anyOf: !!q.device_match, buttons: q.buttons.slice(), hold_ms: q.hold_ms,
+  Object.assign(f, { setOn: undefined, does: 'keys', id: q.id, name: q.name, device: q.device, rule: q.device_match || '', except: (q.device_except || []).slice(), anyOf: !!q.device_match, buttons: q.buttons.slice(), hold_ms: q.hold_ms,
     place: q.place, also: !!q.also, press: !q.keys.length ? 'same' : q.keys.length === 1 && PRESSES.some(([k]) => k === q.keys[0]) ? q.keys[0] : 'keys', mods, key: q.keys.find((k) => !isModifier(k)) || '' });
   emit();
 }
@@ -103,6 +103,7 @@ function missingSent(st, f) {
   if (f.anyOf ? !f.rule : !f.device) return f.anyOf ? 'Choose which devices the buttons are on.' : 'Choose the device the buttons are on.';
   if (!f.anyOf && !isDevice(st, f.device)) return 'The device the buttons are on was forgotten. Choose another.';
   if (!f.buttons.length) return 'Set the buttons.';
+  if (strange(st, f)) return strange(st, f);
   if (!f.place || !isPc(st, f.place)) return 'Choose the PC or TV box.';
   if (f.press === 'same' ? !oneKey(f.buttons) : !pressed(f).length) return 'Choose what is pressed there.';
   return null;
@@ -244,6 +245,7 @@ function missing(st, f) {
   if (f.anyOf ? !f.rule : !f.device) return f.anyOf ? 'Choose which devices the buttons are on.' : 'Choose the device the buttons are on.';
   if (!f.anyOf && !isDevice(st, f.device)) return 'The device the buttons are on was forgotten. Choose another.';
   if (!f.buttons.length) return 'Set the buttons.';
+  if (strange(st, f)) return strange(st, f);
   if (f.moves === 'list' && !f.devices.length) return 'Choose at least one device to move.';
   if (f.moves === 'list' && f.devices.some((a) => !isDevice(st, a))) return 'Untick the forgotten device under “Move these”.';
   if (f.moves === 'kind' && !f.moveRule) return 'Choose which devices to move.';
@@ -278,6 +280,18 @@ function sampleOf(st, f) {
   return all.find((d) => d.address === f.sample && d.connected) || all.find((d) => d.connected) || all[0];
 }
 
+// The buttons stay when another device is chosen, as long as it can have them: a controller's are no keyboard's.
+// `f.setOn`: what they were set on, where they're right whatever it is.
+const buttonsOf = (f) => (f.anyOf ? 'rule:' + f.rule : f.device);
+function strange(st, f) {
+  const d = f.buttons.length && buttonsOf(f) !== f.setOn ? sampleOf(st, f) : null;
+  if (!d) return null;
+  // Only what is sure: many remotes, and keyboards with a touchpad, have some of each.
+  const not = { controller: /^(key|media|button):/, keyboard: /^(pad|swipe):/, mouse: /^(pad|swipe|key):/ }[d.kind];
+  const wrong = !!not && f.buttons.some((b) => not.test(b));
+  return wrong ? devLabel(d) + ' doesn’t have these buttons. Set them again.' : null;
+}
+
 function buttonsBox(st, f) {
   const l = store.ui.quickListen;
   const dev = sampleOf(st, f);
@@ -285,7 +299,8 @@ function buttonsBox(st, f) {
   const awake = f.anyOf ? holdsFor(st, f.rule, f.except).filter((d) => d.connected) : [];
   const mouse = formMouse(st, f);
   const chips = (all) => inOrder(all).map((b) => h('span', { class: 'dbtn' }, buttonName(b, mouse)));
-  const start = () => { f.error = null; listenQuick(dev.address, (pressed) => { f.buttons = pressed; }); };
+  const start = () => { f.error = null; listenQuick(dev.address, (pressed) => { f.buttons = pressed; f.setOn = buttonsOf(f); }); };
+  const odd = on ? null : strange(st, f);
   return h('div', { class: 'colc' },
     h('p', { class: 'lbl' }, 'Buttons'),
     awake.length > 1 ? h('label', { class: 'sm' }, 'Set them on ', h('select', { class: 'fld', onchange: (e) => { stopQuick(); f.sample = e.target.value; emit(); } },
@@ -298,6 +313,7 @@ function buttonsBox(st, f) {
       on && !l.error
         ? h('button', { type: 'button', class: 'act', onclick: () => { stopQuick(); emit(); } }, 'Stop')
         : h('button', { type: 'button', class: 'act', disabled: !dev || !dev.connected || !isAdmin(), title: isAdmin() ? null : ONLY_ADMIN, onclick: start }, f.buttons.length ? 'Set again' : 'Set the buttons')),
+    odd ? h('p', { class: 'sm warnv nomar', role: 'status' }, odd) : null,
     on && l.error ? h('p', { class: 'sm bad nomar', role: 'alert' }, l.error) : null,
     h('p', { class: 'note' }, !dev ? (f.anyOf ? (f.rule ? 'None of these devices is here now.' : 'Choose the devices first.') : 'Choose the device first.')
       : !dev.connected ? 'Wake ' + devLabel(dev) + ' to set its buttons.'
@@ -306,13 +322,13 @@ function buttonsBox(st, f) {
 }
 
 function form(st, f) {
+  if (f.setOn === undefined) f.setOn = f.buttons.length ? buttonsOf(f) : null;
   const devs = visibleDevices(st);
   const pcs = members(st).filter((m) => m.state !== 'removed');
   const saving = store.saved.quick?.state === 'saving';
   const kind = (d) => (d.kind === 'mouse' || d.kind === 'keyboard' ? d.kind : isPlayer(d) ? 'controller' : 'device');
   const pickDevice = (address) => {
     stopQuick();
-    if (address !== f.device) f.buttons = [];
     f.device = address;
     if (address && !f.devices.length) f.devices = [address];
     emit();
@@ -339,7 +355,7 @@ function form(st, f) {
   const rules = rulesKnown(st);
   const setAny = (v) => {
     stopQuick();
-    f.anyOf = v; f.buttons = [];
+    f.anyOf = v;
     if (v && f.moves === 'list' && f.devices.length < 2) f.moves = 'pressed';
     if (!v && f.moves === 'pressed') { f.moves = 'list'; f.devices = f.device ? [f.device] : []; }
     emit();
@@ -350,7 +366,7 @@ function form(st, f) {
     h('div', { class: 'cols' },
       h('fieldset', { class: 'colc qsset' }, h('legend', { class: 'lbl' }, 'Pressed on'),
         rules ? group({ label: 'Pressed on', value: f.anyOf, options: [[false, 'One device'], [true, 'Any of a kind']], onPick: setAny }) : null,
-        f.anyOf ? ruleBox('qs-rule', 'Devices of a kind', f.rule, f.except, (v) => { f.rule = v; f.except = []; f.buttons = []; }, (v) => { f.except = v; }) : null,
+        f.anyOf ? ruleBox('qs-rule', 'Devices of a kind', f.rule, f.except, (v) => { f.rule = v; f.except = []; }, (v) => { f.except = v; }) : null,
         f.anyOf ? null : h('label', { for: 'qs-dev', class: 'sr' }, 'Device'),
         f.anyOf ? null : h('select', { id: 'qs-dev', class: 'fld', onchange: (e) => pickDevice(e.target.value) },
           h('option', { value: '', selected: !f.device }, 'Choose a device'),
