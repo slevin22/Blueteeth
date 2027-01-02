@@ -165,6 +165,7 @@ than its layout is an error.
 | `0xC2` | `AUDIO_DATA` | service → node | 1 (firmware 0.24.0, §25) |
 | `0xC3` | `AUDIO_VOLUME` | either | 1 (firmware 0.24.0, §25) |
 | `0xC4` | `AUDIO_STATUS` | node → service | 1 (firmware 0.24.0, §25) |
+| `0xC5` | `AUDIO_CALL` | service → node | 1 (firmware 0.27.0, §25) |
 | `0xC8` | `TV_SET` | service → node | 1 (firmware 0.25.0, §26) |
 | `0xC9` | `TV_INPUT` | service → node | 1 (firmware 0.25.0, §26) |
 | `0xCA` | `TV_STATUS` | node → service | 1 (firmware 0.25.0, §26) |
@@ -1801,6 +1802,11 @@ service: it was changed on the device.
 6  2  late     packets that came too late, or found no room
 8  2  empty    times it ran out
 ```
+
+**`AUDIO_CALL`** (`0xC5`, service → node, firmware 0.27.0): addr[6]. Headphones and speakers don't look for a node once
+they are dropped, so the node chosen for them calls them, for up to 5 seconds. Only if they are paired here, no other
+plays here and no pairing runs. There is no answer: `DEV_CONNECTED` follows if they came. The radio does little else
+during a call, so the service calls at most 4 times, 12 seconds apart.
 
 The counts go up from the connection's start and wrap round. Input goes first at both ends: a server that has more
 than a few `AUDIO_DATA` waiting for a node drops the oldest.

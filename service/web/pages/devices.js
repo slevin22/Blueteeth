@@ -529,7 +529,7 @@ function detail(st, d, features, weakDbm) {
         note(playerNote(st, d, set, pres.kind)))),
     d.phone ? null : h('h3', { class: 'h3 part' }, 'How it connects'),
     d.phone ? null : h('div', { class: 'cols' },
-      !looksOnly() && realNodes(st).length > 1 && !isSound(d) ? h('div', { class: 'colc' }, throughPick(st, d), wishLine(d)) : null,
+      !looksOnly() && realNodes(st).length > 1 ? h('div', { class: 'colc' }, throughPick(st, d), wishLine(d)) : null,
       isSound(d) ? null : moveBox(d, set),
       (st.rooms || []).length ? h('div', { class: 'colc' }, h('label', { for: 'hroom', class: 'lbl block' }, 'Home room'),
         roomPicker(st, { id: 'hroom', value: set.room, none: 'None', onPick: (room) => patchDevice(d.address, { room }) }),

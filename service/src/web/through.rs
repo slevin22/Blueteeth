@@ -11,7 +11,9 @@
 //!   [`WISH_ELSEWHERE`], the wish is given up, so it isn't kept waiting;
 //! - a Classic device calls the nodes itself and any may answer. One that
 //!   isn't the wished node drops it again, at most [`WISH_DROPS`] times, so
-//!   a node out of its reach can't keep it out.
+//!   a node out of its reach can't keep it out;
+//! - headphones and speakers wait to be called: the wished node calls them
+//!   (`AUDIO_CALL`), at most [`CALLS`] times.
 //!
 //! The servers keep one another in step with `"wish_drop"` (it was dropped
 //! again), `"wish_missed"` (given up: nobody drops it any more) and a wish
@@ -35,6 +37,8 @@ use super::plays;
 use super::reconnect::can_drop;
 use super::Shared;
 use crate::tunnel::bonds::Address;
+use crate::tunnel::message::Message;
+use crate::updates::parse_version;
 
 // =============================================================================
 // Constants
@@ -49,6 +53,19 @@ pub const WISH_ELSEWHERE: Duration = Duration::from_secs(4);
 
 /// How often a device that connected through another node is dropped again.
 pub const WISH_DROPS: u8 = 2;
+
+/// The first firmware that calls headphones and speakers (§25).
+pub const CALL_FIRMWARE: [u32; 3] = [0, 27, 0];
+
+/// How often they are called for one wish: a node's radio does little else
+/// meanwhile.
+pub const CALLS: u8 = 4;
+
+/// How long the node they were on gets to let them go.
+const CALL_AFTER: Duration = Duration::from_secs(2);
+
+/// From one call to the next.
+const CALL_EVERY: Duration = Duration::from_secs(12);
 
 /// How far behind another server's status can be.
 const STATUS_BEHIND: Duration = Duration::from_secs(5);
@@ -73,6 +90,9 @@ pub struct Wish {
     drops: u8,
     /// Whether the other servers know, or are being told, that it's over.
     told: bool,
+    /// When the headphones are called next, and how often they were.
+    call_at: Instant,
+    calls: u8,
 }
 
 /// What a wish says of a device that has just connected.
@@ -96,6 +116,8 @@ impl Wish {
             elsewhere: None,
             drops: 0,
             told: false,
+            call_at: now + CALL_AFTER,
+            calls: 0,
         }
     }
 
@@ -104,6 +126,16 @@ impl Wish {
     #[must_use]
     pub fn settled(&self, now: Instant) -> bool {
         now + WISH_FOR >= self.until + STATUS_BEHIND
+    }
+
+    /// Whether headphones are to be called now: then that's noted.
+    pub fn call(&mut self, now: Instant) -> bool {
+        let due = self.waiting(now) && self.calls < CALLS && now >= self.call_at;
+        if due {
+            self.calls += 1;
+            self.call_at = now + CALL_EVERY;
+        }
+        due
     }
 
     /// Whether it still counts.
@@ -188,6 +220,25 @@ fn cant_take(node: &Value, more: usize) -> Option<&'static str> {
     (has.saturating_add(more) > most).then_some("has no room for both halves")
 }
 
+/// Why `node` can't have the headphones or speaker at `address`, if so.
+fn cant_play(state: &Value, node: &Value, address: &str) -> Option<&'static str> {
+    if node["board"]["sound"] != true {
+        return Some("can't play sound: that takes a Pico 2 board, or a PC's own Bluetooth");
+    }
+    let firmware = node["firmware"].as_str().and_then(parse_version);
+    if firmware.is_none_or(|f| f < CALL_FIRMWARE) {
+        return Some("needs node firmware 0.27 to call headphones and speakers. Update it first");
+    }
+    let mut devices = plays::list(&state["devices"]).iter();
+    let other = devices.any(|d| {
+        d["kind"] == "audio"
+            && d["connected"] == true
+            && d["node"] == node["serial"]
+            && d["address"] != address
+    });
+    other.then_some("has other headphones or another speaker on it, and can take one")
+}
+
 /// The devices to move to `node`, and which of them are connected now.
 ///
 /// # Errors
@@ -211,14 +262,13 @@ fn check(
             .find(|d| d["address"] == address.as_str());
         let Some(device) = device else { continue };
         found = true;
+        if device["kind"] == "audio" && device["node"] != node {
+            if let Some(why) = cant_play(state, target, address) {
+                return Err(refused(409, format!("{name} {why}")));
+            }
+        }
         if device["connected"] != true {
             continue;
-        }
-        if device["kind"] == "audio" {
-            return Err(refused(
-                409,
-                "Headphones and speakers don't come back by themselves once dropped. Switch them off and on again near the node instead",
-            ));
         }
         if device["phone"] == true {
             return Err(refused(409, "A phone has no Bluetooth node to move to"));
@@ -375,6 +425,36 @@ impl Shared {
         }
     }
 
+    /// Has the nodes of this server call the headphones and speakers that
+    /// were wished onto them and aren't there yet.
+    pub(super) fn call_wished(&self, now: Instant) {
+        let wished = self.rooms().wished_now(now);
+        if wished.is_empty() {
+            return;
+        }
+        let ours: Vec<(Address, String)> = {
+            let radio = self.radio();
+            let outputs = self.outputs();
+            let ours = |(a, n): &(Address, String)| radio.plays_sound(a) && outputs.contains_key(n);
+            wished.into_iter().filter(ours).collect()
+        };
+        if ours.is_empty() {
+            return;
+        }
+        let state = self.recent_state();
+        for (address, node) in ours {
+            let text = address_text(&address);
+            let mut devices = plays::list(&state["devices"]).iter();
+            if devices.any(|d| d["address"] == text.as_str() && d["connected"] == true) {
+                continue; // not let go yet, or it came
+            }
+            if self.rooms().call(&address, now) {
+                info!("rooms: node {node} calls {text}");
+                self.send_to_node(&node, Message::AudioCall { address });
+            }
+        }
+    }
+
     /// Whether server `id` is connected and 0.9.0 or later.
     pub(super) fn knows_wishes(&self, id: &str) -> bool {
         let servers = self.computers().remote_status();
@@ -426,6 +506,15 @@ mod tests {
         assert_eq!(wish.state(now + MISSED_SHOWN), None);
         let late = Wish::new("A", now);
         assert!(!late.waiting(now + WISH_FOR));
+    }
+
+    #[test]
+    fn headphones_are_called_a_few_times() {
+        let now = Instant::now();
+        let mut wish = Wish::new("A", now);
+        assert!(!wish.call(now), "they are let go first");
+        let calls = (0..90).filter(|s| wish.call(now + Duration::from_secs(*s)));
+        assert_eq!(calls.collect::<Vec<u64>>(), [2, 14, 26, 38]);
     }
 
     #[test]
@@ -504,8 +593,24 @@ mod tests {
         assert_eq!(to("GONE").unwrap_err().status, 404);
         let mut headphones = state.clone();
         headphones["devices"][0]["kind"] = json!("audio");
-        let why = check(&headphones, &[PAD.to_owned()], "DEN").unwrap_err();
-        assert!(why.text.contains("off and on"), "{}", why.text);
+        let play = |state: &Value| check(state, &[PAD.to_owned()], "DEN").map_err(|e| e.text);
+        let refused = |state: &Value, words: &str| {
+            let why = play(state).unwrap_err();
+            assert!(why.contains(words), "{why}");
+        };
+        refused(&headphones, "can't play sound");
+        let nodes = headphones["nodes"].as_array_mut().unwrap();
+        let den = nodes.iter_mut().find(|n| n["serial"] == "DEN").unwrap();
+        den["board"] = json!({"sound": true});
+        den["firmware"] = json!("0.26.1");
+        refused(&headphones, "firmware 0.27");
+        let nodes = headphones["nodes"].as_array_mut().unwrap();
+        let den = nodes.iter_mut().find(|n| n["serial"] == "DEN").unwrap();
+        den["firmware"] = json!("0.27.0");
+        assert_eq!(play(&headphones).unwrap().1, [PAD]);
+        let others = json!({"address": "X", "kind": "audio", "connected": true, "node": "DEN"});
+        headphones["devices"].as_array_mut().unwrap().push(others);
+        refused(&headphones, "other headphones");
         // A pair needs two places.
         assert_eq!(cant_take(&node("DEN", true, 0), 2), None);
         assert!(cant_take(&node("DEN", true, 1), 2)

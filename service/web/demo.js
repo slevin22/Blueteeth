@@ -1196,6 +1196,7 @@ export function createBackend() {
         const d = state.devices.find((x) => x.address === cn[1]);
         const n = state.nodes.find((x) => x.serial === body.node);
         if (!d || !n) throw err(404, "There's no such device or node");
+        if (d.kind === 'audio' && !n.board?.sound) throw err(409, n.name + ' can’t play sound');
         const both = [d].concat(state.devices.filter((x) => x.address === d.pair_with && x.pair_with));
         const wish = { node: n.serial, node_name: n.name, state: 'waiting' };
         const awake = d.connected;

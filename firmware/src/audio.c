@@ -31,6 +31,7 @@ enum {
 
     // One that connects by itself mostly asks for sound within a second.
     AUDIO_ASK_MS          = 2500,
+    AUDIO_CALL_MS         = 5000, // the radio does little else meanwhile
     AUDIO_STATUS_MS       = 1000,
     AUDIO_LONGEST_WAIT_US = 20000,
     // No sound for this many looks at the status: its radio rests.
@@ -97,6 +98,8 @@ static uint8_t                audio_sbc_configuration[sizeof AUDIO_SBC_CAPABILIT
 static btstack_timer_source_t audio_send_timer;
 static btstack_timer_source_t audio_status_timer;
 static btstack_timer_source_t audio_ask_timer;
+static btstack_timer_source_t audio_call_timer;
+static bd_addr_t              audio_call_address;
 static bd_addr_t              audio_ask_address;
 static bool                   audio_asking;
 // The last one turned away while another was here.
@@ -227,6 +230,15 @@ static void audio_on_ask_timer(btstack_timer_source_t *timer)
             printf("[audio] %s: can't ask it for sound (status 0x%02x)\n",
                    bd_addr_to_str(audio_ask_address), status);
         }
+    }
+}
+
+// It hasn't answered: the radio is for the others again.
+static void audio_on_call_timer(btstack_timer_source_t *timer)
+{
+    (void)timer;
+    if (audio_is(audio_call_address) && !audio.open) {
+        hid_classic_cancel_pair(audio_call_address); // only if it's still being called
     }
 }
 
@@ -604,6 +616,7 @@ void audio_init(void)
     btstack_run_loop_set_timer_handler(&audio_send_timer, &audio_on_send_timer);
     btstack_run_loop_set_timer_handler(&audio_status_timer, &audio_on_status_timer);
     btstack_run_loop_set_timer_handler(&audio_ask_timer, &audio_on_ask_timer);
+    btstack_run_loop_set_timer_handler(&audio_call_timer, &audio_on_call_timer);
 }
 
 bool audio_is_class(uint32_t class_of_device)
@@ -632,6 +645,22 @@ uint8_t audio_connect(const uint8_t address[6])
     audio.volume    = volume;
     memcpy(audio.address, target, BD_ADDR_LEN);
     return ERROR_CODE_SUCCESS;
+}
+
+void audio_call(const uint8_t address[6])
+{
+    bd_addr_t target;
+    memcpy(target, address, BD_ADDR_LEN);
+    if (audio.used || audio_asking || pairing_busy() || !hid_classic_is_bonded(target)) {
+        printf("[audio] %s: not called\n", bd_addr_to_str(target));
+        return;
+    }
+    uint8_t status = audio_connect(target);
+    printf("[audio] %s: called (status 0x%02x)\n", bd_addr_to_str(target), status);
+    if (status == ERROR_CODE_SUCCESS) {
+        memcpy(audio_call_address, target, BD_ADDR_LEN);
+        audio_timer(&audio_call_timer, AUDIO_CALL_MS);
+    }
 }
 
 void audio_link_ready(const uint8_t address[6])

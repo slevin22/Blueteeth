@@ -154,6 +154,7 @@ enum {
     TUNNEL_TYPE_AUDIO_DATA   = 0xC2, // service → node
     TUNNEL_TYPE_AUDIO_VOLUME = 0xC3, // either: dev u8, volume u8
     TUNNEL_TYPE_AUDIO_STATUS = 0xC4, // node → service
+    TUNNEL_TYPE_AUDIO_CALL   = 0xC5, // service → node: addr[6]
     // A TV box's remote (§26, firmware 0.25.0, tv_node.h).
     TUNNEL_TYPE_TV_SET    = 0xC8, // service → node: action u8 (TUNNEL_TV_*), then for pair: seconds u16, name
     TUNNEL_TYPE_TV_INPUT  = 0xC9, // service → node: report id u8, its bytes (tv_report.h)

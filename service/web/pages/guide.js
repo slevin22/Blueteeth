@@ -179,6 +179,7 @@ function body(id) {
         [b('Microphones'), ' don’t work: a headset is headphones only.'],
         ['On their page in ', go('#/devices', 'Devices'), ': ', b('Plays on'), ' moves them to another PC, and ', b('Delay'), ' sets how much sound the node keeps ready. Choose ', b('Long'), ' if it drops out, such as through a node on Wi-Fi.'],
         ['They never move to another node by themselves. In another room, switch them off and on again. They look for the node that answers first, so one out of reach of every node that plays sound doesn’t connect.'],
+        [b('Another node'), ': choose it on their page under ', b('Connect through'), ', switched on and near it. That node calls them, and the sound stops for some seconds. If they don’t come, switch them off and on.'],
         ['Their buttons are the PC’s media keys. The PC’s volume sets the headphones’ own, where they let it; changed on the headphones, the PC’s slider stays where it was.']),
     ];
     case 'players': return [

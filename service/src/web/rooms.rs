@@ -1150,6 +1150,20 @@ impl Rooms {
         }
     }
 
+    /// The wishes that still count: device and node.
+    pub(super) fn wished_now(&self, now: Instant) -> Vec<(Address, String)> {
+        let wishes = self.devices.iter();
+        let wishes = wishes.filter_map(|(a, d)| Some((a, d.wish.as_ref()?)));
+        let waiting = wishes.filter(|(_, w)| w.waiting(now));
+        waiting.map(|(a, w)| (*a, w.node.clone())).collect()
+    }
+
+    /// Whether the node wished for calls the headphones at `address` now.
+    pub(super) fn call(&mut self, address: &Address, now: Instant) -> bool {
+        let wish = self.devices.get_mut(address).and_then(|d| d.wish.as_mut());
+        wish.is_some_and(|w| w.call(now))
+    }
+
     /// The wishes the window shows, but the newest: device and node.
     #[must_use]
     pub fn wishes(&self, now: Instant) -> Vec<(Address, String)> {
@@ -1517,6 +1531,7 @@ impl Shared {
         self.pairing_tick(now);
         self.look_elsewhere(now);
         self.wishes_met(now);
+        self.call_wished(now);
         let rules = self.room_rules();
         let mut views = self.node_views();
         if self.computers().room_chooser().is_some() {

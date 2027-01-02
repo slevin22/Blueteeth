@@ -607,6 +607,11 @@ impl Radio {
         self.node(serial).sound = sound;
     }
 
+    /// Whether the device at `address` plays sound.
+    pub fn plays_sound(&self, address: &Address) -> bool {
+        self.sound.contains(address)
+    }
+
     /// Whether the bond of `address` is of no use to a node: it plays sound
     /// and the node can't. The node would answer headphones that look for
     /// one that can.

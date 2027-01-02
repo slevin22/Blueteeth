@@ -12,6 +12,9 @@ What was built, and where it differs from the plan below:
 - Pico 2 boards and PC nodes play sound, one pair each. The Pico W and the ESP32 don't.
 - The PC's volume sets the headphones' own. The other way round the PC's slider doesn't follow: Windows
   doesn't ask a card for a volume it set itself.
+- **Choosing its node** (2027-01-02, firmware 0.27.0, not tried on hardware): headphones don't look for a node once dropped,
+  so the chosen one calls them (`AUDIO_CALL`), up to 4 times of 5 seconds. Controllers on that node may stutter during a
+  call. If none reaches them they stay disconnected until they are switched off and on, or another node is chosen.
 - The pairing of a device that plays sound is copied only to nodes that can: others would answer it
   in vain.
 

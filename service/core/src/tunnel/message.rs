@@ -128,6 +128,7 @@ pub mod kind {
     pub const AUDIO_DATA: u8 = 0xC2;
     pub const AUDIO_VOLUME: u8 = 0xC3;
     pub const AUDIO_STATUS: u8 = 0xC4;
+    pub const AUDIO_CALL: u8 = 0xC5;
     pub const PAD_SET: u8 = 0xB8;
     pub const PAD_IDENTITY: u8 = 0xB9;
     pub const PAD_STATUS: u8 = 0xBA;
@@ -1453,6 +1454,11 @@ pub enum Message {
     },
     /// Node → service: how the sound goes.
     AudioStatus(AudioStatus),
+    /// Service → node: call the headphones at `address`, paired there.
+    AudioCall {
+        /// Their address.
+        address: [u8; 6],
+    },
     /// Service → node: about its receiver, for a node that is a Bluetooth
     /// controller (firmware 0.26.0, §27).
     PadSet(PadSet),
@@ -2331,6 +2337,7 @@ impl Message {
             Self::AudioData { .. } => kind::AUDIO_DATA,
             Self::AudioVolume { .. } => kind::AUDIO_VOLUME,
             Self::AudioStatus(_) => kind::AUDIO_STATUS,
+            Self::AudioCall { .. } => kind::AUDIO_CALL,
             Self::PadSet(_) => kind::PAD_SET,
             Self::PadIdentity(_) => kind::PAD_IDENTITY,
             Self::PadStatus(_) => kind::PAD_STATUS,
@@ -2712,6 +2719,9 @@ impl Message {
                 volume: c.u8()?.min(127),
             },
             kind::AUDIO_STATUS => Self::AudioStatus(AudioStatus::decode(&mut c)?),
+            kind::AUDIO_CALL => Self::AudioCall {
+                address: c.array()?,
+            },
             kind::PAD_SET => Self::PadSet(match c.u8()? {
                 1 => PadSet::Pair(c.u16()?),
                 2 => PadSet::StopPairing,
@@ -3438,7 +3448,9 @@ impl Message {
                 out.push(*prompt);
                 out.extend_from_slice(&passkey.to_le_bytes());
             }
-            Self::BondDelete { address } | Self::DevDrop { address } => {
+            Self::BondDelete { address }
+            | Self::DevDrop { address }
+            | Self::AudioCall { address } => {
                 out.extend_from_slice(address);
             }
             Self::BondRecord(record) | Self::BondPush(record) => {

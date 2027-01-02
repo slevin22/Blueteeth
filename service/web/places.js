@@ -8,6 +8,7 @@ import { openPopup, closePopup } from './popup.js';
 import { ends, endHref, endIcon } from './ends.js';
 import { roomOf } from './paths.js';
 import { linkTo } from './links.js';
+import { isOlder } from './pages/nodes.js';
 import { roomById, roomsAround, roomWithin, roomChoices, h, icon, triIcon, mark, signalText, signalBar, devLabel, slotOf, nodeName, nodeLabel, realNodes, visibleDevices, batteries, battSaid, weakest, savedBadge, saveFailed, spent, refusal, confirmBox, notice, nodeOf, playsAt, consoles, places as otherPlaces, cantPlayOn, placeName, seatWait, isSound, isPadNode } from './dom.js';
 
 const PC = 'M3 5h18v11H3zM9 20h6M12 16v4';
@@ -26,14 +27,17 @@ export function playOn(st, d, m) {
 // ---------- the node it connects through ----------
 // A console's Bluetooth controller takes no devices.
 const nodeReady = (n) => n.plugged_in && !isPadNode(n) && n.bluetooth?.enabled !== false && n.bluetooth?.wanted !== false;
+// Why it can't have these headphones, or null (service: web/through.rs). They don't come by themselves: the node calls them.
+const noSound = (st, d, n) => (!n.board?.sound ? 'can’t play sound' : isOlder(n.firmware, '0.27.0') ? 'needs an update'
+  : st.devices.some((x) => isSound(x) && x.connected && x.address !== d.address && nodeOf(x) === n.serial) ? 'has others on it' : null);
 const waiting = (d) => d.wish?.state === 'waiting';
 // What became of choosing a node, or null.
 function wishText(d) {
   const asked = store.saved['through:' + d.address];
   // A failed try is said for a while, not for ever.
   if (asked?.state === 'error' && Date.now() - asked.at < 30000) return { bad: true, text: 'Couldn’t connect it through that node: ' + refusal(asked.msg).replace(/[.\s]+$/, '') + '. Wake it and try again.' };
-  if (waiting(d)) return { text: 'Connecting through ' + d.wish.node_name + '… If it doesn’t come, press its home button, or a key.' };
-  return d.wish ? { bad: true, text: 'It didn’t reach ' + d.wish.node_name + '.' + (d.connected ? '' : ' Wake it closer to that node.') } : null;
+  if (waiting(d)) return { text: 'Connecting through ' + d.wish.node_name + (isSound(d) ? '… It has to be on, and near that node.' : '… If it doesn’t come, press its home button, or a key.') };
+  return d.wish ? { bad: true, text: 'It didn’t reach ' + d.wish.node_name + '.' + (d.connected ? '' : isSound(d) ? ' Switch it off and on near that node, or choose another.' : ' Wake it closer to that node.') } : null;
 }
 export const wishLine = (d) => { const w = wishText(d); return w ? h('p', { class: 'sm nomar ' + (w.bad ? 'warnv' : 'muted'), role: 'status' }, w.text) : null; };
 
@@ -42,15 +46,15 @@ export const wishLine = (d) => { const w = wishText(d); return w ? h('p', { clas
 export const editsRooms = () => !looksOnly() && !isLimited();
 
 export function throughPick(st, d, after) {
-  const nodes = realNodes(st);
-  if (nodes.length < 2 || d.phone || isSound(d)) return null; // headphones don't come by themselves once dropped
+  const nodes = realNodes(st), sound = isSound(d);
+  if (nodes.length < 2 || d.phone) return null;
   return [h('p', { class: 'lbl nomar' }, 'Connect through'),
     h('div', { class: 'picklist', 'data-limited': '' }, nodes.map((n) => {
       const now = d.connected && nodeOf(d) === n.serial;
-      return h('button', { type: 'button', class: 'pickrow', 'aria-pressed': now || (waiting(d) && d.wish.node === n.serial), disabled: !now && !nodeReady(n),
+      return h('button', { type: 'button', class: 'pickrow', 'aria-pressed': now || (waiting(d) && d.wish.node === n.serial), disabled: !now && (!nodeReady(n) || (sound && !!noSound(st, d, n))),
         onclick: () => { if (now) return; connectThrough(d.address, n.serial); after?.(); emit(); } },
-      h('span', { class: 'iconrow' }, nodeIcon(n.serial, 16), h('span', { class: 'ell', title: n.name || null }, nodeLabel(n))), h('span', { class: now ? 'sm' : 'sm muted' }, now ? 'connected here' : !n.plugged_in ? 'offline' : isPadNode(n) ? 'a console’s controller' : !nodeReady(n) ? 'Bluetooth off' : n.room_name && n.room_name !== n.name ? n.room_name : ''));
-    }))];
+      h('span', { class: 'iconrow' }, nodeIcon(n.serial, 16), h('span', { class: 'ell', title: n.name || null }, nodeLabel(n))), h('span', { class: now ? 'sm' : 'sm muted' }, now ? 'connected here' : !n.plugged_in ? 'offline' : isPadNode(n) ? 'a console’s controller' : !nodeReady(n) ? 'Bluetooth off' : sound && noSound(st, d, n) ? noSound(st, d, n) : n.room_name && n.room_name !== n.name ? n.room_name : ''));
+    })), sound ? h('p', { class: 'note' }, 'The sound stops for some seconds while it changes.') : null];
 }
 
 // How a change of "Plays on" went, on the card (the picker it was made in has closed by then).
@@ -193,7 +197,7 @@ function nodeRow(st, n, bluetoothInfo) {
   const takes = (x) => {
     const d = x.kind === 'device' && st.devices.find((y) => y.address === x.id);
     if (d && place) return !cantPlayOn(st, d, place) && playsAt(st, d) !== place.id;
-    return !!d && !d.phone && !isSound(d) && nodeReady(n) && !(d.connected && nodeOf(d) === n.serial);
+    return !!d && !d.phone && nodeReady(n) && !(isSound(d) && noSound(st, d, n)) && !(d.connected && nodeOf(d) === n.serial);
   };
   const drop = (x) => { if (place) playOn(st, st.devices.find((y) => y.address === x.id), place); else connectThrough(x.id, n.serial); };
   return h('a', { class: 'pcrow' + (over === key ? ' dropping' : ''), ...(can ? target(key, takes, drop) : {}), href: '#/nodes/' + encodeURIComponent(n.serial), 'data-key': 'node-' + n.serial, ...(editsRooms() ? drag('node', n.serial) : {}) },

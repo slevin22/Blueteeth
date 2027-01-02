@@ -590,7 +590,7 @@ static bool hid_classic_is_comparison(const bd_addr_t address)
 }
 
 // Whether a link key for `address` is stored here.
-static bool hid_classic_is_bonded(const bd_addr_t address)
+bool hid_classic_is_bonded(const uint8_t address[6])
 {
     bond_record_t record;
     bool          bonded = bonds_classic_record(address, &record);

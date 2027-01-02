@@ -32,6 +32,9 @@ void hid_classic_audio_up(const uint8_t address[6]);
 void hid_classic_audio_down(const uint8_t address[6]);
 void hid_classic_audio_drop(const uint8_t address[6]);
 
+// Whether a device is paired here (its link key is stored).
+bool hid_classic_is_bonded(const uint8_t address[6]);
+
 // Stops what hid_classic_pair() started for `address`, if it hasn't connected
 // yet: its old bond then stays as it was.
 void hid_classic_cancel_pair(const uint8_t address[6]);

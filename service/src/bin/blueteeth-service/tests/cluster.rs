@@ -1078,14 +1078,8 @@ fn borrowed_for_a_test_and_back(main: &Computer, desk: &Computer, pad: &DevConne
     wait_until("the pad on main again", || plays(main).is_some());
 }
 
-/// Headphones on the same node play on main, then on the desk: the node says
-/// only once what they take.
-fn headphones_there_and_back(
-    main: &Computer,
-    desk: &Computer,
-    node: &FakeNode,
-    pad: &DevConnected,
-) {
+/// Headphones, the rest as `pad` has it.
+fn headphones_like(pad: &DevConnected) -> DevConnected {
     #[rustfmt::skip]
     const DESCRIPTOR: [u8; 41] = [
         0x06, 0xBA, 0xFF, 0x09, 0x01, 0xA1, 0x01, 0xC0,
@@ -1093,7 +1087,7 @@ fn headphones_there_and_back(
         0x09, 0xCD, 0x09, 0xB5, 0x09, 0xB6, 0x09, 0xB7, 0x09, 0xE9, 0x09, 0xEA, 0x81, 0x02,
         0x95, 0x02, 0x81, 0x03, 0xC0,
     ];
-    let headphones = DevConnected {
+    DevConnected {
         dev: 2,
         address: [0x28, 0xCD, 0xC1, 0x00, 0x00, 0xA3],
         id_source: IdSource::Unknown,
@@ -1102,7 +1096,18 @@ fn headphones_there_and_back(
         name: "Headphones".into(),
         descriptor: DESCRIPTOR.to_vec(),
         ..pad.clone()
-    };
+    }
+}
+
+/// Headphones on the same node play on main, then on the desk: the node says
+/// only once what they take.
+fn headphones_there_and_back(
+    main: &Computer,
+    desk: &Computer,
+    node: &FakeNode,
+    pad: &DevConnected,
+) {
+    let headphones = headphones_like(pad);
     let sounds_on = |computer: &Computer| {
         let there = computer.device(&headphones.address);
         there.is_some_and(|d| d.busid.is_some() && d.sound.is_some_and(|(f, _)| f.rate == 48_000))
@@ -1988,4 +1993,68 @@ fn main_going_away_keeps_its_devices_for_the_grace_period() {
     assert_eq!(lock_grace(&options.grace).len(), 2, "not kept");
     main.close();
     desk.close();
+}
+
+/// Headphones moved to another node: the one they're on lets them go, and the
+/// chosen one calls them, as they don't look for a node themselves.
+#[test]
+fn headphones_are_called_by_the_node_chosen_for_them() {
+    const DEN: &str = "E6614C311B7A8B2E";
+    let main = Computer::new("called", true);
+    let shared = main.shared();
+    let [here, den] = [NODE_SERIAL, DEN].map(|serial| {
+        let key = main.keys.key_or_new(serial).unwrap();
+        FakeNode::connect_as(main.listener.local_addr(), serial, &key)
+    });
+    wait_until("the nodes", || {
+        let model = shared.model();
+        let ready = model.nodes.iter().filter(|n| n.firmware.is_some());
+        ready.count() == 2
+    });
+    for node in [&here, &den] {
+        node.give(Message::NodeBoard {
+            features: blueteeth::tunnel::message::NODE_BOARD_AUDIO,
+            board: "pico2_w".into(),
+            serial: None,
+        });
+    }
+    for n in &mut shared.model().nodes {
+        n.firmware = Some([0, 27, 0]);
+    }
+    let headphones = headphones_like(&super::pad(2, 0x09CC, "Pad"));
+    shared.plays_sound(&headphones.address);
+    here.give(Message::DevConnected(headphones.clone()));
+    let text = address(&headphones.address);
+    wait_until("the headphones", || {
+        let state = shared.state_now();
+        let sound = |n: &serde_json::Value| n["board"]["sound"] == true;
+        state["devices"][0]["connected"] == true
+            && state["nodes"].as_array().unwrap().iter().all(sound)
+    });
+
+    let to_den = json!({ "node": DEN });
+    assert_eq!(
+        shared.connect_through(&text, &to_den).unwrap()["dropped"],
+        true
+    );
+    let address = headphones.address;
+    let called = || {
+        shared.rooms_tick(Instant::now());
+        let call = Message::AudioCall { address };
+        den.got.try_iter().any(|m| m == call)
+    };
+    wait_until("they're let go", || {
+        assert!(!called(), "not while they're still on the other");
+        here.got
+            .try_iter()
+            .any(|m| m == Message::DevDrop { address })
+    });
+    here.give(Message::DevDisconnected { dev: 2, reason: 0 });
+    wait_until("the call", called);
+    den.give(Message::DevConnected(headphones));
+    wait_until("them there", || {
+        shared.state_now()["devices"][0]["node"] == DEN && shared.rooms().wished(&address).is_none()
+    });
+    drop((here, den));
+    main.close();
 }

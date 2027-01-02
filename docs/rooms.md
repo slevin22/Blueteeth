@@ -74,6 +74,8 @@ connects there the next time it's woken, within 90 seconds.
 - **Classic** devices (PlayStation and Switch controllers) call every node at once and the first to answer
   gets them. When that's the wrong one, it's dropped again, at most twice, whichever servers' nodes those are.
   A node that can't drop a device (firmware before 0.11.1) keeps it.
+- **Headphones and speakers** look for no node once dropped, so the chosen one calls them
+  ([audio-plan.md](audio-plan.md)). It needs firmware 0.27.0.
 - It holds for this once. Later, the usual rules decide ([room-choosing.md](room-choosing.md)), and the node
   it used last has an advantage there.
 - It needs node firmware 0.11.1 or later on the node it leaves, and Blueteeth 0.9.0 or later on the server

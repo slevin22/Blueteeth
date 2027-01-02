@@ -33,8 +33,8 @@ static btstack_packet_handler_t on_target;
 static btstack_packet_handler_t on_controller;
 
 static struct {
-    int      connects, starts, pauses, ups, downs, drops, failures, sent, statuses, antenna;
-    bool     wants_to_send, full;
+    int      cancels, connects, starts, pauses, ups, downs, drops, failures, sent, statuses, antenna;
+    bool     wants_to_send, full, pairing;
     uint32_t stamp;
     uint8_t  volume, told_volume;
     uint8_t  reports[16];
@@ -71,6 +71,9 @@ uint8_t avrcp_controller_set_absolute_volume(uint16_t c, uint8_t v) { (void)c; s
 void hid_classic_audio_up(const uint8_t a[6]) { CHECK(memcmp(a, HEADPHONES, 6) == 0); seen.ups++; }
 void hid_classic_audio_down(const uint8_t a[6]) { (void)a; seen.downs++; }
 void hid_classic_audio_drop(const uint8_t a[6]) { (void)a; seen.drops++; }
+void hid_classic_cancel_pair(const uint8_t a[6]) { CHECK(memcmp(a, HEADPHONES, 6) == 0); seen.cancels++; }
+bool hid_classic_is_bonded(const uint8_t a[6]) { return memcmp(a, HEADPHONES, 6) == 0; }
+bool pairing_busy(void) { return seen.pairing; }
 void pairing_secured(const uint8_t a[6]) { (void)a; }
 void pairing_failed(const uint8_t a[6], uint8_t s) { (void)a, (void)s; seen.failures++; }
 void tunnel_node_log(uint8_t l, const char *t) { (void)l, (void)t; }
@@ -295,6 +298,28 @@ static void one_that_doesnt_ask_for_sound_is_asked(void)
     CHECK(seen.connects == 0 && !fake_timer_added_twice());
 }
 
+static void one_wanted_here_is_called(void)
+{
+    setup();
+    audio_call(OTHERS);
+    CHECK(seen.connects == 0); // not paired here
+    seen.pairing = true;
+    audio_call(HEADPHONES);
+    CHECK(seen.connects == 0);
+    seen.pairing = false;
+    audio_call(HEADPHONES);
+    audio_call(HEADPHONES);
+    CHECK(seen.connects == 1);
+    plays(6000);
+    CHECK(seen.cancels == 1); // no answer: the radio is free again
+    signals(CID, HEADPHONES, 0x04);
+    CHECK(seen.downs == 1);
+    audio_call(HEADPHONES);
+    opens();
+    plays(6000);
+    CHECK(seen.connects == 2 && seen.cancels == 1 && !fake_timer_added_twice());
+}
+
 static void one_without_a_stream_ends_the_pairing(void)
 {
     setup();
@@ -314,5 +339,6 @@ int main(void)
     RUN_TEST(a_second_one_is_turned_away);
     RUN_TEST(one_that_doesnt_ask_for_sound_is_asked);
     RUN_TEST(one_without_a_stream_ends_the_pairing);
+    RUN_TEST(one_wanted_here_is_called);
     return test_harness_summary();
 }

@@ -39,6 +39,10 @@ bool audio_is_class(uint32_t class_of_device);
 // Connects to one for pairing. The Bluetooth status of starting it.
 uint8_t audio_connect(const uint8_t address[6]);
 
+// Calls one that is paired here, for AUDIO_CALL_MS: the service wants it on this
+// node. Nothing if another is here, a pairing runs, or it's connected.
+void audio_call(const uint8_t address[6]);
+
 // One that is paired connected by itself, and its link is encrypted: if it
 // doesn't ask for sound soon, the node does.
 void audio_link_ready(const uint8_t address[6]);

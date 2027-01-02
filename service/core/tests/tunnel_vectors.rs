@@ -450,6 +450,8 @@ fn sound_vectors_decode_to_the_documented_fields() {
     };
     assert_eq!((status.waiting_ms, status.missing), (58, 1));
     assert_eq!((status.late, status.empty), (2, 3));
+    let address = [0x28, 0xCD, 0xC1, 0, 0, 0xB1];
+    assert_eq!(decode("audio_call"), Message::AudioCall { address });
     let uneven = [2, 2, 1, 2, 0x9C, 0xBD, 0x35];
     assert!(Message::decode(0xC2, &uneven).is_err());
 

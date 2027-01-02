@@ -1205,6 +1205,15 @@ static void tunnel_node_on_sync(void)
 #if BLUETEETH_AUDIO
 static void tunnel_node_on_audio(const tunnel_frame_t *frame)
 {
+    if (frame->type == TUNNEL_TYPE_AUDIO_CALL) {
+        uint8_t address[TUNNEL_ADDRESS_LEN];
+        if (tunnel_address_decode(frame->payload, frame->length, address)) {
+            audio_call(address);
+        } else {
+            tunnel_node_send_error(TUNNEL_ERROR_TOO_SHORT, frame);
+        }
+        return;
+    }
     uint8_t             dev = frame->length > 0 ? frame->payload[0] : TUNNEL_NODE_MAX_DEVICES;
     bool                playing;
     uint16_t            keep_ms;
@@ -1536,7 +1545,8 @@ static bool tunnel_node_needs_host(uint8_t type)
     return type == TUNNEL_TYPE_SCAN_START || type == TUNNEL_TYPE_PAIR ||
            type == TUNNEL_TYPE_PAIR_INPUT || type == TUNNEL_TYPE_CONNECT ||
            type == TUNNEL_TYPE_SWITCH2_WAKE || type == TUNNEL_TYPE_TV_SET ||
-           type == TUNNEL_TYPE_TV_INPUT || type == TUNNEL_TYPE_AUDIO_PLAY;
+           type == TUNNEL_TYPE_TV_INPUT || type == TUNNEL_TYPE_AUDIO_PLAY ||
+           type == TUNNEL_TYPE_AUDIO_CALL;
 }
 #endif
 
@@ -1663,6 +1673,7 @@ void tunnel_node_on_frame(const tunnel_frame_t *frame)
     case TUNNEL_TYPE_AUDIO_PLAY:
     case TUNNEL_TYPE_AUDIO_DATA:
     case TUNNEL_TYPE_AUDIO_VOLUME:
+    case TUNNEL_TYPE_AUDIO_CALL:
         tunnel_node_on_audio(frame);
         break;
 #endif
