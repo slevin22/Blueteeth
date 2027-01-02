@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use blueteeth::console::{Feel, Playing};
 use blueteeth::grace::Relay;
 use blueteeth::hex::address_text as address;
+use blueteeth::hid_kind::{self, Kind};
 use blueteeth::pads::{Hear, PassedOn, Said};
 use blueteeth::profile::switch::partners::{Member, Partners};
 use blueteeth::profile::{self, Choices, Converter};
@@ -198,23 +199,32 @@ impl Presenting {
         self.on_tv = on_tv;
     }
 
-    /// Lets go of what every device holds, wherever it plays: the node has
+    /// Lets go of what every controller holds, wherever it plays: the node has
     /// gone quiet, and may not be back. They stay; their next report says what
-    /// is held again.
+    /// is held again. Not for keyboards and mice, which report only changes: a
+    /// key held through a short gap would stay let go.
     pub(crate) fn let_go_all(&mut self, node: &str) {
-        for (dev, device) in &self.devices {
-            if let Some((announced, _)) = self.announced.get(dev) {
+        for (dev, (announced, _)) in &self.announced {
+            let kind = hid_kind::classify(
+                &announced.descriptor,
+                announced.id_source,
+                announced.vendor_id,
+            );
+            if kind != Kind::Controller {
+                continue;
+            }
+            if let Some(device) = self.devices.get(dev) {
                 let_go(node, *dev, device, &announced.descriptor);
             }
-        }
-        for (playing, ..) in self.on_console.values_mut() {
-            playing.hold(PadState::still(), None);
-        }
-        for (playing, _) in self.on_tv.values() {
-            playing.hold(tv::Holding::default(), MouseMove::default());
-        }
-        for passed in self.passed_on.values() {
-            passed.let_go();
+            if let Some((playing, ..)) = self.on_console.get_mut(dev) {
+                playing.hold(PadState::still(), None);
+            }
+            if let Some((playing, _)) = self.on_tv.get(dev) {
+                playing.hold(tv::Holding::default(), MouseMove::default());
+            }
+            if let Some(passed) = self.passed_on.get(dev) {
+                passed.let_go();
+            }
         }
     }
 

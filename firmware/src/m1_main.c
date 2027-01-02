@@ -89,8 +89,8 @@ enum {
     M1_LED_TRIPLE_EVERY_MS     = 2000,
     M1_LED_TRIPLE_QUIET_ON_MS  = 60, // Quiet: three short blips...
     M1_LED_TRIPLE_QUIET_GAP_MS = 140,
-#if BLUETEETH_USB_LINK
     M1_RADIO_RETRY_MS  = 10000, // before a restart when the radio won't start
+#if BLUETEETH_USB_LINK
     M1_CONSOLE_WAIT_MS = 3000, // lets a waiting terminal see the boot messages
 #endif
 };

@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// An `ERROR`'s code: the node can't do what was asked (§6).
+const REPORT_REFUSED: u8 = 4;
+
 impl Session<'_> {
     /// Handles what arrived.
     pub(super) fn take(&mut self, arrived: Arrived) {
@@ -639,8 +642,8 @@ impl Session<'_> {
         warn!(
             "node {node}: refused our frame type 0x{frame_type:02x} seq {frame_seq} (error {code})"
         );
-        if frame_type == kind::TV_SET {
-            warn!("node {node}: no room for a TV box: every place for a Bluetooth LE pairing is taken; forget a device that isn't used any more");
+        if frame_type == kind::TV_SET && code == REPORT_REFUSED {
+            options.shared.tv_refused(node);
         }
         if frame_type == kind::BLUETOOTH_SET {
             options.shared.model().node_bluetooth_refused(node);

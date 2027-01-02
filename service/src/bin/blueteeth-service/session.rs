@@ -432,10 +432,6 @@ impl Session<'_> {
             if let Some(result) = self.ended(now) {
                 break result;
             }
-            if self.wifi && !self.let_go && now.duration_since(self.last_frame) > WIFI_QUIET {
-                self.let_go = true;
-                self.presenting.let_go_all(self.node);
-            }
             self.set_up_wifi(now);
             self.update_firmware(now);
             self.follow_choices(now);
@@ -447,7 +443,7 @@ impl Session<'_> {
             let until = self.wait_until(now);
             match self.next_message(until, now) {
                 Ok(Some(arrived)) => self.take(arrived),
-                Ok(None) => {}
+                Ok(None) => self.let_go_if_quiet(),
                 Err(e) => break Err(e),
             }
         };
@@ -464,6 +460,16 @@ impl Session<'_> {
         self.presenting.leave_pads();
         self.routing.release_all(options);
         result
+    }
+
+    /// Nothing is waiting to be read: a Wi-Fi node that has said nothing for a
+    /// while may not be back.
+    fn let_go_if_quiet(&mut self) {
+        if self.wifi && !self.let_go && self.last_frame.elapsed() > WIFI_QUIET {
+            self.let_go = true;
+            self.repeats.only(|_| false);
+            self.presenting.let_go_all(self.node);
+        }
     }
 
     /// Whether a Wi-Fi link closed on purpose was closed for another of the

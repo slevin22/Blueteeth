@@ -99,7 +99,7 @@ pub(super) fn node_json(node: &NodeState) -> Value {
     if !node.plugged_in || !node.board.as_ref().is_some_and(|b| b.tv) {
         return Value::Null;
     }
-    json!({ "state": node.tv.map(word) })
+    json!({ "state": node.tv.map(word), "full": node.tv_full })
 }
 
 fn word(state: TvState) -> &'static str {
@@ -256,6 +256,22 @@ impl Shared {
         }
         Self::tvs_tick(shared);
         shared.state_changed();
+    }
+
+    /// Node `serial` has no room for a box's pairing.
+    pub fn tv_refused(&self, serial: &str) {
+        warn!(
+            "node {serial}: no room for a TV box: it has all the Bluetooth LE pairings it can keep"
+        );
+        self.tv_full(serial, true);
+        self.state_changed();
+    }
+
+    fn tv_full(&self, serial: &str, full: bool) {
+        let mut model = self.model();
+        if let Some(node) = model.nodes.iter_mut().find(|n| n.serial == serial) {
+            node.tv_full = full;
+        }
     }
 
     /// Nodes here that have a box of which the settings don't know: one just
@@ -567,6 +583,7 @@ impl Shared {
                     return Err(refused(409, why));
                 }
                 self.pairs_for(serial, body["tv"].as_str())?;
+                self.tv_full(serial, false);
                 let name = body["name"].as_str().map(str::to_owned);
                 let name = name.unwrap_or_else(|| super::node_name(&self.config(), serial));
                 Message::TvSet(TvSet::Pair {
@@ -838,6 +855,12 @@ mod tests {
         let (shared, node) = server();
         let pair = json!({ "action": "pair", "name": "Den und ein langer Name" });
         shared.node_tv(NODE, &pair).unwrap();
+        shared.tv_refused(NODE);
+        let full = || shared.model().nodes[0].tv_full;
+        assert!(full(), "the window says why");
+        shared.node_tv(NODE, &pair).unwrap();
+        assert!(!full(), "asked again");
+        let _ = node.try_recv();
         let asked = TvSet::Pair {
             seconds: PAIR_FOR,
             name: "Den und ein langer N".into(),

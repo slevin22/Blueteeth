@@ -1331,9 +1331,9 @@ impl Computers {
     fn send_to(&self, id: &str, parts: Vec<Message>) -> bool {
         let inner = self.inner();
         match inner.joined.get(id) {
-            Some(peer) if peer.state == LinkState::Connected => parts
-                .into_iter()
-                .all(|part| peer.tx.send(Out::Share(part)).is_ok()),
+            Some(peer) if peer.state == LinkState::Connected => {
+                peer.tx.send(Out::Share(parts)).is_ok()
+            }
             _ => false,
         }
     }

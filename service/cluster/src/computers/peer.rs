@@ -331,21 +331,18 @@ fn write(
                 }
                 synced = Some(covered);
             }
-            // Nor between another message's parts.
-            Out::Control(g, message @ (Message::Share { .. } | Message::Cluster { .. }))
-                if g == generation && !shares.is_empty() =>
-            {
-                shares.push_back(message);
-            }
+            // In one line with the rest: a part of another message in between
+            // would spoil both.
+            Out::Reply(g, parts) if g == generation => shares.extend(parts),
             Out::Control(g, message) if g == generation => send(writer, &message)?,
-            Out::Share(message) => {
+            Out::Share(parts) => {
                 if synced.is_some() {
-                    shares.push_back(message);
+                    shares.extend(parts);
                 }
             }
             Out::Closed(g) if g == generation => return Err("the link closed".into()),
             Out::Stop => return Ok(()),
-            Out::Pong(..) | Out::Sync(_) | Out::Control(..) | Out::Closed(_) => {} // an old link's
+            Out::Pong(..) | Out::Sync(_) | Out::Control(..) | Out::Reply(..) | Out::Closed(_) => {} // an old link's
         }
     }
 }
@@ -386,15 +383,13 @@ fn read(
                 None
             }
             Ok(message @ Message::Cluster { .. }) => {
-                for reply in hub.cluster_in(id, true, &message) {
-                    let _ = tx.send(Out::Control(generation, reply));
-                }
+                let reply = hub.cluster_in(id, true, &message);
+                let _ = tx.send(Out::Reply(generation, reply));
                 None
             }
             Ok(message @ Message::Share { .. }) => {
-                for reply in hub.share_in(id, true, &message) {
-                    let _ = tx.send(Out::Control(generation, reply));
-                }
+                let reply = hub.share_in(id, true, &message);
+                let _ = tx.send(Out::Reply(generation, reply));
                 None
             }
             Ok(Message::Error {

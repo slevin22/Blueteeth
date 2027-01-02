@@ -120,8 +120,10 @@ pub(crate) enum Out {
     Control(u64, Message),
     /// The reader of connection `.0` stopped.
     Closed(u64),
-    /// A share message part (clusters): sent once the link is synced.
-    Share(Message),
+    /// All parts of a share message (clusters): sent once the link is synced.
+    Share(Vec<Message>),
+    /// All parts of an answer to one (connection `.0`).
+    Reply(u64, Vec<Message>),
     /// The computer was removed: stop.
     Stop,
 }
@@ -793,9 +795,7 @@ impl Computers {
         let inner = self.inner();
         for (parts, id) in all {
             if let Some(peer) = inner.joined.get(&id) {
-                for part in parts {
-                    let _ = peer.tx.send(Out::Share(part));
-                }
+                let _ = peer.tx.send(Out::Share(parts));
             }
         }
     }

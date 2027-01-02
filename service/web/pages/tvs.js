@@ -55,16 +55,17 @@ function byNode(st, f) {
   const n = nodeBySerial(st, f.sent ? f.node : serial);
   const state = n?.tv?.state;
   if (f.sent && state === 'pairing') f.seen = true;
+  const full = f.sent && !!n?.tv?.full;
   if (f.seen && ['away', 'connected', 'ready'].includes(state)) { f.sent = false; f.done = true; }
   if (f.done) return [notice('Paired. Now choose it under Plays on, for each device that should control it.', 'info'), h('div', null, h('button', { type: 'button', class: 'pri', onclick: () => { store.ui.tvAdd = null; emit(); const t = added(st, f); if (t) location.hash = '#/devices/tv:' + t; } }, 'Done'))];
   const start = async () => { f.node = serial; f.seen = false; if (await run(f, 'pair', () => pairTvNode(serial, { action: 'pair', ...(f.tv ? { tv: f.tv } : {}) }))) { f.sent = true; emit(); } };
-  if (f.sent && !(f.seen && state !== 'pairing')) {
+  if (f.sent && !full && !(f.seen && state !== 'pairing')) {
     return [h('div', { role: 'status' }, h('p', null, 'On the TV, open ', h('b', null, 'Settings → Remotes & Accessories → Pair accessory'), ' and choose ', h('b', null, n ? nodeLabel(n) : 'the node'), '. It waits for 3 minutes.')),
       h('div', null, h('button', { type: 'button', class: 'act', onclick: close }, 'Stop'))];
   }
   if (!nodes.length) return [notice('No node can do it now. It takes a Pico node or a software node with firmware 0.25.0 that isn’t another box’s remote, connected and within a few metres of the TV. An ESP32 node can’t.', 'info')];
   return [
-    f.sent ? notice('No TV box paired. Try again, with the node nearer to it.') : null,
+    full ? notice('This node has no room for a TV box: it keeps all the Bluetooth LE pairings it can. Forget a device you no longer use, then try again.') : f.sent ? notice('No TV box paired. Try again, with the node nearer to it.') : null,
     h('div', null, h('label', { for: 'tv-node', class: 'lbl block' }, 'Node near the TV'),
       choose({ id: 'tv-node', label: 'Node near the TV', value: serial, onPick: (v) => { f.node = v; emit(); }, options: nodes.map((x) => [x.serial, nodeLabel(x)]) }),
       h('p', { class: 'note' }, 'It stays a normal node: its controllers keep working beside this. It can be one box’s remote.')),

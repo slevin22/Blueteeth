@@ -195,6 +195,8 @@ pub struct NodeState {
     pub switch2_heard: Option<super::console_wake::Heard>,
     /// How it is with its TV box, once it has said (§26).
     pub tv: Option<crate::tunnel::message::TvState>,
+    /// It refused to pair one, as it keeps no more pairings.
+    pub tv_full: bool,
     /// How it is with its receiver, if it's a Bluetooth controller (§27).
     pub pad: Option<crate::tunnel::message::PadLink>,
     /// What it last said of a change of its Wi-Fi, and when.
@@ -465,6 +467,7 @@ impl NodeState {
             wifi_scan: None,
             switch2_heard: None,
             tv: None,
+            tv_full: false,
             pad: None,
             wifi_change: None,
             update: None,
