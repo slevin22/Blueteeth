@@ -72,7 +72,7 @@ textarea{display:block;width:100%;font:inherit;font-size:16px;color:var(--ink);b
 </style><script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 </head><body><main>
 <h1>Blueteeth progress</h1>
-<p class="lede">Newest release: <b>0.9.7</b> (30 Dec). Newest dev build: <b>0.9.8-dev.110</b> (1 Jan), with node firmware 0.26.0.</p>
+<p class="lede">Newest release: <b>0.9.7</b> (30 Dec). Newest dev build: <b>0.9.8-dev.119</b> (1 Jan), with node firmware 0.26.1.</p>
 
 <div class="tabs" role="tablist" aria-label="Pages">
 <a role="tab" id="t-progress" href="#progress" aria-controls="p-progress">Progress</a>
@@ -139,10 +139,12 @@ const todo=[
 ["low", "2026-12-17", "RGB and dimmable lights on ESP32 boards"]];
 // [day, 1 if it waits to be tried, what]
 const done=[
-["2027-01-01", 1, "A map of everything under Home → Map: the way each device’s input takes to where it plays, by connection, by room, on a floor plan you draw, or in columns. Each device has its own colour; Bluetooth Classic, Bluetooth LE, USB, network cable and Wi-Fi each have their own line. Dots can follow real input. Built, not in a dev build yet"],
-["2027-01-01", 1, "Preview rebalance on the map, before and after, and Begin rebalance. The most direct and stable way now counts first; the order of the rest can be changed under Nodes → Wi-Fi. Built, not in a dev build yet"],
-["2027-01-01", 1, "A device that connects avoids a crowded node if another hears it well enough. Only for Bluetooth LE devices, and how busy a node is is an estimate. Built, not in a dev build yet"],
-["2027-01-01", 1, "Pages arranged by what they’re for: TVs, consoles and phones under Devices, a page for each server, links between related pages both ways, and search, filters, groups and columns in every list. Built, not in a dev build yet"],
+["2027-01-01", 1, "A full audit before 1.0: about 50 faults fixed in devices, nodes, servers, the window and the installer. Checked on a PC, not on real devices yet. In 0.9.8-dev.119 (node firmware 0.26.1)"],
+["2027-01-01", 0, "A new README around what sets Blueteeth apart, a full feature list, and the guide brought up to date"],
+["2027-01-01", 1, "A map of everything under Home → Map: the way each device’s input takes to where it plays, by connection, by room, on a floor plan you draw, or in columns. Each device has its own colour; Bluetooth Classic, Bluetooth LE, USB, network cable and Wi-Fi each have their own line. Dots can follow real input. In 0.9.8-dev.119"],
+["2027-01-01", 1, "Preview rebalance on the map, before and after, and Begin rebalance. The most direct and stable way now counts first; the order of the rest can be changed under Nodes → Wi-Fi. In 0.9.8-dev.119"],
+["2027-01-01", 1, "A device that connects avoids a crowded node if another hears it well enough. Only for Bluetooth LE devices, and how busy a node is is an estimate. In 0.9.8-dev.119"],
+["2027-01-01", 1, "Pages arranged by what they’re for: TVs, consoles and phones under Devices, a page for each server, links between related pages both ways, and search, filters, groups and columns in every list. In 0.9.8-dev.119"],
 ["2027-01-01", 1, "Buttons that always go to one place: mute one PC, pause the TV box, or turn one PC’s volume with a keyboard’s knob, wherever the device plays. Under Play → Quick switches. Not for consoles. In 0.9.8-dev.110"],
 ["2027-01-01", 1, "Console mode over Bluetooth, without a cable: a node acts as a Bluetooth controller, for one player. That node takes no controllers itself, so it needs a second node. Either converted, or passed on as it is. In 0.9.8-dev.110"],
 ["2027-01-01", 1, "Choose what each button does on a TV box, for each controller, keyboard or Bluetooth remote: under Play → TV boxes. For a remote, press the button you mean. Only on TV boxes, not on PCs. In 0.9.8-dev.110"],
@@ -677,6 +679,7 @@ addEventListener('hashchange',tab);tab();
 // Newest first. An id never changes: the log and deletions are kept under it. why: what Claude is needed for; claude: Claude
 // can do it without the owner, and how.
 const tests=[
+{"id": "audit-0-9-8-dev-119", "title": "After the audit (0.9.8-dev.119)", "how": "Update every server from the window, then the nodes to firmware 0.26.1. Play a few minutes with a controller through a Wi-Fi node, on the TV box too, and wake a Joy-Con 2 in another room. Tell Claude about anything that worked before and doesn’t now"},
 {"id": "bt-console-0-26-0", "title": "Console mode over Bluetooth (0.9.8-dev.110)", "how": "Needs two nodes, one of them with firmware 0.26.0. On that node’s page, open Bluetooth controller and turn it on, then pair it on the Switch 2. Send a controller there with Plays on. Tell Claude whether it pairs, whether all buttons and sticks work, and whether it comes back after the console slept"},
 {"id": "one-place-keys", "title": "Buttons that always go to one place (0.9.8-dev.110)", "how": "In Play → Quick switches (Play → Controls in newer builds), add one with Press a key in one place: two controller buttons that mute another PC. Play on a different PC and press them. Then try your keyboard’s volume knob with The same key, and a pause button for the TV box"},
 {"id": "tv-box-0-9-8-dev-102", "title": "A Google TV box (0.9.8-dev.102)", "how": "Needs a node with firmware 0.25.0 (a Pico 2 board is best) a few metres from the TV. In Play → TV boxes, add one through that node and pair it from the TV’s Pair accessory page. Under Plays on, send a controller there and move around the menus, then a mouse or keyboard. Tell Claude if a press wakes the box, and if a controller playing elsewhere through the same node got slower"},
