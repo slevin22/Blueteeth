@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Blueteeth progress</title>
-<meta name="claude:search" content="A progress page for a Bluetooth controller relay project, with two tabs. Progress has two columns: what was completed most recently, and the to-dos and roadmap by high, medium and low complexity, newest first. To test is a log: each test takes any number of passes, fails and notes, and moves to Done when it's no longer needed. Styled like a ruled planning-office page.">
+<meta name="claude:search" content="A progress page for a Bluetooth controller relay project, with three tabs. Progress has two columns: what was completed most recently, and the to-dos and roadmap by high, medium and low complexity, newest first. Bugs lists the known open ones. To test is a log: each test takes any number of passes, fails and notes, and moves to Done when it's no longer needed. Styled like a ruled planning-office page.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;700&display=swap" rel="stylesheet">
 <style>
@@ -25,7 +25,7 @@ td.n{font-weight:700;width:3em}
 tr.cur td{background:light-dark(#fbeee9,#2b1f1b)}
 .cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:24px;align-items:start}
 .cols h2{margin-top:8px;padding-bottom:8px;border-bottom:2px solid var(--ink)}
-.cols li{display:grid;grid-template-columns:3.8em minmax(0,1fr);gap:10px;overflow-wrap:anywhere}
+.cols li,#buglist li{display:grid;grid-template-columns:3.8em minmax(0,1fr);gap:10px;overflow-wrap:anywhere}
 time{color:var(--muted);font-size:14px;line-height:25px}
 h3{font-size:17px;margin:20px 0 8px}h3:first-child{margin-top:0}
 .try{font-size:13px;color:light-dark(#a62c15,#f08a70);white-space:nowrap}
@@ -76,6 +76,7 @@ textarea{display:block;width:100%;font:inherit;font-size:16px;color:var(--ink);b
 
 <div class="tabs" role="tablist" aria-label="Pages">
 <a role="tab" id="t-progress" href="#progress" aria-controls="p-progress">Progress</a>
+<a role="tab" id="t-bugs" href="#bugs" aria-controls="p-bugs">Bugs <span id="bugn"></span></a>
 <a role="tab" id="t-tests" href="#tests" aria-controls="p-tests">To test <span id="open"></span></a>
 </div>
 
@@ -96,6 +97,12 @@ textarea{display:block;width:100%;font:inherit;font-size:16px;color:var(--ink);b
 </table></details>
 <details><summary>Commits up to December</summary><ul id="commits"></ul></details>
 <p><small>Updated by Claude as each step lands. Reload to see the latest.</small></p>
+</div>
+
+<div id="p-bugs" role="tabpanel" aria-labelledby="t-bugs" hidden>
+<p class="lede">Known bugs that aren’t fixed yet. A fixed one moves to Recently completed.</p>
+<div id="buglist"></div>
+<p><small>Complexity is Claude’s estimate. Newest first in each group.</small></p>
 </div>
 
 <div id="p-tests" role="tabpanel" aria-labelledby="t-tests" hidden>
@@ -127,17 +134,20 @@ const steps=[
 [9,'Clustering: servers as true peers (docs/clustering.md)','done','Released in 0.3.0 and in use since: key slots, shared settings and pairings, joining through any server, the window, moving over, security review. Still to try: failover with a real Wi-Fi node.']];
 // Newest first in each complexity: [complexity, day added, what]
 const todo=[
-["high", "2026-12-17", "ESP32 (ATOM U) nodes drop off Wi-Fi now and then: find out why"],
 ["low", "2027-01-01", "A basic Android app around the window’s own pages: its own icon, full screen, no certificate warning after scanning a code once, and it stays signed in. Home network only. Needs a little Kotlin and a signing key"],
-["medium", "2027-01-01", "A basic iPhone and iPad app, the same way. It can’t be built on Windows: it needs a Mac or a rented one, and a paid Apple developer account to share it"],
-["medium", "2026-12-29", "Bug: a Joy-Con 2 pair’s sticks fought each other on the console, menus too, then stopped by themselves (29 Dec): cause not known"],
-["medium", "2026-12-29", "Bug: an Xbox controller wouldn’t move to a node that had both Joy-Con 2 on it (seen 29 Dec): cause not known yet"],
+["medium", "2027-01-01", "A basic iPhone and iPad app around the window’s own pages. It can’t be built on Windows: it needs a Mac or a rented one, and a paid Apple developer account to share it"],
 ["medium", "2026-12-29", "Bluetooth remote controls (TV and media remotes) on PCs"],
-["high", "2026-12-31", "Bluetooth audio devices (headphones, speakers, headsets). Listening is in 0.9.8-dev.92 (node firmware 0.24.0), not tried on real headphones yet; microphones are for later, after a fixed Windows driver. It lags by 200 to 300 ms, so not for fast games"],
+["high", "2026-12-31", "Microphones on Bluetooth headsets: after a fixed Windows driver. Listening is built"],
 ["medium", "2026-12-31", "Wake the first Switch too: a different, undocumented call that ordinary Bluetooth chips can’t send. A demo exists for the original ESP32 only, so it would need such a board near the Switch. First step: try that call on a real Switch"],
 ["medium", "2026-12-17", "“Sign in on this PC too” (without SAML)"],
-["low", "2026-12-29", "Bug: a node seems to fail to join Wi-Fi when the network’s name is typed in instead of picked from the search (seen 29 Dec, firmware 0.17.0)"],
 ["low", "2026-12-17", "RGB and dimmable lights on ESP32 boards"]];
+// Open bugs, as the to-dos. A fixed one goes to done. Tests go to tests, never here or in todo.
+const bugs=[
+["high", "2026-12-17", "ESP32 (ATOM U) nodes drop off Wi-Fi now and then: find out why"],
+["medium", "2026-12-29", "A Joy-Con 2 pair’s sticks fought each other on the console, menus too, then stopped by themselves (29 Dec): cause not known"],
+["medium", "2026-12-29", "An Xbox controller wouldn’t move to a node that had both Joy-Con 2 on it (seen 29 Dec): cause not known yet"],
+["low", "2026-12-29", "A node seems to fail to join Wi-Fi when the network’s name is typed in instead of picked from the search (seen 29 Dec, firmware 0.17.0)"],
+["low", "2027-01-01", "A Home Assistant command sent at the very moment its broker drops the connection can be lost"]];
 // [day, 1 if it waits to be tried, what]
 const done=[
 ["2027-01-01", 1, "Samsung, LG, Hisense, Roku, Fire TV and Apple TV as places to play, as remotes only: no games or mouse, except on Fire TV, which goes over Bluetooth. None of them tried on a real TV. Newer Hisense TVs (VIDAA) can’t be added. In 0.9.8-dev.126"],
@@ -673,11 +683,12 @@ const item=(d,t,w)=>`<li><time datetime="${d}">${day(d)}</time><span>${e(t)}${w?
 put('done',done.slice(0,RECENT).map(([d,w,t])=>item(d,t,w)).join(''));
 put('old',done.slice(RECENT).map(([d,w,t])=>item(d,t,w)).join(''));
 put('oldh',`Earlier (${done.length-RECENT})`);
-put('todo',['high','medium','low'].map(c=>{const its=todo.filter(x=>x[0]===c);return `<h3>${c[0].toUpperCase()+c.slice(1)} complexity <small>${its.length}</small></h3><ul>${its.map(([,d,t])=>item(d,t)).join('')||'<li>Nothing</li>'}</ul>`}).join(''));
+const groups=all=>['high','medium','low'].map(c=>{const its=all.filter(x=>x[0]===c).sort((a,b)=>b[1].localeCompare(a[1]));return `<h3>${c[0].toUpperCase()+c.slice(1)} complexity <small>${its.length}</small></h3><ul>${its.map(([,d,t])=>item(d,t)).join('')||'<li>Nothing</li>'}</ul>`}).join('');
+put('todo',groups(todo));put('buglist',groups(bugs));put('bugn',bugs.length);
 document.getElementById('commits').innerHTML=commits.map(([h,m])=>`<li><code>${h}</code> ${e(m)}</li>`).join('');
 
 // ---------- tabs ----------
-const tab=()=>{const at=location.hash==='#tests'?'tests':'progress';for(const n of['progress','tests']){document.getElementById('p-'+n).hidden=n!==at;const a=document.getElementById('t-'+n);a.setAttribute('aria-selected',n===at);a.tabIndex=0}};
+const tab=()=>{const TABS=['progress','bugs','tests'],at=TABS.find(n=>location.hash==='#'+n)||'progress';for(const n of TABS){document.getElementById('p-'+n).hidden=n!==at;const a=document.getElementById('t-'+n);a.setAttribute('aria-selected',n===at);a.tabIndex=0}};
 addEventListener('hashchange',tab);tab();
 
 // ---------- tests: the page's database has what is off the list (tests/<id>: done, doneAt, deleted) and the log, a document
