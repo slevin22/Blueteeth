@@ -23,7 +23,9 @@ td.n{font-weight:700;width:3em}
 .s{font-weight:600;white-space:nowrap}
 .done{color:var(--ok)}.now{color:var(--acc)}.wait{color:var(--muted)}
 tr.cur td{background:light-dark(#fbeee9,#2b1f1b)}
-.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:24px;align-items:start}
+/* The to-do is first; side by side it is on the right. */
+.cols{display:grid;grid-template-columns:minmax(0,1fr);gap:24px;align-items:start}
+@media(min-width:720px){.cols{grid-template-columns:repeat(2,minmax(0,1fr))}.cols section:first-child{order:1}}
 .cols h2{margin-top:8px;padding-bottom:8px;border-bottom:2px solid var(--ink)}
 .cols li,#buglist li{display:grid;grid-template-columns:3.8em minmax(0,1fr);gap:10px;overflow-wrap:anywhere}
 time{color:var(--muted);font-size:14px;line-height:25px}
@@ -82,12 +84,12 @@ textarea{display:block;width:100%;font:inherit;font-size:16px;color:var(--ink);b
 
 <div id="p-progress" role="tabpanel" aria-labelledby="t-progress">
 <div class="cols">
-<section aria-labelledby="hd"><h2 id="hd">Recently completed</h2>
-<ul id="done"></ul>
-<details><summary id="oldh">Earlier</summary><ul id="old"></ul></details></section>
 <section aria-labelledby="ht"><h2 id="ht">To do and roadmap</h2>
 <div id="todo"></div>
 <p><small>Complexity is Claude’s estimate. Newest first in each group.</small></p></section>
+<section aria-labelledby="hd"><h2 id="hd">Recently completed</h2>
+<ul id="done"></ul>
+<details><summary id="oldh">Earlier</summary><ul id="old"></ul></details></section>
 </div>
 
 <details><summary>Controller support, step by step</summary>
