@@ -149,6 +149,7 @@ const todo=[
 ["low", "2026-12-17", "RGB and dimmable lights on ESP32 boards"]];
 // [day, 1 if it waits to be tried, what]
 const done=[
+["2027-01-02", 1, "Headphones no longer stutter through a Pico 2 node: its radio now puts sound before its other work. A test firmware went from a quarter of the sound sent in time to all of it. Needs node firmware 0.27.2. Not in a release yet"],
 ["2027-01-02", 0, "The Pair page clears its list when you choose another node under Where to look, on every server. Before, Pair could ask a node that had never heard the device. Not in a release yet"],
 ["2027-01-02", 0, "A Home Assistant command sent just as its broker drops the connection runs once it’s back, if that takes no more than about a minute, and never twice. An automation of your own that publishes a command needs qos: 1. Not in a release yet"],
 ["2027-01-02", 1, "Pairing headphones while the search is still running no longer fails as busy or hangs for 30 seconds: the node waits until its radio has ended the search. Seen with Sony headphones on a software node. Needs node firmware 0.27.1. Not in a release yet"],
@@ -705,6 +706,7 @@ addEventListener('hashchange',tab);tab();
 // Newest first. An id never changes: the log and deletions are kept under it. why: what Claude is needed for; claude: Claude
 // can do it without the owner, and how.
 const tests=[
+{"id": "sound-first-0-27-2", "title": "Headphones without stutter (node firmware 0.27.2)", "how": "Not in a release yet. Play music for ten minutes through the USB node, then through a Wi-Fi node. Then play with a controller on the same node as the headphones: note whether the controller gets slower while sound plays."},
 {"id": "pair-during-search", "title": "Pair headphones during a search (node firmware 0.27.1)", "how": "Not in a release yet. Put the headphones in pairing mode. On the Pair page choose the software node under Where to look, start a search and press Pair as soon as they show up, while it is still searching. They should pair within a few seconds."},
 {"id": "software-node-logs", "title": "A software node’s own log in the window", "how": "Update every server first. On any server, open Diagnose → Log and pick a software node of another server under Software nodes. Its text should show within a few seconds. Then press Save from all servers and see that the file has it under Software nodes’ own logs."},
 {"id": "audio-choose-node", "title": "Move headphones to another node (node firmware 0.27.0)", "how": "Not in a release yet. Needs two nodes that play sound. With the headphones connected, open their page, choose the other node under Connect through, and see whether they come within half a minute and sound returns. Note whether controllers on that node stutter meanwhile."},
@@ -809,9 +811,11 @@ const tests=[
 // bugs/<id> and buglog/<any>. Never in todo or tests; a fixed one also goes to done. claude: Claude can fix it without the owner ----------
 const bugs=[
 {"id": "esp32-drops-off-wifi", "complexity": "high", "added": "2026-12-17", "title": "ESP32 (ATOM U) nodes drop off Wi-Fi", "how": "It happens now and then. Find out why"},
-{"id": "sound-stutters", "complexity": "high", "added": "2027-01-02", "title": "Headphones stutter", "how": "Through a USB node and through a Wi-Fi node. On the USB node everything arrived, but its radio sent only about 60 % in time. Cause not known yet"},
+{"id": "sound-stutters", "complexity": "high", "added": "2027-01-02", "title": "Headphones stutter", "how": "Through a USB node and through a Wi-Fi node. Cause found on the USB node: its radio gave sound no priority over its other work. Fixed in node firmware 0.27.2, which waits to be tried"},
 {"id": "joy-con-2-sticks-fight", "complexity": "medium", "added": "2026-12-29", "title": "A Joy-Con 2 pair’s sticks fought each other on the console", "how": "In menus too, then it stopped by itself (29 Dec). Cause not known"},
 {"id": "xbox-wont-join-joy-con-2-node", "complexity": "medium", "added": "2026-12-29", "title": "An Xbox controller wouldn’t move to a node with both Joy-Con 2 on it", "how": "Seen 29 Dec. Cause not known yet"},
+{"id": "pair-page-keeps-old-list", "complexity": "low", "added": "2027-01-02", "title": "Pair page keeps the old list when you choose another node", "how": "After a change under Where to look, Pair asks the newly chosen node, which may never have heard that device, and says no node has heard it. The list should be cleared when the choice changes, on every server", "claude": "checked on the demo window"},
+{"id": "home-assistant-command-lost", "complexity": "low", "added": "2027-01-01", "title": "A Home Assistant command can be lost", "how": "When it’s sent at the very moment its broker drops the connection", "claude": "checked with an automatic test"},
 {"id": "typed-wifi-name-fails", "complexity": "low", "added": "2026-12-29", "title": "A node seems to fail to join Wi-Fi when the network’s name is typed in", "how": "Picking it from the search works. Seen 29 Dec, firmware 0.17.0"}];
 const $=id=>document.getElementById(id);
 const make=(tag,props,...kids)=>{const n=Object.assign(document.createElement(tag),props);n.append(...kids.filter(k=>k!=null));return n};

@@ -12,6 +12,23 @@ What was built, and where it differs from the plan below:
 - Pico 2 boards and PC nodes play sound, one pair each. The Pico W and the ESP32 don't.
 - The PC's volume sets the headphones' own. The other way round the PC's slider doesn't follow: Windows
   doesn't ask a card for a volume it set itself.
+- **Sound goes first on the radio** (2027-01-02, firmware 0.27.2). Headphones stuttered: on a Pico 2 node the radio sent
+  about a quarter of the sound in time, though the signal was good and nothing was missing from the PC. It gives sound no
+  right of way over the rest of its work (scanning, listening for calls, a TV box, Wi-Fi). Measured on one node and one
+  pair of headphones, 8 seconds each:
+
+  | | Sent in time |
+  |---|---|
+  | As it was | 24 % |
+  | Broadcom's command 0xFC57 for the headphones' link, as Android and macOS send it | 101 % |
+  | All the other work off at once | 101 % |
+  | 8 packets in the radio at once instead of 3 | 21 % |
+  | No listening for calls | 42 % |
+  | No TV box | 26 % |
+  | Earlier: less scanning, no sniff mode, Wi-Fi off, all three, every packet type | 19 to 32 % |
+
+  So a Pico node sends that command while sound plays. Measured with a test firmware; the normal one isn't tried yet,
+  nor how controllers on the same node fare. Software nodes don't send it: a PC's adapter can be of any make.
 - **Pairing during a search** (2027-01-02, firmware 0.27.1, not tried on hardware): a Classic connection waits, up to
   3 seconds, until the radio says the search is over. Before, a software node's adapter refused it (status 0x0c), or
   took it and never connected; that the running search caused the second too is likely, not proven.

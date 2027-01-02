@@ -38,6 +38,8 @@ enum {
     AUDIO_START_MS    = 5000, // for the headphones to answer a start
     AUDIO_QUIET_LOOKS = 3,
 
+    AUDIO_FIRST_RETRY_MS = 5, // while the radio takes another command
+
     AUDIO_A2DP_RECORD_SIZE  = 150,
     AUDIO_AVRCP_RECORD_SIZE = 200,
 };
@@ -99,9 +101,14 @@ static btstack_timer_source_t audio_send_timer;
 static btstack_timer_source_t audio_status_timer;
 static btstack_timer_source_t audio_ask_timer;
 static btstack_timer_source_t audio_call_timer;
-static bd_addr_t              audio_call_address;
-static bd_addr_t              audio_ask_address;
-static bool                   audio_asking;
+#if !BLUETEETH_PC
+static btstack_timer_source_t                 audio_first_timer;
+static btstack_packet_callback_registration_t audio_first_events;
+static hci_con_handle_t                       audio_first_link = HCI_CON_HANDLE_INVALID;
+#endif
+static bd_addr_t audio_call_address;
+static bd_addr_t audio_ask_address;
+static bool      audio_asking;
 // The last one turned away while another was here.
 static bd_addr_t audio_turned_away;
 static bool      audio_turned_any;
@@ -125,6 +132,55 @@ static void audio_timer(btstack_timer_source_t *timer, uint32_t ms)
     btstack_run_loop_remove_timer(timer);
     btstack_run_loop_set_timer(timer, ms);
     btstack_run_loop_add_timer(timer);
+}
+
+// The CYW43 gives sound no right of way: looking for devices and other links
+// left it a quarter of the time it needs (measured 2027-01-02, docs/audio-plan.md).
+// Broadcom's own command puts one link before the rest, as Android and macOS do
+// for sound. A PC's adapter can be of any make, where it may mean something else.
+#if !BLUETEETH_PC
+enum { AUDIO_SOUND_FIRST = HCI_OPCODE(0x3f, 0x57) };
+
+// Connection handle; 1 before the others, 0 among them.
+static const hci_cmd_t audio_sound_first = {AUDIO_SOUND_FIRST, "H1"};
+
+// Tells the radio what goes for the link now, once it takes a command.
+static void audio_on_first_timer(btstack_timer_source_t *timer)
+{
+    if (hci_connection_for_handle(audio_first_link) == NULL) {
+        return; // it went, and its right of way with it
+    }
+    if (!hci_can_send_command_packet_now()) {
+        audio_timer(timer, AUDIO_FIRST_RETRY_MS);
+        return;
+    }
+    hci_send_cmd(&audio_sound_first, audio_first_link, audio.streaming ? 1 : 0);
+}
+
+static void audio_on_first_answer(uint8_t packet_type, uint16_t channel, uint8_t *packet,
+                                  uint16_t size)
+{
+    (void)channel;
+    if (packet_type == HCI_EVENT_PACKET && size >= 6 &&
+        hci_event_packet_get_type(packet) == HCI_EVENT_COMMAND_COMPLETE &&
+        little_endian_read_16(packet, 3) == AUDIO_SOUND_FIRST && packet[5] != ERROR_CODE_SUCCESS) {
+        printf("[audio] the radio won't put sound first (status 0x%02x)\n", packet[5]);
+    }
+}
+#endif
+
+// The stream started or stopped.
+static void audio_share_radio(void)
+{
+#if !BLUETEETH_PC
+    const hci_connection_t *link =
+        hci_connection_for_bd_addr_and_type(audio.address, BD_ADDR_TYPE_ACL);
+    if (link != NULL) {
+        audio_first_link = link->con_handle;
+        audio_on_first_timer(&audio_first_timer);
+    }
+#endif
+    tunnel_node_audio_changed();
 }
 
 static void audio_tell_status(void)
@@ -392,7 +448,7 @@ static void audio_on_a2dp_event(uint8_t packet_type, uint16_t channel, uint8_t *
         if (audio.avrcp_cid != 0) {
             avrcp_target_set_playback_status(audio.avrcp_cid, AVRCP_PLAYBACK_STATUS_PLAYING);
         }
-        tunnel_node_audio_changed();
+        audio_share_radio();
         if (audio.wanted) {
             audio_send_next();
         } else {
@@ -412,7 +468,7 @@ static void audio_on_a2dp_event(uint8_t packet_type, uint16_t channel, uint8_t *
         if (audio.avrcp_cid != 0) {
             avrcp_target_set_playback_status(audio.avrcp_cid, AVRCP_PLAYBACK_STATUS_PAUSED);
         }
-        tunnel_node_audio_changed();
+        audio_share_radio();
         break;
 
     case A2DP_SUBEVENT_STREAMING_CAN_SEND_MEDIA_PACKET_NOW:
@@ -617,6 +673,11 @@ void audio_init(void)
     btstack_run_loop_set_timer_handler(&audio_status_timer, &audio_on_status_timer);
     btstack_run_loop_set_timer_handler(&audio_ask_timer, &audio_on_ask_timer);
     btstack_run_loop_set_timer_handler(&audio_call_timer, &audio_on_call_timer);
+#if !BLUETEETH_PC
+    btstack_run_loop_set_timer_handler(&audio_first_timer, &audio_on_first_timer);
+    audio_first_events.callback = &audio_on_first_answer;
+    hci_add_event_handler(&audio_first_events);
+#endif
 }
 
 bool audio_is_class(uint32_t class_of_device)

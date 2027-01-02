@@ -124,6 +124,9 @@ void fake_classic_device_id(const fake_device_id_t *device_id);
 bool fake_is_dropping(hci_con_handle_t handle);
 void fake_disconnects(hci_con_handle_t handle, uint8_t reason);
 
+// What the radio was last told of a link's right of way: 1 before the others.
+uint8_t fake_sound_first(void);
+
 // The Classic inquiry: running, and the end of one that was stopped.
 bool fake_inquiring(void);
 void fake_inquiry_ends(void);

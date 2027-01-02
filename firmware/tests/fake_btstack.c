@@ -56,6 +56,7 @@ static int (*fake_filter)(bd_addr_t address, hci_link_type_t type);
 static const btstack_link_key_db_t *fake_keys;
 static const fake_device_id_t      *fake_device_id; // what the device's Device ID record says
 static bool                         fake_page_cancelled;
+static uint8_t                      fake_first;
 static int                          fake_yes, fake_no;
 static bool                         fake_scan_active;
 static int                          fake_timing_asks; // for another connection interval, and the last
@@ -224,6 +225,7 @@ void fake_reset(void)
     fake_le_request     = false;
     fake_le_cancelled   = false;
     fake_page_cancelled = false;
+    fake_first          = 0;
     fake_sm_count       = 0;
     fake_yes            = 0;
     fake_hids_writing   = NULL;
@@ -617,6 +619,9 @@ void hci_add_event_handler(btstack_packet_callback_registration_t *registration)
 {
     int i = 0;
     while (fake_hci[i] != NULL) {
+        if (fake_hci[i] == registration) {
+            return; // as BTstack's list does
+        }
         i++;
     }
     fake_hci[i] = registration;
@@ -676,8 +681,20 @@ static void fake_advertising_command(uint16_t opcode, va_list args)
     fake_emit(fake_hci, event);
 }
 
+uint8_t fake_sound_first(void)
+{
+    return fake_first;
+}
+
 uint8_t hci_send_cmd(const hci_cmd_t *command, ...)
 {
+    if (command->opcode == HCI_OPCODE(0x3f, 0x57)) { // Broadcom's: a link before the others
+        va_list args;
+        va_start(args, command);
+        bool known = hci_connection_for_handle((hci_con_handle_t)va_arg(args, int)) != NULL;
+        fake_first = known ? (uint8_t)va_arg(args, int) : 0;
+        va_end(args);
+    }
     if (command->opcode >= HCI_OPCODE_HCI_LE_SET_RANDOM_ADDRESS &&
         command->opcode <= HCI_OPCODE_HCI_LE_SET_ADVERTISE_ENABLE) {
         va_list args;

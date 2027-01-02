@@ -298,6 +298,27 @@ static void one_that_doesnt_ask_for_sound_is_asked(void)
     CHECK(seen.connects == 0 && !fake_timer_added_twice());
 }
 
+static int let_in(bd_addr_t address, hci_link_type_t type)
+{
+    (void)address, (void)type;
+    return 1;
+}
+
+static void sound_goes_first_while_it_plays(void)
+{
+    setup();
+    gap_register_classic_connection_filter(&let_in);
+    CHECK(fake_classic_comes_in(HEADPHONES) != HCI_CON_HANDLE_INVALID);
+    opens();
+    audio_play(true, KEEP);
+    sound(0);
+    CHECK(fake_sound_first() == 0);
+    A2DP(A2DP_SUBEVENT_STREAM_STARTED, CID, 0, SEID);
+    CHECK(fake_sound_first() == 1);
+    A2DP(A2DP_SUBEVENT_STREAM_SUSPENDED, CID, 0, SEID);
+    CHECK(fake_sound_first() == 0);
+}
+
 static void one_wanted_here_is_called(void)
 {
     setup();
@@ -335,6 +356,7 @@ int main(void)
     RUN_TEST(it_is_announced_once_its_stream_is_open);
     RUN_TEST(sound_goes_out_at_its_pace);
     RUN_TEST(without_sound_the_radio_rests);
+    RUN_TEST(sound_goes_first_while_it_plays);
     RUN_TEST(its_buttons_and_volume);
     RUN_TEST(a_second_one_is_turned_away);
     RUN_TEST(one_that_doesnt_ask_for_sound_is_asked);
