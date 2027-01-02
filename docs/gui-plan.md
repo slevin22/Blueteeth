@@ -936,7 +936,12 @@ The Network page and node "Connection" setting above are its UI.
     shows (**All servers**: every server's lines as one log, by time, each with its server; the
     times are each server's own clock), and saves that server's file or every server's in one; `server=<id>` on `/log`,
     `/logs` and `/diagnostics` asks that server over the cluster link, servers only. An offline
-    server, or one on 0.9.1 or older, is named as not included. Built only from what the window
+    server, or one on 0.9.1 or older, is named as not included.
+    **Software nodes' own logs (after 1.0.0):** the same picker lists each software node of every
+    server, and shows what its program writes (`adapter-<key>-node.log`), which has Bluetooth's
+    status codes and no times; the saved file has the newest 2 MiB of each. `GET /api/v1/logs/nodes`
+    lists them, `/logs/nodes/<adapter key>?from=<byte>` reads one in 256 KiB parts (`old=1`: the one
+    set aside before it), with `server=<id>` as above. Admins only, like the rest of the log. Built only from what the window
     is shown, so no Bluetooth or node keys, no Wi-Fi password, no window token. Both buttons
     show "Saved to …".
   - **Reset settings to defaults** (Settings → Advanced, confirm "Reset all settings to

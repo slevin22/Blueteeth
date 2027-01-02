@@ -159,6 +159,8 @@ fn only_an_administrators_programs_have_full_control() {
     for (method, path, text) in [
         ("GET", "/api/v1/log", ""),
         ("GET", "/api/v1/logs", ""),
+        ("GET", "/api/v1/logs/nodes", ""),
+        ("GET", "/api/v1/logs/nodes/0a1b2c3d4e5f", ""),
         ("POST", "/api/v1/diagnostics", ""),
         ("GET", "/api/v1/adapters", ""),
         ("GET", "/api/v1/accounts", ""),
@@ -677,4 +679,15 @@ fn logs_and_diagnostics_are_passed_on_and_nothing_else_new() {
     let own = format!("/api/v1/log?server={}", w.shared.computers().own_id());
     assert_eq!(get(&own).status, 200);
     assert_eq!(get("/api/v1/logs/..%2Fsecrets").status, 404);
+    // The software nodes' own logs, the same way. What there is depends on the
+    // PC the tests run on, and whether they may read it.
+    for path in [
+        "/api/v1/logs/nodes",
+        "/api/v1/logs/nodes/0a1b2c3d4e5f?from=0",
+    ] {
+        assert_ne!(w.forwarded("GET", path, Vec::new()).0, 403, "{path}");
+    }
+    let other = get("/api/v1/logs/nodes?server=RCE221F333038B00");
+    assert_eq!(other.status, 502, "not connected");
+    assert_eq!(get("/api/v1/logs/nodes/..%2Fsecrets").status, 404);
 }

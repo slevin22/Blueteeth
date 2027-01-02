@@ -3,6 +3,7 @@
 // sends a passphrase (and, to import, the encrypted file) and shows a path and counts. No key reaches it.
 // Diagnostics come back as text, which the browser downloads.
 import { store, emit, post, refreshSettings, savedLogs, LAN, ONLY_HERE } from './api.js';
+import { savedNodeLogs } from './node-logs.js';
 import { clusterServers } from './scope.js';
 import { h, row, notice, refusal, confirmBox } from './dom.js';
 
@@ -176,7 +177,9 @@ async function collect(m) {
   if (!r) return { error: failure('tools:diag' + id) };
   let logs;
   try { logs = await savedLogs(id, MAX_LOGS); } catch (e) { logs = '(couldn’t read them: ' + (e.message || e) + ')\n'; }
-  return { name: r.name, text: r.text + '\n== Saved log files (UTC days) ==\n' + (logs || '(none)\n') };
+  let nodes;
+  try { nodes = await savedNodeLogs(id); } catch (e) { nodes = '(couldn’t read them: ' + (e.message || e) + ')\n'; }
+  return { name: r.name, text: r.text + '\n== Software nodes’ own logs ==\n' + (nodes || '(none)\n') + '\n== Saved log files (UTC days) ==\n' + (logs || '(none)\n') };
 }
 
 // Saves one server's file, or with 'all' every server's in one. Servers that can't be asked are named in it.
@@ -224,7 +227,7 @@ export function diagnosticsLine() { return message(ui.diag); }
 
 export function diagnosticsRow() {
   return row({ label: 'Diagnostics', control: h('div', { class: 'toolcol' }, h('div', null, diagnosticsButton('Save diagnostics')), diagnosticsLine()),
-    hint: 'Downloads a text file for a bug report: nodes, devices, settings, the log and the saved log files. No keys or passwords.' + (clusterServers().length > 1 ? ' The Log page saves any server’s, or all of them.' : '') });
+    hint: 'Downloads a text file for a bug report: nodes, devices, settings, the log, the saved log files and the software nodes’ own logs. No keys or passwords.' + (clusterServers().length > 1 ? ' The Log page saves any server’s, or all of them.' : '') });
 }
 
 // ---------- reset ----------

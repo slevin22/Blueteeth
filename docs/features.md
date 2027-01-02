@@ -56,4 +56,4 @@ window. **New** means built and tested on a PC, but not yet tried on real hardwa
 - **Test** shows any controller's buttons, sticks, motion and touchpad live.
 - **Signal, Radio and Capture** show why a device connected where it did, how busy a node's radio is, and
   each try of a device that won't connect.
-- **Log** keeps what happened on every server, and saves a file for a bug report without keys or passwords.
+- **Log** keeps what happened on every server, shows each software node's own log, and saves a file for a bug report without keys or passwords.

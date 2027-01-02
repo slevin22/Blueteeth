@@ -52,7 +52,7 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use answers::{asset_answer, optional_body};
+use answers::{asset_answer, no_node_logs, optional_body};
 use log::info;
 use routes::{changes_state, is_guests, path_of, GO, SIGN_IN, TOKEN_FOR_PAGE};
 use serde_json::{json, Value};
@@ -406,6 +406,17 @@ impl Window {
             Route::LogDay(date, from) => match self.shared.logs.day_part(&date, from) {
                 Some((text, next)) => ok(&json!({ "text": text, "next": next })),
                 None => error(404, "there is no log file for that day"),
+            },
+            Route::NodeLogs => match adapters::node_logs() {
+                Ok(logs) => ok(&json!({ "logs": logs })),
+                Err(e) => no_node_logs(&e),
+            },
+            Route::NodeLog(key, old, from) => match adapters::node_log_part(&key, old, from) {
+                Ok(Some(p)) => ok(&json!({
+                    "text": p.text, "end": p.end, "more": p.more, "size": p.size,
+                })),
+                Ok(None) => error(404, "there is no such software node's log"),
+                Err(e) => no_node_logs(&e),
             },
             Route::Log(after) => {
                 let last = self.shared.logs.last_seq();

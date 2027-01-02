@@ -100,6 +100,19 @@ pub struct LogRing {
 /// The most `RUST_LOG` asks for, once the logger is installed.
 static ENV_MAX: OnceLock<LevelFilter> = OnceLock::new();
 
+/// Part of a log file another program is writing.
+#[derive(Debug, PartialEq, Eq)]
+pub struct FilePart {
+    /// Whole lines, at most [`DAY_PART`] bytes of them.
+    pub text: String,
+    /// The byte after them: where the next part starts, now or once there is more.
+    pub end: u64,
+    /// Whether there is more already.
+    pub more: bool,
+    /// The file's size. Below the byte asked for: the file was started afresh.
+    pub size: u64,
+}
+
 /// The logger: `env_logger` plus the ring.
 pub struct Capture {
     inner: env_logger::Logger,
@@ -209,15 +222,9 @@ impl LogRing {
         if crate::private_files::is_untrusted(&path) {
             return None;
         }
-        let mut file = File::open(path).ok()?;
-        file.seek(SeekFrom::Start(from)).ok()?;
-        let mut bytes = Vec::new();
-        file.take(DAY_PART).read_to_end(&mut bytes).ok()?;
-        let full = u64::try_from(bytes.len()).ok()? == DAY_PART;
+        let (mut bytes, full) = read_part(&path, from)?;
         if full {
-            if let Some(end) = bytes.iter().rposition(|b| *b == b'\n') {
-                bytes.truncate(end + 1);
-            }
+            whole_lines(&mut bytes);
         }
         let next = full.then(|| from + bytes.len() as u64);
         Some((String::from_utf8_lossy(&bytes).into_owned(), next))
@@ -280,6 +287,45 @@ impl LogRing {
             .unwrap_or_else(PoisonError::into_inner);
         lines_after(&ring, seq)
     }
+}
+
+/// The part of the file at `path` from byte `from`. A line still being
+/// written is left for the next part. `None` if it can't be read.
+#[must_use]
+pub fn file_part(path: &Path, from: u64) -> Option<FilePart> {
+    if crate::private_files::is_untrusted(path) {
+        return None;
+    }
+    let size = fs::metadata(path).ok()?.len();
+    let (mut bytes, full) = read_part(path, from)?;
+    if !whole_lines(&mut bytes) && !full {
+        bytes.clear();
+    }
+    Some(FilePart {
+        end: from + bytes.len() as u64,
+        text: String::from_utf8_lossy(&bytes).into_owned(),
+        more: full,
+        size,
+    })
+}
+
+/// Up to [`DAY_PART`] bytes of a file from byte `from`, and whether it's that many.
+fn read_part(path: &Path, from: u64) -> Option<(Vec<u8>, bool)> {
+    let mut file = File::open(path).ok()?;
+    file.seek(SeekFrom::Start(from)).ok()?;
+    let mut bytes = Vec::new();
+    file.take(DAY_PART).read_to_end(&mut bytes).ok()?;
+    let full = bytes.len() as u64 == DAY_PART;
+    Some((bytes, full))
+}
+
+/// Cuts `bytes` after its last line end; false if it has none.
+fn whole_lines(bytes: &mut Vec<u8>) -> bool {
+    let end = bytes.iter().rposition(|b| *b == b'\n');
+    if let Some(end) = end {
+        bytes.truncate(end + 1);
+    }
+    end.is_some()
 }
 
 impl Capture {
@@ -641,6 +687,38 @@ mod tests {
             assert!(ring.day_part(bad, 0).is_none(), "{bad}");
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_log_being_written_is_read_in_whole_lines() {
+        let path =
+            std::env::temp_dir().join(format!("blueteeth-node-log-{}.log", std::process::id()));
+        fs::write(&path, "[pair] one\n[pair] tw").unwrap();
+        let first = file_part(&path, 0).unwrap();
+        assert_eq!(first.text, "[pair] one\n");
+        assert_eq!((first.end, first.more, first.size), (11, false, 20));
+        fs::write(&path, "[pair] one\n[pair] two\n").unwrap();
+        assert_eq!(file_part(&path, first.end).unwrap().text, "[pair] two\n");
+        // Long: in parts that join up to the whole.
+        let long = "a line of it\n".repeat(30_000);
+        fs::write(&path, &long).unwrap();
+        let (mut all, mut from) = (String::new(), 0);
+        loop {
+            let part = file_part(&path, from).unwrap();
+            assert!(part.text.ends_with('\n'));
+            all += &part.text;
+            from = part.end;
+            if !part.more {
+                break;
+            }
+        }
+        assert_eq!(all, long);
+        // Started afresh: the size says so.
+        fs::write(&path, "new\n").unwrap();
+        let after = file_part(&path, from).unwrap();
+        assert_eq!((after.text.as_str(), after.size), ("", 4));
+        let _ = fs::remove_file(&path);
+        assert_eq!(file_part(&path, 0), None);
     }
 
     #[test]

@@ -843,6 +843,12 @@ export function createBackend() {
           nodes: here ? state.nodes.filter((n) => !n.computer).map((n, i) => ({ serial: n.serial, connected: n.plugged_in, takes_part: i !== 1 })) : [],
           log: here && run.started && !Number(q.get('log')) ? [{ seq: 9001, time: new Date(run.started).toISOString(), level: 'info', source: 'Service', text: 'capture: connections are captured for 600 s' }] : [], log_last: run.started ? 9001 : 0 };
       }
+      if (p === '/logs/nodes') return { logs: q.get('server') && q.get('server') !== state.computers.this.id ? [{ key: 'b1c2d3e4f5a6', node: null, bytes: 180, old_bytes: 0 }] : [] };
+      if (p.startsWith('/logs/nodes/')) {
+        const text = '[pc] log opened 2026-12-31 20:14:02\n[scan] looking for 20 s\n[pair] connecting to 02:00:00:00:00:01\n[audio] 02:00:00:00:00:01: no sound connection (status 0x0c)\n';
+        const rest = text.slice(Number(q.get('from') || 0));
+        return { text: rest, end: text.length, more: false, size: text.length };
+      }
       if (p === '/logs') return { days: [{ date: new Date().toISOString().slice(0, 10), bytes: 60 }] };
       if (p.startsWith('/logs/')) return { text: 'a line of the day’s log file (demo)\n', next: null };
       if (p === '/log') { const a = Number(q.get('after') || 0); return { lines: log.filter((l) => l.seq > a) }; }

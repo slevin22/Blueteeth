@@ -621,6 +621,10 @@ export const fetchRadio = (node, after) => backend.get('/radio?node=' + encodeUR
 // starting one (seconds 0: stop). Both throw what the service answers.
 const onServer = (id) => (id ? '&server=' + encodeURIComponent(id) : '');
 export const readCapture = (id, after, log) => backend.get('/capture?after=' + after + '&log=' + log + onServer(id));
+
+// The software nodes' own logs of a server (node-logs.js): which there are, and part of one from byte `from`.
+export const nodeLogList = async (id) => (await backend.get('/logs/nodes?' + onServer(id).slice(1))).logs;
+export const nodeLogPart = (id, key, from, old) => backend.get('/logs/nodes/' + key + '?from=' + from + (old ? '&old=1' : '') + onServer(id));
 export const setCapture = (id, seconds) => backend.send('POST', '/capture' + onServer(id).replace('&', '?'), { seconds });
 
 // A connected device's live facts and controls, from the server it plays on.
@@ -1041,7 +1045,7 @@ export async function flashSerial(port, board, replace = null) {
 
 // ---------- pairing (service: tunnel §12) ----------
 // Scan results, the pairing's steps and passkey prompts arrive in `pairing` in the state, once a second.
-function failed(e) {
+export function failed(e) {
   if (e.status === 401) store.unauthorized = true;
   return e.message || String(e);
 }

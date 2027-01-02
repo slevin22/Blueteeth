@@ -47,6 +47,11 @@ pub enum Route {
     LogDays,
     /// `GET /api/v1/logs/<date>?from=<byte>`: part of one.
     LogDay(String, u64),
+    /// `GET /api/v1/logs/nodes`: the software nodes' own logs on this PC.
+    NodeLogs,
+    /// `GET /api/v1/logs/nodes/<adapter key>?from=<byte>&old=1`: part of
+    /// one, or of the one set aside before it.
+    NodeLog(String, bool, u64),
     /// `GET /api/v1/events`.
     Events,
     /// `GET /api/v1/signal?device=<address>`: a device's signal over the
@@ -407,6 +412,15 @@ pub fn route(method: &str, url: &str) -> Route {
                 }
             }
             ["logs"] => only("GET", Route::LogDays),
+            ["logs", "nodes"] => only("GET", Route::NodeLogs),
+            ["logs", "nodes", key] if valid_adapter_key(key) => {
+                let from = query_param(query, "from").and_then(|a| a.parse().ok());
+                let old = query_param(query, "old") == Some("1");
+                only(
+                    "GET",
+                    Route::NodeLog((*key).to_owned(), old, from.unwrap_or(0)),
+                )
+            }
             ["logs", date] if crate::web::logs::valid_date(date) => {
                 let from = query_param(query, "from").and_then(|a| a.parse().ok());
                 only("GET", Route::LogDay((*date).to_owned(), from.unwrap_or(0)))
@@ -707,6 +721,8 @@ pub(super) fn about_logs(method: &str, url: &str) -> bool {
             Route::Log(_)
                 | Route::LogDays
                 | Route::LogDay(..)
+                | Route::NodeLogs
+                | Route::NodeLog(..)
                 | Route::Capture(..)
                 | Route::StartCapture
         )

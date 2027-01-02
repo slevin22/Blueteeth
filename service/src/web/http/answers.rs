@@ -76,6 +76,16 @@ pub(crate) fn error(status: u16, text: &str) -> Answer {
     json_answer(status, &json!({ "error": text }))
 }
 
+/// The software nodes' logs can't be found: why goes in the log, as it names
+/// a file.
+pub(crate) fn no_node_logs(why: &crate::tunnel::child::ChildError) -> Answer {
+    log::warn!("window: the software nodes' logs: {why}");
+    error(
+        500,
+        "the list of software nodes can't be read; the log says why",
+    )
+}
+
 /// `status` with `value`.
 pub(crate) fn json_answer(status: u16, value: &Value) -> Answer {
     Answer {

@@ -261,10 +261,13 @@ impl Window {
                 // Up to 0.9.1 a server passes on nothing about its log.
                 Ok((403, said)) if String::from_utf8_lossy(&said).contains("only node actions") => {
                     let name = hub.name_of(id).unwrap_or_else(|| id.to_owned());
-                    error(
-                        409,
-                        &format!("{name} needs Blueteeth 0.9.2 or later for this"),
-                    )
+                    // The software nodes' logs came after 1.0.0.
+                    let needs = if path.starts_with("/api/v1/logs/nodes") {
+                        "a Blueteeth later than 1.0.0"
+                    } else {
+                        "Blueteeth 0.9.2 or later"
+                    };
+                    error(409, &format!("{name} needs {needs} for this"))
                 }
                 Ok((status, body)) => Answer {
                     status,

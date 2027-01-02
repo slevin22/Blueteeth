@@ -28,6 +28,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+use super::logs::{file_part, FilePart};
 use super::{settings, Shared};
 use crate::tunnel::child::{self, Adapter};
 
@@ -63,6 +64,9 @@ const WINUSB: &str = "WinUSB";
 const PROGRAM_END_WAIT: Duration = Duration::from_secs(15);
 /// How long the driver helper may take: Windows can be slow with a driver.
 const HELPER_LIMIT: Duration = Duration::from_secs(5 * 60);
+/// What the node program adds to the name of a log it sets aside
+/// (`PC_STORAGE_LOG_OLD`, `firmware/pc/pc_storage_windows.c`).
+const LOG_SET_ASIDE: &str = ".old";
 /// How often the service reads the adapters file.
 pub const WATCH_EVERY: Duration = Duration::from_secs(2);
 
@@ -377,6 +381,57 @@ pub fn page_json() -> Value {
     })
 }
 
+/// The software nodes' own logs on this PC: the text each node program
+/// writes, with the Bluetooth status codes the service's log doesn't have.
+/// Each with its adapter's key, its node once that has run, its size, and
+/// the size of the one set aside before it (0: none).
+///
+/// # Errors
+/// As [`load`].
+pub fn node_logs() -> Result<Vec<Value>, child::ChildError> {
+    let size = |path: &Path| std::fs::metadata(path).map_or(0, |m| m.len());
+    let logs = listed()?.into_iter().filter_map(|adapter| {
+        let log = adapter.log?;
+        Some(json!({
+            "key": key(&adapter.device),
+            "node": node_of(&adapter.device),
+            "bytes": size(&log),
+            "old_bytes": size(&set_aside(&log)),
+        }))
+    });
+    Ok(logs.collect())
+}
+
+/// The part from byte `from` of the log of the software node on the adapter
+/// `key_wanted`, or of the one set aside before it (`old`). `None` if there
+/// is no such log.
+///
+/// # Errors
+/// As [`load`].
+pub fn node_log_part(
+    key_wanted: &str,
+    old: bool,
+    from: u64,
+) -> Result<Option<FilePart>, child::ChildError> {
+    let log = listed()?
+        .into_iter()
+        .find(|a| key(&a.device) == key_wanted)
+        .and_then(|a| a.log);
+    Ok(log.and_then(|log| file_part(&if old { set_aside(&log) } else { log }, from)))
+}
+
+/// The adapters in the service's adapters file.
+fn listed() -> Result<Vec<Adapter>, child::ChildError> {
+    adapters_path().map_or_else(|| Ok(Vec::new()), |path| load(&path))
+}
+
+/// Where the node program sets a long log aside as it starts.
+fn set_aside(log: &Path) -> PathBuf {
+    let mut name = log.as_os_str().to_owned();
+    name.push(LOG_SET_ASIDE);
+    name.into()
+}
+
 /// Starts a job unless one is running.
 fn start_job(
     key: &str,
@@ -648,6 +703,13 @@ mod tests {
         assert_eq!(a.len(), 12);
         assert!(a.bytes().all(|c| c.is_ascii_hexdigit()));
         assert_ne!(a, key("another"));
+    }
+
+    #[test]
+    fn a_log_set_aside_is_beside_the_log() {
+        let log = Path::new("logs").join("adapter-0a1b2c3d4e5f-node.log");
+        let old = Path::new("logs").join("adapter-0a1b2c3d4e5f-node.log.old");
+        assert_eq!(set_aside(&log), old);
     }
 
     #[test]
