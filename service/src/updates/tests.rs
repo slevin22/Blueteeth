@@ -312,6 +312,9 @@ fn dev_builds_come_before_the_version_they_lead_to() {
         ("0.9.7-dev.10", "0.9.7-dev.9"),
         ("0.9.7", "0.9.7-dev.400"),
         ("0.9.8-dev.1", "0.9.7"),
+        ("1.0.0", "0.9.7"),
+        ("1.0.0", "0.9.8-dev.126"),
+        ("1.0.1-dev.1", "1.0.0"),
     ] {
         assert!(newer(newer_one, older), "{newer_one} after {older}");
         assert!(!newer(older, newer_one), "{older} before {newer_one}");

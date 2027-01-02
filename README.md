@@ -11,10 +11,10 @@ your PCs, your Switch or your TV box.**
 through the node in its room to the PC it plays on, with a TV box and a Switch beside them](docs/images/map.jpg)
 
 > [!WARNING]
-> **Beta, and vibecoded.** Nearly all of the code, firmware and documentation was written by an
+> **Vibecoded.** Nearly all of the code, firmware and documentation was written by an
 > AI (Claude) under a person's direction, and hasn't had a line-by-line review by a human. It
 > handles your input devices, runs on your network and updates firmware. Look it over before you
-> rely on it, and use it at your own risk. Settings files may still change between releases.
+> rely on it, and use it at your own risk.
 
 ## Features
 
@@ -171,7 +171,8 @@ PC each plays on, its node and signal, and search, filters and groups above it](
 
 ## Status
 
-Beta. This page describes the newest code, and a finished release can lack some of it:
+Version 1.0. PCs, the recommended board and the common controllers are in daily use. Parts that haven't been tried on
+real hardware yet are marked as such here and under [features](docs/features.md). This page describes the newest code:
 [releases](https://github.com/slevin22/Blueteeth/releases) say what each one has. Test builds are on the **Dev**
 channel, under **Settings → Updates**. Upgrading from Roamba, its name before 2026-12-16? Settings and pairings
 [move by themselves](docs/rename.md).
