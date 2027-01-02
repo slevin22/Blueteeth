@@ -120,6 +120,13 @@ label.push>select{min-width:0}
 .nomar{margin:0}
 
 .link{display:inline-block;margin-top:8px;font-size:12px;color:var(--live);text-decoration:underline}
+:is(p,li,.note) .link{display:inline;margin:0;font-size:inherit}
+/* Links without a line of their own (links.js): joined to a control, a whole readout, or beside a name. */
+.joined{display:flex;max-width:100%;width:fit-content}
+.joined>select{min-width:0;border-radius:8px 0 0 8px}
+.opens{flex:none;display:grid;place-items:center;width:36px;border:1px solid var(--edge);border-left:0;border-radius:0 8px 8px 0;color:var(--live)}
+.opens:hover,.tile:hover{background:var(--line)}
+.mapbtn{padding:0 8px;justify-content:center;color:var(--live)}
 .linkbtn{padding:6px 0;border:0;background:none;color:var(--live);text-decoration:underline;cursor:pointer}
 .chip{display:inline-flex;align-items:center;height:22px;padding:0 8px;border-radius:6px;font-size:12px;border:1px solid var(--changed);color:var(--changed)}
 
@@ -219,7 +226,7 @@ button.dev{width:100%}
 /* Automations */
 .choose{width:240px;min-width:0;max-width:100%}
 .inl>.choose{width:auto}
-.detail .colc>select.fld{width:240px}
+.detail .colc>select.fld,.detail .colc>.joined>select.fld{width:240px}
 .listp .grp{flex-wrap:nowrap}
 .listp .grp>button{padding:0 9px;white-space:nowrap}
 .actions>.sm{line-height:20px}
@@ -548,6 +555,7 @@ details[open]>summary::after{transform:translateY(1px) rotate(-135deg)}
 .setpage .scope{display:grid;grid-template-columns:minmax(0,260px) minmax(0,1fr);gap:6px 20px}
 .setpage .scope>select{justify-self:start}
 .setpage .scope>.note{grid-column:2}
+@media (max-width:640px){.setpage .scope{grid-template-columns:minmax(0,1fr)}.setpage .scope>.note{grid-column:1}}
 .pstag{display:block;margin-top:3px;font-size:12px;color:var(--muted)}
 .pstag b{font-weight:600}
 .pstag.own{color:var(--changed)}
@@ -598,6 +606,7 @@ details[open]>summary::after{transform:translateY(1px) rotate(-135deg)}
   .phead>.grow0{order:1;flex:1 1 100%}
   .phead>.act{margin-left:auto}
   .set{grid-template-columns:1fr}
+  .phead>.mapbtn{margin-left:0}
   .hint{grid-column:1}
   .snav{flex:1 1 100%;gap:8px}
   .kv,.hints{grid-template-columns:1fr;gap:2px}
@@ -815,9 +824,10 @@ details[open]>summary::after{transform:translateY(1px) rotate(-135deg)}
 .headicon:hover{background:var(--raised);color:var(--text)}
 /* What is so now, at the top of a page: a label over its value. */
 .readouts{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
-.readouts>div{display:flex;flex-direction:column;gap:2px;padding:10px 14px;border-radius:10px;background:var(--raised);min-width:0}
+.readouts>*{position:relative;color:inherit;text-decoration:none;display:flex;flex-direction:column;gap:2px;padding:10px 14px;border-radius:10px;background:var(--raised);min-width:0}
 .readouts .lbl{margin:0;font-size:12px;color:var(--muted);font-weight:400}
 .readouts svg{margin-top:6px}
+.readouts .tilego{position:absolute;top:10px;right:12px;margin:0;color:var(--live)}
 .readouts .link{display:inline;min-height:0}
 /* A heading between groups of settings. */
 .part{padding-top:14px;border-top:1px solid var(--line)}
@@ -878,6 +888,7 @@ body:has(.popbox){overflow:hidden}
   .act,.pri,.grp>button{height:auto;min-height:44px}
   .sbtn,.netrow,.prow,.moremenu a,.moremenu button,.srvitem,.pickrow,.check,.checkline,a.pill,.offfact{min-height:44px}
   .fld{height:44px}
+  .opens{width:44px}
   .act,.grp>button{min-width:44px}
   .tabs>a,.tabs>button,.linkbtn{height:auto;min-height:44px}
   .help,.plus,.swatch{width:44px;height:44px}
@@ -889,7 +900,8 @@ body:has(.popbox){overflow:hidden}
   .iconpick{height:44px}
   .techbox summary,.keptbox summary,.by-hand summary{min-height:44px;line-height:44px}
   .slider input{height:44px}
-  .link:not(:is(p,span,h2) .link){display:inline-flex;align-items:center;min-height:44px}
+  .link:not(:is(p,span,h2,li,.note) .link){display:inline-flex;align-items:center;min-height:44px;margin-block:-4px}
+  .plain>li>.link:only-child{display:inline-flex;align-items:center;min-height:44px}
 }
 
 /* Devices: a table over the full width. A device's details open beside it, and the table keeps its first columns. */
@@ -1016,7 +1028,7 @@ body:has(.popbox){overflow:hidden}
 .player>.disc{margin-top:26px}
 .playerpic{width:28px;margin-top:28px;flex:none}
 .playeris{flex:0 1 420px;min-width:0}
-.playeris select{width:100%}
+.playeris select,.playeris .joined{width:100%}
 .playercol{flex:1 1 200px;min-width:0}
 .playercol .pcolour{margin:0 8px 0 0}
 .cards{list-style:none;margin:0;padding:0}

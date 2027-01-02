@@ -349,9 +349,9 @@ export default function settings({ chip, route }) {
     h('div', { class: 'between' }, h('h1', { class: 'h1 tight2' }, 'Settings'), chip()),
     h('div', { class: 'stabs' }, sections.map(([id, l]) => h('a', { class: 'sbtn', href: '#/settings/' + id, 'aria-current': id === sec ? 'true' : null }, l))),
     isAdmin() ? null : h('p', { class: 'sm muted pad10' }, 'Only an admin sees Home Assistant and Advanced.'),
-    h('div', { class: 'sm muted pad10 stack6' }, h('p', { class: 'nomar' }, 'Kept with what they’re about:'),
+    h('p', { class: 'sm muted pad10 elsewhere' }, 'Kept with what they’re about: ',
       [['#/defaults', 'Defaults for every device'], ['#/pair/settings', 'Pairing'], ['#/players/rules', 'Playing and players'], ['#/choosing', 'Choosing a node'], isAdmin() ? ['#/access/accounts', 'Accounts'] : null].filter(Boolean)
-        .map(([href, text]) => linkTo(href, text + ' →', 'Settings'))));
+        .map(([href, text], i) => [i ? ', ' : null, linkTo(href, text, 'Settings')]), '.'));
   const body = h('section', { class: 'panel c-tr grow2 setpage', 'aria-label': title },
     h('div', { class: 'between' }, h('h2', { class: 'h2' }, title), savedBadge(store, 'settings')),
     folderNotice(store.state),

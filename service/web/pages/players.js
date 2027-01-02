@@ -1,7 +1,7 @@
 import { store, patchDevice, patchSettings, emit, isAdmin, ONLY_ADMIN } from '../api.js';
 import { h, group, choose, note, savedBadge, devLabel, nodeName, nodeOf, visibleDevices, isPlayer, liveSlots, playPcs, playersAt, notice, consoles } from '../dom.js';
 import { deviceIcon } from '../icons.js';
-import { linkTo } from '../links.js';
+import { linkTo, opens, joined } from '../links.js';
 import { swatches } from '../looks.js';
 
 // The service's player slots (service/devices/src/players.rs): pinned devices own their slot, Automatic ones take the
@@ -39,11 +39,11 @@ export default function players({ chip }) {
       h('span', { class: 'disc' + (!p ? ' free' : p.connected ? ' on' : ' off'), 'aria-hidden': 'true' }, n),
       h('span', { class: 'playerpic', 'aria-hidden': 'true' }, p ? deviceIcon(d || { name: p.name || '' }, 28) : null),
       h('div', { class: 'playeris' }, h('label', { for: 'pl-' + n, class: 'lbl block' }, 'Player ' + n + ' is'),
-        choose({ id: 'pl-' + n, label: 'Player ' + n + ' is', value: pinned || '', disabled: !pool.length && !pinned,
+        joined(choose({ id: 'pl-' + n, label: 'Player ' + n + ' is', value: pinned || '', disabled: !pool.length && !pinned,
           options: [['', 'Automatic' + (auto ? ' (' + auto + ')' : '')], ...pool.map((x) => [x.address, devLabel(x) + (x.connected ? ', on ' + nodeName(st, nodeOf(x)) : ', asleep')]),
             ...(pinned && !pool.some((x) => x.address === pinned) ? [[pinned, pinnedName(n)]] : [])],
-          onPick: (v) => { if (v) give(v, String(n)); else if (pinned) give(pinned, 'auto'); } }),
-        h('p', { class: 'note' }, now + '. ', d ? linkTo('#/devices/' + d.address, devLabel(d) + ' →', 'Players') : null)),
+          onPick: (v) => { if (v) give(v, String(n)); else if (pinned) give(pinned, 'auto'); } }), d || pinned ? opens('#/devices/' + (d ? d.address : pinned), d ? devLabel(d) : pinnedName(n), 'Players') : null),
+        h('p', { class: 'note' }, now + '.')),
       !set || !isAdmin() ? null : h('div', { class: 'playercol' }, h('p', { class: 'lbl' }, 'Colour of player ' + n),
         open ? swatches({ label: 'Colour of player ' + n, color: colours[n] || '', none: true, noneName: 'Automatic: the controller’s colour, or the usual one', onPick: (c) => { store.ui.playerColour = null; patchSettings({ controllers: { player_colours: { [n]: c || null } } }, 'player_colours'); } })
           : h('button', { type: 'button', class: 'act', 'aria-expanded': 'false', onclick: () => { store.ui.playerColour = n; emit(); } }, colours[n] ? h('span', { class: 'pcolour', style: { background: colours[n] } }) : null, colours[n] ? 'Change' : 'Automatic')));

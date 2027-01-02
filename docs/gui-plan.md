@@ -161,6 +161,10 @@ profile it uses is chosen on its page, with a link to the profile.
   (`places.js roomPicker`).
 - **Links go both ways** (`links.js linkTo`): if A's page links to B, B's links to A. Following one shows
   "← Back to …" until another page is opened. Help, menus, tabs, and a list with its own items don't.
+- **A link takes no line of its own** (owner, 2027-01-01). What is chosen in a control opens from a button joined to it
+  (`joined`, `opens`); a readout opens where it's from (`tile`); a name in a sentence is the link; the map is an icon
+  beside the name (`onMap`). Rows of buttons are for what you do, not where you can go. Links to a page in general,
+  which the menu has too, are left out.
 - **Every list** is drawn by `listing.js`: search and filters from 8 rows, Group by and Columns always, kept in the
   browser per list. On a phone those are under View, and a row's cells go below each other. The log and the
   timeline keep their order.

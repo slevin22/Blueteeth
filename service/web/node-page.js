@@ -1,8 +1,8 @@
 // A node's own page (#/nodes/<serial>, drawn by pages/nodes.js): what it does now, then its settings by subject.
-import { store, emit, patchSettings, setNodeWifi, forgetNodeWifi, showSetupNetwork, updateNode, setNodeBluetooth, setNodeSettings, nodeAction, useSharedIdentity, isAdmin, removeNode, setNodeSolo, wakeSwitch } from './api.js';
+import { store, emit, patchSettings, setNodeWifi, forgetNodeWifi, showSetupNetwork, updateNode, setNodeBluetooth, setNodeSettings, nodeAction, useSharedIdentity, isAdmin, removeNode, setNodeSolo, wakeSwitch, isLimited } from './api.js';
 import { spent, h, mark, notice, note, num, group, choose, field, slider, dbm, signalText, signalWord, weakLevel, WIFI_WEAK_DBM, savedBadge, nodeOf, realNodes, badInput, inputNote, confirmBox, errorLine, saveFailed, nodeLabel, devLabel, andList, progressBar, visibleDevices, consoles, isPadNode } from './dom.js';
 import { consoleText, roomPicker } from './places.js';
-import { linkTo } from './links.js';
+import { linkTo, opens, joined, tile, onMap } from './links.js';
 import { ends, endHref } from './ends.js';
 import { padCard } from './pads.js';
 import { deviceIcon } from './icons.js';
@@ -354,9 +354,10 @@ function homeRow(st, n, save) {
   const servers = (cl.members || []).filter((m) => m.state !== 'removed');
   // A node on USB always stays with the PC it's plugged into (owner, 2026-12-17).
   const usb = n.plugged_in && n.link === 'usb';
+  const home = !usb && servers.find((m) => m.id === n.home);
   return h('div', null, h('p', { class: 'lbl' }, 'Home server'),
-    choose({ label: 'Home server', value: usb ? '' : n.home || '', disabled: usb, onPick: (v) => save({ home: v || null }),
-      options: [['', 'Any server'], ...servers.map((m) => [m.id, m.this ? 'This PC' : m.name])] }),
+    joined(choose({ label: 'Home server', value: usb ? '' : n.home || '', disabled: usb, onPick: (v) => save({ home: v || null }),
+      options: [['', 'Any server'], ...servers.map((m) => [m.id, m.this ? 'This PC' : m.name])] }), home ? opens('#/network/' + encodeURIComponent(home.id), home.name, nodeLabel(n)) : null),
     note(usb
       ? 'Not available for nodes on USB: it stays with the PC it’s plugged into.'
       : 'With a home server, a node on Wi-Fi goes back to it whenever that server is connected; its devices pause for about 15 s while it moves. If it can’t reach its home, it stays where it is and tries again in 10 minutes. Any server: it stays with whichever server it reached, unless Nodes → Wi-Fi → Rebalance nodes moves it.'));
@@ -372,15 +373,14 @@ function consolePreset(st, n, ns, save) {
   const shown = shownBy(st, n);
   const own = store.ui.consoleOwn?.serial === n.serial ? store.ui.consoleOwn : null;
   return h('div', null, h('label', { for: 'cpreset', class: 'lbl block' }, 'Console'),
-    choose({ id: 'cpreset', label: 'Console preset', value: p.id, disabled: !takes, onPick: (v) => { store.ui.consoleOwn = null; save({ console_preset: v }); }, options: presets(st).map((x) => [x.id, x.name]) }),
+    joined(choose({ id: 'cpreset', label: 'Console preset', value: p.id, disabled: !takes, onPick: (v) => { store.ui.consoleOwn = null; save({ console_preset: v }); }, options: presets(st).map((x) => [x.id, x.name]) }), opens('#/consoles', 'the console presets', nodeLabel(n))),
     takes ? note('It shows itself as ' + presetText(shown) + '. Another choice restarts the node; if the console doesn’t see the controllers then, unplug the node and plug it in again.')
       : notice('It shows itself as 4 wired Pro Controllers. Other consoles need node firmware 0.20.0 — update it under Nodes → Set up and update.', 'info'),
     takes && !own && presetLimit(shown) ? notice(presetLimit(shown)) : null,
     takes && shown.changed ? note('Changed for this node only. Choosing another console drops these changes.') : null,
     takes ? own ? consoleOwn(n, own) : h('div', { class: 'wrap gap8' },
       h('button', { type: 'button', class: 'act', onclick: () => { store.ui.consoleOwn = { serial: n.serial, ...optionsOf(shown) }; emit(); requestAnimationFrame(() => document.getElementById('cp-kind')?.focus()); } }, 'Change for this node…'),
-      shown.changed ? h('button', { type: 'button', class: 'act', title: 'As in the preset ' + p.name + ' again', onclick: () => save({ console_own: null }) }, 'Back to the preset') : null) : null,
-    linkTo('#/consoles', 'Edit presets →', nodeLabel(n)));
+      shown.changed ? h('button', { type: 'button', class: 'act', title: 'As in the preset ' + p.name + ' again', onclick: () => save({ console_own: null }) }, 'Back to the preset') : null) : null);
 }
 
 // Waking a sleeping Switch 2 (service: web/console_wake.rs). The nodes send what one of its own controllers would, so
@@ -534,17 +534,21 @@ const part = (id, title, badge, ...inside) => (inside.flat().some(Boolean)
 
 // What it does now, side by side.
 function readouts(st, n) {
-  const box = (label, value, more, title) => h('div', { title: title || null }, h('span', { class: 'lbl' }, label), h('span', { class: 'strong500' }, value), more ? h('span', { class: 'sm muted wrapany' }, more) : null);
+  const box = (label, value, more, title, href) => {
+    const kids = [h('span', { class: 'lbl' }, label), h('span', { class: 'strong500' }, value), more ? h('span', { class: 'sm muted wrapany' }, more) : null];
+    return href && !isLimited() ? tile(href, nodeLabel(n), kids, { title: title || null }) : h('div', { title: title || null }, kids);
+  };
+  const holder = n.plugged_in && (st.computers?.cluster?.members || []).find((m) => m.id === (n.held_by?.id || st.computers?.this?.id));
   const on = n.plugged_in;
   const rssi = n.link === 'wifi' ? n.wifi?.rssi : null;
   const avail = availFor(st, n), old = !isSoftware(n) && isOlder(n.firmware, avail);
   return h('div', { class: 'readouts' },
     box('Connected by', !on ? offlineText(n).replace('Offline: ', 'Offline, ') : linkName(n) === 'software' ? 'Its PC’s own adapter' : linkName(n) + (n.wifi?.ssid && n.link === 'wifi' ? ', ' + n.wifi.ssid : ''),
-      [rssi != null ? 'Signal: ' + signalText(rssi, WIFI_WEAK_DBM).toLowerCase().replace('dbm', 'dBm') : null, n.held_by ? 'held by ' + n.held_by.name : null].filter(Boolean).join(', ')),
+      [rssi != null ? 'Signal: ' + signalText(rssi, WIFI_WEAK_DBM).toLowerCase().replace('dbm', 'dBm') : null, holder ? 'held by ' + (holder.this ? 'this PC' : holder.name) : n.held_by ? 'held by ' + n.held_by.name : null].filter(Boolean).join(', '), null, holder ? '#/network/' + encodeURIComponent(holder.id) : null),
     box('Devices', on ? n.devices + ' of ' + n.max_devices : '—'),
-    on && n.busy != null ? box('Busy', h('span', { class: isCrowded(n) ? 'warnv' : null }, n.busy + ' %' + (isCrowded(n) ? ', crowded' : '')), null, 'How much of the time its radio is in use, estimated from what its devices send') : null,
+    on && n.busy != null ? box('Busy', h('span', { class: isCrowded(n) ? 'warnv' : null }, n.busy + ' %' + (isCrowded(n) ? ', crowded' : '')), null, 'How much of the time its radio is in use, estimated from what its devices send', '#/choosing/crowded') : null,
     box('Input delay', on ? num(typicalMs(n), 'ms') : '—', on && n.delay ? 'at worst ' + num(n.delay.worst_ms, 'ms') : null, delayTitle(n)),
-    box('Firmware', n.firmware || 'not known yet', isSoftware(n) ? 'comes with Blueteeth' : old ? avail + ' is available' : null));
+    box('Firmware', n.firmware || 'not known yet', isSoftware(n) ? 'comes with Blueteeth' : old ? avail + ' is available' : null, null, old ? '#/nodes/firmware' : null));
 }
 
 // What is connected to it, each with the way to its page.
@@ -598,13 +602,11 @@ export function nodePage(st, n, chip) {
   const head = h('header', { class: 'panel c-tl stackg' },
     h('a', { class: 'backlink', href: '#/nodes' }, '← All nodes'),
     h('div', { class: 'wrap gap12 nodehead' }, nodeLookButton(n),
-      h('div', null, h('div', { class: 'phead wrap' }, h('h1', { class: 'h1 wrapany', 'data-focus': '' }, nodeLabel(n)), chip(), mark(n.plugged_in ? 'nodeok' : 'nodeoff')),
+      h('div', null, h('div', { class: 'phead wrap' }, h('h1', { class: 'h1 wrapany', 'data-focus': '' }, nodeLabel(n)), chip(), mark(n.plugged_in ? 'nodeok' : 'nodeoff'), isLimited() ? null : onMap('n:' + n.serial, nodeLabel(n))),
         seenLine(n) ? h('p', { class: 'sm muted nomar wrapany' }, seenLine(n), '.') : n.room_name && n.room_name !== nodeLabel(n) ? h('p', { class: 'sm muted nomar' }, n.room_name) : null),
       askRestart || !sets ? null : h('div', { class: 'wrap gap8' },
         h('button', { type: 'button', class: 'act', disabled: !on, title: 'Blinks its light for 10 seconds', onclick: () => { nodeAction(n.serial, 'identify'); } }, 'Identify'),
-        h('button', { type: 'button', class: 'act', disabled: !on, onclick: () => { ui.restartAsk = n.serial; emit(); } }, 'Restart…'),
-        linkTo('#/map', 'Show it on the map', nodeLabel(n), { cls: 'act', before: () => { ui.mapPick = 'n:' + n.serial; } }),
-        linkTo('#/coverage', 'What it hears where', nodeLabel(n), { cls: 'act', before: () => { ui.coverSignal = n.serial; } }))),
+        h('button', { type: 'button', class: 'act', disabled: !on, onclick: () => { ui.restartAsk = n.serial; emit(); } }, 'Restart…'))),
     askRestart ? confirmBox({ id: 'rst-' + n.serial, title: 'Restart ' + (n.name || 'this node') + '?', why: drops, yes: 'Restart',
       onYes: () => { ui.restartAsk = null; nodeAction(n.serial, 'restart'); }, onNo: () => { ui.restartAsk = null; emit(); } }) : null,
     actMsg, readouts(st, n), newsOf(st, n), onNow(st, n), stutterSection(st, n), nodeNote);
@@ -629,14 +631,13 @@ export function nodePage(st, n, chip) {
     sets ? h('div', null, h('p', { class: 'lbl' }, 'Signal correction for this spot'),
       slider({ id: 'corr-' + n.serial, label: 'Signal correction in dB', min: -20, max: 20, value: n.signal_offset_db || 0,
         fmt: (v) => (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v) + ' dB', onCommit: (v) => save({ signal_offset_db: v }) }),
-      note('Added to what this node hears when Blueteeth picks the node for a device. Raise it for a node tucked behind a TV; lower it for one that hears the next room too.')) : null,
+      note('Added to what this node hears when Blueteeth picks the node for a device. Raise it for a node tucked behind a TV; lower it for one that hears the next room too. ', linkTo('#/coverage', 'What it hears where', nodeLabel(n), { before: () => { ui.coverSignal = n.serial; } }))) : null,
     sets && has(REST_AFTER_KEY) ? restAfter(n, ns, save) : null,
     f.identity ? identitySection(st, n) : null);
   const remoteOf = (st.tvs || []).find((t) => t.node === n.serial), box = remoteOf && ends(st).find((e) => e.id === 'tv:' + remoteOf.id);
   // Being a TV box's remote (pages/tvs.js).
-  const tv = part('np-tv', 'TV box', null, remoteOf ? h('p', { class: 'nomar' }, 'This node is the Bluetooth remote of ' + remoteOf.name + '. Controllers still connect through it.')
-    : n.tv ? h('p', { class: 'sm muted nomar' }, 'This node can be the Bluetooth remote of a Google TV box near it, beside its controllers.') : null,
-  box ? linkTo(endHref(box), remoteOf.name + ' →', nodeLabel(n)) : n.tv ? linkTo('#/pair/tv', 'Add a TV box →', nodeLabel(n)) : null);
+  const tv = part('np-tv', 'TV box', null, remoteOf ? h('p', { class: 'nomar' }, 'This node is the Bluetooth remote of ', box ? linkTo(endHref(box), remoteOf.name, nodeLabel(n)) : remoteOf.name, '. Controllers still connect through it.')
+    : n.tv ? h('p', { class: 'sm muted nomar' }, 'This node can be the Bluetooth remote of a Google TV box near it, beside its controllers. ', linkTo('#/pair/tv', 'Add a TV box', nodeLabel(n))) : null);
   const pad = sets ? part('np-pad', 'Bluetooth controller', null, ...padCard(st, n)) : null;
   const usb = sets ? part('np-usb', 'USB port and console', null, has(USB_PORT_KEY) ? usbPort(st, n, ns, save) : wakesWhileOff(st, n) ? wakeBox(st, n) : null) : null;
   const light = sets ? part('np-light', 'Light', null, has(2) ? statusLight(ns, save) : null, has(LIGHT_FITTED_KEY) ? fittedLight(n, ns, save) : null) : null;

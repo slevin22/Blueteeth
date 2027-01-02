@@ -129,7 +129,7 @@ export function tvPage(st, t) {
   const there = st.devices.filter((d) => d.settings?.computer === 'tv:' + t.id).length;
   const remove = async () => { ask(false); const r = await removeTv(t.id); store.ui.tvBack = r && r.told === false ? t.name : null; if (r) location.hash = '#/devices'; else emit(); };
   const host = (v) => { const x = v.trim(); if (x && x !== t.network.host) saveTv(t.id, { host: x }); };
-  const way = (text, serial) => h('li', null, text, serial && nodeBySerial(st, serial) ? [' ', linkTo('#/nodes/' + encodeURIComponent(serial), 'Its node →', t.name)] : null);
+  const way = (text, serial) => h('li', null, h('span', null, text, serial && nodeBySerial(st, serial) ? [' ', linkTo('#/nodes/' + encodeURIComponent(serial), 'Open its node', t.name)] : null));
   return h('section', { class: 'panel c-tr detail stackg', 'aria-labelledby': 'end-h', 'data-key': 'tv-' + t.id },
     endTop({ id: 'tv:' + t.id, tv: true, name: t.name, own: t.name, may, on: t.ready, kind: 'TV box', save: (name) => saveTv(t.id, { name }), key: 'tvs' }),
     playingThere(st, [{ id: 'tv:' + t.id, name: t.name, tv: true, state: t.ready ? 'connected' : 'away' }], t.name),

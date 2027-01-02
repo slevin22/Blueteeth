@@ -1,8 +1,8 @@
 // Network → Servers: the cluster (docs/clustering.md).
-import { store, emit, addComputer, removeComputer, openJoinCode, cancelJoinCode, pauseServer, setServerPlays, bringBack, leaveCluster, lostServer, newKeys, setServerAddress, setServerName, placeServer, LAN, ONLY_HERE } from '../api.js';
+import { store, emit, addComputer, removeComputer, openJoinCode, cancelJoinCode, pauseServer, setServerPlays, bringBack, leaveCluster, lostServer, newKeys, setServerAddress, setServerName, placeServer, LAN, ONLY_HERE, isLimited } from '../api.js';
 import { openPopup, closePopup } from '../popup.js';
 import { playsAt, roomById, devLabel, visibleDevices, nodeLabel, h, mark, badInput, inputNote, savedBadge, notice, num, mmss, confirmBox, errorLine, realNodes, clockNotice } from '../dom.js';
-import { linkTo } from '../links.js';
+import { linkTo, onMap } from '../links.js';
 import { listing } from '../listing.js';
 import { roomPicker, editsRooms } from '../places.js';
 
@@ -278,12 +278,12 @@ function computers(st, one = null, chip = null) {
     const off = LAN || busy(x);
     const box = (label, value, more) => h('div', null, h('span', { class: 'lbl' }, label), h('span', { class: 'strong500 wrapany' }, value || '—'), more ? h('span', { class: 'sm muted wrapany' }, more) : null);
     const item = (label, fn, o = {}) => h('button', { type: 'button', class: 'act' + (o.danger ? ' danger' : ''), disabled: off || o.disabled, title: LAN ? ONLY_HERE : o.why && o.disabled ? o.why : o.title || null, onclick: fn }, label);
-    const links = (all, none) => (all.length ? h('ul', { class: 'plain' }, all.map(([href, name, more]) => h('li', { 'data-key': href }, linkTo(href, name, x.name), more ? h('span', { class: 'sm muted' }, ' ' + more) : null))) : h('p', { class: 'muted nomar' }, none));
+    const links = (all, none) => (all.length ? h('p', { class: 'nomar' }, all.map(([href, name, more], i) => h('span', { 'data-key': href }, i ? ', ' : null, linkTo(href, name, x.name), more ? h('span', { class: 'sm muted' }, ' ' + more) : null))) : h('p', { class: 'muted nomar' }, none));
     const question = asked(x);
     return h('section', { class: 'panel c-tl stackg', 'aria-labelledby': 'srv-h', 'data-key': x.id },
       h('a', { class: 'backlink', href: '#/network' }, '← All servers'),
       h('div', { class: 'between wrap gap12' },
-        h('div', null, h('div', { class: 'phead wrap' }, h('h1', { id: 'srv-h', class: 'h1 wrapany', 'data-focus': '' }, x.name), chip(), mark(m), pills(x)),
+        h('div', null, h('div', { class: 'phead wrap' }, h('h1', { id: 'srv-h', class: 'h1 wrapany', 'data-focus': '' }, x.name), chip(), mark(m), pills(x), isLimited() ? null : onMap('s:' + x.id, x.name)),
           h('p', { class: 'muted nomar' }, whoThis(x) + (x.this ? '' : ', ' + text[0].toLowerCase() + text.slice(1)) + (x.host_name && x.host_name !== x.name ? ', host name ' + x.host_name : '') + '.')),
         savedBadge(store, 'computers')),
       h('div', { class: 'readouts' }, box('Version', x.version), box('Address', address(x), x.address && x.host && x.address !== x.host ? 'reached at ' + x.address : null), box('Network', networkBy(x) || 'Not known'), x.this ? null : box('Round trip', x.state === 'connected' ? num(x.round_trip_ms, 'ms') : null)),
@@ -291,7 +291,6 @@ function computers(st, one = null, chip = null) {
         h('div', null, h('p', { class: 'lbl' }, 'Devices playing here'), links(its.map((d) => ['#/devices/' + d.address, devLabel(d)]), x.plays_devices === false ? 'None: it’s set to play no devices.' : 'None now.')),
         h('div', null, h('p', { class: 'lbl' }, 'Nodes it holds'), links(nodes.map((n) => ['#/nodes/' + encodeURIComponent(n.serial), nodeLabel(n), n.link === 'wifi' ? 'Wi-Fi' : n.link === 'usb' ? 'USB' : '']), x.role === 'client' ? 'None. A client only plays.' : 'None now.'))),
       editsRooms() ? h('div', null, h('label', { for: 'srv-room', class: 'lbl block' }, 'Room'), roomPicker(st, { id: 'srv-room', value: x.room_id, onPick: (r) => placeServer(x.id, r) })) : x.room_id ? h('p', { class: 'nomar' }, 'Room: ' + (roomById(st, x.room_id)?.name || '')) : null,
-      h('div', { class: 'wrap gap8' }, linkTo('#/map', 'Show it on the map', x.name, { cls: 'act', before: () => { ui.mapPick = 's:' + x.id; } }), linkTo('#/players', 'Players', x.name, { cls: 'act' }), linkTo('#/access', 'Who may use it', x.name, { cls: 'act' })),
       err(x), question,
       h('div', { class: 'wrap gap8 actions' }, doable(x, item)),
       LAN ? h('p', { class: 'note nomar' }, ONLY_HERE + ': pausing, renaming, new keys and removing.') : null);

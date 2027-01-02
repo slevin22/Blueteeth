@@ -1,7 +1,7 @@
 // Devices → All devices (docs/gui-plan.md §3.2): what you play with, and the TVs and consoles you play on, as two
 // tables, and the page of the one chosen beside them (a TV's or console's: ends.js).
 import { tvButtons } from './tvs.js';
-import { linkTo } from '../links.js';
+import { linkTo, opens, joined, tile, onMap } from '../links.js';
 import { endsTable, endPage, endOf, endHref, ends } from '../ends.js';
 import { onThis } from './quick.js';
 import { automationsOf } from './automations.js';
@@ -50,14 +50,13 @@ function computerBox(st, d, set) {
       : 'Plays on ' + (playsElsewhere(st, d) || 'this PC') + ' now.';
   return h('div', { class: 'colc' },
     h('label', { for: 'pc', class: 'lbl block' }, 'Plays on'),
-    h('select', { id: 'pc', class: 'fld', 'data-limited': '', onchange: (e) => patchDevice(d.address, { computer: e.target.value }) },
+    joined(h('select', { id: 'pc', class: 'fld', 'data-limited': '', onchange: (e) => patchDevice(d.address, { computer: e.target.value }) },
       h('option', { value: 'default', selected: value === 'default' }, 'Default (' + (byDefault || nameOf(def)) + ')'),
       idle.includes('this') ? null : h('option', { value: 'this', selected: value === 'this' }, 'This PC (' + c.this.name + ')'),
       c.joined.filter((x) => !idle.includes(x.id)).map((x) => h('option', { value: x.id, selected: value === x.id }, x.name)),
       places.map((m) => { const why = cantPlayOn(st, d, m); return h('option', { value: m.id, selected: value === m.id, disabled: !!why && value !== m.id }, placeName(m) + (why ? ', ' + why : '')); }),
-      isPlace(value) && !chosen ? h('option', { value, selected: true }, removedPlace(value)) : null),
-    note((now ? now + ' ' : '') + (isJoyCon(d) && set.joycon !== 'single' ? 'Joy-Cons used together play where the right half’s setting says. ' : '') + 'Changes apply at once.'),
-    placeLink(st, d));
+      isPlace(value) && !chosen ? h('option', { value, selected: true }, removedPlace(value)) : null), placeLink(st, d)),
+    note((now ? now + ' ' : '') + (isJoyCon(d) && set.joycon !== 'single' ? 'Joy-Cons used together play where the right half’s setting says. ' : '') + 'Changes apply at once.'));
 }
 
 // The page of what it plays on: a TV's or console's, a PC's under Network.
@@ -65,9 +64,9 @@ function placeLink(st, d) {
   if (isLimited()) return null;
   const at = d.connected ? playsAt(st, d) : d.settings?.computer;
   const end = endOf(st, at);
-  if (end) return linkTo(endHref(end), end.name + ' →', devLabel(d));
+  if (end) return opens(endHref(end), end.name, devLabel(d));
   const pc = (st.computers?.cluster?.members || []).find((m) => m.id === at);
-  return pc ? linkTo('#/network/' + encodeURIComponent(pc.id), pc.name + ' →', devLabel(d)) : linkTo('#/network', 'All PCs →', devLabel(d));
+  return pc ? opens('#/network/' + encodeURIComponent(pc.id), pc.name, devLabel(d)) : null;
 }
 
 // The addresses a choice is saved for: both halves of Joy-Cons used together, which go by the right one's. The other
@@ -94,11 +93,12 @@ function profileBox(st, d, set, pres) {
   const now = all.find((p) => p.id === (lent || on[playsAt(st, d) || st.computers?.this?.id] || set.buttons));
   const chosen = all.find((p) => p.id === set.buttons);
   const others = chosen ? visibleDevices(st).filter((x) => x.address !== d.address && x.address !== d.pair_with && x.settings?.buttons === chosen.id) : [];
-  const open = (text, p) => linkTo('#/controls/profiles', text, devLabel(d), { cls: 'act', before: () => editProfile(p, { back: true, to: p ? null : d.address }) });
+  const edits = (p) => ({ before: () => editProfile(p, { back: true, to: p ? null : d.address }) });
   if (pres.kind === 'none') return null;
   return h('div', { class: 'bpart' }, h('h4', { class: 'lbl' }, 'In games'),
-    h('div', { class: 'wrap gap8' }, pick('bprof', 'Button profile', set.buttons || '', [['', 'As pressed']], (v) => save({ buttons: v })),
-      looksOnly() ? null : [chosen ? open('Change this profile', chosen) : null, open('New profile', null)]),
+    h('div', { class: 'wrap gap8' }, joined(pick('bprof', 'Button profile', set.buttons || '', [['', 'As pressed']], (v) => save({ buttons: v })),
+      chosen && !looksOnly() ? opens('#/controls/profiles', chosen.name, devLabel(d), edits(chosen)) : null),
+      looksOnly() ? null : linkTo('#/controls/profiles', 'New profile', devLabel(d), { cls: 'act', ...edits(null) })),
     note(passed ? 'Passed through unchanged, so a profile does nothing.' : now ? mapText(now) + '.' : 'Every button does its own work.'),
     others.length ? h('p', { class: 'sm nomar shared' }, 'Shared: ' + others.map(devLabel).join(', ') + (others.length === 1 ? ' uses' : ' use') + ' it too') : null,
     // It comes and goes by itself, so it keeps its room.
@@ -424,20 +424,13 @@ function reconnectStatus(d) {
   return out;
 }
 
-// What happened to it in the last while, and where its signal and history are.
+// What happened to it in the last while, and where all of it is.
 function lately(st, d) {
   if (d.phone) return null;
   const events = roomEvents(d);
   return h('details', { class: 'techbox', 'data-key': 'lately-' + d.address, 'data-view': '' }, h('summary', null, 'Lately'),
     events.length ? events.map((t) => h('p', { class: 'sm nomar' }, t)) : h('p', { class: 'sm muted nomar' }, 'Nothing since Blueteeth started.'),
-    isLimited() ? null : h('div', { class: 'wrap gap12' }, linkTo('#/signal', 'Its signal →', devLabel(d), { before: () => { store.ui.signalDev = d.address; } }), linkTo('#/diagnose', 'What happened to it →', devLabel(d), { before: () => { store.ui.diagDev = d.address; } })));
-}
-
-// Which node it's on, and how that is chosen.
-function throughLine(st, d) {
-  const n = d.connected && realNodes(st).find((x) => x.serial === nodeOf(d));
-  const how = isLimited() ? null : linkTo('#/choosing', 'How devices choose a node →', devLabel(d));
-  return h('p', { class: 'nomar' }, n ? ['On ', isLimited() ? nodeName(st, n.serial) : linkTo('#/nodes/' + encodeURIComponent(n.serial), nodeName(st, n.serial), devLabel(d)), ' now. '] : null, how);
+    isLimited() ? null : h('p', { class: 'sm nomar' }, linkTo('#/diagnose', 'All that happened to it', devLabel(d), { before: () => { store.ui.diagDev = d.address; } })));
 }
 
 function detail(st, d, features, weakDbm) {
@@ -455,7 +448,7 @@ function detail(st, d, features, weakDbm) {
   const nodeN = nodeName(st, nodeOf(d));
   const ownPcs = ownChoicePcs(st, set.player_on);
   const status = d.phone ? 'A phone’s browser, through ' + (nodeN || 'this PC') + playsOn(st, d)
-    : d.connected ? 'Connected through ' + (nodeN || 'a node') + (d.room_name && d.room_name !== nodeN ? ' in ' + d.room_name : '') + viaServer(st, d) + ' · ' + (isSound(d) ? 'Headphones or speaker' : d.family || '—') + ' · ' + (d.transport === 'le' ? 'Bluetooth LE' : 'Classic Bluetooth') + playsOn(st, d)
+    : d.connected ? ['Connected through ', nodeN && !isLimited() ? linkTo('#/nodes/' + encodeURIComponent(nodeOf(d)), nodeN, devLabel(d)) : nodeN || 'a node', (d.room_name && d.room_name !== nodeN ? ' in ' + d.room_name : '') + viaServer(st, d) + ' · ' + (isSound(d) ? 'Headphones or speaker' : d.family || '—') + ' · ' + (d.transport === 'le' ? 'Bluetooth LE' : 'Classic Bluetooth') + playsOn(st, d)]
     : 'Asleep. It connects again when you wake it.';
   const pres = presentation(d, set, single);
   // The technical facts, for a bug report or a curious owner: folded away.
@@ -466,6 +459,7 @@ function detail(st, d, features, weakDbm) {
     ['VID:PID', d.vendor_id || d.product_id ? d.vendor_id.toString(16).toUpperCase().padStart(4, '0') + ':' + d.product_id.toString(16).toUpperCase().padStart(4, '0') : '—'],
   ];
   const sp = spark(st, d, weakDbm);
+  const signal = (kids) => (isLimited() ? h('div', null, kids) : tile('#/signal', devLabel(d), kids, { title: 'Open its signal', before: () => { store.ui.signalDev = d.address; } }));
   const rcBusy = store.saved['reconnect:' + d.address]?.state === 'saving';
   const rbBusy = store.saved['reconnect-bluetooth:' + d.address]?.state === 'saving' || ['asked', 'dropped'].includes(d.bluetooth_reconnect);
   const dbBusy = store.saved['disconnect-bluetooth:' + d.address]?.state === 'saving';
@@ -503,10 +497,10 @@ function detail(st, d, features, weakDbm) {
         }),
         h('p', { class: 'status' }, status),
         roomLine(d) ? h('p', { class: 'sm nomar' }, roomLine(d)) : null),
-      savedBadge(store, key), closeButton()),
-    d.phone ? note('It’s in this list while it plays. Its settings go when it leaves. ', linkTo('#/pair/phone', 'Phones as controllers →', devLabel(d))) : h('div', { class: 'readouts' },
-      h('div', null, h('span', { class: 'lbl' }, 'Signal'), h('span', { class: 'strong500' + (d.connected && d.rssi != null && d.rssi <= weakDbm ? ' changed' : '') }, d.connected ? signalText(d.rssi, weakDbm) : '—'),
-        d.connected ? sp || h('span', { class: 'sm muted' }, d.rssi == null ? 'No readings yet. They need node firmware 0.9.5.' : 'Its last minutes show here soon.') : null),
+      savedBadge(store, key), isLimited() || d.phone ? null : onMap('d:' + d.address, devLabel(d)), closeButton()),
+    d.phone ? note('It’s in this list while it plays. Its settings go when it leaves. ', linkTo('#/pair/phone', 'Phones as controllers', devLabel(d))) : h('div', { class: 'readouts' },
+      signal([h('span', { class: 'lbl' }, 'Signal'), h('span', { class: 'strong500' + (d.connected && d.rssi != null && d.rssi <= weakDbm ? ' changed' : '') }, d.connected ? signalText(d.rssi, weakDbm) : '—'),
+        d.connected ? sp || h('span', { class: 'sm muted' }, d.rssi == null ? 'No readings yet. They need node firmware 0.9.5.' : 'Its last minutes show here soon.') : null]),
       h('div', null, h('span', { class: 'lbl' }, 'Battery'), h('span', { class: 'strong500' }, batteryText(st, d))),
       isSound(d) ? h('div', null, h('span', { class: 'lbl' }, 'Sound'), h('span', { class: 'strong500' }, soundText(d)))
         : h('div', null, h('span', { class: 'lbl' }, 'Delay to the PC'), h('span', { class: 'strong500' }, d.connected ? num(d.latency_ms, 'ms') : '—'))),
@@ -516,7 +510,6 @@ function detail(st, d, features, weakDbm) {
         onclick: () => deviceAction(d.address, 'identify') }, 'Identify'),
       isLimited() || isSound(d) ? null : h('button', { type: 'button', class: 'act', 'data-view': '', disabled: !d.connected, title: d.connected ? 'Live facts and controls' : 'Connect it first', 'aria-expanded': diagOpen ? 'true' : 'false',
         onclick: () => { if (diagOpen) { stopDiagnose(); emit(); } else watchDiagnose(d.address); } }, 'Live view'),
-      isLimited() || d.phone ? null : linkTo('#/map', 'Show its path', devLabel(d), { cls: 'act', before: () => { store.ui.mapPick = 'd:' + d.address; } }),
       isSound(d) ? null : !d.connected ? h('span', { class: 'sm muted' }, isLimited() ? 'Identify needs it connected.' : 'Identify and Live view need it connected.')
         : !d.identify ? h('span', { class: 'sm muted' }, 'Identify: ' + idWhy + '.') : null),
     identified?.state === 'error' ? errorLine('Couldn’t identify it', identified.msg, 'Check that it’s awake, then try again.') : null,
@@ -528,14 +521,13 @@ function detail(st, d, features, weakDbm) {
       features.computers && st.computers && (st.computers.joined.length || otherPlaces(st).length) ? computerBox(st, d, set) : null,
       isSound(d) ? null : h('div', { class: 'colc' },
         h('label', { for: 'plno', class: 'lbl block' }, 'Player'),
-        choose({ id: 'plno', label: 'Player', value: set.player, onPick: (v) => patchDevice(d.address, { player: v }), disabled: pres.kind === 'none', options: [['auto', 'Auto'], ...numbers] }),
+        joined(choose({ id: 'plno', label: 'Player', value: set.player, onPick: (v) => patchDevice(d.address, { player: v }), disabled: pres.kind === 'none', options: [['auto', 'Auto'], ...numbers] }),
+          pres.kind === 'none' || isLimited() ? null : slotOf(st, d) ? opens('#/players/' + slotOf(st, d), 'player ' + slotOf(st, d), devLabel(d)) : opens('#/players', 'Players', devLabel(d))),
         pres.kind !== 'none' && ownPcs.length ? h('details', { class: 'techbox', 'data-key': 'ppc-' + d.address, open: Object.values(set.player_on || {}).some(Boolean) ? '' : null }, h('summary', null, 'Another player number on one PC'),
           ownPcs.map((m) => h('div', { class: 'between sm srow' }, h('label', { for: 'pn-' + m.id }, m.name),
             choose({ id: 'pn-' + m.id, label: 'Player on ' + m.name, value: set.player_on?.[m.id] || '', onPick: (v) => patchDevice(d.address, { player_on: { [m.id]: v } }), options: [['', 'Same as usual'], ['auto', 'Auto'], ...numbers] })))) : null,
-        note(playerNote(st, d, set, pres.kind)),
-        pres.kind === 'none' || isLimited() ? null : linkTo('#/players', 'All players →', devLabel(d)))),
+        note(playerNote(st, d, set, pres.kind)))),
     d.phone ? null : h('h3', { class: 'h3 part' }, 'How it connects'),
-    d.phone ? null : throughLine(st, d),
     d.phone ? null : h('div', { class: 'cols' },
       !looksOnly() && realNodes(st).length > 1 && !isSound(d) ? h('div', { class: 'colc' }, throughPick(st, d), wishLine(d)) : null,
       isSound(d) ? null : moveBox(d, set),
