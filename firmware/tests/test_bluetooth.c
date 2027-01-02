@@ -652,6 +652,52 @@ static void classic_pairing_lets_go_of_a_connected_device_first(void)
     teardown();
 }
 
+static void classic_pairing_waits_for_the_scan_to_end(void)
+{
+    setup();
+    uint8_t seconds = 20;
+    CHECK(from_service(TUNNEL_TYPE_SCAN_START, &seconds, 1) == 0);
+    pair(TUNNEL_TRANSPORT_CLASSIC, 0, KEYBOARD);
+    CHECK(!fake_inquiring() && discovery_ending());
+    fake_pass(200);
+    CHECK(!calling(KEYBOARD)); // the radio would refuse
+    fake_inquiry_ends();
+    fake_pass(50);
+    CHECK(calling(KEYBOARD));
+    teardown();
+}
+
+static void a_scan_that_never_says_it_ended_doesnt_block_pairing(void)
+{
+    setup();
+    uint8_t seconds = 20;
+    CHECK(from_service(TUNNEL_TYPE_SCAN_START, &seconds, 1) == 0);
+    pair(TUNNEL_TRANSPORT_CLASSIC, 0, KEYBOARD);
+    fake_pass(3100);
+    CHECK(calling(KEYBOARD));
+    fake_inquiry_ends();
+    teardown();
+}
+
+// Cancelled and asked for again at once: the first attempt's end comes in
+// while the second waits for its link to go.
+static void an_earlier_attempts_failure_doesnt_end_the_next(void)
+{
+    setup();
+    bond_record_t old = classic_bond(KEYBOARD, 0x11);
+    CHECK(push(&old) == TUNNEL_BOND_PUSH_STORED);
+    hci_con_handle_t handle = fake_classic_comes_in(KEYBOARD);
+    pair(TUNNEL_TRANSPORT_CLASSIC, 0, KEYBOARD);
+    pairing_failed(KEYBOARD, L2CAP_CONNECTION_BASEBAND_DISCONNECT);
+    CHECK(pairing_busy());
+    fake_disconnects(handle, ERROR_CODE_CONNECTION_TERMINATED_BY_LOCAL_HOST);
+    fake_pass(50);
+    CHECK(calling(KEYBOARD));
+    pairing_failed(KEYBOARD, ERROR_CODE_PAGE_TIMEOUT); // its own
+    CHECK(last_status(TUNNEL_TYPE_PAIR_RESULT) == TUNNEL_PAIR_NOT_FOUND);
+    teardown();
+}
+
 static void cancelling_a_classic_pairing_keeps_the_old_bond(void)
 {
     setup();
@@ -1291,6 +1337,9 @@ int main(void)
     RUN_TEST(a_paired_device_that_lost_its_key_pairs_from_the_window);
     RUN_TEST(a_device_refused_by_the_owner_is_asked_about_weeks_later);
     RUN_TEST(classic_pairing_lets_go_of_a_connected_device_first);
+    RUN_TEST(classic_pairing_waits_for_the_scan_to_end);
+    RUN_TEST(a_scan_that_never_says_it_ended_doesnt_block_pairing);
+    RUN_TEST(an_earlier_attempts_failure_doesnt_end_the_next);
     RUN_TEST(cancelling_a_classic_pairing_keeps_the_old_bond);
     RUN_TEST(a_device_that_opens_hid_again_is_announced_again);
     RUN_TEST(a_classic_device_is_announced_with_its_ids);

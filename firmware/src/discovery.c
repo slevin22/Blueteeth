@@ -117,6 +117,9 @@ static bool                                   discovery_inquiring;
 static uint8_t                                discovery_inquiry_due; // units: refused, tried again
 static btstack_timer_source_t                 discovery_inquiry_timer;
 static discovery_device_t                    *discovery_name_pending;
+// Stopped, but the radio hasn't said that it is over (discovery_ending).
+static bool                                   discovery_inquiry_ending;
+static bool                                   discovery_name_ending;
 static btstack_timer_source_t                 discovery_timer;
 static btstack_packet_callback_registration_t discovery_hci_registration;
 
@@ -395,14 +398,17 @@ static uint8_t discovery_halt(void)
     discovery_running     = false; // before the inquiry's end, which may come from inside the call
     hid_le_search_changed();
     if (discovery_inquiring) {
-        gap_inquiry_stop();
+        discovery_inquiry_ending = true; // before the call, for the same reason
+        if (gap_inquiry_stop() != ERROR_CODE_SUCCESS) {
+            discovery_inquiry_ending = false; // no end will be told
+        }
         discovery_inquiring = false;
     }
 #if BLUETEETH_PC
-    // A name request still out keeps the radio paging that device for seconds, and a connection waits for it (the
-    // PC's ENABLE_HCI_SERIALIZED_CONTROLLER_OPERATIONS) or is refused with status 0x0c: cancelled here, so the `pair`
-    // that follows the scan doesn't wait.
+    // A name request still out keeps the radio paging that device for seconds, and a connection meanwhile is refused
+    // with status 0x0c: cancelled here, so the `pair` that follows the scan (discovery_ending) hardly waits.
     if (discovery_name_pending != NULL) {
+        discovery_name_ending = true;
         if (hci_can_send_command_packet_now()) {
             hci_send_cmd(&hci_remote_name_request_cancel, discovery_name_pending->address);
         } else {
@@ -494,13 +500,19 @@ static void discovery_on_hci_event(uint8_t packet_type, uint16_t channel, uint8_
         }
         break;
     case GAP_EVENT_INQUIRY_COMPLETE:
-        discovery_inquiring = false;
+        discovery_inquiring      = false;
+        discovery_inquiry_ending = false;
         discovery_request_name();
         break;
     case HCI_EVENT_REMOTE_NAME_REQUEST_COMPLETE:
+        discovery_name_ending = false; // the radio has one at a time
         discovery_on_name(packet);
         break;
     case BTSTACK_EVENT_STATE:
+        if (btstack_event_state_get_state(packet) != HCI_STATE_WORKING) {
+            discovery_inquiry_ending = false;
+            discovery_name_ending    = false;
+        }
         if (discovery_running && btstack_event_state_get_state(packet) != HCI_STATE_WORKING) {
             discovery_inquiring    = false;
             discovery_name_pending = NULL;
@@ -591,6 +603,11 @@ void discovery_stop(uint8_t status)
 bool discovery_active(void)
 {
     return discovery_running;
+}
+
+bool discovery_ending(void)
+{
+    return discovery_inquiry_ending || discovery_name_ending;
 }
 
 void discovery_on_le_report(uint8_t event_type, uint8_t address_type, const uint8_t address[6],

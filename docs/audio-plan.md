@@ -12,6 +12,9 @@ What was built, and where it differs from the plan below:
 - Pico 2 boards and PC nodes play sound, one pair each. The Pico W and the ESP32 don't.
 - The PC's volume sets the headphones' own. The other way round the PC's slider doesn't follow: Windows
   doesn't ask a card for a volume it set itself.
+- **Pairing during a search** (2027-01-02, firmware 0.27.1, not tried on hardware): a Classic connection waits, up to
+  3 seconds, until the radio says the search is over. Before, a software node's adapter refused it (status 0x0c), or
+  took it and never connected; that the running search caused the second too is likely, not proven.
 - **Choosing its node** (2027-01-02, firmware 0.27.0, not tried on hardware): headphones don't look for a node once dropped,
   so the chosen one calls them (`AUDIO_CALL`), up to 4 times of 5 seconds. Controllers on that node may stutter during a
   call. If none reaches them they stay disconnected until they are switched off and on, or another node is chosen.

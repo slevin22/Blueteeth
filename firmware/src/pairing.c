@@ -71,7 +71,7 @@ typedef struct {
     uint8_t                origin; // PAIRING_FROM_*
     btstack_timer_source_t timer;
     bool                   audio; // it plays sound (audio.h)
-    // Its old links are being dropped: it is connected to once they're gone.
+    // Waiting to connect: for its old links to go, or a scan to end.
     bool                   letting_go;
     btstack_timer_source_t let_go_timer;
     uint32_t               let_go_until_ms;
@@ -373,12 +373,20 @@ static uint8_t pairing_connect(void)
                            : hid_classic_pair(pairing.address);
 }
 
+// Whether the radio is still ending a scan, which a Classic connection can't
+// be started beside.
+static bool pairing_scan_in_the_way(void)
+{
+    return pairing.transport != TUNNEL_TRANSPORT_LE && discovery_ending();
+}
+
 static void pairing_on_let_go(btstack_timer_source_t *timer)
 {
     pairing.letting_go = false;
     bool    over       = (int32_t)(btstack_run_loop_get_time_ms() - pairing.let_go_until_ms) >= 0;
-    uint8_t started    = ERROR_CODE_COMMAND_DISALLOWED; // still connected
-    if (pairing_device_links(pairing.address, pairing.identity, false) == 0) {
+    bool    scanning   = pairing_scan_in_the_way() && !over;
+    uint8_t started    = ERROR_CODE_COMMAND_DISALLOWED; // still connected, or the scan
+    if (!scanning && pairing_device_links(pairing.address, pairing.identity, false) == 0) {
         started = pairing_connect();
     }
     if (started == ERROR_CODE_COMMAND_DISALLOWED && !over) {
@@ -420,7 +428,8 @@ static bool pairing_begin(uint8_t transport, uint8_t address_type, const uint8_t
         hid_le_cancel_connect(pairing.address); // reconnecting with its old bond
         hid_le_cancel_connect(pairing.identity);
     }
-    if (pairing_device_links(pairing.address, pairing.identity, true) > 0 || held) {
+    bool linked = pairing_device_links(pairing.address, pairing.identity, true) > 0;
+    if (linked || held || pairing_scan_in_the_way()) {
         pairing.letting_go      = true;
         pairing.let_go_until_ms = btstack_run_loop_get_time_ms() + PAIRING_LET_GO_MS;
         btstack_run_loop_remove_timer(&pairing.let_go_timer);
@@ -973,7 +982,8 @@ void pairing_secured(const uint8_t address[6])
 
 void pairing_failed(const uint8_t address[6], uint8_t hci_status)
 {
-    if (pairing_is(address)) {
+    // While it waits to connect, what failed is an earlier attempt.
+    if (pairing_is(address) && !pairing.letting_go) {
         pairing_finish(pairing_result_for(hci_status));
     }
 }

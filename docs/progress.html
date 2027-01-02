@@ -153,6 +153,7 @@ const bugs=[
 ["low", "2027-01-01", "A Home Assistant command sent at the very moment its broker drops the connection can be lost"]];
 // [day, 1 if it waits to be tried, what]
 const done=[
+["2027-01-02", 1, "Pairing headphones while the search is still running no longer fails as busy or hangs for 30 seconds: the node waits until its radio has ended the search. Seen with Sony headphones on a software node. Needs node firmware 0.27.1. Not in a release yet"],
 ["2027-01-02", 1, "The Log page shows each software node’s own log, from any server, and a diagnostics file has them too: they hold the Bluetooth status codes of a failed pairing. Both servers need the update"],
 ["2027-01-02", 1, "Headphones and speakers can be moved to a node you choose, like other devices: that node calls them. Only nodes that play sound, with firmware 0.27.0. Not in a release yet"],
 ["2027-01-02", 0, "The button that opens what a dropdown shows now stands apart from the dropdown. Not in a release yet"],
@@ -706,6 +707,7 @@ addEventListener('hashchange',tab);tab();
 // Newest first. An id never changes: the log and deletions are kept under it. why: what Claude is needed for; claude: Claude
 // can do it without the owner, and how.
 const tests=[
+{"id": "pair-during-search", "title": "Pair headphones during a search (node firmware 0.27.1)", "how": "Not in a release yet. Put the headphones in pairing mode. On the Pair page choose the software node under Where to look, start a search and press Pair as soon as they show up, while it is still searching. They should pair within a few seconds."},
 {"id": "software-node-logs", "title": "A software node’s own log in the window", "how": "Update every server first. On any server, open Diagnose → Log and pick a software node of another server under Software nodes. Its text should show within a few seconds. Then press Save from all servers and see that the file has it under Software nodes’ own logs."},
 {"id": "audio-choose-node", "title": "Move headphones to another node (node firmware 0.27.0)", "how": "Not in a release yet. Needs two nodes that play sound. With the headphones connected, open their page, choose the other node under Connect through, and see whether they come within half a minute and sound returns. Note whether controllers on that node stutter meanwhile."},
 {"id": "console-two-ways", "title": "A Switch in its dock and out of it (node firmware 0.27.0)", "how": "Not in a release yet. Needs a node in the dock’s USB, one paired with the Switch by Bluetooth, and a third for the controller. On the console’s page, choose the other one under Is it also one of these? Play docked, take the Switch out, press a button and wait some seconds, then put it back. Note how long each change takes, and whether the Switch asks for the controller again."},

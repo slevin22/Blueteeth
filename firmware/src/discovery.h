@@ -43,6 +43,10 @@ void discovery_stop(uint8_t status);
 // Whether a scan is running.
 bool discovery_active(void);
 
+// Whether the radio is still busy with a scan that was ended. A Classic
+// connection asked for meanwhile is refused, or may never come about.
+bool discovery_ending(void);
+
 // Records an LE advertising report; hid_le calls this while a scan runs.
 // `event_type` is the advertising report's (0 ADV_IND ... 4 SCAN_RSP).
 void discovery_on_le_report(uint8_t event_type, uint8_t address_type, const uint8_t address[6],
