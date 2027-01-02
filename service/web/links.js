@@ -14,7 +14,7 @@ export const leave = (href, label) => { way = { from: location.hash || '#/', lab
 export const linkTo = (href, text, label, { cls = 'link', before, ...more } = {}) => h('a', { class: cls, href, ...more,
   onclick: (e) => { if (before) before(e); leave(href, label); } }, text);
 
-// Links that take no line of their own (docs/gui-plan.md §3.2): a button joined to a control that opens what is chosen in
+// Links that take no line of their own (docs/gui-plan.md §3.2): a button beside a control that opens what is chosen in
 // it, a readout that opens where it's from, and a way to the map beside a name.
 const OPEN = 'M8 16 16 8M9.5 8H16v6.5', MAP = 'M9 4 3 6.5V20l6-2.5 6 2.5 6-2.5V4l-6 2.5zM9 4v13.5M15 6.5V20';
 export const opens = (href, name, label, more) => linkTo(href, icon(OPEN, 18), label, { cls: 'opens', 'aria-label': 'Open ' + name, title: 'Open ' + name, ...more });

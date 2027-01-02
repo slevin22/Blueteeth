@@ -121,10 +121,10 @@ label.push>select{min-width:0}
 
 .link{display:inline-block;margin-top:8px;font-size:12px;color:var(--live);text-decoration:underline}
 :is(p,li,.note) .link{display:inline;margin:0;font-size:inherit}
-/* Links without a line of their own (links.js): joined to a control, a whole readout, or beside a name. */
-.joined{display:flex;max-width:100%;width:fit-content}
-.joined>select{min-width:0;border-radius:8px 0 0 8px}
-.opens{flex:none;display:grid;place-items:center;width:36px;border:1px solid var(--edge);border-left:0;border-radius:0 8px 8px 0;color:var(--live)}
+/* Links without a line of their own (links.js): beside a control, a whole readout, or beside a name. */
+.joined{display:flex;gap:8px;max-width:100%;width:fit-content}
+.joined>select{min-width:0}
+.opens{flex:none;display:grid;place-items:center;width:36px;border-radius:8px;background:var(--raised);color:var(--live)}
 .opens:hover,.tile:hover{background:var(--line)}
 .mapbtn{padding:0 8px;justify-content:center;color:var(--live)}
 .linkbtn{padding:6px 0;border:0;background:none;color:var(--live);text-decoration:underline;cursor:pointer}
