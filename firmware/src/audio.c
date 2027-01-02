@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "audio_queue.h"
+#include "audio_watch.h"
 #if BLUETEETH_MIC
 #include "audio_mic.h"
 #endif
@@ -729,6 +730,20 @@ void audio_call(const uint8_t address[6])
     if (status == ERROR_CODE_SUCCESS) {
         memcpy(audio_call_address, target, BD_ADDR_LEN);
         audio_timer(&audio_call_timer, AUDIO_CALL_MS);
+    }
+}
+
+void audio_on_advert(const uint8_t address[6], bool public_address, int8_t rssi,
+                     const uint8_t *advert, uint8_t length)
+{
+    uint8_t which[AUDIO_WATCH_MOST];
+    size_t  count = audio_watch_heard(address, public_address, advert, length,
+                                      btstack_run_loop_get_time_ms(), which);
+    for (size_t i = 0; i < count; i++) {
+        const uint8_t *one = audio_watch_address(which[i]);
+        if (!audio_is(one)) { // some go on saying they're there while connected
+            tunnel_node_audio_heard(one, rssi, audio.used);
+        }
     }
 }
 

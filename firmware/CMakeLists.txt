@@ -308,7 +308,7 @@ target_include_directories(blueteeth_m4 PRIVATE config/usb src config
 # milestone M4), and kept in the image's binary info (picotool info), where
 # the service reads it before sending the image as an update (docs/ota.md §5).
 set(BLUETEETH_VERSION_MAJOR 0)
-set(BLUETEETH_VERSION_MINOR 28)
+set(BLUETEETH_VERSION_MINOR 29)
 set(BLUETEETH_VERSION_PATCH 0)
 pico_set_program_version(blueteeth_m4
     "${BLUETEETH_VERSION_MAJOR}.${BLUETEETH_VERSION_MINOR}.${BLUETEETH_VERSION_PATCH}")
@@ -349,7 +349,7 @@ if(PICO_RP2350)
     target_sources(blueteeth_m4 PRIVATE ${CONSOLE_SOURCES})
     target_compile_definitions(blueteeth_m4 PRIVATE BLUETEETH_CONSOLE_USB=1)
     # Headphones and speakers (protocol/tunnel.md §25), for the same reason.
-    set(AUDIO_SOURCES src/audio.c src/audio_queue.c)
+    set(AUDIO_SOURCES src/audio.c src/audio_queue.c src/audio_watch.c)
     set_source_files_properties(${AUDIO_SOURCES} PROPERTIES COMPILE_OPTIONS "${BLUETEETH_WARNINGS}")
     target_sources(blueteeth_m4 PRIVATE ${AUDIO_SOURCES})
     target_compile_definitions(blueteeth_m4 PRIVATE BLUETEETH_AUDIO=1)

@@ -135,7 +135,8 @@ if(BLUETEETH_PC_TUNNEL)
         ${SHARED}/room.c
         ${SHARED}/hid_kind.c
         ${SHARED}/audio.c
-        ${SHARED}/audio_queue.c)
+        ${SHARED}/audio_queue.c
+        ${SHARED}/audio_watch.c)
     list(APPEND PC_SOURCES ${PLATFORM_LINK_SOURCE})
     # The firmware's version, reported to the service: one number, kept in ../CMakeLists.txt.
     file(STRINGS ${CMAKE_CURRENT_LIST_DIR}/../CMakeLists.txt VERSION_LINES REGEX "^set\\(BLUETEETH_VERSION_")

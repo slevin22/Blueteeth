@@ -14,6 +14,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if BLUETEETH_AUDIO
+#include "audio.h"
+#endif
 #include "bonds.h"
 #include "btstack.h"
 #include "discovery.h"
@@ -560,6 +563,11 @@ static void hid_le_on_advertisement(const uint8_t *packet)
                                gap_event_advertising_report_get_data(packet),
                                gap_event_advertising_report_get_data_length(packet));
     }
+#if BLUETEETH_AUDIO
+    audio_on_advert(address, address_type == BD_ADDR_TYPE_LE_PUBLIC, rssi,
+                    gap_event_advertising_report_get_data(packet),
+                    gap_event_advertising_report_get_data_length(packet));
+#endif
     if (hid_le_is_connected(address)) {
         return;
     }

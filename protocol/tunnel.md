@@ -168,6 +168,8 @@ than its layout is an error.
 | `0xC5` | `AUDIO_CALL` | service → node | 1 (firmware 0.27.0, §25) |
 | `0xC6` | `AUDIO_MIC` | either | 1 (firmware 0.28.0, §25) |
 | `0xC7` | `AUDIO_VOICE` | either | 1 (firmware 0.28.0, §25) |
+| `0xCB` | `AUDIO_WATCH` | service → node | 1 (firmware 0.29.0, §25) |
+| `0xCC` | `AUDIO_HEARD` | node → service | 1 (firmware 0.29.0, §25) |
 | `0xC8` | `TV_SET` | service → node | 1 (firmware 0.25.0, §26) |
 | `0xC9` | `TV_INPUT` | service → node | 1 (firmware 0.25.0, §26) |
 | `0xCA` | `TV_STATUS` | node → service | 1 (firmware 0.25.0, §26) |
@@ -1810,6 +1812,19 @@ service: it was changed on the device.
 they are dropped, so the node chosen for them calls them, for up to 5 seconds. Only if they are paired here, no other
 plays here and no pairing runs. There is no answer: `DEV_CONNECTED` follows if they came. The radio does little else
 during a call, so the service calls at most 4 times, 12 seconds apart.
+
+**`AUDIO_WATCH`** (`0xCB`, service → node, firmware 0.29.0): count u8 (0 to 8), then for each: addr[6], name_len u8 (0 to
+29), name. The headphones and speakers to listen for, instead of those before; kept until a restart. Many say over
+Bluetooth LE that they are on. The LE address often is a random one that changes, so an advert or scan response is
+theirs if it comes from their own address as a public one, or has their name: whole, or its first 8 or more characters if
+marked as shortened. Upper and lower case count as the same, and `LE_` before the name or ` BLE`, ` LE` after it is left
+out (with `_`, `-` or a space between). Others of the same name can't be told apart. A list that is cut short or too long
+is answered `ERROR` 2 and changes nothing.
+
+**`AUDIO_HEARD`** (`0xCC`, node → service): addr[6] as in `AUDIO_WATCH`, rssi i8 (dBm), taken u8 (1: others play on this
+node). At most once a second for each, and not while they are connected to this node. The service calls them
+(`AUDIO_CALL`) once they're heard after 20 s of silence, at most 3 times, and after calls in vain only after 5 minutes of
+it: they say they're on also while they play for a phone.
 
 **`AUDIO_MIC`** (`0xC6`, either way, firmware 0.28.0; feature bit 5): dev u8, state u8, reason u8. The microphone of
 headphones, over a Hands-Free voice link beside the sound (mSBC, 16 kHz, one channel; no other kind). To the node:

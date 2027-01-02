@@ -43,6 +43,11 @@ uint8_t audio_connect(const uint8_t address[6]);
 // node. Nothing if another is here, a pairing runs, or it's connected.
 void audio_call(const uint8_t address[6]);
 
+// An LE advert or scan response was heard: if it's from headphones the service
+// listens for (audio_watch.h), it is told.
+void audio_on_advert(const uint8_t address[6], bool public_address, int8_t rssi,
+                     const uint8_t *advert, uint8_t length);
+
 // One that is paired connected by itself, and its link is encrypted: if it
 // doesn't ask for sound soon, the node does.
 void audio_link_ready(const uint8_t address[6]);

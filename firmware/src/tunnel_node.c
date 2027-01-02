@@ -19,6 +19,7 @@
 #endif
 #if BLUETEETH_AUDIO
 #include "audio.h"
+#include "audio_watch.h"
 #endif
 #if BLUETEETH_MIC
 #include "audio_mic.h"
@@ -1214,6 +1215,12 @@ static void tunnel_node_on_sync(void)
 #if BLUETEETH_AUDIO
 static void tunnel_node_on_audio(const tunnel_frame_t *frame)
 {
+    if (frame->type == TUNNEL_TYPE_AUDIO_WATCH) {
+        if (!audio_watch_set(frame->payload, frame->length)) {
+            tunnel_node_send_error(TUNNEL_ERROR_TOO_SHORT, frame);
+        }
+        return;
+    }
     if (frame->type == TUNNEL_TYPE_AUDIO_CALL) {
         uint8_t address[TUNNEL_ADDRESS_LEN];
         if (tunnel_address_decode(frame->payload, frame->length, address)) {
@@ -1278,6 +1285,14 @@ void tunnel_node_audio_volume(uint8_t volume)
     tunnel_node_payload[0] = (uint8_t)dev;
     tunnel_node_payload[1] = volume;
     tunnel_node_send(TUNNEL_TYPE_AUDIO_VOLUME, TUNNEL_AUDIO_VOLUME_LEN, time_us_32());
+}
+
+void tunnel_node_audio_heard(const uint8_t address[6], int8_t rssi, bool taken)
+{
+    memcpy(tunnel_node_payload, address, TUNNEL_ADDRESS_LEN);
+    tunnel_node_payload[6] = (uint8_t)rssi;
+    tunnel_node_payload[7] = taken ? 1 : 0;
+    tunnel_node_send(TUNNEL_TYPE_AUDIO_HEARD, TUNNEL_AUDIO_HEARD_LEN, time_us_32());
 }
 
 void tunnel_node_audio_changed(void)
@@ -1724,6 +1739,7 @@ void tunnel_node_on_frame(const tunnel_frame_t *frame)
     case TUNNEL_TYPE_AUDIO_DATA:
     case TUNNEL_TYPE_AUDIO_VOLUME:
     case TUNNEL_TYPE_AUDIO_CALL:
+    case TUNNEL_TYPE_AUDIO_WATCH:
 #if BLUETEETH_MIC
     case TUNNEL_TYPE_AUDIO_MIC:
     case TUNNEL_TYPE_AUDIO_VOICE:

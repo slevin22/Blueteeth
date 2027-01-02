@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "audio_queue.h"
+#include "audio_watch.h"
 #include "fake_btstack.h"
 #include "hid_classic.h"
 #include "pairing.h"
@@ -37,6 +38,10 @@ static struct {
     bool     wants_to_send, full, pairing;
     uint32_t stamp;
     uint8_t  volume, told_volume;
+    int      heards;
+    int8_t   heard_rssi;
+    bool     heard_taken;
+    uint8_t  heard[6];
     uint8_t  reports[16];
     int      report_count;
     tunnel_audio_status_t status;
@@ -78,6 +83,7 @@ void pairing_secured(const uint8_t a[6]) { (void)a; }
 void pairing_failed(const uint8_t a[6], uint8_t s) { (void)a, (void)s; seen.failures++; }
 void tunnel_node_log(uint8_t l, const char *t) { (void)l, (void)t; }
 void tunnel_node_audio_changed(void) { seen.antenna++; }
+void tunnel_node_audio_heard(const uint8_t a[6], int8_t r, bool t) { memcpy(seen.heard, a, 6); seen.heard_rssi = r; seen.heard_taken = t; seen.heards++; }
 void tunnel_node_audio_volume(uint8_t v) { seen.told_volume = v; }
 void tunnel_node_audio_status(const tunnel_audio_status_t *s) { seen.status = *s; seen.statuses++; }
 // clang-format on
@@ -319,6 +325,24 @@ static void sound_goes_first_while_it_plays(void)
     CHECK(fake_sound_first() == 0);
 }
 
+static void those_listened_for_are_reported(void)
+{
+    setup();
+    uint8_t list[] = {2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    memcpy(&list[1], HEADPHONES, 6);
+    memcpy(&list[8], OTHERS, 6);
+    CHECK(audio_watch_set(list, sizeof list));
+    audio_on_advert(HEADPHONES, true, -61, NULL, 0);
+    CHECK(seen.heards == 1 && memcmp(seen.heard, HEADPHONES, 6) == 0);
+    CHECK(seen.heard_rssi == -61 && !seen.heard_taken);
+    opens();
+    plays(AUDIO_WATCH_EVERY_MS);
+    audio_on_advert(HEADPHONES, true, -61, NULL, 0);
+    CHECK(seen.heards == 1); // they're here
+    audio_on_advert(OTHERS, true, -70, NULL, 0);
+    CHECK(seen.heards == 2 && seen.heard_taken);
+}
+
 static void one_wanted_here_is_called(void)
 {
     setup();
@@ -381,6 +405,7 @@ int main(void)
     RUN_TEST(a_second_one_is_turned_away);
     RUN_TEST(one_that_doesnt_ask_for_sound_is_asked);
     RUN_TEST(one_without_a_stream_ends_the_pairing);
+    RUN_TEST(those_listened_for_are_reported);
     RUN_TEST(one_wanted_here_is_called);
     RUN_TEST(the_good_sound_waits_while_the_microphone_is_open);
     return test_harness_summary();

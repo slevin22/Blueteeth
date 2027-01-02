@@ -157,6 +157,8 @@ enum {
     TUNNEL_TYPE_AUDIO_CALL   = 0xC5, // service → node: addr[6]
     TUNNEL_TYPE_AUDIO_MIC    = 0xC6, // either: dev u8, state u8 (TUNNEL_MIC_*), reason u8 (firmware 0.28.0)
     TUNNEL_TYPE_AUDIO_VOICE  = 0xC7, // either: dev u8, number u16, damaged u8, a frame (firmware 0.28.0)
+    TUNNEL_TYPE_AUDIO_WATCH  = 0xCB, // service → node: count u8, each addr[6], name_len u8, name (audio_watch.h)
+    TUNNEL_TYPE_AUDIO_HEARD  = 0xCC, // node → service: addr[6], rssi i8, taken u8 (firmware 0.29.0)
 
     // A TV box's remote (§26, firmware 0.25.0, tv_node.h).
     TUNNEL_TYPE_TV_SET    = 0xC8, // service → node: action u8 (TUNNEL_TV_*), then for pair: seconds u16, name
@@ -346,6 +348,7 @@ enum {
     TUNNEL_AUDIO_VOLUME_LEN = 2,
     TUNNEL_AUDIO_STATUS_LEN = 10,
     TUNNEL_AUDIO_MIC_LEN    = 3,
+    TUNNEL_AUDIO_HEARD_LEN  = 8,
     TUNNEL_AUDIO_VOICE_HEAD = 4,  // everything but the frame
     TUNNEL_AUDIO_VOICE_LEN  = 60, // the frame: 7.5 ms of mSBC as the voice link has it
 

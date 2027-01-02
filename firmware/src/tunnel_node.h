@@ -102,6 +102,9 @@ static inline void tunnel_node_device_got_report(uint8_t transport, uint16_t id,
 // or ended.
 void tunnel_node_audio_status(const tunnel_audio_status_t *status);
 void tunnel_node_audio_volume(uint8_t volume);
+// Headphones that AUDIO_WATCH named were heard, with this signal. Taken:
+// others play here.
+void tunnel_node_audio_heard(const uint8_t address[6], int8_t rssi, bool taken);
 void tunnel_node_audio_changed(void);
 #endif
 
