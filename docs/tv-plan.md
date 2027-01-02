@@ -1,4 +1,4 @@
-# TV boxes: plan
+# TVs and TV boxes: plan
 
 Status: **both ways built 2027-01-01 (node firmware 0.25.0), the owner has it working on a real
 TV box since the same day; which of the details below hold isn't written down yet.** The owner chose
@@ -15,7 +15,7 @@ TV Streamer, without USB, from remotes, controllers, keyboards and mice that con
 A TV box is one more place under **Plays on**, beside the PCs and consoles. Any remote, controller, keyboard or mouse
 can be sent there, from any room, with what already moves devices: Home, quick switches, automations and Home Assistant.
 
-**First for boxes with Google TV or Android TV.** Apple TV, Fire TV and Roku each need a way of their own; not in this plan.
+**First for boxes with Google TV or Android TV**, which §2 to §6 are about. The others came after: §8.
 
 ## 2. Two ways in, and what each can do
 
@@ -133,3 +133,35 @@ the third.
 1. Which box, and which remotes: the one that came with it, or others?
 2. Is a mouse, or playing games on the box, wanted enough for a node beside the TV? If not, the plan ends at step 2.
 3. Is there a node within a few metres of the TV now? For B it needs a Pico 2 board.
+
+## 8. Other TVs
+
+Built 2027-01-01, at the owner's wish. **None of it has been tried on a real one:** nobody here has any. It's written from
+what others found out, and from Roku's own documentation, and tested only against stand-ins. The window says so where one
+is added.
+
+| | Bluetooth, through a node | Home network | Asks for |
+|---|---|---|---|
+| **Apple TV** | As a keyboard: no mouse, controllers are remotes | Moving, choosing, playing, volume | A 4-digit code; a wrong one ends the attempt |
+| **Samsung** (Tizen, 2016 on) | No | Keys | *Allow* on the TV's screen |
+| **LG** (webOS) | No | Keys | *Allow* on the TV's screen |
+| **Hisense** (VIDAA) | No | Keys, older ones only | A 4-digit code |
+| **Roku** | No: it takes no Bluetooth keyboard | Keys | Nothing, but a setting: Control by mobile apps, Enabled |
+| **Fire TV** | As Google TV | No | Pairing in its settings |
+
+**What they can't do**
+
+- Over the network there's no mouse, no typing and no game controller on any of them.
+- None can be turned on from standby for sure; a TV that leaves the network can't be reached.
+- **Hisense:** many VIDAA TVs from 2022 on let in only an app with Hisense's own certificate. Blueteeth has none, so those
+  don't work. A Hisense with Google TV, Roku or Fire TV is added as that.
+- **Roku:** its documentation says products of others may not send these commands. It works without asking Roku, and
+  Roku may stop it.
+- **Fire TV:** the newest ones run Vega OS. Whether those take a node isn't known.
+- **LG** is asked as its own open kit for apps asks.
+- Except Google's and Apple's, these TVs have no way to prove which they are. They're known by the id they say, so
+  something else on the home network could pose as one and would see the keys.
+
+What a TV gave for next time (Samsung's token, LG's key) and the Apple TV's pairing are kept with the service's secrets,
+not in the settings the servers share. Where it is: `service/src/tv_net/apple` (the Companion protocol), `brands`
+(one file each), `service/config/src/tvs.rs` (`kind`).

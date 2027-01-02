@@ -9,7 +9,6 @@ use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::{DistinguishedName as Names, ServerConfig, ServerConnection};
 
 use super::*;
-use crate::quick_switch::Button;
 
 /// Making an RSA key takes a while: one each for all tests.
 static ME: LazyLock<Identity> = LazyLock::new(|| Identity::generate().unwrap());

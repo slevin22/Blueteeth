@@ -223,7 +223,7 @@ const PAD = 'M7 8h10a4 4 0 0 1 4 4v2a3 3 0 0 1-5.4 1.8L14.5 14h-5l-1.1 1.8A3 3 0
 const KINDS = [
   ['', 'Bluetooth device', 'Controller, keyboard, mouse, remote or headphones', PAD, () => true],
   ['phone', 'Phone as a controller', 'A guest scans a code and plays in the browser', 'M8 2.5h8a1.5 1.5 0 0 1 1.5 1.5v16a1.5 1.5 0 0 1-1.5 1.5H8A1.5 1.5 0 0 1 6.5 20V4A1.5 1.5 0 0 1 8 2.5zM10.5 18.5h3', (st) => !!st.guests],
-  ['tv', 'TV box', 'Google TV or Android TV', 'M3 6h18v12H3zM8 21h8M10 3l2 3 2-3', (st) => isAdmin() && Array.isArray(st.tvs)],
+  ['tv', 'TV or TV box', 'Google TV, Apple TV, Samsung, LG, Hisense, Roku, Fire TV', 'M3 6h18v12H3zM8 21h8M10 3l2 3 2-3', (st) => isAdmin() && Array.isArray(st.tvs)],
   ['console', 'Console', 'Nintendo Switch and others, by Bluetooth or USB', 'M10 3H7.5A3.5 3.5 0 0 0 4 6.5v11A3.5 3.5 0 0 0 7.5 21H10zM14 3h2.5A3.5 3.5 0 0 1 20 6.5v11a3.5 3.5 0 0 1-3.5 3.5H14zM7 8.5h.01M17 14.5h.01', () => isAdmin()],
 ];
 
@@ -234,7 +234,7 @@ export default function pair({ chip, route }) {
   const pick = h('nav', { class: 'kinds', 'aria-label': 'What to pair' }, kinds.map(([id, title, text, d]) =>
     h('a', { class: 'kind', href: '#/pair' + (id ? '/' + id : ''), 'aria-current': id === cur ? 'true' : null }, icon(d, 26), h('span', null, h('b', null, title), h('span', { class: 'block sm' }, text)))));
   const body = cur === 'phone' ? [phonePanel(st), isAdmin() ? phoneRules(st, store.settings) : null]
-    : cur === 'tv' ? h('section', { class: 'panel stackg', 'aria-label': 'Pair a TV box' }, addTv(st))
+    : cur === 'tv' ? h('section', { class: 'panel stackg', 'aria-label': 'Pair a TV' }, addTv(st))
       : cur === 'console' ? conPair(st) : bluetooth(route);
   return h('main', { class: 'main pairmain' },
     h('header', { class: 'panel head stackg' }, h('div', { class: 'phead wrap nomar' }, h('h1', { class: 'h1' }, 'Pair'), chip()), kinds.length > 1 ? pick : null), body,

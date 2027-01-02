@@ -637,7 +637,7 @@ export function nodePage(st, n, chip) {
   const remoteOf = (st.tvs || []).find((t) => t.node === n.serial), box = remoteOf && ends(st).find((e) => e.id === 'tv:' + remoteOf.id);
   // Being a TV box's remote (pages/tvs.js).
   const tv = part('np-tv', 'TV box', null, remoteOf ? h('p', { class: 'nomar' }, 'This node is the Bluetooth remote of ', box ? linkTo(endHref(box), remoteOf.name, nodeLabel(n)) : remoteOf.name, '. Controllers still connect through it.')
-    : n.tv ? h('p', { class: 'sm muted nomar' }, 'This node can be the Bluetooth remote of a Google TV box near it, beside its controllers. ', linkTo('#/pair/tv', 'Add a TV box', nodeLabel(n))) : null);
+    : n.tv ? h('p', { class: 'sm muted nomar' }, 'This node can be the Bluetooth remote of a Google TV, Apple TV or Fire TV near it, beside its controllers. ', linkTo('#/pair/tv', 'Add a TV', nodeLabel(n))) : null);
   const pad = sets ? part('np-pad', 'Bluetooth controller', null, ...padCard(st, n)) : null;
   const usb = sets ? part('np-usb', 'USB port and console', null, has(USB_PORT_KEY) ? usbPort(st, n, ns, save) : wakesWhileOff(st, n) ? wakeBox(st, n) : null) : null;
   const light = sets ? part('np-light', 'Light', null, has(2) ? statusLight(ns, save) : null, has(LIGHT_FITTED_KEY) ? fittedLight(n, ns, save) : null) : null;

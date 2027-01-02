@@ -14,8 +14,9 @@ window. **New** means built and tested on a PC, but not yet tried on real hardwa
 - **Consoles:** a node plugged into a Nintendo Switch is up to four wired controllers
   ([how](console-usb-plan.md)). It can also show itself as controllers of some older consoles. *Those are new.*
 - **Consoles without a cable:** a node can be one Bluetooth controller ([how](bt-console-plan.md)). *New.*
-- **TV boxes** with Google TV or Android TV, through a node by Bluetooth, or over your network for keys
-  only ([how](tv-plan.md)).
+- **TVs and TV boxes:** Google TV or Android TV, through a node by Bluetooth, or over your network for keys
+  only ([how](tv-plan.md)). Apple TV, Fire TV, and Samsung, LG, Hisense and Roku TVs too, *none of them tried on a
+  real one yet*.
 - **Waking a Switch 2** with HOME or + on any controller.
 - **Batteries:** levels, about how long one lasts, and a reminder to charge the evening before you usually play.
 - **PlayStation touchpads** as a mouse on a PC or a right stick on a console ([how](touchpad.md)). *New.*

@@ -427,7 +427,7 @@ impl Window {
             }
             Route::NodeTv(serial) => self.quick_edit(&request.body, |s, b| s.node_tv(&serial, b)),
             Route::NodePad(serial) => self.quick_edit(&request.body, |s, b| s.node_pad(&serial, b)),
-            Route::FindTvs => refusable(self.shared.find_tvs(), 200),
+            Route::FindTvs => self.quick_edit(&request.body, |s, b| s.find_tvs(b)),
             Route::PairTv => {
                 self.quick_edit(&request.body, |_, b| Shared::pair_tv(&self.shared, b))
             }

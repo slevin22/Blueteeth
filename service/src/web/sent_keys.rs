@@ -364,6 +364,7 @@ mod tests {
 
     use super::*;
     use crate::quick_switch::Button;
+    use crate::tv::Takes;
     use crate::tv::Way;
     use crate::web::settings::Config;
 
@@ -382,7 +383,7 @@ mod tests {
         let (tx, keys) = mpsc::channel();
         shared
             .tvs()
-            .reach("0a0b0c0d", Some(Way::Network(1, tx)), false);
+            .reach("0a0b0c0d", Some(Way::Network(1, tx)), Takes::Remote);
         let pause = json!({ "name": "Pause", "device_match": "type:controller",
             "buttons": ["pad:LB", "pad:RB"], "keys": ["media:00CD"], "place": "tv:0a0b0c0d" });
         let id = shared.add_sent_keys(&pause).unwrap()["id"].clone();

@@ -21,7 +21,7 @@ through the node in its room to the PC it plays on, with a TV box and a Switch b
 - **Pair once, play in every room.** Put a small node in each room. A controller you wake connects to
   the one near you, with nothing to pair again.
 - **Choose where it plays.** Send any controller, keyboard or mouse to another PC, a Nintendo Switch or a
-  Google TV box, from the window or with a button you pick.
+  TV, from the window or with a button you pick.
 - **Your controllers work as games expect.** Xbox, PlayStation, Switch, Switch 2, Steam and Wii U
   controllers show up as the matching wired one, with rumble, motion and player lights where it has them.
 - **It follows you.** When a game starts, or you carry a controller into another room, automations can move
@@ -80,6 +80,9 @@ don't work. Details: [boards](docs/boards.md).
 | Nintendo Switch or Switch 2, by USB | A Pimoroni Pico Plus 2 W on Wi-Fi, plugged into it | Tried on a Switch 2 with one player |
 | Nintendo Switch, by Bluetooth | A Pico 2 W or Pimoroni node just for that, and another for your controllers | Not yet tried on a console |
 | Google TV or Android TV box | A Pico node or PC adapter near it, or your network (keys only) | Works on one box so far |
+| Apple TV | A Pico node or PC adapter near it, or your network (keys only) | Not tried on a real one |
+| Fire TV | A Pico node or PC adapter near it | Not tried on a real one |
+| Samsung, LG, Hisense (older VIDAA) and Roku TVs | Your network (keys only) | Not tried on real ones |
 | Xbox 360 and later, PlayStation 4 and 5 | | Can't work by USB: they take only controllers with their maker's security chip |
 
 ### Printable cases
@@ -137,7 +140,7 @@ PC each plays on, its node and signal, and search, filters and groups above it](
   Moving it mid-game is experimental and off by default.
 - **Headphones only play:** no microphones, and sound lags by 200 to 300 ms. Not yet tested on hardware.
 - **Wi-Fi nodes depend on your Wi-Fi.** For the steadiest input, use USB.
-- **Apple TV, Fire TV and Roku** aren't supported.
+- **Hisense TVs from about 2022** with its own system (VIDAA) mostly let no other app in.
 - **Security trade-offs:** using the window from other devices opens an HTTPS port on your network, and a node
   holds your Wi-Fi password and pairings unencrypted, so [erase it](docs/boards.md#giving-a-node-away-or-losing-one)
   before you give it away. Switch 2 controllers connect without encryption. More: [security](docs/security.md).

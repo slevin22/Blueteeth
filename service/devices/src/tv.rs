@@ -49,6 +49,7 @@ pub mod media {
 const LAST_MEDIA: u16 = 0x3FF;
 
 /// Keyboard usages (§10).
+const KEY_ENTER: u8 = 0x28;
 const KEY_ESCAPE: u8 = 0x29;
 const KEY_RIGHT: u8 = 0x4F;
 const KEY_LEFT: u8 = 0x50;
@@ -145,6 +146,19 @@ pub enum Way {
     Network(u64, mpsc::Sender<Held>),
 }
 
+/// What a box takes of a controller and of keys.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Takes {
+    /// Controllers are remotes.
+    #[default]
+    Remote,
+    /// Controllers are game controllers.
+    Games,
+    /// An Apple TV's Bluetooth keyboard: keys only, and its own for some of a
+    /// remote's.
+    AppleKeys,
+}
+
 #[derive(Default)]
 struct Player {
     key: String,
@@ -161,8 +175,7 @@ struct Tv {
     players: Vec<Player>,
     /// How many there have been.
     numbers: u64,
-    /// Its controllers are game controllers.
-    game: bool,
+    takes: Takes,
     way: Option<Way>,
     /// Each report as it last went over Bluetooth, by its id less one.
     sent: [Vec<u8>; 4],
@@ -246,6 +259,21 @@ fn as_remote(button: Button) -> Option<Button> {
         Button::Media(usage) => (usage <= LAST_MEDIA).then_some(button),
         _ => None,
     }
+}
+
+/// The same keys as an Apple TV takes them from a keyboard, which has no keys
+/// of its own for moving about and choosing.
+fn for_apple(keys: &Held) -> Held {
+    let each = keys.iter().map(|key| match key {
+        Button::Media(media::SELECT) => Button::Key(KEY_ENTER),
+        Button::Media(media::BACK | media::MENU | 0x46) => Button::Key(KEY_ESCAPE),
+        Button::Media(0x42) => Button::Key(KEY_UP),
+        Button::Media(0x43) => Button::Key(KEY_DOWN),
+        Button::Media(0x44) => Button::Key(KEY_LEFT),
+        Button::Media(0x45) => Button::Key(KEY_RIGHT),
+        _ => *key,
+    });
+    each.collect()
 }
 
 fn keyboard_report(keys: &Held) -> Vec<u8> {
@@ -353,6 +381,15 @@ impl Tv {
                 }
             }
             Some(Way::Bluetooth(_, to)) => {
+                let mut all = all;
+                let mut moved = moved;
+                if self.takes == Takes::AppleKeys {
+                    all = Holding {
+                        keys: for_apple(&all.keys),
+                        ..Holding::default()
+                    };
+                    moved = MouseMove::default(); // it has no pointer
+                }
                 let now = [
                     keyboard_report(&all.keys),
                     media_report(&all.keys),
@@ -526,10 +563,10 @@ impl Tvs {
         all.get(address).cloned().unwrap_or_default()
     }
 
-    /// Box `id` is reached this `way` now (`None`: not at all), and its
-    /// controllers are game controllers or remotes. Another way than before
+    /// Box `id` is reached this `way` now (`None`: not at all), and `takes`
+    /// that of what is pressed. Another way than before
     /// takes over what is held.
-    pub fn reach(&self, id: &str, way: Option<Way>, game: bool) {
+    pub fn reach(&self, id: &str, way: Option<Way>, takes: Takes) {
         let mut tvs = lock(&self.0);
         let tv = tvs.entry(id.to_owned()).or_default();
         let same = match (&tv.way, &way) {
@@ -538,7 +575,7 @@ impl Tvs {
             | (Some(Way::Network(a, _)), Some(Way::Network(b, _))) => a == b,
             _ => false,
         };
-        if same && tv.game == game {
+        if same && tv.takes == takes {
             return;
         }
         tv.let_go();
@@ -547,7 +584,7 @@ impl Tvs {
             tv.told = Held::new();
         }
         tv.way = way;
-        tv.game = game;
+        tv.takes = takes;
         // Held for what it was before, not for this.
         for player in &mut tv.players {
             player.holds = Holding::default();
@@ -590,7 +627,7 @@ impl Playing {
         };
         let player = &mut tv.players[at];
         let mut holds = holding;
-        if let Some(pad) = holds.pad.filter(|_| !tv.game) {
+        if let Some(pad) = holds.pad.filter(|_| tv.takes != Takes::Games) {
             holds
                 .keys
                 .extend(remote_keys(&pad, &mut player.arrow, &self.keys));
@@ -661,8 +698,34 @@ mod tests {
 
     fn reached(tvs: Tvs, game: bool) -> (Tvs, mpsc::Receiver<Message>) {
         let (tx, rx) = mpsc::channel();
-        tvs.reach(ID, Some(Way::Bluetooth(1, tx)), game);
+        let takes = if game { Takes::Games } else { Takes::Remote };
+        tvs.reach(ID, Some(Way::Bluetooth(1, tx)), takes);
         (tvs, rx)
+    }
+
+    #[test]
+    fn an_apple_tv_gets_a_keyboards_keys_and_no_mouse() {
+        let tvs = Tvs(Arc::default());
+        let (tx, node) = mpsc::channel();
+        tvs.reach(ID, Some(Way::Bluetooth(1, tx)), Takes::AppleKeys);
+        let player = tvs.play(ID, "a");
+        player.hold(pad(button::A), MouseMove::default());
+        assert_eq!(went(&node), [(1, vec![0, 0, KEY_ENTER, 0, 0, 0, 0, 0])]);
+        player.hold(pad(button::B), MouseMove::default());
+        assert_eq!(went(&node), [(1, vec![0, 0, KEY_ESCAPE, 0, 0, 0, 0, 0])]);
+        player.hold(pad(button::GUIDE), MouseMove::default());
+        let home = (2, vec![0x23, 2, 0, 0]);
+        assert_eq!(went(&node), [(1, vec![0; 8]), home]);
+        let mouse = Holding {
+            mouse: 1,
+            ..Holding::default()
+        };
+        let far = MouseMove {
+            x: 9,
+            ..MouseMove::default()
+        };
+        player.hold(mouse, far);
+        assert_eq!(went(&node), [(2, vec![0; 4])]);
     }
 
     #[test]
@@ -791,7 +854,7 @@ mod tests {
         drop(one);
         assert_eq!(went(&node).pop(), Some((2, vec![0x41, 0, 0x24, 2])));
         let (tx, network) = mpsc::channel();
-        tvs.reach(ID, Some(Way::Network(2, tx)), false);
+        tvs.reach(ID, Some(Way::Network(2, tx)), Takes::Remote);
         assert_eq!(went(&node).pop(), Some((2, vec![0; 4])), "let go there");
         two.hold(pad(button::B), MouseMove::default());
         assert_eq!(

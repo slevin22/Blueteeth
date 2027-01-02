@@ -17,7 +17,7 @@
 // =============================================================================
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -36,13 +36,18 @@ use sha2::{Digest, Sha256};
 
 use crate::hex;
 use crate::private_files;
-use crate::quick_switch::Held;
+use crate::quick_switch::{Button, Held};
 
+pub mod apple;
+pub mod brands;
+mod duplex;
 mod keys;
 mod search;
 mod wire;
+mod ws;
 
-pub use search::search;
+use duplex::Duplex;
+pub use search::{apple as search_apple, search, Found};
 use wire::Fields;
 
 // =============================================================================
@@ -123,6 +128,21 @@ pub enum TvError {
     /// Another code than it shows.
     #[error("That isn't the code the TV shows")]
     WrongCode,
+    /// The same, and the box takes no second try.
+    #[error("That wasn't the code the TV showed. Start again for a new one.")]
+    CodeUsedUp,
+    /// Too many tries, or too soon.
+    #[error("it wants a pause after several tries: wait a few minutes")]
+    Wait,
+    /// An Apple TV that lets in only its own home's people.
+    #[error(
+        "it lets in only people who share its home. On it, open Settings → AirPlay and HomeKit → \
+         Allow Access, and choose Anyone on the Same Network"
+    )]
+    Closed,
+    /// Another reason, in words.
+    #[error("{0}")]
+    Other(String),
     /// Its certificate isn't one this protocol can use.
     #[error("the TV box has a certificate of an unknown kind")]
     Certificate,
@@ -488,12 +508,35 @@ impl Link {
             impl Fn() -> Vec<SocketAddr> + Send + 'static,
         >,
     ) -> io::Result<Self> {
+        let mut to = to;
+        let Around {
+            changed,
+            moved,
+            find,
+        } = around;
+        let reach = move |state: &LinkState| {
+            let stream = reach(&mut to, &me, &pinned, state, &moved, &find)?;
+            let socket = stream.sock.try_clone()?;
+            Ok((stream, Some(socket)))
+        };
+        Self::start(changed, reach, talk)
+    }
+
+    /// Keeps a connection up in a thread of its own: `reach` makes one, and
+    /// gives its socket too, and `talk` has it until it ends.
+    fn start<C: 'static>(
+        changed: impl Fn() + Send + 'static,
+        reach: impl FnMut(&LinkState) -> Result<(C, Option<TcpStream>), TvError> + Send + 'static,
+        talk: impl Fn(C, &mpsc::Receiver<Held>, &LinkState, &dyn Fn()) -> Result<(), TvError>
+            + Send
+            + 'static,
+    ) -> io::Result<Self> {
         let (tx, rx) = mpsc::channel();
         let state = Arc::new(LinkState::default());
         let keeping = state.clone();
         thread::Builder::new()
             .name("tv box".into())
-            .spawn(move || keep_up(to, &me, &pinned, &rx, &keeping, &around))?;
+            .spawn(move || keep_up(&rx, &keeping, &changed, reach, talk))?;
         Ok(Self { to: tx, state })
     }
 
@@ -537,13 +580,14 @@ fn reach(
     me: &Identity,
     pinned: &str,
     state: &LinkState,
-    around: &Around<impl Fn(), impl Fn(SocketAddr), impl Fn() -> Vec<SocketAddr>>,
+    moved: &impl Fn(SocketAddr),
+    find: &impl Fn() -> Vec<SocketAddr>,
 ) -> Result<Stream, TvError> {
     let why = match connect(*to, me, Some(pinned)) {
         Ok(stream) => return Ok(stream),
         Err(why) => why,
     };
-    for other in (around.find)() {
+    for other in find() {
         if state.is_over() {
             break;
         }
@@ -554,7 +598,7 @@ fn reach(
         if let Ok(stream) = connect(other, me, Some(pinned)) {
             info!("TV box: it has another address now");
             *to = other;
-            (around.moved)(other);
+            moved(other);
             return Ok(stream);
         }
     }
@@ -562,31 +606,26 @@ fn reach(
 }
 
 /// Connects, and again, until the link is over.
-fn keep_up(
-    mut to: SocketAddr,
-    me: &Identity,
-    pinned: &str,
+fn keep_up<C>(
     keys: &mpsc::Receiver<Held>,
     state: &LinkState,
-    around: &Around<impl Fn(), impl Fn(SocketAddr), impl Fn() -> Vec<SocketAddr>>,
+    changed: &dyn Fn(),
+    mut reach: impl FnMut(&LinkState) -> Result<(C, Option<TcpStream>), TvError>,
+    talk: impl Fn(C, &mpsc::Receiver<Held>, &LinkState, &dyn Fn()) -> Result<(), TvError>,
 ) {
-    let changed = &around.changed;
     let mut tries = 0;
     while !state.is_over() {
-        let ended = match reach(&mut to, me, pinned, state, around) {
-            Ok(stream) => match stream.sock.try_clone() {
-                Ok(socket) => {
-                    *lock(&state.socket) = Some(socket);
-                    // Dropped just before: nobody else would end it.
-                    if state.is_over() {
-                        return;
-                    }
-                    let ended = talk(stream, keys, state, changed);
-                    *lock(&state.socket) = None;
-                    ended
+        let ended = match reach(state) {
+            Ok((connection, socket)) => {
+                *lock(&state.socket) = socket;
+                // Dropped just before: nobody else would end it.
+                if state.is_over() {
+                    return;
                 }
-                Err(e) => Err(e.into()),
-            },
+                let ended = talk(connection, keys, state, changed);
+                *lock(&state.socket) = None;
+                ended
+            }
             Err(e) => Err(e),
         };
         if state.is_over() {
@@ -617,17 +656,45 @@ fn keep_up(
     }
 }
 
-/// Sends what both threads have for the box: the lock keeps each message
-/// whole.
-fn send(connection: &Mutex<ClientConnection>, socket: &TcpStream, out: &Fields) -> io::Result<()> {
-    let mut connection = lock(connection);
-    connection.writer().write_all(&out.framed())?;
-    flush(&mut connection, socket)
-}
-
-fn flush(connection: &mut ClientConnection, mut socket: &TcpStream) -> io::Result<()> {
-    while connection.wants_write() {
-        connection.write_tls(&mut socket)?;
+/// Has `send` press and let go of what is held, until the connection is
+/// `done`: `code` is what a button is to the box. Between the keys, `send` is
+/// called with none, several times a second.
+///
+/// # Errors
+/// What `send` says, which ends it.
+fn pass_on<K: Ord + Copy>(
+    keys: &mpsc::Receiver<Held>,
+    state: &LinkState,
+    changed: &dyn Fn(),
+    done: &AtomicBool,
+    code: impl Fn(Button) -> Option<K>,
+    mut send: impl FnMut(Option<(K, bool)>) -> io::Result<()>,
+) -> io::Result<()> {
+    let moment = Duration::from_millis(250);
+    let mut down = BTreeSet::new();
+    let mut was_ready = false;
+    while !done.load(Ordering::Acquire) && !state.is_over() {
+        let ready = state.ready.load(Ordering::Acquire);
+        if ready != was_ready {
+            was_ready = ready;
+            changed();
+        }
+        let now: BTreeSet<K> = match keys.recv_timeout(moment) {
+            Ok(held) => held.into_iter().filter_map(&code).collect(),
+            Err(gone) => {
+                // Nobody will press anything any more, but it stays there
+                // until the link is dropped.
+                if gone == mpsc::RecvTimeoutError::Disconnected {
+                    thread::sleep(moment);
+                }
+                down.clone()
+            }
+        };
+        let went = down.difference(&now).map(|key| Some((*key, false)));
+        let came = now.difference(&down).map(|key| Some((*key, true)));
+        let mut all = went.chain(came).chain([None]);
+        all.try_for_each(&mut send)?;
+        down = now;
     }
     Ok(())
 }
@@ -640,92 +707,44 @@ fn talk(
     state: &LinkState,
     changed: &dyn Fn(),
 ) -> Result<(), TvError> {
-    let (connection, socket) = stream.into_parts();
-    socket.set_read_timeout(Some(SILENCE))?;
-    let connection = Mutex::new(connection);
+    let connection = Duplex::encrypted(stream);
+    connection.patience(SILENCE)?;
     let done = AtomicBool::new(false);
     thread::scope(|scope| {
         let listening = scope.spawn(|| {
-            let ended = listen(&connection, &socket, state);
+            let ended = listen(&connection, state);
             done.store(true, Ordering::Release);
             ended
         });
-        let mut down = BTreeSet::new();
-        let mut was_ready = false;
-        while !done.load(Ordering::Acquire) {
-            let ready = state.ready.load(Ordering::Acquire);
-            if ready != was_ready {
-                was_ready = ready;
-                changed();
-            }
-            let held = match keys.recv_timeout(Duration::from_millis(250)) {
-                Ok(held) => held,
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                // Nobody will press anything any more, but it stays there
-                // until the link is dropped.
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    thread::sleep(Duration::from_millis(250));
-                    continue;
-                }
+        let sent = pass_on(keys, state, changed, &done, keys::code, |key| {
+            let Some((code, down)) = key else {
+                return Ok(());
             };
-            let now: BTreeSet<u16> = held.into_iter().filter_map(keys::code).collect();
-            let went = down.difference(&now).map(|code| (*code, remote::UP));
-            let came = now.difference(&down).map(|code| (*code, remote::DOWN));
-            for (code, way) in went.chain(came) {
-                let key = Fields::default().number(1, code.into()).number(2, way);
-                let message = Fields::default().message(remote::KEY, &key);
-                if send(&connection, &socket, &message).is_err() {
-                    let _ = socket.shutdown(Shutdown::Both); // `listen` ends too
-                    break;
-                }
-            }
-            down = now;
+            let way = if down { remote::DOWN } else { remote::UP };
+            let key = Fields::default().number(1, code.into()).number(2, way);
+            let message = Fields::default().message(remote::KEY, &key);
+            connection.send(&message.framed())
+        });
+        if sent.is_err() {
+            connection.close(); // `listen` ends too
         }
         let ended = listening.join();
         ended.unwrap_or_else(|_| Err(io::Error::other("it failed").into()))
     })
 }
 
-fn listen(
-    connection: &Mutex<ClientConnection>,
-    mut socket: &TcpStream,
-    state: &LinkState,
-) -> Result<(), TvError> {
+fn listen(connection: &Duplex, state: &LinkState) -> Result<(), TvError> {
     let mut plain = Vec::new();
-    let mut encrypted = [0; 4096];
     loop {
-        // What came with the end of the handshake first.
-        {
-            let mut connection = lock(connection);
-            let news = connection.process_new_packets()?;
-            let before = plain.len();
-            plain.resize(before + news.plaintext_bytes_to_read(), 0);
-            connection.reader().read_exact(&mut plain[before..])?;
-            flush(&mut connection, socket)?;
-            if news.peer_has_closed() {
-                return Ok(());
-            }
-        }
         while let Some((message, took)) = wire::whole(&plain)? {
             plain.drain(..took);
             if let Some(answer) = answer(&message, state) {
-                send(connection, socket, &answer)?;
+                connection.send(&answer.framed())?;
             }
         }
-        // Not under the lock: this waits.
-        let count = socket.read(&mut encrypted)?;
-        if count == 0 {
-            return Ok(());
-        }
-        let mut rest = &encrypted[..count];
-        while !rest.is_empty() {
-            let mut connection = lock(connection);
-            if connection.read_tls(&mut rest)? == 0 {
-                return Ok(());
-            }
-            if !rest.is_empty() {
-                connection.process_new_packets()?;
-            }
+        match connection.read(&mut plain) {
+            Err(e) if e.kind() == ErrorKind::UnexpectedEof => return Ok(()),
+            read => read?,
         }
     }
 }

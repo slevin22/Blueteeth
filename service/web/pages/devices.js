@@ -629,7 +629,7 @@ export default function devices({ route, chip }) {
     isLimited() ? null : h('section', { id: 'sec-places', class: 'endsbox', 'aria-labelledby': 'ends-h' },
       h('div', { class: 'between wrap dhead' }, h('h2', { id: 'ends-h', class: 'h2' }, 'TVs and consoles')),
       places.length ? endsTable(st, end?.id) : h('p', { class: 'sm muted pad8' }, 'None yet. A controller can also play on a TV box, a Nintendo Switch or another console. ',
-        isAdmin() ? [linkTo('#/pair/tv', 'Pair a TV box', 'Devices'), ' or ', linkTo('#/pair/console', 'a console', 'Devices'), '.'] : null)));
+        isAdmin() ? [linkTo('#/pair/tv', 'Pair a TV', 'Devices'), ' or ', linkTo('#/pair/console', 'a console', 'Devices'), '.'] : null)));
 
   const gone = /^(tv|con|node):/.test(arg || '') ? 'This TV or console isn’t here any more.' : 'No device with address ' + arg + '. It may have been forgotten.';
   const side = cur ? detail(st, cur, st.features || {}, weakDbm)

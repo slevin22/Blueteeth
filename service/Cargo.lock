@@ -262,12 +262,14 @@ dependencies = [
 name = "blueteeth-service"
 version = "0.9.7"
 dependencies = [
+ "aws-lc-rs",
  "blueteeth-cluster",
  "blueteeth-config",
  "blueteeth-core",
  "blueteeth-devices",
  "blueteeth-platform",
  "chacha20poly1305",
+ "crypto-bigint",
  "env_logger",
  "getrandom 0.4.4",
  "hmac",
@@ -285,6 +287,7 @@ dependencies = [
  "thiserror",
  "toml",
  "ureq",
+ "x25519-dalek",
  "zeroize",
 ]
 

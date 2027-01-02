@@ -121,7 +121,7 @@ function dispatch(frame, handlers) {
 // How long a request may take before the page gives up on it: one that never answers would otherwise hold
 // back every live update (see applyState). Most are answered at once, or within the 15 s a server waits for
 // another; these few work for longer.
-const SLOW = [/\/upgrade/, /\/update$/, /\/flash$/, /^\/pairings\//, /^\/computers(\/|$)/, /\/wifi(\/|$)/, /^\/scan/, /^\/pair/, /\/adapters\//, /^\/settings\/reset$/];
+const SLOW = [/\/upgrade/, /\/update$/, /\/flash$/, /^\/pairings\//, /^\/computers(\/|$)/, /\/wifi(\/|$)/, /^\/scan/, /^\/pair/, /\/adapters\//, /^\/settings\/reset$/, /^\/tvs\/pair$/];
 const timeLimit = (method, path) => (method !== 'GET' && SLOW.some((p) => p.test(path)) ? 150000 : 25000);
 
 class HttpError extends Error { constructor(status, msg) { super(msg || 'HTTP ' + status); this.status = status; } }
@@ -696,7 +696,7 @@ export const inputsOf = (computer) => backend.get('/inputs' + (computer ? '?comp
 export const removeConsole = (id) => act('console', 'DELETE', '/console-names/' + id);
 // ---------- TV boxes (docs/tv-plan.md) ----------
 export const pairTvNode = (serial, body) => act('tvs', 'POST', '/nodes/' + encodeURIComponent(serial) + '/tv', body, { applies: false });
-export const findTvs = () => act('tvs', 'POST', '/tvs/search', {}, { applies: false });
+export const findTvs = (kind) => act('tvs', 'POST', '/tvs/search', { kind }, { applies: false });
 export const pairTvNet = (body) => act('tvs', 'POST', '/tvs/pair', body, { applies: false });
 export const saveTv = (id, body) => act('tvs', 'PATCH', '/tvs/' + id, body);
 export const removeTv = (id) => act('tvs', 'DELETE', '/tvs/' + id);

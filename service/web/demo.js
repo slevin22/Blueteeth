@@ -132,7 +132,7 @@ export function createBackend() {
     rebalance: { moving: null, checking: false, last: null, too_old: [], on_wifi: fresh ? [] : ['COUCH-PC'] },
     node_wifi: { saved: { ssid: 'HomeNet', open: false }, client: false, change: null },
     pairing: { scan: null, pair: null },
-    tvs: fresh ? [] : [{ id: '5b0e77a1', name: 'Living room TV', game: false, node: A, bluetooth: 'ready', network: null, way: 'bluetooth', ready: true },
+    tvs: fresh ? [] : [{ id: '5b0e77a1', name: 'Living room TV', kind: 'google', game: false, node: A, bluetooth: 'ready', network: null, way: 'bluetooth', ready: true },
       { id: '91c3d20f', name: 'Bedroom TV', game: false, node: null, bluetooth: null, network: { host: '192.168.1.63', server: 'RC5D0E7A21C49B3F', server_name: 'GAMING-PC', ready: false, problem: 'it doesn’t answer' }, way: null, ready: false }],
     nodes: [
       { serial: A, tv: fresh ? { state: 'none' } : { state: 'ready' }, board: { sdk: 'pimoroni_pico_plus2_w_rp2350', name: 'Pimoroni Pico Plus 2 W', updates: true, sound: true, why: null }, any_console: true, name: 'TV shelf', radio: true, room_wanted: '0a0a0a01', plugged_in: true, link: 'usb', wifi: { configured: false, state: 'not_set', ssid: null, ip: null, rssi: null, net: 'idle' }, wifi_scan: null, firmware: '0.11.18', identity: ident(SHARED, SHARED, 6), bluetooth: { enabled: true, wanted: true, supported: true }, pairing: true, settings: { supported: true, keys: [1, 2, 14, 15, 16, 17], rest_after_s: 30, max_devices: 5, status_light: 'quiet', quiet_light: true, tx_power_dbm: null, light_fitted: { kind: 'ws2812', pins: [16], inverted: false, rgb_order: false }, light_level: 60 }, signal_offset_db: 0, protocol: 1, devices: 4, max_devices: 5, frames_per_s: 212, dropped: 0, round_trip_ms: 1.2, delay: { typical_ms: 1.4, worst_ms: 4.2, from: 'input' }, stutter: null },
@@ -315,6 +315,7 @@ export function createBackend() {
     for (const d of state.devices) if ((d.plays_on || null) === pc) d.player_slot = players.find((p) => p.members.includes(d.address))?.slot || null;
     return pl;
   }
+  const tvNames = { google: 'Google TV', apple: 'Apple TV', samsung: 'Samsung TV', lg: 'LG TV', hisense: 'Hisense TV', roku: 'Roku', firetv: 'Fire TV' };
   let demoTv = null; // the box being paired over the network
   // Where each connected device plays (service/cluster/src/computers): its own `computer` setting, else the default;
   // a computer that's away has its devices play here (fallback) or nowhere (wait).
@@ -1013,20 +1014,21 @@ export function createBackend() {
           if (nd.tv.state !== 'pairing') return;
           nd.tv.state = 'ready';
           let t = state.tvs.find((x) => x.id === body.tv);
-          if (!t) state.tvs.push(t = { id: 'c0ffee01', name: 'Google TV', game: false, network: null });
+          if (!t) state.tvs.push(t = { id: 'c0ffee01', name: tvNames[body.kind] || 'Google TV', kind: body.kind || 'google', game: false, network: null });
           Object.assign(t, { node: nd.serial, bluetooth: 'ready', way: 'bluetooth', ready: true });
           recompute();
         }, 5000);
         return {};
       }
-      if (path === '/tvs/search') { await new Promise((r) => setTimeout(r, 1200)); return { tvs: [{ host: '192.168.1.63', name: 'Bedroom TV', tv: state.tvs.some((t) => t.id === '91c3d20f') ? '91c3d20f' : null }, { host: '192.168.1.71', name: 'Google TV Streamer', tv: null }] }; }
+      if (path === '/tvs/search') { await new Promise((r) => setTimeout(r, 1200)); if (body.kind && body.kind !== 'google') return { tvs: [{ host: '192.168.1.80', name: 'Den ' + tvNames[body.kind], tv: null }] }; return { tvs: [{ host: '192.168.1.63', name: 'Bedroom TV', tv: state.tvs.some((t) => t.id === '91c3d20f') ? '91c3d20f' : null }, { host: '192.168.1.71', name: 'Google TV Streamer', tv: null }] }; }
       if (path === '/tvs/pair') {
         if (body.stop) return {};
-        if (body.host !== undefined) { if (!/^\d+\.\d+\.\d+\.\d+$/.test(body.host)) throw err(400, 'host: an IP address, as 192.168.1.20'); demoTv = body.host; return { code: true }; }
-        if (!/^[0-9a-f]{6}$/i.test(body.code || '')) throw err(409, 'That code isn’t right: look at the TV again');
-        const network = { host: demoTv, server: 'RC5D0E7A21C49B3F', server_name: 'GAMING-PC', ready: true, problem: null };
+        if (body.host !== undefined) { if (!/^\d+\.\d+\.\d+\.\d+$/.test(body.host)) throw err(400, 'host: an IP address, as 192.168.1.20'); demoTv = { host: body.host, kind: state.tvs.find((x) => x.id === body.tv)?.kind || body.kind || 'google' }; if (!['samsung', 'lg', 'roku'].includes(demoTv.kind)) return { code: true }; if (demoTv.kind !== 'roku') await new Promise((r) => setTimeout(r, 3000)); }
+        else
+        if (!(demoTv?.kind === 'google' ? /^[0-9a-f]{6}$/i : /^\d{4}$/).test(body.code || '')) throw err(409, 'That code isn’t right: look at the TV again');
+        const network = { host: demoTv.host, server: 'RC5D0E7A21C49B3F', server_name: 'GAMING-PC', ready: true, problem: null };
         let t = state.tvs.find((x) => x.id === body.tv);
-        if (!t) state.tvs.push(t = { id: 'c0ffee02', name: body.name || 'Google TV', game: false, node: null, bluetooth: null });
+        if (!t) state.tvs.push(t = { id: 'c0ffee02', name: body.name || tvNames[demoTv.kind], kind: demoTv.kind, game: false, node: null, bluetooth: null });
         Object.assign(t, { network, way: t.way || 'network', ready: true });
         recompute();
         return { id: t.id };

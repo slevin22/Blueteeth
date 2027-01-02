@@ -83,7 +83,7 @@ const NODE: &[&str] = &[
 ];
 
 /// What it has of a TV box: not its address.
-const TV: &[&str] = &["id", "name", "game", "node", "way", "ready"];
+const TV: &[&str] = &["id", "name", "kind", "game", "node", "way", "ready"];
 
 /// What it has of a computer of the cluster.
 const COMPUTER: &[&str] = &[

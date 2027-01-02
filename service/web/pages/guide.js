@@ -211,9 +211,9 @@ function body(id) {
         [b('Offline: <reason>'), ' means Blueteeth can’t reach a node. ', b('Offline: not plugged in'), ': check its cable. ', b('Offline: can’t reach it over Wi-Fi'), ': check it has power and your Wi-Fi works. On the Nodes page, an offline node also says when, by which server and where (its Wi-Fi address, or its USB port) it was last connected.']),
     ];
     case 'tv': return [
-      flow('Control a Google TV box: put a node near the TV. Under Devices, Pair, choose TV box and start pairing. On the TV, open Pair accessory and choose the node. Then choose the TV box under Plays on.',
-        ['Put a node within a few metres of the TV', 'Devices → Pair → TV box: Start pairing', 'On the TV: Pair accessory, and choose the node', 'Choose the TV box under Plays on']),
-      p('Devices connected to Blueteeth can control a Google TV or Android TV box: controllers, keyboards, mice and Bluetooth remotes, through any node. Nothing is plugged into the box.'),
+      flow('Control a Google TV box: put a node near the TV. Under Devices, Pair, choose TV or TV box and start pairing. On the TV, open Pair accessory and choose the node. Then choose the TV box under Plays on.',
+        ['Put a node within a few metres of the TV', 'Devices → Pair → TV or TV box: Start pairing', 'On the TV: Pair accessory, and choose the node', 'Choose the TV box under Plays on']),
+      p('Devices connected to Blueteeth can control a TV or a TV box: controllers, keyboards, mice and Bluetooth remotes, through any node. Nothing is plugged into the TV. What follows is for Google TV and Android TV; the others are at the end.'),
       ul(
         [b('Bluetooth, through a node'), ': the better way. The box sees the node as a Bluetooth remote, keyboard, mouse and game controller. It stays a normal node, so controllers can connect through it as before. It takes a Pico node or a software node with firmware 0.25, one box each; an ESP32 node can’t. On the TV, the pairing is under ', b('Settings → Remotes & Accessories → Pair accessory'), '.'],
         [b('Home network'), ': no node near the TV needed. It pairs with a code the TV shows. Only keys work this way, no mouse and no game controller, and some apps ignore them: Netflix is said to. In deep sleep the box may leave the network, and then can’t be reached. With both set up, Bluetooth is used while it’s ready; ', b('Edit'), ' can put the home network first. A box that gets another address is found again by itself; ', b('Edit'), ' on its page in ', go('#/devices/places', 'Devices'), ' changes it by hand.'],
@@ -223,6 +223,10 @@ function body(id) {
         [b('A controller for games'), ': set ', b('Controllers are'), ' to ', b('A game controller'), ' on its page in ', go('#/devices/places', 'Devices'), '. This works only through a node, for one controller at a time, and it has no rumble.'],
         [b('A keyboard'), ': types as usual. Esc goes back, and the Windows key is Home.'],
         [b('A Bluetooth remote'), ': pair it with Blueteeth as any device, in ', go('#/pair', 'Pair'), '. It belongs to one host at a time, so it then no longer controls its own box directly. Its voice button doesn’t work here, and buttons it sends by infrared, often volume and power, don’t pass through Blueteeth.'],
+        [b('Apple TV'), ': by Bluetooth it sees the node as a keyboard, paired under ', b('Settings → Remotes and Devices → Bluetooth'), ' on it: everything works but a mouse. Over the home network it shows a four-digit code, and typing, search and mute don’t work.'],
+        [b('Fire TV'), ': by Bluetooth only, as Google TV: pair it under ', b('Settings → Controllers & Bluetooth Devices → Other Bluetooth Devices'), ' on it. The newest models have another system (Vega OS), and may not take a node.'],
+        [b('Samsung, LG, Hisense and Roku'), ': over the home network only, and only keys. Samsung (2016 and later) and LG ask on their screen whether to allow it. A Roku needs ', b('Control by mobile apps'), ' set to ', b('Enabled'), ', in its advanced system settings. Of Hisense’s own system, VIDAA, only older TVs let Blueteeth in; one with Google TV, Roku or Fire TV is added as that.'],
+        [b('Not tried yet'), ': only Google TV has been used with a real box. The others are made from what others found out, so they may need fixing.'],
         [b('Waking the box'), ': a press may not wake it. That isn’t known yet, and may differ by box.']),
     ];
     case 'console': return [

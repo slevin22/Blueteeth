@@ -8,7 +8,7 @@ import { linkTo } from './links.js';
 import { padCard } from './pads.js';
 import { usbPort } from './node-page.js';
 import { presetOf } from './pages/consoles.js';
-import { tvPage } from './pages/tvs.js';
+import { tvPage, tvLabel } from './pages/tvs.js';
 import { closeButton } from './pages/devtable.js';
 
 export const KINDS = [['switch', 'Nintendo Switch'], ['switch2', 'Nintendo Switch 2'], ['tv', 'TV'], ['pc', 'PC'], ['other', 'Something else']];
@@ -33,7 +33,7 @@ export function ends(st) {
   };
   const named = (st.console_names || []).map((c) => { const players = c.nodes.map((s) => all.find((p) => p.id === 'node:' + s)).filter(Boolean); return players.length ? one('con:' + c.id, players, c) : null; }).filter(Boolean);
   const alone = all.filter((p) => !consoleOf(st, p.id.slice(5))).map((p) => one(p.id, [p], null));
-  const boxes = (st.tvs || []).map((t) => ({ id: 'tv:' + t.id, tv: true, t, name: t.name, kind: 'tv', label: 'TV box', on: !!t.ready,
+  const boxes = (st.tvs || []).map((t) => ({ id: 'tv:' + t.id, tv: true, t, name: t.name, kind: 'tv', label: tvLabel(t), on: !!t.ready,
     reached: t.node && t.network ? (t.network_first ? 'Home network first, then Bluetooth' : 'Bluetooth first, then home network') : t.node ? 'Bluetooth' : 'Home network' }));
   return boxes.concat(named, alone);
 }

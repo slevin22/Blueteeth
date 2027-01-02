@@ -27,9 +27,10 @@ use super::pairing::{refused, Refused};
 use super::settings::Config;
 use super::{plays, quick, Shared};
 use crate::tunnel::message::{Message, TvSet, TvState, MAX_TV_NAME};
-use crate::tv::{Tvs, Way};
-use crate::tv_net::{self, Identity, Link, Pairing, TvError};
-use crate::tvs::{tv_choice, tv_of, TvBox};
+use crate::tv::{Takes, Tvs, Way};
+use crate::tv_net::brands::{self, Brand, HisensePairing, Tokens};
+use crate::tv_net::{self, apple, Identity, Link, Pairing, TvError};
+use crate::tvs::{tv_choice, tv_of, TvBox, TvKind};
 
 // =============================================================================
 // Constants
@@ -41,8 +42,6 @@ const PAIR_FOR: u16 = 180;
 const CODE_FOR: Duration = Duration::from_secs(300);
 /// The most boxes there can be.
 const MAX_TVS: usize = 16;
-/// What a box is called until somebody names it.
-const USUAL_NAME: &str = "Google TV";
 
 // =============================================================================
 // Types
@@ -64,7 +63,22 @@ struct NetLink {
 struct Typing {
     host: IpAddr,
     since: Instant,
-    pairing: Pairing,
+    pairing: Coded,
+}
+
+/// The pairing that waits for its code.
+enum Coded {
+    Google(Pairing),
+    Apple(apple::Pairing),
+    Hisense(HisensePairing),
+}
+
+/// A box just paired over the home network.
+struct Paired {
+    kind: TvKind,
+    host: IpAddr,
+    /// What it's known by from now on.
+    cert: String,
 }
 
 /// The boxes this server reaches, and what pairing with one needs.
@@ -77,12 +91,15 @@ pub struct TvTools {
     nodes: Mutex<HashMap<String, u64>>,
     /// By box id.
     links: Mutex<HashMap<String, NetLink>>,
-    /// The box a node that pairs now is to belong to, if there's one already.
-    pairs_for: Mutex<HashMap<String, String>>,
+    /// The box a node that pairs now is to belong to, if there's one already,
+    /// and what it is.
+    pairs_for: Mutex<HashMap<String, (Option<String>, TvKind)>>,
     /// The other server that reaches each box, as last looked at.
     reached: Mutex<BTreeMap<String, Option<String>>>,
     typing: Mutex<Option<Typing>>,
-    /// The folder of this server's certificate for boxes.
+    /// Counts the boxes asked to pair: an answer to one before is too late.
+    asked: AtomicU64,
+    /// The folder of what this server proves to boxes who it is with.
     secrets: Mutex<Option<PathBuf>>,
 }
 
@@ -136,11 +153,34 @@ fn short(name: &str) -> String {
     if out.is_empty() { "Blueteeth" } else { out }.to_owned()
 }
 
+/// Whose remote a box of this `kind` has, if it's its maker's own.
+fn brand(kind: TvKind) -> Option<Brand> {
+    match kind {
+        TvKind::Samsung => Some(Brand::Samsung),
+        TvKind::Lg => Some(Brand::Lg),
+        TvKind::Hisense => Some(Brand::Hisense),
+        TvKind::Roku => Some(Brand::Roku),
+        TvKind::Google | TvKind::Apple | TvKind::FireTv => None,
+    }
+}
+
+/// The kind the window says.
+fn kind_in(body: &Value) -> Result<TvKind, Refused> {
+    match &body["kind"] {
+        Value::Null => Ok(TvKind::default()),
+        kind => kind
+            .as_str()
+            .and_then(TvKind::read)
+            .ok_or_else(|| refused(400, "There is no such kind of TV")),
+    }
+}
+
 /// A name for a new box that none of `tvs` has.
-fn free_name(tvs: &BTreeMap<String, TvBox>) -> String {
+fn free_name(tvs: &BTreeMap<String, TvBox>, kind: TvKind) -> String {
+    let usual = kind.usual_name();
     let taken = |name: &str| tvs.values().any(|tv| tv.name == name);
-    let more = (2..).map(|n| format!("{USUAL_NAME} {n}"));
-    let mut names = std::iter::once(USUAL_NAME.to_owned()).chain(more);
+    let more = (2..).map(|n| format!("{usual} {n}"));
+    let mut names = std::iter::once(usual.to_owned()).chain(more);
     names.find(|name| !taken(name)).unwrap_or_default()
 }
 
@@ -151,7 +191,7 @@ fn no_box() -> Refused {
 impl From<TvError> for Refused {
     fn from(e: TvError) -> Self {
         let text = match &e {
-            TvError::WrongCode => e.to_string(),
+            TvError::WrongCode | TvError::CodeUsedUp => e.to_string(),
             TvError::Io(_) => {
                 format!("The TV box didn't answer ({e}). Is it on, and on this network?")
             }
@@ -172,15 +212,15 @@ impl TvTools {
         lock(&self.nodes).insert(serial.to_owned(), number);
     }
 
-    /// This server's certificate for boxes is kept in folder `secrets`.
+    /// What this server proves to boxes who it is with is kept in folder
+    /// `secrets`.
     pub(super) fn keep_in(&self, secrets: Option<PathBuf>) {
         *lock(&self.secrets) = secrets;
     }
 
-    fn identity(&self) -> Result<Identity, TvError> {
-        let secrets = lock(&self.secrets);
-        let none = || std::io::Error::other("there's no folder to keep its certificate in");
-        Identity::load_or_make(secrets.as_deref().ok_or_else(none)?)
+    fn folder(&self) -> Result<PathBuf, TvError> {
+        let none = || std::io::Error::other("there's no folder to keep its key in");
+        Ok(lock(&self.secrets).clone().ok_or_else(none)?)
     }
 }
 
@@ -294,6 +334,7 @@ impl Shared {
     /// Node `serial` has a box: so do the settings from now on.
     fn adopt_tv(&self, serial: &str) {
         let wanted = lock(&self.tv_tools.pairs_for).remove(serial);
+        let (wanted, kind) = wanted.unwrap_or_default();
         if self.config().tv_of_node(serial).is_some() {
             return;
         }
@@ -301,9 +342,10 @@ impl Shared {
             let id = wanted
                 .filter(|id| c.tvs.contains_key(id))
                 .unwrap_or_else(|| id_of_node(serial));
-            let name = free_name(&c.tvs);
+            let name = free_name(&c.tvs, kind);
             let tv = c.tvs.entry(id).or_insert_with(|| TvBox {
                 name,
+                kind,
                 ..TvBox::default()
             });
             serial.clone_into(&mut tv.node);
@@ -328,8 +370,12 @@ impl Shared {
         let tools = &shared.tv_tools;
         for (id, tv) in &all {
             let way = shared.way_to(id, tv);
-            let game = tv.game && matches!(way, Some(Way::Bluetooth(..)));
-            tools.tvs.reach(id, way, game);
+            let takes = match way {
+                Some(Way::Bluetooth(..)) if tv.kind == TvKind::Apple => Takes::AppleKeys,
+                Some(Way::Bluetooth(..)) if tv.game => Takes::Games,
+                _ => Takes::Remote,
+            };
+            tools.tvs.reach(id, way, takes);
         }
         tools.tvs.retain(|id| all.contains_key(id));
         // Devices go to the server that reaches the box now.
@@ -386,8 +432,20 @@ impl Shared {
             };
             let opened = tv.host.parse().map_err(|_| "its address isn't one".into());
             let opened = opened.and_then(|host| {
-                let me = self.tv_tools.identity()?;
-                Ok(Link::open(host, me, tv.cert.clone(), changed, moved)?)
+                let secrets = self.tv_tools.folder()?;
+                let known = tv.cert.clone();
+                if let Some(brand) = brand(tv.kind) {
+                    let (me, tokens) = (self.tv_me(), Tokens::of(&secrets));
+                    return Ok(brands::open(
+                        brand, host, me, known, tokens, changed, moved,
+                    )?);
+                }
+                if tv.kind == TvKind::Apple {
+                    let me = apple::Identity::load_or_make(&secrets)?;
+                    return Ok(apple::open(host, me, known, changed, moved)?);
+                }
+                let me = Identity::load_or_make(&secrets)?;
+                Ok(Link::open(host, me, known, changed, moved)?)
             });
             let opened: Result<Link, Box<dyn std::error::Error>> = opened;
             if let Err(e) = &opened {
@@ -401,6 +459,15 @@ impl Shared {
                 link: opened.ok(),
             };
             links.insert(id.clone(), link);
+        }
+    }
+
+    /// Who this server is to the TVs with a remote of their maker's own.
+    fn tv_me(&self) -> brands::Me {
+        let id = Sha256::digest(self.computers().own_id());
+        brands::Me {
+            name: self.computers().this_shown(),
+            id: format!("blueteeth{}", crate::hex::encode(&id[..6])),
         }
     }
 
@@ -545,7 +612,7 @@ impl Shared {
                 by_network.then_some("network")
             };
             json!({
-                "id": id, "name": tv.name, "game": tv.game, "node": tv.node,
+                "id": id, "name": tv.name, "kind": tv.kind, "game": tv.game, "node": tv.node,
                 "network_first": tv.network_first,
                 // Null: no node, or it isn't connected.
                 "bluetooth": bluetooth, "network": network,
@@ -563,7 +630,7 @@ impl Shared {
 impl Shared {
     /// `POST /api/v1/nodes/<serial>/tv`: `{"action"}` is `pair` (with `name`,
     /// what the box lists the node as, and `tv`, the box it is if it's known
-    /// already), `stop` (pairing) or `forget` (its box).
+    /// already, or else its `kind`), `stop` (pairing) or `forget` (its box).
     ///
     /// # Errors
     /// [`Refused`]: 400, or 409 if the node can't now.
@@ -582,7 +649,7 @@ impl Shared {
                                node with firmware 0.25.0.";
                     return Err(refused(409, why));
                 }
-                self.pairs_for(serial, body["tv"].as_str())?;
+                self.pairs_for(serial, body["tv"].as_str(), kind_in(body)?)?;
                 self.tv_full(serial, false);
                 let name = body["name"].as_str().map(str::to_owned);
                 let name = name.unwrap_or_else(|| super::node_name(&self.config(), serial));
@@ -628,16 +695,28 @@ impl Shared {
         }
     }
 
-    /// Node `serial` is to pair for box `tv`, or for a new one.
-    fn pairs_for(&self, serial: &str, tv: Option<&str>) -> Result<(), Refused> {
+    /// Node `serial` is to pair for box `tv`, or for a new one of this `kind`.
+    fn pairs_for(&self, serial: &str, tv: Option<&str>, kind: TvKind) -> Result<(), Refused> {
+        let cannot = |kind: TvKind| {
+            let name = kind.usual_name();
+            let why = format!("A {name} takes no Bluetooth remote: pair it over the home network");
+            (!kind.by_bluetooth()).then(|| refused(409, why))
+        };
         let config = self.config();
         let has = config.tv_of_node(serial);
         let mut pairs_for = lock(&self.tv_tools.pairs_for);
         pairs_for.remove(serial);
         let Some(id) = tv.filter(|id| has != Some(*id)) else {
+            if let Some(why) = cannot(kind) {
+                return Err(why);
+            }
+            pairs_for.insert(serial.to_owned(), (None, kind));
             return Ok(());
         };
         let tv = config.tvs.get(id).ok_or_else(no_box)?;
+        if let Some(why) = cannot(tv.kind) {
+            return Err(why);
+        }
         if let Some(other) = has.and_then(|id| config.tvs.get(id)) {
             let why = format!("This node is the remote of {} already", other.name);
             return Err(refused(409, why));
@@ -646,18 +725,26 @@ impl Shared {
             let why = format!("{} has a node already. Forget that first.", tv.name);
             return Err(refused(409, why));
         }
-        pairs_for.insert(serial.to_owned(), id.to_owned());
+        pairs_for.insert(serial.to_owned(), (Some(id.to_owned()), tv.kind));
         Ok(())
     }
 
-    /// `POST /api/v1/tvs/search`: the boxes this server finds on the home
-    /// network, each with the `tv` it is if it's paired. Takes some seconds.
+    /// `POST /api/v1/tvs/search` `{"kind"}`: the boxes of that kind this server
+    /// finds on the home network, each with the `tv` it is if it's paired.
+    /// Takes some seconds.
     ///
     /// # Errors
-    /// [`Refused`]: the network can't be asked.
-    pub fn find_tvs(&self) -> Result<Value, Refused> {
-        let found = tv_net::search();
-        let found =
+    /// [`Refused`]: no such kind, or the network can't be asked.
+    pub fn find_tvs(&self, body: &Value) -> Result<Value, Refused> {
+        let kind = kind_in(body)?;
+        let found = match brand(kind) {
+            Some(brand) => brands::search(brand)
+                .map(|all| all.into_iter().map(|(at, who)| (at, who.name)).collect()),
+            None if kind == TvKind::Apple => tv_net::search_apple(None)
+                .map(|all| all.into_iter().map(|tv| (tv.at.ip(), tv.name)).collect()),
+            None => tv_net::search(),
+        };
+        let found: BTreeMap<IpAddr, String> =
             found.map_err(|e| refused(409, format!("The network can't be searched: {e}")))?;
         let config = self.config();
         let found = found.iter().map(|(host, name)| {
@@ -668,15 +755,19 @@ impl Shared {
         Ok(json!({ "tvs": found.collect::<Vec<_>>() }))
     }
 
-    /// `POST /api/v1/tvs/pair`, over the home network: `{"host"}` has that box
-    /// show a code, `{"code", "name", "tv"}` ends it (`tv`: the box it is if
-    /// it's known already), `{"stop": true}` gives up.
+    /// `POST /api/v1/tvs/pair`, over the home network: `{"host", "kind",
+    /// "name", "tv"}` asks that box (`tv`: the one it is if it's known
+    /// already). It shows a code (`code` in the answer), which `{"code",
+    /// "name", "tv"}` then gives; or it asks on its screen whether to allow
+    /// it, which is waited for, and then it's paired (`id` in the answer).
+    /// `{"stop": true}` gives up.
     ///
     /// # Errors
     /// [`Refused`]: 400, or 409 for a wrong code or a box that won't.
     pub fn pair_tv(shared: &Arc<Self>, body: &Value) -> Result<Value, Refused> {
         let tools = &shared.tv_tools;
         if body["stop"] == true {
+            tools.asked.fetch_add(1, Ordering::Relaxed);
             *lock(&tools.typing) = None;
             return Ok(json!({}));
         }
@@ -685,15 +776,10 @@ impl Shared {
                 .trim()
                 .parse()
                 .map_err(|_| refused(400, "Give its address, such as 192.168.1.20"))?;
-            *lock(&tools.typing) = None; // the last one's code goes
-            let pairing =
-                Pairing::start(host, &tools.identity()?, &shared.computers().this_shown())?;
-            *lock(&tools.typing) = Some(Typing {
-                host,
-                since: Instant::now(),
-                pairing,
-            });
-            return Ok(json!({ "code": true }));
+            let known = body["tv"].as_str();
+            let known = known.and_then(|id| shared.config().tvs.get(id).map(|tv| tv.kind));
+            let kind = known.map_or_else(|| kind_in(body), Ok)?;
+            return Self::ask_tv(shared, kind, host, body);
         }
         let code = body["code"].as_str();
         let code = code.ok_or_else(|| refused(400, "Give the box's address, or its code"))?;
@@ -702,7 +788,15 @@ impl Shared {
         let typing = typing.filter(|typing| typing.since.elapsed() < CODE_FOR);
         let again = "The TV no longer shows a code. Start again.";
         let mut typing = typing.ok_or_else(|| refused(409, again))?;
-        let cert = match typing.pairing.finish(code) {
+        let (kind, known) = match &mut typing.pairing {
+            Coded::Google(pairing) => (TvKind::Google, pairing.finish(code)),
+            Coded::Apple(pairing) => (TvKind::Apple, pairing.finish(code)),
+            Coded::Hisense(pairing) => {
+                let who = pairing.who().id.clone();
+                (TvKind::Hisense, pairing.finish(code).map(|()| who))
+            }
+        };
+        let cert = match known {
             Ok(cert) => cert,
             Err(e) => {
                 if matches!(e, TvError::WrongCode) {
@@ -711,22 +805,88 @@ impl Shared {
                 return Err(e.into());
             }
         };
-        let id = shared.add_net_tv(&typing.host.to_string(), &cert, body)?;
+        let host = typing.host;
+        Self::tv_paired(shared, &Paired { kind, host, cert }, body)
+    }
+
+    /// Asks the box at `host` to pair. Ends with its code to be typed, or with
+    /// it paired.
+    fn ask_tv(
+        shared: &Arc<Self>,
+        kind: TvKind,
+        host: IpAddr,
+        body: &Value,
+    ) -> Result<Value, Refused> {
+        let tools = &shared.tv_tools;
+        let number = tools.asked.fetch_add(1, Ordering::Relaxed) + 1;
+        *lock(&tools.typing) = None; // the last one's code goes
+        let secrets = tools.folder()?;
+        let name = shared.computers().this_shown();
+        let pairing = match kind {
+            TvKind::Google => {
+                let me = Identity::load_or_make(&secrets)?;
+                Coded::Google(Pairing::start(host, &me, &name)?)
+            }
+            TvKind::Apple => {
+                let me = apple::Identity::load_or_make(&secrets)?;
+                Coded::Apple(apple::Pairing::start(host, &me, &name)?)
+            }
+            TvKind::Hisense => {
+                let pairing = HisensePairing::start(host, &shared.tv_me())?;
+                if !pairing.wants_code() {
+                    let cert = pairing.who().id.clone();
+                    return Self::tv_paired(shared, &Paired { kind, host, cert }, body);
+                }
+                Coded::Hisense(pairing)
+            }
+            TvKind::Samsung | TvKind::Lg | TvKind::Roku => {
+                let Some(brand) = brand(kind) else {
+                    return Err(no_box());
+                };
+                let who = brands::pair(brand, host, &shared.tv_me(), &Tokens::of(&secrets))?;
+                if tools.asked.load(Ordering::Relaxed) != number {
+                    return Err(refused(409, "Stopped"));
+                }
+                let cert = who.id;
+                return Self::tv_paired(shared, &Paired { kind, host, cert }, body);
+            }
+            TvKind::FireTv => {
+                let why = "A Fire TV is reached by Bluetooth, through a node";
+                return Err(refused(409, why));
+            }
+        };
+        if tools.asked.load(Ordering::Relaxed) != number {
+            return Err(refused(409, "Stopped"));
+        }
+        *lock(&tools.typing) = Some(Typing {
+            host,
+            since: Instant::now(),
+            pairing,
+        });
+        Ok(json!({ "code": true }))
+    }
+
+    fn tv_paired(shared: &Arc<Self>, paired: &Paired, body: &Value) -> Result<Value, Refused> {
+        let id = shared.add_net_tv(paired, body)?;
         Self::tvs_tick(shared);
         shared.presentation_changed();
         shared.state_changed();
         Ok(json!({ "id": id }))
     }
 
-    /// The box at `host` is paired with this server. Returns its id.
-    fn add_net_tv(&self, host: &str, cert: &str, body: &Value) -> Result<String, Refused> {
+    /// The box is paired with this server. Returns its id.
+    fn add_net_tv(&self, paired: &Paired, body: &Value) -> Result<String, Refused> {
+        let Paired { kind, host, cert } = paired;
         let server = self.computers().own_id();
         let new = quick::new_id()?;
         let id = {
             let config = self.config();
-            let same = config.tvs.iter().find(|(_, tv)| tv.cert == cert);
+            let same = config
+                .tvs
+                .iter()
+                .find(|(_, tv)| tv.cert == *cert && tv.kind == *kind);
             match body["tv"].as_str() {
-                Some(id) if config.tvs.contains_key(id) => id.to_owned(),
+                Some(id) if config.tvs.get(id).is_some_and(|tv| tv.kind == *kind) => id.to_owned(),
                 Some(_) => return Err(no_box()),
                 None if same.is_none() && config.tvs.len() >= MAX_TVS => {
                     return Err(refused(409, format!("There can be {MAX_TVS} TV boxes")));
@@ -735,12 +895,13 @@ impl Shared {
             }
         };
         self.edit_settings(|c| {
-            let name = free_name(&c.tvs);
+            let name = free_name(&c.tvs, *kind);
             let mut tv = c.tvs.get(&id).cloned().unwrap_or(TvBox {
                 name,
+                kind: *kind,
                 ..TvBox::default()
             });
-            host.clone_into(&mut tv.host);
+            tv.host = host.to_string();
             cert.clone_into(&mut tv.cert);
             tv.server = server;
             c.tvs.insert(id.clone(), tv);
@@ -754,7 +915,7 @@ impl Shared {
         Ok(id)
     }
 
-    /// `PATCH /api/v1/tvs/<id>`: `{"name", "game", "host",
+    /// `PATCH /api/v1/tvs/<id>`: `{"name", "kind", "game", "host",
     /// "network_first"}`.
     ///
     /// # Errors
@@ -850,6 +1011,40 @@ mod tests {
         assert_eq!(shared.tv_server("t1", &tv), None);
     }
 
+    fn paired(host: &str) -> Paired {
+        Paired {
+            kind: TvKind::Google,
+            host: host.parse().unwrap(),
+            cert: "aa".into(),
+        }
+    }
+
+    #[test]
+    fn each_kind_is_paired_only_the_ways_it_has() {
+        let (shared, node) = server();
+        let pair = |kind: &str| json!({ "action": "pair", "kind": kind });
+        assert_eq!(shared.node_tv(NODE, &pair("roku")).unwrap_err().status, 409);
+        assert_eq!(shared.node_tv(NODE, &pair("x")).unwrap_err().status, 400);
+        assert!(node.try_recv().is_err());
+        shared.node_tv(NODE, &pair("apple")).unwrap();
+        Shared::tv_status(&shared, NODE, TvState::Ready);
+        let tv = shared.state_now()["tvs"][0].clone();
+        assert_eq!(
+            (&tv["name"], &tv["kind"]),
+            (&json!("Apple TV"), &json!("apple"))
+        );
+
+        // Another kind with the same id is another box.
+        let google = shared.add_net_tv(&paired("192.0.2.1"), &json!({})).unwrap();
+        let roku = Paired {
+            kind: TvKind::Roku,
+            ..paired("192.0.2.2")
+        };
+        assert_ne!(shared.add_net_tv(&roku, &json!({})).unwrap(), google);
+        let wrong = json!({ "tv": google });
+        assert_eq!(shared.add_net_tv(&roku, &wrong).unwrap_err().status, 404);
+    }
+
     #[test]
     fn a_node_that_has_paired_makes_a_box_once() {
         let (shared, node) = server();
@@ -873,7 +1068,10 @@ mod tests {
         }
         assert_eq!(shared.config().tvs.len(), 1);
         let tv = shared.state_now()["tvs"][0].clone();
-        assert_eq!(tv["name"], USUAL_NAME);
+        assert_eq!(
+            (&tv["name"], &tv["kind"]),
+            (&json!("Google TV"), &json!("google"))
+        );
         assert_eq!(
             (&tv["bluetooth"], &tv["ready"]),
             (&json!("away"), &json!(false))
@@ -895,9 +1093,9 @@ mod tests {
     #[test]
     fn a_node_can_join_a_box_that_is_paired_over_the_network() {
         let (shared, _node) = server();
-        let id = shared.add_net_tv("192.0.2.1", "aa", &json!({"name": "Den"}));
+        let id = shared.add_net_tv(&paired("192.0.2.1"), &json!({"name": "Den"}));
         let id = id.unwrap();
-        let again = shared.add_net_tv("192.0.2.2", "aa", &json!({})).unwrap();
+        let again = shared.add_net_tv(&paired("192.0.2.2"), &json!({})).unwrap();
         assert_eq!(id, again, "the same box at another address");
         let pair = json!({ "action": "pair", "tv": id });
         shared.node_tv(NODE, &pair).unwrap();
@@ -927,7 +1125,7 @@ mod tests {
     fn a_box_that_moved_keeps_its_connection() {
         let (shared, _node) = server();
         // Nothing answers there, so no thread is needed.
-        let id = shared.add_net_tv("192.0.2.1", "aa", &json!({})).unwrap();
+        let id = shared.add_net_tv(&paired("192.0.2.1"), &json!({})).unwrap();
         let link = NetLink {
             host: "192.0.2.1".into(),
             moved: None,
@@ -946,7 +1144,7 @@ mod tests {
         assert_eq!(shared.config().tvs[&id].host, "192.0.2.9");
         assert_eq!(number(), 77);
         // Paired again at yet another: a new connection.
-        shared.add_net_tv("192.0.2.3", "aa", &json!({})).unwrap();
+        shared.add_net_tv(&paired("192.0.2.3"), &json!({})).unwrap();
         assert_ne!(number(), 77);
     }
 
