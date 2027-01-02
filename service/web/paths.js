@@ -51,9 +51,16 @@ const lineOf = (m) => (m?.wifi === true ? 'wifi' : m?.wifi === false ? 'cable' :
 
 // ---------- a device's way ----------
 // { d, stops, hops, waits, off }: each hop is how it gets to the next stop: 'bt', 'le', 'usb', 'in' (a PC's own
-// Bluetooth) or [from, to] through the home network, each 'cable', 'wifi' or 'net' (not known which).
+// Bluetooth) or [from, to] through the home network, each 'cable', 'wifi' or 'net' (not known which). Of a device that's
+// asleep it's the last one known, with `last`: how many seconds ago.
 export function wayOf(st, d, moved) {
-  if (!d.connected) return null;
+  if (d.connected) return wayNow(st, d, moved);
+  const l = d.last_path, n = l && nodeBy(st, l.node);
+  if (!n) return null;
+  const was = { ...d, connected: true, via: null, node: l.node, held_by: { id: l.server }, plays_on: l.plays_on, transport: l.transport, waiting: false, console_full: false };
+  return { ...wayNow(st, was, n.plugged_in ? moved : new Map([[l.node, l.server]])), d, last: l.ago_s };
+}
+function wayNow(st, d, moved) {
   const all = computers(st), line = (id) => lineOf(all.find((m) => m.id === id));
   const n = nodeBy(st, nodeOf(d)), stops = ['d:' + d.address], hops = [];
   const toNode = (x) => (x.link === 'wifi' ? ['wifi', line(serverOf(st, x, moved))] : isSoftware(x) ? 'in' : 'usb');
@@ -145,7 +152,7 @@ export function steps(st, w) {
 // ---------- rooms ----------
 export function roomOf(st, k) {
   const id = k.slice(2);
-  if (k[0] === 'd') return st.devices.find((d) => d.address === id)?.room_id || null;
+  if (k[0] === 'd') { const d = st.devices.find((x) => x.address === id); return d?.room_id || (d && !d.connected && nodeBy(st, d.last_path?.node)?.room_id) || null; }
   if (k[0] === 'n') return nodeBy(st, id)?.room_id || null;
   if (k[0] === 's') return computers(st).find((m) => m.id === id)?.room_id || null;
   if (k[0] !== 'p') return null;
@@ -157,13 +164,14 @@ export const roomName = (st, id) => (id ? roomById(st, id)?.name || 'No room' : 
 // ---------- everything ----------
 // The devices shown, with their ways: those connected, and those asleep if asked.
 export function shown(st, moved) {
-  const inRoom = (d) => view.view !== 'path' || !view.room || d.room_id === view.room;
+  const inRoom = (d) => view.view !== 'path' || !view.room || roomOf(st, 'd:' + d.address) === view.room;
   const devs = visibleDevices(st).filter((d) => (d.connected || view.asleep) && inRoom(d));
   return { devs, ways: devs.map((d) => wayOf(st, d, moved)).filter(Boolean) };
 }
 const battery = (d) => (d.battery != null ? d.battery + ' %' : 'Connected');
 
-// What the picture shows: items { k, kind, name, sub, of }, links { k, a, b, how, ds: devices on it, spare, weak }.
+// What the picture shows: items { k, kind, name, sub, of }, links { k, a, b, how, ds: devices on it, live: one of
+// them is awake, spare, weak }.
 export function graphData(st, moved) {
   const { devs, ways } = shown(st, moved), links = new Map();
   const items = [{ k: HUB, kind: 'hub', name: 'Home network', sub: 'Router and Wi-Fi' }];
@@ -204,7 +212,7 @@ export function graphData(st, moved) {
     if (!i || !known.has(k) || !known.has(t[i - 1][0])) return;
     const l = link(t[i - 1][0], k, how);
     if (!l.ds.includes(w.d.address)) l.ds.push(w.d.address);
-    l.spare = false;
+    if (w.last == null) { l.live = true; l.spare = false; }
     if (isWeak(w.d) && (k[0] === 'd' || t[i - 1][0][0] === 'd')) l.weak = true;
   }));
   return { items, links: [...links.values()], ways, tracks };

@@ -89,7 +89,7 @@ export function planLayout(st, tall, svg, data) {
   }
   for (const [k, it] of byKey) {
     if (at[k] || away.includes(k)) continue;
-    const d = k[0] === 'd' && it.of.connected ? it.of : null, n = d && realNodes(st).find((x) => x.serial === nodeOf(d));
+    const d = k[0] === 'd' ? it.of : null, n = d && realNodes(st).find((x) => x.serial === (d.connected ? nodeOf(d) : d.last_path?.node));
     // One that wasn't placed is drawn beside the node it's on, in that node's room.
     const near = d && [n ? nodeKey(st, n) : 's:' + nodeOf(d), n && 's:' + (n.held_by?.id || st.computers?.this?.id)].find((x) => x && standing(st, x));
     if (near && at[near]) at[k] = beside(at, at[near], parts.filter((r) => { const own = parts.find((q) => inside(q, at[near].x, at[near].y)); return own && (own.room ? r.room === own.room : r === own); }));

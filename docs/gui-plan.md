@@ -181,6 +181,9 @@ profile it uses is chosen on its page, with a link to the profile.
   dashes Bluetooth Classic, short ones Bluetooth LE, a whole line USB, a double line a network cable, dots Wi-Fi,
   dash and dot a network of a kind Blueteeth can't tell (a TV box, a server of an older version). A weak signal is
   yellow. Blueteeth sees only what a PC or node itself uses, not a Wi-Fi bridge further along.
+- **Devices that are asleep** (Options) have their last known path, paler and without movement, and say how long ago
+  it was. Each server notes it every 5 seconds (`device-paths.toml`), so one that was off meanwhile knows an older one.
+  A device never seen connected, and one whose node was removed, has none.
 - **Choosing something** dims the rest, numbers the steps, and says "Network cable all the way", "Partly over
   Wi-Fi" or "Never goes over your network".
 - **Movement:** on a timer (default), off, or **Real input**: `GET /api/v1/inputs` about 4 times a second, only while

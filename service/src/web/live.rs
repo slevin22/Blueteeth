@@ -205,6 +205,7 @@ impl Shared {
         self.add_moved_away(&mut state);
         self.add_automations(&mut state);
         self.add_batteries(&mut state, std::time::SystemTime::now());
+        self.add_last_paths(&mut state, std::time::SystemTime::now());
         for device in state["devices"].as_array_mut().into_iter().flatten() {
             device["traits"] = Traits::of_state(device).json();
         }

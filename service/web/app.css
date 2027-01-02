@@ -1066,6 +1066,7 @@ body:has(.popbox){overflow:hidden}
 .mlegend i.cable{border-top:5px double var(--edge)}
 .mlegend i.net{border:0;height:2px;background:repeating-linear-gradient(90deg,var(--edge) 0 9px,transparent 9px 12px,var(--edge) 12px 14px,transparent 14px 17px)}
 .mlegend i.weak{border-color:var(--weakline)}
+.mlegend i.was{opacity:.4}
 .hue{display:inline-block;width:12px;height:12px;border-radius:50%;flex:none}
 .gpanel{display:flex;flex-direction:column;gap:12px;padding:12px;scroll-margin-top:8px}
 .gtools{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
@@ -1128,7 +1129,10 @@ body:has(.popbox){overflow:hidden}
 .glanes .lit{opacity:1;stroke-width:3.6}
 .glanes .lit.wifi{stroke-width:4.4}
 .glanes .lit.cable{stroke-width:1.9}
+.glanes .was{opacity:.4}
+.glanes .was.lit{opacity:.65}
 .glanes .dim{opacity:.1}
+.simple .glinks .was{opacity:.45}
 .gflow .dim{display:none}
 .gflow .tail{fill:none;stroke:var(--c);stroke-width:6;opacity:.38}
 .gflow .lit .tail{stroke-width:9}
@@ -1193,6 +1197,7 @@ body:has(.mghost){cursor:grabbing;user-select:none}
 #mlines .lit.cable{stroke-width:1.9}
 #mlines circle.lit{fill:var(--live);stroke:none}
 #mlines .lit.weak{stroke:var(--weakline)}
+#mlines .was{opacity:.45}
 #mlines .dim{opacity:.18}
 .mitems{display:flex;flex-direction:column;gap:12px}
 .mcol .lbl{margin-bottom:10px}

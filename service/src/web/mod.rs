@@ -83,6 +83,7 @@ pub mod identity;
 pub mod lan;
 pub mod lan_cert;
 pub mod lan_tls;
+pub mod last_paths;
 pub mod ldap;
 pub mod limited;
 pub mod live;
@@ -296,6 +297,7 @@ pub struct Shared {
     sent: sent_keys::SentTools,
     /// The battery level each device last said.
     batteries: batteries::Batteries,
+    last_paths: last_paths::LastPaths,
     /// The coverage map.
     coverage: coverage::Coverage,
     /// Who on the network may connect.
@@ -443,6 +445,7 @@ impl Shared {
             quick: quick::QuickTools::default(),
             sent: sent_keys::SentTools::default(),
             batteries: batteries::Batteries::default(),
+            last_paths: last_paths::LastPaths::default(),
             coverage: coverage::Coverage::default(),
             gate: crate::subnets::Gate::default(),
             guests: Arc::default(),

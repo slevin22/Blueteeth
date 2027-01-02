@@ -394,6 +394,17 @@ export function createBackend() {
   }
   const freeSlot = () => { const used = [state.computers.this.slot, ...state.computers.joined.map((p) => p.slot)]; for (let n = 0; n < 8; n++) if (!used.includes(n) && !state.computers.disabled.includes(n)) return n; return null; };
 
+  // As last_paths.rs: where each device was, for while it's asleep.
+  const wasAt = { 'B8:78:26:5F:11:90': [A, 'RC5D0E7A21C49B3F', 7800], '00:22:D7:7E:41:AA': [B, DESK, 90000], 'A4:11:62:09:3C:5D': [A, 'tv:5b0e77a1', 260000] };
+  function lastPaths() {
+    const nodeOf = (s) => state.nodes.find((x) => x.serial === s);
+    for (const d of state.devices) {
+      const n = d.connected && nodeOf(d.via?.node || d.node);
+      if (n) wasAt[d.address] = [n.serial, d.plays_on || d.held_by?.id || state.computers.this.id, 0];
+      const [node, plays_on, ago_s] = wasAt[d.address] || [];
+      d.last_path = !d.connected && node ? { node, server: nodeOf(node)?.held_by?.id || state.computers.this.id, plays_on, transport: d.transport, ago_s } : null;
+    }
+  }
   function recompute() {
     // Over Settings' latency warning (devtools.rs latency_warning).
     state.guests.on = settings.network.phone_controllers;
@@ -404,6 +415,7 @@ export function createBackend() {
     pairJoycons();
     routeDevices();
     settlePlayers();
+    lastPaths();
     for (const n of state.nodes) n.devices = state.devices.filter((d) => d.connected && d.node === n.serial).length;
     // As busy.rs works it out.
     for (const n of state.nodes) {

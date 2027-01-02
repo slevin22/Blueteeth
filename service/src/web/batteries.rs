@@ -140,7 +140,7 @@ fn whole_seconds(passed: Duration) -> u32 {
     u32::try_from((passed + Duration::from_millis(500)).as_secs()).unwrap_or(u32::MAX)
 }
 
-fn seconds(time: SystemTime) -> u64 {
+pub(super) fn seconds(time: SystemTime) -> u64 {
     time.duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs())
 }
@@ -153,6 +153,7 @@ impl Shared {
     /// Starts noting the levels, for the life of the service.
     pub fn start_batteries(shared: &Arc<Self>) {
         shared.load_batteries();
+        shared.load_last_paths();
         let shared = shared.clone();
         let spawned = thread::Builder::new()
             .name("batteries".into())
@@ -254,6 +255,7 @@ impl Shared {
             && now
                 .duration_since(self.started)
                 .is_ok_and(|up| up > ALL_KNOWN);
+        self.note_last_paths(&state, all_known.then_some(&known), now);
         let mut read: Vec<(String, Level)> = {
             let model = self.model();
             let connected = model.devices.iter().filter(|d| d.connected);
@@ -347,7 +349,7 @@ impl Shared {
 }
 
 /// Saves `what` in the file at `path`, for the service alone.
-fn save_private(path: &Path, what: &impl Serialize) {
+pub(super) fn save_private(path: &Path, what: &impl Serialize) {
     let saved = toml::to_string(what)
         .map_err(|e| e.to_string())
         .and_then(|text| {

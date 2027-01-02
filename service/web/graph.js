@@ -169,10 +169,10 @@ function draw() {
     s('defs', { 'data-key': 'defs' }, s('marker', { id: 'arr', viewBox: '0 0 10 10', refX: 8, refY: 5, markerWidth: 5, markerHeight: 5, orient: 'auto' }, s('path', { d: 'M0 0 10 5 0 10z' }))),
     s('g', { 'data-key': 'under' }, scene.under ? scene.under() : null),
     s('g', { class: 'grooms', 'data-key': 'rooms' }, scene.plan ? null : G.boxes.map((b) => [s('rect', { x: b.x, y: b.y, width: b.w, height: b.h, rx: 26 }), s('text', { x: b.x + 20, y: b.y + 25 }, b.name)])),
-    s('g', { class: 'glinks', 'data-key': 'links' }, data.links.map((l) => stroke(l.how, { class: (l.weak ? 'weak ' : '') + (l.ds.length ? 'used ' : '') + (l.spare ? 'spare' : ''), 'data-l': l.k, 'data-d': l.ds.join(), 'stroke-width': l.how === 'cable' ? 1.4 : l.ds.length ? 2 + Math.min(4, l.ds.length - 1) * 0.9 : 1.5 }))),
+    s('g', { class: 'glinks', 'data-key': 'links' }, data.links.map((l) => stroke(l.how, { class: (l.weak ? 'weak ' : '') + (l.live ? 'used ' : l.ds.length ? 'used was ' : '') + (l.spare ? 'spare' : ''), 'data-l': l.k, 'data-d': l.ds.join(), 'stroke-width': l.how === 'cable' ? 1.4 : l.ds.length ? 2 + Math.min(4, l.ds.length - 1) * 0.9 : 1.5 }))),
     s('g', { class: 'glanes', 'data-key': 'lanes' }, scene.simple ? null : data.ways.map((w, n) => data.tracks[n].map(([, how], i) => (!i ? null
-      : stroke(how, { class: 'lane', 'data-d': w.d.address, 'data-i': i, style: { stroke: hueOf(w.d.address) } }))))),
-    s('g', { class: 'gflow', 'data-key': 'flow' }, !moving ? null : data.ways.map((w) => s('g', { 'data-d': w.d.address, 'data-key': w.d.address, style: { '--c': scene.simple ? 'var(--live)' : hueOf(w.d.address) } },
+      : stroke(how, { class: w.last == null ? 'lane' : 'lane was', 'data-d': w.d.address, 'data-i': i, style: { stroke: hueOf(w.d.address) } }))))),
+    s('g', { class: 'gflow', 'data-key': 'flow' }, !moving ? null : data.ways.filter((w) => w.last == null).map((w) => s('g', { 'data-d': w.d.address, 'data-key': w.d.address, style: { '--c': scene.simple ? 'var(--live)' : hueOf(w.d.address) } },
       Array.from({ length: runs }, () => s('g', { class: 'run' }, s('circle', { class: 'pulse' }), s('circle', { class: 'pulse' }), [30, 20, 10].map((n) => s('path', { class: 'tail', 'data-n': n })), s('circle', { class: 'tip' })))))),
     s('g', { class: 'gmoves', 'data-key': 'moves' }, (scene.moves || []).map((m) => s('line', { 'data-m': m.node, 'data-to': m.to, class: (m.later ? 'later' : '') + (scene.after ? ' new' : ''), 'marker-end': scene.after ? 'url(#arr)' : null }))),
     s('g', { 'data-key': 'things' }, data.items.map((it) => (G.to[it.k] ? thing(it) : null))));

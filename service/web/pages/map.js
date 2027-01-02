@@ -1,7 +1,7 @@
 // Home → Map (docs/gui-plan.md §3.2): everything there is and the way each device's input takes, as a picture (graph.js),
 // by room, on the floor plan (plan.js), or in columns. What goes where is worked out in paths.js.
 import { store, emit, looksOnly, isLimited, inputsOf } from '../api.js';
-import { h, s, icon, group, choose, notice, num, savedBadge, saveFailed, playsAt, devLabel, cantPlayOn, placeName, isSound, seatWait, roomChoices, realNodes, nodeOf } from '../dom.js';
+import { h, s, icon, group, choose, notice, num, savedBadge, saveFailed, playsAt, devLabel, cantPlayOn, placeName, isSound, seatWait, roomChoices, realNodes, nodeOf, agoText } from '../dom.js';
 import { deviceIcon, nodeIcon } from '../icons.js';
 import { choices, playOn, wishLine } from '../places.js';
 import { linkTo } from '../links.js';
@@ -56,7 +56,7 @@ const openPage = (href, text = 'Open its page') => linkTo(href, text, LABEL, { c
 
 function deviceBox(st, d, ways) {
   const w = ways.find((x) => x.d.address === d.address), way = w && steps(st, w), all = choices(st), at = all.find((m) => m.id === playsAt(st, d));
-  const say = !w ? 'Asleep. Its path shows once it connects.' : isWeak(d) ? 'Weak signal. Another node nearer to it would help.' : seatWait(d) ? seatWait(d) + '.' : w.off ? nameOf(st, w.stops.at(-1)) + ' is off or asleep, so nothing arrives there now.'
+  const say = !w ? 'Asleep. Its path shows once it has been connected.' : w.last != null ? 'Asleep. This is its last known path, ' + agoText(w.last) + '.' : isWeak(d) ? 'Weak signal. Another node nearer to it would help.' : seatWait(d) ? seatWait(d) + '.' : w.off ? nameOf(st, w.stops.at(-1)) + ' is off or asleep, so nothing arrives there now.'
     : w.waits ? 'It waits for ' + (d.plays_on_name || 'the place it plays') + '.' : (d.latency_ms != null && !isSound(d) ? 'Delay to the PC: ' + num(d.latency_ms, 'ms') + '. ' : '') + networkText(w);
   const may = !looksOnly() && all.length > 1;
   return box(h('div', { class: 'grow0' }, h('p', { class: 'strong nomar inl' }, h('i', { class: 'hue', style: { background: view.simple ? 'var(--live)' : hueOf(d.address) } }), devLabel(d)),
@@ -75,7 +75,7 @@ function pickBox(st, ways) {
   const d = k[0] === 'd' && st.devices.find((x) => x.address === id);
   if (d) return deviceBox(st, d, ways);
   const n = k[0] === 'n' && realNodes(st).find((x) => x.serial === id), m = k[0] === 's' && (st.computers?.cluster?.members || []).find((x) => x.id === id), e = k[0] === 'p' && ends(st).find((x) => x.id === id);
-  const on = ways.filter((w) => through(st, w, k)).map((w) => devLabel(w.d)), own = m && view.one && realNodes(st).find((x) => nodeKey(st, x) === k);
+  const on = ways.filter((w) => through(st, w, k)).map((w) => devLabel(w.d) + (w.last != null ? ' (asleep)' : '')), own = m && view.one && realNodes(st).find((x) => nodeKey(st, x) === k);
   const room = roomName(st, roomOf(st, k));
   const text = k === HUB ? 'Joins your PCs, the nodes on Wi-Fi, phones, and TV boxes reached without a node.'
     : n ? ['Node in ' + room + (n.plugged_in ? ', on ' + nameOf(st, 's:' + (n.held_by?.id || st.computers?.this?.id)) + ' by ' + (n.link === 'wifi' ? 'Wi-Fi' : 'USB') : ', offline') + '. ', isCrowded(n) ? [h('span', { class: 'warnv' }, 'Crowded: ' + n.busy + ' % busy. '), linkTo('#/choosing/crowded', 'How devices choose then', LABEL)] : null]
@@ -88,7 +88,8 @@ function pickBox(st, ways) {
 // ---------- in columns ----------
 function columns(st, { devs, ways }) {
   const at = (pre) => [...new Set(ways.flatMap((w) => w.stops.filter((x) => x.startsWith(pre))))];
-  const count = (k) => { const n = ways.filter((w) => w.stops.includes(k)).length; return n === 1 ? '1 device' : n ? n + ' devices' : 'No devices'; };
+  const live = ways.filter((w) => w.last == null);
+  const count = (k) => { const n = live.filter((w) => w.stops.includes(k)).length; return n === 1 ? '1 device' : n ? n + ' devices' : 'No devices'; };
   const card = (k, pic, name, sub, cls = '') => h('button', { type: 'button', class: 'mcard ' + cls, 'data-view': '', 'data-k': k, 'data-key': k, 'aria-pressed': ui.mapPick === k, onclick: () => pick(ui.mapPick === k ? null : k) },
     pic, h('span', { class: 'grow0' }, h('span', { class: 'block strong500 wrapany' }, name), h('span', { class: 'block sm muted' }, sub)));
   const node = (k) => realNodes(st).find((n) => n.serial === k.slice(2)), lan = (k) => k.slice(2) === 'lan';
@@ -102,12 +103,12 @@ function columns(st, { devs, ways }) {
   return [h('div', { class: 'map', id: 'mapcols', 'data-key': 'cols' }, s('svg', { id: 'mlines', 'aria-hidden': 'true', 'data-own': '' }, s('g')),
     col('Devices', devs.slice().sort((a, b) => rank(a) - rank(b)).map((d) => card('d:' + d.address, deviceIcon(d, 20), devLabel(d), !d.connected ? 'Asleep' : isWeak(d) ? h('span', { class: 'warnv' }, 'Weak signal') : d.battery != null ? d.battery + ' %' : 'Connected', d.connected ? '' : 'off'))),
     col('Nodes they’re on', order.concat(nodes).map(nodeCard)),
-    col('Servers and clients', pcs.map((k) => { const ending = ways.filter((w) => w.stops.at(-1) === k).length; return card(k, icon('M3 5h18v11H3zM8 20h8M12 16v4', 20), nameOf(st, k), ending ? ending + (ending === 1 ? ' plays here' : ' play here') : 'Nothing plays here', 'mpc'); })),
+    col('Servers and clients', pcs.map((k) => { const ending = live.filter((w) => w.stops.at(-1) === k).length; return card(k, icon('M3 5h18v11H3zM8 20h8M12 16v4', 20), nameOf(st, k), ending ? ending + (ending === 1 ? ' plays here' : ' play here') : 'Nothing plays here', 'mpc'); })),
     col('Ways out', at('o:').map(nodeCard)),
     col('TVs and consoles', ends(st).map((e) => card('p:' + e.id, endIcon(e, 20), e.name, e.on ? 'Connected' : 'Off or asleep', e.on ? '' : 'off')))),
   h('div', { class: 'maplist', 'data-key': 'list' }, [...new Set(ways.map((w) => w.stops.at(-1)))].map((end) => h('div', { 'data-key': end }, h('h2', { class: 'h3' }, 'Playing on ' + nameOf(st, end)),
     h('ul', { class: 'qslist' }, ways.filter((w) => w.stops.at(-1) === end).map((w) => h('li', { 'data-key': w.d.address }, h('button', { type: 'button', class: 'qscard', 'data-view': '', 'aria-pressed': ui.mapPick === 'd:' + w.d.address, onclick: () => pick(ui.mapPick === 'd:' + w.d.address ? null : 'd:' + w.d.address) },
-      deviceIcon(w.d, 22), h('span', { class: 'grow0' }, h('span', { class: 'block strong500' }, devLabel(w.d)), h('span', { class: 'block sm ' + (isWeak(w.d) ? 'warnv' : 'muted') }, steps(st, w).slice(1).map(([n]) => n).join(' → ') + (isWeak(w.d) ? ' · weak signal' : ''))))))))))];
+      deviceIcon(w.d, 22), h('span', { class: 'grow0' }, h('span', { class: 'block strong500' }, devLabel(w.d)), h('span', { class: 'block sm ' + (isWeak(w.d) ? 'warnv' : 'muted') }, (w.last != null ? 'Asleep. Last through ' : '') + steps(st, w).slice(1).map(([n]) => n).join(' → ') + (isWeak(w.d) ? ' · weak signal' : ''))))))))))];
 }
 // One line per device, each with its own place on a card's edge, so how much goes through a card is seen at once.
 function columnLines() {
@@ -126,9 +127,9 @@ function columnLines() {
   svg.setAttribute('viewBox', '0 0 ' + map.clientWidth + ' ' + map.clientHeight);
   svg.replaceChildren(...segs.flatMap((x) => {
     const x1 = at[x.a].r, x2 = x.same ? at[x.b].r : at[x.b].l, m = (x2 - x1) / 2;
-    return (x.how === 'cable' ? [-1.8, 1.8] : [0]).map((o) => s('path', { class: x.how + (isWeak(x.w.d) && x.a[0] === 'd' ? ' weak' : '') + state(x.w),
+    return (x.how === 'cable' ? [-1.8, 1.8] : [0]).map((o) => s('path', { class: x.how + (isWeak(x.w.d) && x.a[0] === 'd' ? ' weak' : '') + (x.w.last != null ? ' was' : '') + state(x.w),
       d: x.same ? `M${x1} ${x.ya + o}C${x1 + 34 + o} ${x.ya + o} ${x2 + 34 + o} ${x.yb - o} ${x2} ${x.yb - o}` : `M${x1} ${x.ya + o}C${x1 + m} ${x.ya + o} ${x2 - m} ${x.yb + o} ${x2} ${x.yb + o}` }));
-  }), ...segs.filter((x) => x.last).map((x) => s('circle', { class: state(x.w).trim(), r: 3.5, cx: x.same ? at[x.b].r : at[x.b].l, cy: x.yb })));
+  }), ...segs.filter((x) => x.last).map((x) => s('circle', { class: ((x.w.last != null ? 'was' : '') + state(x.w)).trim(), r: 3.5, cx: x.same ? at[x.b].r : at[x.b].l, cy: x.yb })));
   for (const c of map.querySelectorAll('[data-k]')) c.classList.toggle('dim', !!k && !keys.has(c.dataset.k));
 }
 addEventListener('resize', () => columnLines());
@@ -137,13 +138,13 @@ addEventListener('resize', () => columnLines());
 function legend(data) {
   const line = (cls, text) => h('span', null, h('i', { class: cls }), text), net = (how) => data.links?.some((l) => l.how === how);
   return h('span', { class: 'mlegend sm muted' }, view.view !== 'path' && !view.simple ? h('span', { class: 'widetext' }, 'Each colour is one device') : null,
-    line('bt', 'Bluetooth Classic'), line('bt le', 'Bluetooth LE'), line('usb', 'USB'), line('cable', 'Network cable'), line('wifi', 'Wi-Fi'), net('net') ? line('net', 'Network, cable or Wi-Fi unknown') : null, line('weak', 'Weak signal'));
+    line('bt', 'Bluetooth Classic'), line('bt le', 'Bluetooth LE'), line('usb', 'USB'), line('cable', 'Network cable'), line('wifi', 'Wi-Fi'), net('net') ? line('net', 'Network, cable or Wi-Fi unknown') : null, line('weak', 'Weak signal'), view.asleep ? line('was', 'Asleep: last known path') : null);
 }
 function options(st) {
   const tick = (key, text, id) => h('label', { class: 'check' }, h('input', { type: 'checkbox', id, 'data-view': '', checked: view[key], onchange: (e) => { setView({ [key]: e.target.checked }); pick(null); } }), h('span', null, text));
   const picture = view.view !== 'path';
   return h('details', { class: 'mopts', 'data-key': 'mopts' }, h('summary', { class: 'act' }, 'Options', h('span', { class: 'shorttext' }, ' and key')),
-    h('div', { class: 'moptbox' }, tick('asleep', 'Devices that are asleep', 'mapasleep'),
+    h('div', { class: 'moptbox' }, tick('asleep', 'Devices that are asleep, with their last path', 'mapasleep'),
       picture ? [h('label', { class: 'inl sm' }, 'Movement ', choose({ id: 'mapmove', label: 'Movement', view: true, value: moveNow(), options: [['off', 'Off'], ['timer', 'On a timer'], ...(isLimited() ? [] : [['real', 'Real input']])], onPick: (v) => { setView({ move: v }); emit(); } })), tick('simple', 'Simple lines', 'mapsimple')]
         : (st.rooms || []).length ? h('label', { class: 'inl sm' }, 'Room ', choose({ id: 'maproom', label: 'Room', view: true, value: view.room, options: [['', 'Any room'], ...roomChoices(st)], onPick: (v) => { setView({ room: v }); pick(null); } })) : null,
       picture ? tick('one', 'PCs and their own nodes as one', 'mapone') : null));
