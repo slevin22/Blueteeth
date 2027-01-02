@@ -122,6 +122,8 @@ const MAX_ASKING: usize = 32;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a client may leave what is sent to it unread; it's closed then.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+/// See [`play_out`].
+const LONGEST_NAP: Duration = Duration::from_millis(3);
 
 /// How long to wait after a connection couldn't be taken: that may last.
 const ACCEPT_RETRY: Duration = Duration::from_millis(200);
@@ -429,8 +431,10 @@ fn play_out(entry: &ExportedSlot, more: &Receiver<()>) {
             let Some(next) = next else {
                 break;
             };
-            // Not a wait on the channel: on Windows those are 16 ms coarse.
-            thread::sleep(next.saturating_duration_since(Instant::now()));
+            // Not a wait on the channel: on Windows those are 16 ms coarse. Not
+            // for long, as a transfer the other way may come that ends sooner.
+            let wait = next.saturating_duration_since(Instant::now());
+            thread::sleep(wait.min(LONGEST_NAP));
         }
     }
 }

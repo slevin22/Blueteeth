@@ -144,6 +144,19 @@ pub fn carries_sound() -> bool {
     })
 }
 
+/// Whether a device with a microphone may be attached here. Not on Windows:
+/// usbip-win2 crashes the PC when a program records from one (its issue 209,
+/// seen with 0.9.8.1; mended after that, in no release yet, 2027-01-02).
+/// Once one has it, this asks for its version as [`carries_sound`] does.
+#[must_use]
+pub fn carries_microphone() -> bool {
+    !cfg!(windows)
+}
+
+/// Why not, for whoever turns one on.
+pub const NO_MICROPHONE: &str = "Microphones are blocked on Windows: a fault in its USB/IP driver \
+     (usbip-win2) can crash the PC while one is in use";
+
 // =============================================================================
 // Tests
 // =============================================================================

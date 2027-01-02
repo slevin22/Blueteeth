@@ -22,6 +22,7 @@ const { isOlder } = await import('../web/pages/nodes.js');
 const { ends, joined } = await import('../web/ends.js');
 const { readOn, readToEnd } = await import('../web/node-logs.js');
 const { createBackend } = await import('../web/demo.js');
+const { micNotes } = await import('../web/pages/devices.js');
 
 test('versions are compared by number', () => {
   assert.equal(isOlder('0.9.0', '0.11.0'), true);
@@ -98,4 +99,17 @@ test('a long software node’s log begins with a whole line', async () => {
   assert.ok(log.lines.every((l) => l.text === 'a line of it'));
   assert.equal(log.end, text.length);
   assert.equal((await readToEnd(fileOf(text, 65_536), 0)).text, text, 'its parts join up');
+});
+
+test('a microphone is blocked on Windows, and says so', () => {
+  const st = { computers: { this: { id: 'me' } }, service: { carries_microphone: false }, nodes: [{ serial: 'N', board: { sound: true, microphone: false } }], devices: [] };
+  const d = { connected: true, node: 'N' };
+  const on = micNotes(st, d, { sound: 'normal', microphone: true });
+  assert.equal(on.blocked, true);
+  assert.match(on.notices[0], /blocked on Windows/);
+  assert.match(on.notices[1], /Pico 2/);
+  assert.equal(micNotes(st, d, { sound: 'normal' }).notices.length, 1);
+  assert.equal(micNotes(st, { ...d, plays_on: 'other', plays_on_name: 'LINUX-PC' }, { sound: 'normal' }).blocked, false, 'another PC sees to itself');
+  const linux = { ...st, service: { carries_microphone: true }, nodes: [{ serial: 'N', board: { sound: true, microphone: true } }] };
+  assert.deepEqual(micNotes(linux, d, { sound: 'normal', microphone: true }).notices, []);
 });

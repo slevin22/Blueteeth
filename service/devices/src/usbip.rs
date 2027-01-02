@@ -228,6 +228,8 @@ pub struct IsoPacket {
     pub offset: u32,
     /// How long it is.
     pub length: u32,
+    /// How much of it there is: for a transfer to the host, maybe less.
+    pub actual: u32,
 }
 
 /// A decoded `CMD_SUBMIT`.
@@ -284,7 +286,7 @@ pub struct SubmitReply {
     pub actual_length: u32,
     /// Data returned to the host by an IN transfer; empty for OUT.
     pub in_data: Vec<u8>,
-    /// The packets of an isochronous OUT transfer, all taken.
+    /// The packets of an isochronous transfer.
     pub packets: Vec<IsoPacket>,
 }
 
@@ -317,6 +319,16 @@ impl SubmitReply {
         Self {
             packets,
             ..Self::out_done(seqnum, length)
+        }
+    }
+
+    /// A successful isochronous IN completion: `data` has what each of
+    /// `packets` actually is, without gaps (Linux `usbip_common.c`,
+    /// `usbip_pad_iso`, puts them where they belong).
+    pub fn iso_data(seqnum: u32, data: Vec<u8>, packets: Vec<IsoPacket>) -> Self {
+        Self {
+            packets,
+            ..Self::with_data(seqnum, data)
         }
     }
 
@@ -606,9 +618,11 @@ pub fn read_command(stream: &mut impl Read) -> Result<Command, UsbipError> {
             let mut packet = [0u8; ISO_PACKET_LEN];
             stream.read_exact(&mut packet)?;
             let mut fields = FieldReader::new(&packet);
+            let (offset, length) = (fields.u32(), fields.u32());
             submit.packets.push(IsoPacket {
-                offset: fields.u32(),
-                length: fields.u32(),
+                offset,
+                length,
+                actual: length,
             });
         }
     }
@@ -637,7 +651,7 @@ pub fn encode_submit_reply(reply: &SubmitReply) -> Vec<u8> {
     for packet in &reply.packets {
         put_u32(&mut out, packet.offset);
         put_u32(&mut out, packet.length);
-        put_u32(&mut out, packet.length); // actual length: all of it
+        put_u32(&mut out, packet.actual);
         put_u32(&mut out, 0); // status
     }
     out
@@ -860,7 +874,11 @@ mod tests {
         let Command::Submit(submit) = read_command(&mut stream).unwrap() else {
             panic!("expected submit");
         };
-        let packet = |offset, length| IsoPacket { offset, length };
+        let packet = |offset, length| IsoPacket {
+            offset,
+            length,
+            actual: length,
+        };
         assert_eq!(submit.packets, [packet(0, 4), packet(4, 2)]);
         assert_eq!(submit.out_data, [1, 2, 3, 4, 5, 6]);
         assert_eq!(stream, &[99], "must not read past the packets");
@@ -871,6 +889,17 @@ mod tests {
         assert_eq!(
             &reply[64..],
             &[0, 0, 0, 4, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 0]
+        );
+
+        let short = IsoPacket {
+            actual: 3,
+            ..packet(0, 4)
+        };
+        let reply = encode_submit_reply(&SubmitReply::iso_data(8, vec![1, 2, 3], vec![short]));
+        assert_eq!(&reply[24..28], &[0, 0, 0, 3]);
+        assert_eq!(
+            &reply[48..],
+            &[1, 2, 3, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 3, 0, 0, 0, 0]
         );
     }
 

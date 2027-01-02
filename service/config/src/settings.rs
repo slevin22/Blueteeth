@@ -648,6 +648,10 @@ pub struct DeviceSettings {
     /// which nodes its pairing is for.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub sound: String,
+    /// Headphones: the PC gets their microphone too, where its USB/IP driver
+    /// can carry one.
+    #[serde(skip_serializing_if = "is_false")]
+    pub microphone: bool,
     /// Where it plays: `default` (`computers.default`), `this`, or a
     /// joined computer's id. Only written when not `default`.
     #[serde(skip_serializing_if = "is_default_computer")]
@@ -1466,6 +1470,7 @@ impl Default for DeviceSettings {
             nintendo_layout: None,
             battery_warning: None,
             sound: String::new(),
+            microphone: false,
             computer: crate::computer_id::DEFAULT.into(),
             handoff: "default".into(),
             room: None,
@@ -1746,6 +1751,12 @@ impl Config {
         if next.sound.is_empty() != current.sound.is_empty() {
             return Err(SettingsError::Value {
                 field: "sound".into(),
+                problem: "is only for devices that play sound".into(),
+            });
+        }
+        if next.microphone && next.sound.is_empty() {
+            return Err(SettingsError::Value {
+                field: "microphone".into(),
                 problem: "is only for devices that play sound".into(),
             });
         }

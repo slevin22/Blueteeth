@@ -166,6 +166,8 @@ than its layout is an error.
 | `0xC3` | `AUDIO_VOLUME` | either | 1 (firmware 0.24.0, §25) |
 | `0xC4` | `AUDIO_STATUS` | node → service | 1 (firmware 0.24.0, §25) |
 | `0xC5` | `AUDIO_CALL` | service → node | 1 (firmware 0.27.0, §25) |
+| `0xC6` | `AUDIO_MIC` | either | 1 (firmware 0.28.0, §25) |
+| `0xC7` | `AUDIO_VOICE` | either | 1 (firmware 0.28.0, §25) |
 | `0xC8` | `TV_SET` | service → node | 1 (firmware 0.25.0, §26) |
 | `0xC9` | `TV_INPUT` | service → node | 1 (firmware 0.25.0, §26) |
 | `0xCA` | `TV_STATUS` | node → service | 1 (firmware 0.25.0, §26) |
@@ -199,6 +201,7 @@ do. Sent after every `HELLO`.
                     bit 2: plays sound on Bluetooth headphones (§25, firmware 0.24.0)
                     bit 3: can be a TV box's remote (§26, firmware 0.25.0)
                     bit 4: can be a Bluetooth controller (§27, firmware 0.26.0)
+                    bit 5: opens the microphone of headphones (§25, firmware 0.28.0)
 1  1  name_len      at most 64
 2  …  name          the Pico SDK's board name (PICO_BOARD), ASCII:
                     pimoroni_pico_plus2_w_rp2350, pico2_w or pico_w; on an ESP32
@@ -1752,7 +1755,7 @@ project yet. The first Switch isn't known to wake for anything like it.
 ## 25. Sound (firmware 0.24.0)
 
 A node that sets bit 2 of `NODE_BOARD`'s features plays sound on Bluetooth headphones and speakers (A2DP, SBC). The
-service encodes; the node only passes packets on. There are no microphones.
+service encodes; the node only passes packets on.
 
 **Which devices.** `PAIR` with flag `0x01` pairs a Classic device as one that plays sound. The service sets it for what
 says so in its class of device, and only to a node that can. Once paired, the device's own class tells the node, so it
@@ -1807,6 +1810,26 @@ service: it was changed on the device.
 they are dropped, so the node chosen for them calls them, for up to 5 seconds. Only if they are paired here, no other
 plays here and no pairing runs. There is no answer: `DEV_CONNECTED` follows if they came. The radio does little else
 during a call, so the service calls at most 4 times, 12 seconds apart.
+
+**`AUDIO_MIC`** (`0xC6`, either way, firmware 0.28.0; feature bit 5): dev u8, state u8, reason u8. The microphone of
+headphones, over a Hands-Free voice link beside the sound (mSBC, 16 kHz, one channel; no other kind). To the node:
+state 1 opens it, 0 closes it, reason 0. To the service, whenever it changes:
+
+```text
+state   0 closed, 1 opening, 2 open, 3 refused
+reason  of 3: 1 the radio's patch doesn't fit, 2 the headphones don't open one, 3 only the older kind (CVSD),
+        4 it ended by itself or went silent
+```
+
+Headphones play one or the other, so `AUDIO_DATA` is dropped from state 1 on, until it's closed or refused. Packets of
+sound are numbered anew then. The node tries 3 times, and a `SYNC` closes it. The radio of a Pico 2 needs a patch for
+voice links, loaded when one is first asked for. The radio may still crash, which takes every connection with it: the
+node notices within a second, says so in a `LOG` and restarts.
+
+**`AUDIO_VOICE`** (`0xC7`, either way, while it's open): dev u8, number u16, damaged u8 (1: on the air), 60 bytes: 7.5 ms
+as the voice link carries it (`0x01`, a sequence byte, 57 bytes of mSBC, a byte of nothing). To the node, its first two
+bytes are ignored: the node sets them. To the service, a frame may begin anywhere, as some radios cut them up. The node
+plays silence when it has none, and keeps 3 waiting (22 ms).
 
 The counts go up from the connection's start and wrap round. Input goes first at both ends: a server that has more
 than a few `AUDIO_DATA` waiting for a node drops the oldest.

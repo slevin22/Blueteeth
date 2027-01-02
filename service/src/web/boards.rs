@@ -429,6 +429,7 @@ impl Shared {
                 sdk,
                 updates,
                 sound,
+                microphone: features & crate::tunnel::message::NODE_BOARD_MIC != 0,
                 tv: features & crate::tunnel::message::NODE_BOARD_TV != 0,
                 pad: features & crate::tunnel::message::NODE_BOARD_PAD != 0,
             },

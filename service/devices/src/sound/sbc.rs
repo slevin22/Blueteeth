@@ -14,10 +14,17 @@ use crate::tunnel::message::AudioFormat;
 // Constants
 // =============================================================================
 
-const SUBBANDS: usize = 8;
+pub(super) const SUBBANDS: usize = 8;
 const SYNC: u8 = 0x9C;
+/// The same of mSBC, whose next two bytes are 0 (HFP 1.7.1, appendix A).
+pub(super) const SPEECH_SYNC: u8 = 0xAD;
 /// What the ear hears less of, by subband, at 44.1 and 48 kHz (table 12.17).
 const LOUDNESS: [i32; SUBBANDS] = [-4, 0, 0, 0, 0, 0, 1, 2];
+/// The same at 16 kHz.
+const LOUDNESS_SPEECH: [i32; SUBBANDS] = [-2, 0, 0, 0, 0, 0, 0, 1];
+/// What every frame of mSBC is made of.
+const SPEECH_BLOCKS: usize = 15;
+const SPEECH_BITPOOL: u8 = 26;
 /// More than this is wasted on SBC ("high quality", table 4.7).
 const BEST_BITPOOL: u8 = 53;
 const MAX_BLOCKS: usize = 16;
@@ -42,8 +49,9 @@ pub struct Encoder {
     blocks: usize,
     by_loudness: bool,
     bitpool: u8,
-    /// The frame header's first byte after the sync word.
-    header: u8,
+    loudness: [i32; SUBBANDS],
+    /// A frame's first bytes: the sync word and the two after it.
+    header: [u8; 3],
     /// Each channel's last 80 samples, the newest first.
     past: [[f32; 80]; 2],
     /// The filter's cosines, by subband.
@@ -101,21 +109,32 @@ impl Encoder {
         {
             return None;
         }
-        let mut cosines = [[0.0; 16]; SUBBANDS];
-        for (sb, row) in cosines.iter_mut().enumerate() {
-            for (k, cosine) in row.iter_mut().enumerate() {
-                *cosine = ((sb as f32 + 0.5) * (k as f32 - 4.0) * PI / 8.0).cos();
-            }
-        }
+        let about = rate << 6 | blocks << 4 | mode << 2 | format.allocation << 1 | 1;
         Some(Self {
             channels,
             blocks: usize::from(format.blocks),
             by_loudness: format.allocation == 0,
             bitpool,
-            header: rate << 6 | blocks << 4 | mode << 2 | format.allocation << 1 | 1,
+            loudness: LOUDNESS,
+            header: [SYNC, about, bitpool],
             past: [[0.0; 80]; 2],
-            cosines,
+            cosines: cosines(),
         })
+    }
+
+    /// For mSBC, which voice links carry (HFP 1.7.1, appendix A).
+    #[must_use]
+    pub fn speech() -> Self {
+        Self {
+            channels: Channels::Mono,
+            blocks: SPEECH_BLOCKS,
+            by_loudness: true,
+            bitpool: SPEECH_BITPOOL,
+            loudness: LOUDNESS_SPEECH,
+            header: [SPEECH_SYNC, 0, 0],
+            past: [[0.0; 80]; 2],
+            cosines: cosines(),
+        }
     }
 
     /// Samples of each channel in a frame.
@@ -173,7 +192,7 @@ impl Encoder {
         };
         let bits = self.allocate(&scales);
 
-        out.extend_from_slice(&[SYNC, self.header, self.bitpool]);
+        out.extend_from_slice(&self.header);
         let crc_at = out.len();
         out.push(0);
         let mut writer = Bits::new(out);
@@ -186,8 +205,9 @@ impl Encoder {
             }
         }
         // Whole bytes so far: 8 subbands of 4 bits.
-        let crc = crc([self.header, self.bitpool]
-            .into_iter()
+        let crc = crc(self.header[1..]
+            .iter()
+            .copied()
             .chain(writer.out.iter().skip(crc_at + 1).copied()));
         for block in 0..self.blocks {
             for (channel, of_channel) in samples.iter().take(count).enumerate() {
@@ -236,8 +256,14 @@ impl<'a> Bits<'a> {
     }
 }
 
+/// The analysis filter's, by subband (§12.7.1).
+fn cosines() -> [[f32; 16]; SUBBANDS] {
+    let cosine = |sb: usize, k: usize| ((sb as f32 + 0.5) * (k as f32 - 4.0) * PI / 8.0).cos();
+    std::array::from_fn(|sb| std::array::from_fn(|k| cosine(sb, k)))
+}
+
 /// The check over a frame's header and scale factors (§12.5.2.3).
-fn crc(bytes: impl Iterator<Item = u8>) -> u8 {
+pub(super) fn crc(bytes: impl Iterator<Item = u8>) -> u8 {
     bytes.fold(0x0F, |crc, byte| {
         (0..8).fold(crc ^ byte, |crc, _| {
             if crc & 0x80 == 0 {
@@ -324,7 +350,7 @@ impl Encoder {
     }
 
     /// How many bits each subband's samples get (§12.6.3).
-    fn allocate(&self, scales: &[[u8; SUBBANDS]; 2]) -> [[u32; SUBBANDS]; 2] {
+    pub(super) fn allocate(&self, scales: &[[u8; SUBBANDS]; 2]) -> [[u32; SUBBANDS]; 2] {
         let mut need = [[0_i32; SUBBANDS]; 2];
         for (need, scales) in need.iter_mut().zip(scales) {
             for (sb, scale) in scales.iter().enumerate() {
@@ -333,7 +359,7 @@ impl Encoder {
                 } else if *scale == 0 {
                     -5
                 } else {
-                    let loud = i32::from(*scale) - LOUDNESS[sb];
+                    let loud = i32::from(*scale) - self.loudness[sb];
                     if loud > 0 {
                         loud / 2
                     } else {
@@ -457,7 +483,7 @@ mod tests {
     /// channel's `past`.
     fn decode(encoder: &Encoder, frame: &[u8], past: &mut [[f32; 160]; 2]) -> Vec<[f32; 2]> {
         assert_eq!(frame.len(), encoder.frame_len());
-        assert_eq!(frame[..3], [SYNC, encoder.header, encoder.bitpool]);
+        assert_eq!(frame[..3], encoder.header);
         let joint = encoder.channels == Channels::Joint;
         let checked = 4 + usize::from(joint) + SUBBANDS;
         let covered = frame[1..3].iter().chain(&frame[4..checked]).copied();

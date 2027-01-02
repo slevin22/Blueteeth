@@ -59,6 +59,8 @@ const MAX_POWER_UNIT_MA: u16 = 2;
 /// Endpoint type for sound the device takes at the host's pace: isochronous,
 /// adaptive (USB 2.0 §9.6.6, `bmAttributes`).
 const ENDPOINT_ISO_ADAPTIVE: u8 = 0x09;
+/// For sound the device gives at its own pace: isochronous, asynchronous.
+const ENDPOINT_ISO_ASYNCHRONOUS: u8 = 0x05;
 
 /// Endpoint transfer type for interrupt endpoints (USB 2.0 §9.6.6, `bmAttributes`).
 pub const ENDPOINT_INTERRUPT: u8 = 0x03;
@@ -284,17 +286,22 @@ impl ConfigurationBuilder {
         self
     }
 
-    /// Adds an endpoint for sound from the host: a packet of up to
+    /// Adds an endpoint for sound, from the host or (by `address`) to it: a packet of up to
     /// `max_packet_size` bytes each millisecond at high speed, which is every
     /// 8 microframes (USB 2.0 §9.6.6), with the two fields an Audio 1.0
     /// endpoint has more (USB Audio 1.0 §4.6.1.1).
     pub fn sound_endpoint(mut self, address: u8, max_packet_size: u16) -> Self {
         let [size_lo, size_hi] = max_packet_size.to_le_bytes();
+        let kind = if address & ENDPOINT_DIR_IN == 0 {
+            ENDPOINT_ISO_ADAPTIVE
+        } else {
+            ENDPOINT_ISO_ASYNCHRONOUS
+        };
         self.body.extend_from_slice(&[
             9,
             descriptor_type::ENDPOINT,
             address,
-            ENDPOINT_ISO_ADAPTIVE,
+            kind,
             size_lo,
             size_hi,
             4, // bInterval: 2^(4-1) microframes

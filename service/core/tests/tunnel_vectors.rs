@@ -6,9 +6,9 @@
 
 use blueteeth_core::tunnel::frame::{Frame, Reader};
 use blueteeth_core::tunnel::message::{
-    light, setting, DevConnected, HandoffOverride, Hello, IdSource, Message, NodeIdentity,
-    NodeSetting, PadIdentity, PadLink, PadSet, ReplyStatus, ScanResult, Transport, TvSet, TvState,
-    UnknownDevice, MAX_HANDOFF_OVERRIDES, PAD_ANSWER,
+    light, setting, DevConnected, HandoffOverride, Hello, IdSource, Message, MicState,
+    NodeIdentity, NodeSetting, PadIdentity, PadLink, PadSet, ReplyStatus, ScanResult, Transport,
+    TvSet, TvState, UnknownDevice, MAX_HANDOFF_OVERRIDES, PAD_ANSWER,
 };
 
 const VECTORS: &str = include_str!("../../../protocol/vectors.txt");
@@ -452,6 +452,18 @@ fn sound_vectors_decode_to_the_documented_fields() {
     assert_eq!((status.late, status.empty), (2, 3));
     let address = [0x28, 0xCD, 0xC1, 0, 0, 0xB1];
     assert_eq!(decode("audio_call"), Message::AudioCall { address });
+    let state = MicState::Refused(3);
+    assert_eq!(decode("audio_mic"), Message::AudioMic { dev: 2, state });
+    let Message::AudioVoice {
+        number,
+        damaged,
+        data,
+        ..
+    } = decode("audio_voice")
+    else {
+        panic!("another message");
+    };
+    assert_eq!((number, damaged, data[2]), (0x0102, true, 0xAD));
     let uneven = [2, 2, 1, 2, 0x9C, 0xBD, 0x35];
     assert!(Message::decode(0xC2, &uneven).is_err());
 

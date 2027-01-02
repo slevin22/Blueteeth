@@ -1,7 +1,7 @@
 //! One node's session: from its open tunnel until it's gone. Messages go
 //! both ways between the node, its devices here and the window.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::error::Error;
 use std::net::SocketAddrV4;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,8 +30,8 @@ use blueteeth::touchpad;
 use blueteeth::tunnel::input::INPUT_FIRMWARE;
 use blueteeth::tunnel::link::{self, LinkReader, LinkWriter};
 use blueteeth::tunnel::message::{
-    kind, AudioFormat, AudioStatus, DevConnected, Hello, Message, MessageError, PadLink, PadState,
-    ReplyStatus, SlotInfo, WifiNetwork, SLOT_USB,
+    kind, AudioFormat, AudioStatus, DevConnected, Hello, Message, MessageError, MicState, PadLink,
+    PadState, ReplyStatus, SlotInfo, WifiNetwork, SLOT_USB,
 };
 use blueteeth::web::devtools::IDENTIFY_FOR;
 
@@ -155,7 +155,7 @@ impl Waited {
 
     fn take(&mut self, message: Message) {
         match message {
-            Message::AudioData { .. } => {
+            Message::AudioData { .. } | Message::AudioVoice { .. } => {
                 if self.sound.len() == MAX_SOUND {
                     self.sound.pop_front();
                 }
@@ -306,6 +306,7 @@ fn run_session(
         allowed: Vec::new(),
         remembering: HashMap::new(),
         sounds: HashMap::new(),
+        mics: HashSet::new(),
         requests: ReportRequests::default(),
         later: Later::default(),
         latency: HashMap::new(),
@@ -401,6 +402,8 @@ struct Session<'a> {
     /// What the headphones here take, and how loud they are: for where they
     /// play next, as their node says it once.
     sounds: HashMap<u8, AudioFormat>,
+    /// Those whose microphone is open, or about to be.
+    mics: HashSet<u8>,
     requests: ReportRequests,
     later: Later,
     latency: HashMap<u8, DeviceLatency>,

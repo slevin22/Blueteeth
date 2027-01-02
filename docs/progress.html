@@ -143,12 +143,14 @@ const todo=[
 ["low", "2027-01-01", "A basic Android app around the window’s own pages: its own icon, full screen, no certificate warning after scanning a code once, and it stays signed in. Home network only. Needs a little Kotlin and a signing key"],
 ["medium", "2027-01-01", "A basic iPhone and iPad app around the window’s own pages. It can’t be built on Windows: it needs a Mac or a rented one, and a paid Apple developer account to share it"],
 ["medium", "2026-12-29", "Bluetooth remote controls (TV and media remotes) on PCs"],
-["high", "2026-12-31", "Microphones on Bluetooth headsets: after a fixed Windows driver. Listening is built"],
+["low", "2027-01-02", "Microphones of headphones on Windows PCs: once usbip-win2 has its fix for issue 209 in a release. Blocked until then; on Linux they are built"],
 ["medium", "2026-12-31", "Wake the first Switch too: a different, undocumented call that ordinary Bluetooth chips can’t send. A demo exists for the original ESP32 only, so it would need such a board near the Switch. First step: try that call on a real Switch"],
 ["medium", "2026-12-17", "“Sign in on this PC too” (without SAML)"],
 ["low", "2026-12-17", "RGB and dimmable lights on ESP32 boards"]];
 // [day, 1 if it waits to be tried, what]
 const done=[
+["2027-01-02", 1, "The microphone of Bluetooth headphones, on Linux PCs: an admin turns it on, on their page. Blocked on Windows, with a notice, as a fault in its USB/IP driver can crash the PC. Needs a Pico 2 board with node firmware 0.28.0. Not in a release yet"],
+["2027-01-02", 1, "Headphones have a Lowest delay: about 65 ms less than Normal, for nodes on USB. Not in a release yet"],
 ["2027-01-02", 1, "Headphones no longer stutter through a Pico 2 node: its radio now puts sound before its other work. A test firmware went from a quarter of the sound sent in time to all of it. Needs node firmware 0.27.2. Not in a release yet"],
 ["2027-01-02", 0, "The Pair page clears its list when you choose another node under Where to look, on every server. Before, Pair could ask a node that had never heard the device. Not in a release yet"],
 ["2027-01-02", 0, "A Home Assistant command sent just as its broker drops the connection runs once it’s back, if that takes no more than about a minute, and never twice. An automation of your own that publishes a command needs qos: 1. Not in a release yet"],
@@ -706,6 +708,8 @@ addEventListener('hashchange',tab);tab();
 // Newest first. An id never changes: the log and deletions are kept under it. why: what Claude is needed for; claude: Claude
 // can do it without the owner, and how.
 const tests=[
+{"id": "headphones-microphone-linux", "title": "Microphone of headphones on a Linux PC (node firmware 0.28.0)", "how": "Not in a release yet, and not for Windows. Needs a Pico 2 or Pimoroni node and a PC with Linux that the headphones play on. First use the node as usual for a while with the microphone off: the firmware starts its radio differently. Then turn the microphone on, on the headphones’ page, and record for a minute: is the voice clear, and does good sound come back after? Note whether the node restarts, or controllers on it stutter."},
+{"id": "sound-lowest-delay", "title": "Headphones with the Lowest delay", "how": "Not in a release yet. Through a node on USB, set Delay to Lowest on the headphones’ page and play a video and a game for five minutes. Note dropouts, and whether a controller on the same node stutters."},
 {"id": "sound-first-0-27-2", "title": "Headphones without stutter (node firmware 0.27.2)", "how": "Not in a release yet. Play music for ten minutes through the USB node, then through a Wi-Fi node. Then play with a controller on the same node as the headphones: note whether the controller gets slower while sound plays."},
 {"id": "pair-during-search", "title": "Pair headphones during a search (node firmware 0.27.1)", "how": "Not in a release yet. Put the headphones in pairing mode. On the Pair page choose the software node under Where to look, start a search and press Pair as soon as they show up, while it is still searching. They should pair within a few seconds."},
 {"id": "software-node-logs", "title": "A software node’s own log in the window", "how": "Update every server first. On any server, open Diagnose → Log and pick a software node of another server under Software nodes. Its text should show within a few seconds. Then press Save from all servers and see that the file has it under Software nodes’ own logs."},

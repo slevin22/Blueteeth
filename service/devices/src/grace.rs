@@ -195,6 +195,18 @@ fn retarget(message: Message, dev: u8) -> Message {
             data,
         },
         Message::AudioVolume { volume, .. } => Message::AudioVolume { dev, volume },
+        Message::AudioMic { state, .. } => Message::AudioMic { dev, state },
+        Message::AudioVoice {
+            number,
+            damaged,
+            data,
+            ..
+        } => Message::AudioVoice {
+            dev,
+            number,
+            damaged,
+            data,
+        },
         other => other,
     }
 }

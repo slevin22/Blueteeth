@@ -691,3 +691,24 @@ fn logs_and_diagnostics_are_passed_on_and_nothing_else_new() {
     assert_eq!(other.status, 502, "not connected");
     assert_eq!(get("/api/v1/logs/nodes/..%2Fsecrets").status, 404);
 }
+
+#[test]
+fn only_an_admin_turns_a_microphone_on() {
+    const PATH: &str = "/api/v1/devices/AA:BB:CC:DD:EE:FF";
+    let w = lan_window();
+    let peer: IpAddr = PHONE.parse().unwrap();
+    let ask = |role, patch| {
+        let cookie = signed_in_as(&w, role);
+        let headers = [LAN_ORIGIN, ("Cookie", cookie.as_str())];
+        answer(w.handle_lan(&lan_request("PATCH", PATH, &headers, patch), peer))
+    };
+    let on = r#"{"microphone": true}"#;
+    let refused = ask(lan::Role::Operator, on);
+    assert_eq!(refused.status, 403);
+    assert!(body(&refused).to_string().contains("microphone"));
+    assert_ne!(
+        ask(lan::Role::Operator, r#"{"microphone": false}"#).status,
+        403
+    );
+    assert_ne!(ask(lan::Role::Admin, on).status, 403);
+}

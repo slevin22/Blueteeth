@@ -138,7 +138,9 @@ PC each plays on, its node and signal, and search, filters and groups above it](
   most keyboards and mice.
 - **It isn't made for walking while you play.** A device moves to another room's node when it reconnects.
   Moving it mid-game is experimental and off by default.
-- **Headphones only play:** no microphones, and sound lags by 200 to 300 ms. Not yet tested on hardware.
+- **Headphones lag** by 200 to 300 ms, which video players make up for and games don't.
+- **Their microphones are blocked on Windows:** a fault in its USB/IP driver can crash the PC. On Linux
+  they need a Pico 2 board, and haven't been tried on hardware.
 - **Wi-Fi nodes depend on your Wi-Fi.** For the steadiest input, use USB.
 - **Hisense TVs from about 2022** with its own system (VIDAA) mostly let no other app in.
 - **Security trade-offs:** using the window from other devices opens an HTTPS port on your network, and a node
@@ -192,6 +194,8 @@ Bluetooth and Wi-Fi libraries it needs. Version 0.1.0 was released under the MIT
 - **BTstack**, the nodes' Bluetooth library, is free for non-commercial use only, except on
   Raspberry Pi's chips. So the ESP32 firmware and the software node are for personal,
   non-commercial use only. The Pico firmware isn't limited this way.
+- **cyw43439-btpatch**, which the Pico 2 firmware loads into its radio for microphones, is Apache 2.0
+  licensed (`firmware/third_party/cyw43439-btpatch`).
 - **Realtek's firmware**, for the PC-adapter node, ships unmodified from linux-firmware under
   Realtek's licence: binary redistribution only, with its notice. Its patent licence covers only
   use with an open-source operating system.

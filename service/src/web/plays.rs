@@ -281,6 +281,38 @@ impl Shared {
         }
     }
 
+    /// Refuses the microphone of the device at `address` if it plays on this
+    /// PC, or is to, and that can't carry one
+    /// ([`crate::attach_driver::carries_microphone`]). Another server of the
+    /// cluster sees to itself: it leaves the microphone out.
+    ///
+    /// # Errors
+    /// [`Refused`], 409, with why.
+    pub(super) fn check_microphone(
+        &self,
+        address: &str,
+        patch: &serde_json::Value,
+    ) -> Result<(), Refused> {
+        if crate::attach_driver::carries_microphone() {
+            return Ok(());
+        }
+        let set = self.config().device(address).computer;
+        let computer = patch["computer"].as_str().unwrap_or(&set);
+        let computer = if computer == crate::computers::DEFAULT {
+            self.config().settings.computers.default.clone()
+        } else {
+            computer.to_owned()
+        };
+        let here = computer == crate::computers::THIS || computer == self.computers().own_id();
+        if !here {
+            return Ok(());
+        }
+        Err(super::pairing::refused(
+            409,
+            crate::attach_driver::NO_MICROPHONE,
+        ))
+    }
+
     /// Refuses `computer` (a server's id, `this` or `default`) as a place to
     /// play if it plays no devices.
     ///

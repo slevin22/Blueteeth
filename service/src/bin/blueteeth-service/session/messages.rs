@@ -249,7 +249,9 @@ impl Session<'_> {
             Ok(
                 message @ (Message::AudioFormat(_)
                 | Message::AudioVolume { .. }
-                | Message::AudioStatus(_)),
+                | Message::AudioStatus(_)
+                | Message::AudioMic { .. }
+                | Message::AudioVoice { .. }),
             ) => self.sound(message),
             Ok(
                 Message::UpdateReady { .. }
@@ -390,6 +392,7 @@ impl Session<'_> {
             self.waiting.clear();
             self.allowed.clear();
             self.sounds.clear();
+            self.mics.clear();
             let mut held: Vec<u8> = self
                 .presenting
                 .devices
@@ -553,6 +556,7 @@ impl Session<'_> {
         let (node, options) = (self.node, self.options);
         self.allowed.retain(|d| d.dev != dev);
         self.sounds.remove(&dev);
+        self.mics.remove(&dev);
         if let Some((held, pairing)) = self.remembering.remove(&dev) {
             warn!(
                 "node {node} dev {dev}: {} went (reason 0x{reason:02x}) before it \
@@ -673,12 +677,14 @@ impl Session<'_> {
         }
     }
 
-    /// Headphones are ready for sound, were made louder or quieter, or their
-    /// node says how it goes: for where they play, and the window.
+    /// Headphones are ready for sound, were made louder or quieter, are heard,
+    /// or their node says how it goes: for where they play, and the window.
     fn sound(&mut self, message: Message) {
         let (node, options) = (self.node, self.options);
         let (Message::AudioFormat(AudioFormat { dev, .. })
         | Message::AudioVolume { dev, .. }
+        | Message::AudioMic { dev, .. }
+        | Message::AudioVoice { dev, .. }
         | Message::AudioStatus(AudioStatus { dev, .. })) = message
         else {
             return;
@@ -692,13 +698,31 @@ impl Session<'_> {
                     format.volume = Some(volume);
                 }
             }
+            Message::AudioMic {
+                state: MicState::Opening | MicState::Open,
+                ..
+            } => {
+                self.mics.insert(dev);
+            }
+            Message::AudioMic { .. } => {
+                self.mics.remove(&dev);
+            }
             _ => {}
         }
-        options.shared.model().device_sound(node, dev, &message);
+        if !matches!(message, Message::AudioVoice { .. }) {
+            options.shared.model().device_sound(node, dev, &message);
+        }
         if let Some((_, Converter::Sound(card))) = self.presenting.devices.get(&dev) {
             match message {
                 Message::AudioFormat(format) => card.format(format),
                 Message::AudioVolume { volume, .. } => card.volume_changed(volume),
+                Message::AudioMic { state, .. } => card.microphone(state),
+                Message::AudioVoice {
+                    number,
+                    damaged,
+                    data,
+                    ..
+                } => card.heard(number, damaged, &data),
                 _ => {}
             }
             return;
@@ -716,6 +740,10 @@ impl Session<'_> {
                 playing: false,
                 keep_ms: 0,
             });
+            if self.mics.remove(&dev) {
+                let state = MicState::Closed;
+                let _ = self.outputs.send(Message::AudioMic { dev, state });
+            }
             self.sound(Message::AudioFormat(format));
         }
     }

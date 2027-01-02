@@ -154,6 +154,9 @@ impl Window {
         if !lan::role_allows(role, &request.method, path) {
             return Err(error(403, lan::role_refusal(role)));
         }
+        if role != lan::Role::Admin && opens_microphone(request) {
+            return Err(error(403, "Only an admin can turn a microphone on."));
+        }
         Ok(Some(id))
     }
 
@@ -219,4 +222,12 @@ impl Window {
         }
         ok(&json!({ "token": self.tokens.everyone }))
     }
+}
+
+/// Whether `request` turns the microphone of headphones on: others near them
+/// can be heard then.
+fn opens_microphone(request: &Incoming) -> bool {
+    request.method == "PATCH"
+        && serde_json::from_slice::<serde_json::Value>(&request.body)
+            .is_ok_and(|patch| patch["microphone"] == true)
 }

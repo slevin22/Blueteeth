@@ -488,6 +488,18 @@ fn with_dev(message: Message, dev: u8) -> Option<Message> {
         Message::AudioFormat(format) => Message::AudioFormat(AudioFormat { dev, ..format }),
         Message::AudioStatus(status) => Message::AudioStatus(AudioStatus { dev, ..status }),
         Message::AudioVolume { volume, .. } => Message::AudioVolume { dev, volume },
+        Message::AudioMic { state, .. } => Message::AudioMic { dev, state },
+        Message::AudioVoice {
+            number,
+            damaged,
+            data,
+            ..
+        } => Message::AudioVoice {
+            dev,
+            number,
+            damaged,
+            data,
+        },
         Message::AudioPlay {
             playing, keep_ms, ..
         } => Message::AudioPlay {
@@ -1706,7 +1718,9 @@ impl Computers {
             | Message::GetReport { dev, .. }
             | Message::AudioPlay { dev, .. }
             | Message::AudioData { dev, .. }
-            | Message::AudioVolume { dev, .. } => Some(*dev),
+            | Message::AudioVolume { dev, .. }
+            | Message::AudioMic { dev, .. }
+            | Message::AudioVoice { dev, .. } => Some(*dev),
             Message::DevDrop { .. } => None,
             _ => return Err(Some(1)), // unknown type, as a node says it
         };

@@ -176,8 +176,8 @@ function body(id) {
       ul(
         ['They need a node that plays sound: a ', b('Pico 2'), ' board, or a PC’s own Bluetooth as a node, with firmware 0.24 or newer. A Pico W or an ESP32 can’t. Each such node plays on one pair at a time.'],
         ['They ', b('lag'), ' by 200 to 300 ms, as Bluetooth headphones do. Video players make up for it; games don’t.'],
-        [b('Microphones'), ' don’t work: a headset is headphones only.'],
-        ['On their page in ', go('#/devices', 'Devices'), ': ', b('Plays on'), ' moves them to another PC, and ', b('Delay'), ' sets how much sound the node keeps ready. Choose ', b('Long'), ' if it drops out, such as through a node on Wi-Fi.'],
+        [b('Microphones'), ' are off until an admin turns one on, on its page. They are ', b('blocked on Windows'), ' for now: a fault in its USB/IP driver, usbip-win2, can crash the PC while a program records. On a PC with Linux they need a Pico 2 board with firmware 0.28 or newer. While one is in use, all sound in the headphones is as in a phone call.'],
+        ['On their page in ', go('#/devices', 'Devices'), ': ', b('Plays on'), ' moves them to another PC, and ', b('Delay'), ' sets how much sound the node keeps ready. Choose ', b('Long'), ' if it drops out, such as through a node on Wi-Fi, or ', b('Lowest'), ' on a node on USB for the least lag: about 65 ms less than ', b('Normal'), '.'],
         ['They never move to another node by themselves. In another room, switch them off and on again. They look for the node that answers first, so one out of reach of every node that plays sound doesn’t connect.'],
         [b('Another node'), ': choose it on their page under ', b('Connect through'), ', switched on and near it. That node calls them, and the sound stops for some seconds. If they don’t come, switch them off and on.'],
         ['Their buttons are the PC’s media keys. The PC’s volume sets the headphones’ own, where they let it; changed on the headphones, the PC’s slider stays where it was.']),

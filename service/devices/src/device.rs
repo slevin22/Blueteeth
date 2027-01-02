@@ -225,6 +225,13 @@ pub trait DeviceHandler: Send {
         let _ = (endpoint, data);
     }
 
+    /// A millisecond of sound for the host, on an isochronous IN endpoint:
+    /// asked for when it's due.
+    fn sound_in(&mut self, endpoint: u8) -> Vec<u8> {
+        let _ = endpoint;
+        Vec::new()
+    }
+
     /// The host chose setting `alternate` of `interface`. Returns whether
     /// there is one.
     fn set_interface(&mut self, interface: u8, alternate: u8) -> bool {
@@ -325,13 +332,63 @@ struct PendingUrb {
     max_length: usize,
 }
 
-/// A transfer of sound: done when it would have been played.
+/// A transfer of sound: done when it would have been played, or recorded.
 #[derive(Debug)]
 struct PendingSound {
+    endpoint: u8,
     seqnum: u32,
     length: u32,
     packets: Vec<IsoPacket>,
     due: Instant,
+}
+
+/// Sound one way: its endpoints, the host's transfers in order, and when the
+/// last of them ends.
+#[derive(Debug, Default)]
+struct SoundQueue {
+    endpoints: Vec<u8>,
+    pending: VecDeque<PendingSound>,
+    until: Option<Instant>,
+}
+
+impl SoundQueue {
+    /// Keeps a transfer until its time has passed: that is the clock the
+    /// host plays and records by. `false`: there are too many.
+    fn add(&mut self, endpoint: u8, command: SubmitCommand, now: Instant) -> bool {
+        if self.pending.len() == MAX_PENDING_URBS {
+            return false;
+        }
+        let start = self
+            .until
+            .filter(|until| now.saturating_duration_since(*until) < SOUND_BEHIND)
+            .unwrap_or(now);
+        let packets = u32::try_from(command.packets.len()).unwrap_or(0);
+        let due = start + SOUND_PACKET * packets;
+        self.until = Some(due);
+        self.pending.push_back(PendingSound {
+            endpoint,
+            seqnum: command.seqnum,
+            length: command.transfer_buffer_length,
+            packets: command.packets,
+            due,
+        });
+        true
+    }
+
+    fn take_due(&mut self, now: Instant) -> Option<PendingSound> {
+        self.pending.front().filter(|sound| sound.due <= now)?;
+        self.pending.pop_front()
+    }
+
+    fn unlink(&mut self, seqnum: u32) -> bool {
+        let at = self.pending.iter().position(|s| s.seqnum == seqnum);
+        at.and_then(|at| self.pending.remove(at)).is_some()
+    }
+
+    fn clear(&mut self) {
+        self.pending.clear();
+        self.until = None;
+    }
 }
 
 /// Per-interface HID state the host can set and read back.
@@ -348,10 +405,9 @@ pub struct VirtualDevice {
     active_configuration: u8,
     in_endpoints: HashMap<u8, InEndpointQueue>,
     out_endpoints: Vec<u8>,
-    sound_endpoints: Vec<u8>,
-    /// Sound the host has sent, in order, and when the last of it ends.
-    sound: VecDeque<PendingSound>,
-    sound_until: Option<Instant>,
+    /// Sound the host has sent, and sound it waits for.
+    sound: SoundQueue,
+    recording: SoundQueue,
     /// The setting of each interface that isn't on its first.
     alternates: HashMap<u8, u8>,
     hid_state: HashMap<u8, HidInterfaceState>,
@@ -400,12 +456,17 @@ impl VirtualDevice {
             .filter(|e| !e.is_in())
             .map(|e| e.number())
             .collect();
-        let sound_endpoints = descriptors
-            .configuration
-            .sound_endpoints
-            .iter()
-            .map(|e| e.number())
-            .collect();
+        let sound = |to_host: bool| SoundQueue {
+            endpoints: descriptors
+                .configuration
+                .sound_endpoints
+                .iter()
+                .filter(|e| e.is_in() == to_host)
+                .map(|e| e.number())
+                .collect(),
+            ..SoundQueue::default()
+        };
+        let (sound, recording) = (sound(false), sound(true));
         let hid_state = descriptors
             .report_descriptors
             .iter()
@@ -432,9 +493,8 @@ impl VirtualDevice {
             active_configuration: 0,
             in_endpoints,
             out_endpoints,
-            sound_endpoints,
-            sound: VecDeque::new(),
-            sound_until: None,
+            sound,
+            recording,
             alternates: HashMap::new(),
             hid_state,
             report_ids,
@@ -497,23 +557,27 @@ impl VirtualDevice {
     /// pace ([`Self::take_played`]).
     #[must_use]
     pub fn takes_sound(&self) -> bool {
-        !self.sound_endpoints.is_empty()
+        !self.sound.endpoints.is_empty()
     }
 
-    /// The sound that has ended by `now`, and when the next ends.
+    /// The sound that has ended by `now`, both ways, and when the next ends.
     pub fn take_played(&mut self, now: Instant) -> (Vec<SubmitReply>, Option<Instant>) {
         let mut played = Vec::new();
-        while self.sound.front().is_some_and(|sound| sound.due <= now) {
-            let Some(sound) = self.sound.pop_front() else {
-                break;
-            };
+        while let Some(sound) = self.sound.take_due(now) {
             played.push(SubmitReply::iso_done(
                 sound.seqnum,
                 sound.length,
                 sound.packets,
             ));
         }
-        (played, self.sound.front().map(|sound| sound.due))
+        while let Some(wanted) = self.recording.take_due(now) {
+            played.push(self.recorded(wanted));
+        }
+        let next = [&self.sound, &self.recording]
+            .into_iter()
+            .filter_map(|queue| queue.pending.front().map(|sound| sound.due))
+            .min();
+        (played, next)
     }
 
     /// Handles one `CMD_SUBMIT`. Returns the reply to send now, or `None` if
@@ -530,10 +594,15 @@ impl VirtualDevice {
             Some(self.control(&command))
         } else {
             match command.direction {
+                Direction::In if self.recording.endpoints.contains(&endpoint) => {
+                    let seqnum = command.seqnum;
+                    let kept = self.recording.add(endpoint, command, Instant::now());
+                    (!kept).then(|| SubmitReply::stall(seqnum))
+                }
                 Direction::In => {
                     self.queue_in(endpoint, command.seqnum, command.transfer_buffer_length)
                 }
-                Direction::Out if self.sound_endpoints.contains(&endpoint) => {
+                Direction::Out if self.sound.endpoints.contains(&endpoint) => {
                     self.sound_out(endpoint, command, Instant::now())
                 }
                 Direction::Out => Some(self.interrupt_out(endpoint, &command)),
@@ -587,8 +656,7 @@ impl VirtualDevice {
                 return true;
             }
         }
-        let sound = self.sound.iter().position(|s| s.seqnum == seqnum);
-        sound.and_then(|at| self.sound.remove(at)).is_some()
+        self.sound.unlink(seqnum) || self.recording.unlink(seqnum)
     }
 
     /// The host has gone: [`reset`](Self::reset), and the device stops what
@@ -607,7 +675,7 @@ impl VirtualDevice {
         }
         self.completed.clear();
         self.sound.clear();
-        self.sound_until = None;
+        self.recording.clear();
         self.alternates.clear();
         self.active_configuration = 0;
     }
@@ -648,8 +716,21 @@ impl VirtualDevice {
         SubmitReply::out_done(command.seqnum, command.transfer_buffer_length)
     }
 
-    /// Hands the sound on at once and keeps the transfer until its time has
-    /// passed: that is the clock the host plays by.
+    /// What the device has for a transfer that is due.
+    fn recorded(&mut self, wanted: PendingSound) -> SubmitReply {
+        let (mut data, mut packets) = (Vec::new(), wanted.packets);
+        for packet in &mut packets {
+            let sound = truncated(
+                self.handler.sound_in(wanted.endpoint),
+                packet.length as usize,
+            );
+            packet.actual = u32::try_from(sound.len()).unwrap_or(0);
+            data.extend_from_slice(&sound);
+        }
+        SubmitReply::iso_data(wanted.seqnum, data, packets)
+    }
+
+    /// Hands the sound on at once; its transfer ends later.
     fn sound_out(
         &mut self,
         endpoint: u8,
@@ -667,23 +748,9 @@ impl VirtualDevice {
         }
         self.handler.sound_out(endpoint, &data);
 
-        if self.sound.len() == MAX_PENDING_URBS {
-            return Some(SubmitReply::stall(command.seqnum));
-        }
-        let start = self
-            .sound_until
-            .filter(|until| now.saturating_duration_since(*until) < SOUND_BEHIND)
-            .unwrap_or(now);
-        let packets = u32::try_from(command.packets.len()).unwrap_or(0);
-        let due = start + SOUND_PACKET * packets;
-        self.sound_until = Some(due);
-        self.sound.push_back(PendingSound {
-            seqnum: command.seqnum,
-            length: command.transfer_buffer_length,
-            packets: command.packets,
-            due,
-        });
-        None
+        let seqnum = command.seqnum;
+        let kept = self.sound.add(endpoint, command, now);
+        (!kept).then(|| SubmitReply::stall(seqnum))
     }
 
     // -------------------------------------------------------------------------

@@ -288,6 +288,7 @@ $notices = [ordered]@{
     'Raspberry Pi Pico SDK'                       = "$sdk\LICENSE.TXT"
     'cyw43-driver (Pico)'                         = "$sdk\lib\cyw43-driver\LICENSE"
     'cyw43-driver, on Raspberry Pi hardware'      = "$sdk\lib\cyw43-driver\LICENSE.RP"
+    'cyw43439-btpatch (Pico 2)'                   = "$PSScriptRoot\..\firmware\third_party\cyw43439-btpatch\LICENSE"
     'TinyUSB (Pico)'                              = "$sdk\lib\tinyusb\LICENSE"
     'lwIP'                                        = "$($libs['LWIP'])\COPYING"
     'Mbed TLS'                                    = "$sdk\lib\mbedtls\LICENSE"

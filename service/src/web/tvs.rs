@@ -1014,6 +1014,7 @@ mod tests {
             sdk: "pico2_w".into(),
             updates: true,
             sound: false,
+            microphone: false,
             tv: true,
             pad: false,
         };

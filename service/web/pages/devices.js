@@ -14,7 +14,7 @@ import { profiles, mapText, editProfile } from './buttons.js';
 import { KIND, ROOM } from '../rooms.js';
 import { throughPick, wishLine, roomPicker } from '../places.js';
 import { deviceTable, closeButton } from './devtable.js';
-import { spent, batteryText, ownChoicePcs, playerOn, nodeOf, playsAt, playsElsewhere, h, s, group, choose, notice, savedBadge, note, icon, dbm, signalText, pct, num, devLabel, nodeName, visibleDevices, slotOf, isJoyCon, isSound, weakPct, idleServers, weakLevel, realNodes, confirmBox, errorLine, places as otherPlaces, isPlace, removedPlace, cantPlayOn, placeName, seatWait, isConsole } from '../dom.js';
+import { nodeBySerial, spent, batteryText, ownChoicePcs, playerOn, nodeOf, playsAt, playsElsewhere, h, s, group, choose, notice, savedBadge, note, icon, dbm, signalText, pct, num, devLabel, nodeName, visibleDevices, slotOf, isJoyCon, isSound, weakPct, idleServers, weakLevel, realNodes, confirmBox, errorLine, places as otherPlaces, isPlace, removedPlace, cantPlayOn, placeName, seatWait, isConsole } from '../dom.js';
 
 // In a cluster: which server the device connects through (its node's), when it isn't this one.
 function viaServer(st, d) {
@@ -269,6 +269,35 @@ function soundText(d) {
   return d.sound.kbit_s == null ? 'Can’t play' : SOUND_STATE[d.sound.state] || '—';
 }
 
+// Its microphone. On Windows it's blocked (service.carries_microphone; attach_driver.rs says why): turning it on is for
+// where it may be used, turning it off for everywhere.
+const MIC_STATE = { opening: 'Opening', open: 'In use', refused: 'Couldn’t open' };
+export function micNotes(st, d, set) {
+  const here = !playsElsewhere(st, d);
+  const blocked = here && st.service?.carries_microphone === false;
+  const node = d.connected ? nodeBySerial(st, nodeOf(d)) : null;
+  const cant = !!node?.board && !node.board.microphone;
+  return { blocked, cant,
+    notices: [
+      blocked ? 'Microphones are blocked on Windows. A fault in usbip-win2, the driver that plugs devices into this PC, can crash Windows while a program records (usbip-win2 issue 209). It’s mended there, but not in a version that’s out. Blueteeth leaves the microphone out on every Windows PC until then'
+        + (set.microphone ? ', so turning it on has no effect here.' : '. On a Linux PC it can be turned on.') : null,
+      set.microphone && cant ? 'The node it’s connected to can’t open a microphone: that takes a Pico 2 board with firmware 0.28 or newer.' : null,
+    ].filter(Boolean) };
+}
+function micRow(st, d, set) {
+  const { blocked, notices } = micNotes(st, d, set);
+  const on = !!set.microphone, now = d.connected ? d.sound : null;
+  const why = blocked ? 'Blocked on Windows' : !isAdmin() ? 'Only an admin can turn it on' : null;
+  return [h('p', { class: 'lbl' }, 'Microphone'),
+    group({ label: 'Microphone', value: on, onPick: (v) => patchDevice(d.address, { microphone: v }), disabled: !set.sound || looksOnly(),
+      options: [[false, 'Off'], [true, 'On', on ? null : why]] }),
+    notices.map((t) => notice(t)),
+    on && !blocked && MIC_STATE[now?.microphone] ? h('p', { class: 'strong500', role: 'status' }, MIC_STATE[now.microphone] + (now.microphone_why ? ': ' + now.microphone_why + '.' : '')) : null,
+    note('The PC gets a microphone under the same name. While a program records from it, all sound in the headphones drops to one channel in the quality of a phone call, and goes back after. Changing this plugs them into the PC anew.'),
+    !blocked ? note(h('b', null, 'New and untried: '), 'it changes the node’s radio while it’s in use. If that goes wrong the node restarts, and everything connected to it with it.') : null,
+    playsElsewhere(st, d) && on ? note('On a PC with Windows it stays off.') : null];
+}
+
 // Its sound (protocol/tunnel.md §25): how loud, how much waits at the node, how it goes, and what it can't do.
 function soundBox(st, d, set) {
   const now = d.connected ? d.sound : null;
@@ -283,6 +312,7 @@ function soundBox(st, d, set) {
           options: [['lowest', 'Lowest'], ['short', 'Short'], ['normal', 'Normal'], ['long', 'Long']] }),
         note('How much sound the node keeps ready: 15, 40, 80 or 180 ms. The headphones add 100 to 200 ms of their own, which nothing here changes. Choose Long if it drops out, such as through a node on Wi-Fi.'),
         set.sound === 'lowest' ? note('Lowest is for a node on USB. Sound drops out more easily, and controllers on the same node get less of its radio.') : null),
+      h('div', { class: 'colc' }, micRow(st, d, set)),
       h('div', { class: 'colc' }, h('p', { class: 'lbl' }, 'Volume'),
         h('p', { class: 'nomar strong500' }, !now ? '—' : now.volume == null ? 'Set on the PC only' : now.volume + ' %'),
         note(now && now.volume == null ? 'It doesn’t let its own volume be set, so the PC’s volume makes the sound quieter before it’s sent.'
@@ -291,7 +321,7 @@ function soundBox(st, d, set) {
         h('p', { class: 'nomar strong500' }, !now ? '—' : lost.length ? lost.map(([n, t]) => n + ' ' + t).join(', ') : 'No dropouts'),
         now && now.kbit_s != null ? note('SBC, ' + now.rate / 1000 + ' kHz, ' + (now.stereo ? 'stereo' : 'mono') + ', ' + now.kbit_s + ' kbit/s' + (now.state === 'playing' && now.waiting_ms != null ? '. ' + now.waiting_ms + ' ms ready at the node' : '') + '.') : null)),
     note('The PC has it as a sound output under its own name; choose it there if the PC didn’t switch by itself. Its buttons are the PC’s media keys.'),
-    note(h('b', null, 'What it can’t do: '), 'no microphone, and one pair for each node at a time. It never moves to another node by itself: in another room, switch it off and on again.'),
+    note(h('b', null, 'What it can’t do: '), 'one pair for each node at a time. It never moves to another node by itself: in another room, switch it off and on again.'),
   ];
 }
 

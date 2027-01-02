@@ -129,6 +129,8 @@ pub mod kind {
     pub const AUDIO_VOLUME: u8 = 0xC3;
     pub const AUDIO_STATUS: u8 = 0xC4;
     pub const AUDIO_CALL: u8 = 0xC5;
+    pub const AUDIO_MIC: u8 = 0xC6;
+    pub const AUDIO_VOICE: u8 = 0xC7;
     pub const PAD_SET: u8 = 0xB8;
     pub const PAD_IDENTITY: u8 = 0xB9;
     pub const PAD_STATUS: u8 = 0xBA;
@@ -227,6 +229,10 @@ pub const NODE_BOARD_AUDIO: u8 = 0x04;
 pub const NODE_BOARD_TV: u8 = 0x08;
 /// [`Message::NodeBoard`]: it can be a Bluetooth controller (§27).
 pub const NODE_BOARD_PAD: u8 = 0x10;
+/// [`Message::NodeBoard`]: it opens the microphone of headphones (§25).
+pub const NODE_BOARD_MIC: u8 = 0x20;
+/// A frame of [`Message::AudioVoice`]: 7.5 ms, bytes.
+pub const VOICE_FRAME: usize = 60;
 /// The longest name, neutral report and descriptor a [`PadDevice`] takes,
 /// and the longest report [`Message::PadReport`] does, bytes.
 pub const MAX_PAD_NAME: usize = 32;
@@ -1115,6 +1121,20 @@ impl Drop for ShareBody {
     }
 }
 
+/// How a headphones' microphone is ([`Message::AudioMic`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MicState {
+    /// Nobody listens.
+    #[default]
+    Closed,
+    /// It's wanted.
+    Opening,
+    /// It's heard.
+    Open,
+    /// It can't be opened, and why ([`MicState::why`]).
+    Refused(u8),
+}
+
 /// A message (§4).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Message {
@@ -1458,6 +1478,26 @@ pub enum Message {
     AudioCall {
         /// Their address.
         address: [u8; 6],
+    },
+    /// Either way: a device's microphone. To the node, [`MicState::Opening`]
+    /// opens it (firmware 0.28.0, §25).
+    AudioMic {
+        /// The node's number for it.
+        dev: u8,
+        /// How it is.
+        state: MicState,
+    },
+    /// Either way, while the microphone is open: what it hears, or what the
+    /// headphones play meanwhile.
+    AudioVoice {
+        /// The node's number for it.
+        dev: u8,
+        /// One more each time.
+        number: u16,
+        /// It was damaged on the air.
+        damaged: bool,
+        /// mSBC as the voice link carries it.
+        data: [u8; VOICE_FRAME],
     },
     /// Service → node: about its receiver, for a node that is a Bluetooth
     /// controller (firmware 0.26.0, §27).
@@ -1953,6 +1993,41 @@ impl IdSource {
     }
 }
 
+impl MicState {
+    fn from_bytes(state: u8, reason: u8) -> Self {
+        match state {
+            1 => Self::Opening,
+            2 => Self::Open,
+            3 => Self::Refused(reason),
+            _ => Self::Closed,
+        }
+    }
+
+    fn to_bytes(self) -> [u8; 2] {
+        match self {
+            Self::Closed => [0, 0],
+            Self::Opening => [1, 0],
+            Self::Open => [2, 0],
+            Self::Refused(reason) => [3, reason],
+        }
+    }
+
+    /// Why it's refused, in words; `None` in any other state.
+    #[must_use]
+    pub fn why(self) -> Option<&'static str> {
+        match self {
+            Self::Refused(1) => Some("the node’s radio can’t carry it"),
+            Self::Refused(2) => Some("the headphones don’t open one"),
+            Self::Refused(3) => {
+                Some("the headphones have only an older kind, which isn’t supported")
+            }
+            Self::Refused(4) => Some("the link to it broke off"),
+            Self::Refused(_) => Some("the node can’t open it"),
+            _ => None,
+        }
+    }
+}
+
 fn invalid(kind: u8, reason: &'static str) -> MessageError {
     MessageError::Invalid { kind, reason }
 }
@@ -2338,6 +2413,8 @@ impl Message {
             Self::AudioVolume { .. } => kind::AUDIO_VOLUME,
             Self::AudioStatus(_) => kind::AUDIO_STATUS,
             Self::AudioCall { .. } => kind::AUDIO_CALL,
+            Self::AudioMic { .. } => kind::AUDIO_MIC,
+            Self::AudioVoice { .. } => kind::AUDIO_VOICE,
             Self::PadSet(_) => kind::PAD_SET,
             Self::PadIdentity(_) => kind::PAD_IDENTITY,
             Self::PadStatus(_) => kind::PAD_STATUS,
@@ -2721,6 +2798,16 @@ impl Message {
             kind::AUDIO_STATUS => Self::AudioStatus(AudioStatus::decode(&mut c)?),
             kind::AUDIO_CALL => Self::AudioCall {
                 address: c.array()?,
+            },
+            kind::AUDIO_MIC => Self::AudioMic {
+                dev: c.u8()?,
+                state: MicState::from_bytes(c.u8()?, c.u8()?),
+            },
+            kind::AUDIO_VOICE => Self::AudioVoice {
+                dev: c.u8()?,
+                number: c.u16()?,
+                damaged: c.u8()? != 0,
+                data: c.array()?,
             },
             kind::PAD_SET => Self::PadSet(match c.u8()? {
                 1 => PadSet::Pair(c.u16()?),
@@ -3368,6 +3455,21 @@ impl Message {
             }
             Self::AudioVolume { dev, volume } => out.extend_from_slice(&[*dev, *volume]),
             Self::AudioStatus(status) => status.encode(&mut out),
+            Self::AudioMic { dev, state } => {
+                let [state, reason] = state.to_bytes();
+                out.extend_from_slice(&[*dev, state, reason]);
+            }
+            Self::AudioVoice {
+                dev,
+                number,
+                damaged,
+                data,
+            } => {
+                out.push(*dev);
+                out.extend_from_slice(&number.to_le_bytes());
+                out.push(u8::from(*damaged));
+                out.extend_from_slice(data);
+            }
             Self::PadSet(PadSet::Pair(seconds)) => {
                 out.push(1);
                 out.extend_from_slice(&seconds.to_le_bytes());

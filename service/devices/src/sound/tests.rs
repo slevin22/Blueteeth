@@ -111,6 +111,7 @@ fn sound(seqnum: u32, value: i16) -> SubmitCommand {
             .map(|i| IsoPacket {
                 offset: i * 192,
                 length: 192,
+                actual: 192,
             })
             .collect(),
     }
@@ -132,9 +133,6 @@ fn its_descriptors_hang_together() {
     assert_eq!(at, served.len());
     let interfaces: Vec<u8> = kinds.iter().filter(|k| k.0 == 4).map(|k| k.1).collect();
     assert_eq!(interfaces, [0, 1, 1, 2], "the second has two settings");
-    // The header counts the audio control descriptors.
-    let length: usize = CONTROL_DESCRIPTORS.iter().map(|d| d.len()).sum();
-    assert_eq!(length, usize::from(CONTROL_DESCRIPTORS[0][5]));
 }
 
 #[test]
@@ -306,4 +304,149 @@ fn the_computer_plays_at_the_right_pace() {
     // 49 of 10 ms; a busy computer may be late, never early.
     assert!(took >= Duration::from_millis(488), "{took:?}");
     assert!(took < Duration::from_millis(700), "{took:?}");
+}
+
+fn with_microphone() -> (VirtualDevice, Card, Receiver<Message>) {
+    let (outputs, sent) = mpsc::channel();
+    let choices = Choices {
+        microphone: true,
+        ..Choices::default()
+    };
+    let presented = profile::build(&headphones(), outputs, &choices).unwrap();
+    let Converter::Sound(card) = presented.converter else {
+        panic!("not a sound card");
+    };
+    (presented.device, card, sent)
+}
+
+/// A program starts or stops recording.
+fn record(device: &mut VirtualDevice, on: bool) -> bool {
+    let setup = [0x01, 0x0B, u8::from(on), 0, interface::MIC, 0, 0, 0];
+    control(device, setup, &[]).is_some()
+}
+
+fn asked(sent: &Receiver<Message>) -> Vec<MicState> {
+    let mic = |m| match m {
+        Message::AudioMic { dev: 3, state } => Some(state),
+        _ => None,
+    };
+    sent.try_iter().filter_map(mic).collect()
+}
+
+#[test]
+fn a_card_has_a_microphone_only_if_it_should() {
+    let length = |device: &mut VirtualDevice| {
+        let all = control(device, [0x80, 6, 0, 2, 0, 0, 0xFF, 1], &[]).unwrap();
+        let total = usize::from(u16::from_le_bytes([all[2], all[3]]));
+        assert_eq!(all.len(), total);
+        // What the control interface says of itself adds up.
+        let header = all.windows(3).position(|w| w[1..] == [0x24, 1]).unwrap();
+        let says = usize::from(all[header + 5]);
+        let (mut at, mut sum) = (header, 0);
+        while all[at + 1] == 0x24 {
+            sum += usize::from(all[at]);
+            at += usize::from(all[at]);
+        }
+        assert_eq!(says, sum);
+        (total, all[4])
+    };
+    let (mut without, _, _sent) = plugged(TuningCell::default());
+    let (mut with, _, _sent) = with_microphone();
+    assert_eq!(length(&mut without).1, 3);
+    assert_eq!(length(&mut with).1, 4);
+    assert!(!record(&mut without, true));
+    assert!(record(&mut with, true));
+}
+
+#[test]
+fn the_microphone_opens_while_a_program_records() {
+    let (mut device, card, sent) = with_microphone();
+    card.format(format(None));
+    stream(&mut device, true);
+    assert_eq!(asked(&sent), []);
+    record(&mut device, true);
+    assert_eq!(asked(&sent), [MicState::Opening]);
+    card.microphone(MicState::Opening);
+    device.submit(sound(2, 1000));
+    assert_eq!(sent.try_iter().count(), 0);
+
+    card.microphone(MicState::Open);
+    for seqnum in 3..6 {
+        device.submit(sound(seqnum, 1000));
+    }
+    let frames: Vec<Message> = sent.try_iter().collect();
+    assert_eq!(frames.len(), 4); // 30 ms, 7.5 each
+    assert!(matches!(
+        frames[3],
+        Message::AudioVoice { dev: 3, number: 3, data, .. } if data[2] == 0xAD
+    ));
+
+    record(&mut device, false);
+    assert_eq!(asked(&sent), [MicState::Closed]);
+    card.microphone(MicState::Closed);
+    device.submit(sound(7, 1000));
+    device.submit(sound(8, 1000));
+    device.submit(sound(9, 1000));
+    device.submit(sound(10, 1000));
+    let good = |m: &Message| matches!(m, Message::AudioData { .. });
+    assert!(sent.try_iter().any(|m| good(&m)));
+}
+
+#[test]
+fn a_program_gets_what_the_microphone_hears() {
+    let (mut device, card, _sent) = with_microphone();
+    card.format(format(None));
+    record(&mut device, true);
+    card.microphone(MicState::Open);
+    let mut talker = Voice::new();
+    let loud: Vec<[i16; 2]> = (0..48 * 100)
+        .map(|i| [if i / 48 % 2 == 0 { 9000 } else { -9000 }; 2])
+        .collect();
+    for (number, mut frame) in (0_u16..).zip(talker.play(&loud)) {
+        frame[..2].copy_from_slice(&[0x01, [0x08, 0x38, 0xC8, 0xF8][usize::from(number % 4)]]);
+        card.heard(number, false, &frame);
+    }
+    let packets = (0..8).map(|i| IsoPacket {
+        offset: i * 34,
+        length: 34,
+        actual: 34,
+    });
+    let asks = SubmitCommand {
+        direction: Direction::In,
+        endpoint: u32::from(MIC_ENDPOINT),
+        transfer_buffer_length: 8 * 34,
+        out_data: Vec::new(),
+        packets: packets.collect(),
+        ..sound(5, 0)
+    };
+    assert!(device.submit(asks).is_none(), "not before its time");
+    let (none, next) = device.take_played(Instant::now());
+    assert!(none.is_empty() && next.is_some());
+    let (done, next) = device.take_played(Instant::now() + Duration::from_millis(9));
+    assert!(next.is_none());
+    let [reply] = &done[..] else {
+        panic!("{} replies", done.len());
+    };
+    let actual: u32 = reply.packets.iter().map(|p| p.actual).sum();
+    assert_eq!(actual as usize, reply.in_data.len());
+    assert!(reply.packets.iter().all(|p| (30..=34).contains(&p.actual)));
+    assert!(reply.in_data.iter().any(|b| *b != 0));
+}
+
+#[test]
+fn a_node_that_keeps_going_isnt_asked_again() {
+    let (mut device, mut card, mut sent) = with_microphone();
+    card.format(format(None));
+    record(&mut device, true);
+    for asks in [1, 1, 0] {
+        assert_eq!(asked(&sent).len(), asks);
+        card.microphone(MicState::Open);
+        let (outputs, again) = mpsc::channel();
+        card = card.rejoin(3, outputs);
+        sent = again;
+        card.format(format(None));
+    }
+    record(&mut device, false);
+    record(&mut device, true);
+    assert_eq!(asked(&sent), [MicState::Closed, MicState::Opening]);
 }

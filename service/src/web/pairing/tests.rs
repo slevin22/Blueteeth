@@ -1149,6 +1149,38 @@ fn headphones_pair_only_through_and_are_known_only_to_nodes_that_play_sound() {
     assert!(bench.pushed("A").is_empty());
     assert_eq!(bench.shared.config().device(HELD).sound, "normal");
 
+    // Its microphone: never on Windows (attach_driver.rs says why).
+    let on = serde_json::json!({ "microphone": true });
+    let turned = bench.shared.patch_device(HELD, &on, "test");
+    if cfg!(windows) {
+        let refused = turned.unwrap_err();
+        assert_eq!(refused.status, 409);
+        assert!(refused.text.contains("crash"), "{}", refused.text);
+        // Set while it played elsewhere, it still gets none here.
+        let set = |c: &mut crate::web::settings::Config| c.patch_device(HELD, &on).map(|_| ());
+        bench.shared.edit_settings(set).unwrap();
+    } else {
+        turned.unwrap();
+    }
+    let dev = DevConnected {
+        address: PAD,
+        dev: 1,
+        transport: Transport::Classic,
+        address_type: 0,
+        id_source: crate::tunnel::message::IdSource::Unknown,
+        vendor_id: 0,
+        product_id: 0,
+        version: 0,
+        name: "Headphones".into(),
+        descriptor: Vec::new(),
+    };
+    let choices = bench
+        .shared
+        .choices_for(&crate::profile::Choices::default(), &dev);
+    assert_eq!(choices.microphone, !cfg!(windows));
+    let off = serde_json::json!({ "microphone": false });
+    bench.shared.patch_device(HELD, &off, "test").unwrap();
+
     // Known by its settings when the nodes connect again.
     bench.shared.radio().sound.clear();
     for node in ["A", "B"] {

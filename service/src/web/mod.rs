@@ -547,6 +547,9 @@ impl Shared {
         if let Some(computer) = patch["computer"].as_str() {
             self.check_plays(computer)?;
         }
+        if patch["microphone"] == true {
+            self.check_microphone(address, patch)?;
+        }
         let mates = self.mates_to_patch(address, patch);
         let edited = self.edit_settings(|c| {
             let edited = c.patch_device(address, patch)?;
@@ -1245,6 +1248,7 @@ fn choices_with(
     {
         choices.console = console;
     }
+    choices.microphone = settings.microphone && crate::attach_driver::carries_microphone();
     // Headphones play the sound of a computer.
     if !crate::sound::matches(dev) {
         choices.tv = tv;
@@ -1478,6 +1482,7 @@ mod tests {
             sdk: sdk.into(),
             updates: false,
             sound: false,
+            microphone: false,
             tv: false,
             pad: false,
         };

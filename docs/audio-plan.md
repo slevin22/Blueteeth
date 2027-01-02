@@ -2,7 +2,9 @@
 
 Status: **listening is built (2026-12-31, node firmware 0.24.0), not tried on hardware.** The owner
 found the delay acceptable and chose to build it all first and test it in the program itself, so the
-test stages in §6 are done there. Microphones (§5) are not started.
+test stages in §6 are done there. Since then the owner has heard it: it stuttered, which firmware 0.27.2
+mends. **Microphones are built too (2027-01-02, firmware 0.28.0), for Linux PCs only, and untried on
+hardware** (§5).
 
 What was built, and where it differs from the plan below:
 
@@ -103,13 +105,28 @@ headphones' buttons and volume → node → service → media keys and the sound
 
 ## 5. Microphones
 
-Left for later because three things are against them today: the crash in the Windows driver (§3), the
-unofficial patch to the Pico's radio, and the quality. Once the driver is fixed in a release:
+Built on 2027-01-02 as below. Three things are still against them: the crash in the Windows driver (§3),
+the unofficial patch to the Pico's radio, and the quality.
+
+- **Blocked on Windows.** The sound card never gets a microphone there, whatever the setting says, the
+  service refuses to turn it on, and the window says why (`carries_microphone` in
+  `service/core/src/attach_driver.rs`). Once usbip-win2 has the fix in a release, that function asks for
+  its version.
+- **Only Pico 2 boards**, with the patch in `firmware/third_party/cyw43439-btpatch` (Apache 2.0). It was
+  made for the radio firmware of Pico SDK 2.1.1; ours is from 2.2.0. It should fit, as it changes code in
+  the radio's ROM, but nobody has tried. If it doesn't load, the microphone is refused and the rest works.
+- **The radio may crash** (once in 15 tries for the patch's author, without a known cause). The node
+  restarts then, and is asked for the microphone again at most twice.
+- **The voice options of the Bluetooth library change how every Pico 2 node starts its radio**, also
+  where no microphone is used. To be watched for in the first test.
+- Node: `audio_mic.c`, `audio_patch.c`. Service: `sound/msbc.rs`, `sound/voice.rs`.
+
+How it works:
 
 - Off by default, per headset: **Microphone: off / on**. Off means good sound all the time. Windows and
   games like to open any microphone they find, which would spoil it.
 - On: the PC sees a headset. While a program listens, the sound is in phone-call quality (mSBC, 16 kHz).
-- First on a PC's own Realtek adapter, which needs no patch.
+- Not on a PC's own Realtek adapter yet, which needs no patch.
 - A microphone is sensitive: only admins turn it on, and the window shows when it's in use.
 
 ## 6. Stages
@@ -121,7 +138,7 @@ unofficial patch to the Pico's radio, and the quality. Once the driver is fixed 
 | **2. Listening** | Both joined, over USB nodes. Pairing, connecting again, encoder, buffer | Music and a film for an evening without a dropout; the added delay is measured |
 | **3. Everyday use** | The window: kind "Audio", where it plays, volume both ways, media buttons, battery where the headset tells it. Moving between PCs | The owner uses it for a week |
 | **4. Wi-Fi nodes** | The longer buffer, measured on the owner's network | An evening over Wi-Fi without a dropout |
-| **5. Microphones** | §5 | Only after a fixed driver release |
+| **5. Microphones** | §5 | On Linux first: a call of 10 minutes with controllers on the same node. On Windows only after a fixed driver release |
 
 Later, if wanted: LE Audio with a radio that has it, and headphones on a console through a node's USB
 (pico-link has a mode for consoles).

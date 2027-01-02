@@ -124,6 +124,8 @@ pub struct Choices {
     pub as_is: bool,
     /// The TV box it plays on ([`crate::tv`]), by id, instead of either.
     pub tv: Option<String>,
+    /// Headphones have their microphone too ([`sound`]).
+    pub microphone: bool,
 }
 
 impl Choices {
@@ -643,7 +645,8 @@ pub fn build(
     choices: &Choices,
 ) -> Result<Presented, DescriptorError> {
     if sound::matches(dev) {
-        let (device, card) = sound::build(dev, outputs, choices.tuning.clone())?;
+        let (device, card) =
+            sound::build(dev, outputs, choices.tuning.clone(), choices.microphone)?;
         return Ok(Presented {
             device,
             converter: Converter::Sound(card),
@@ -769,6 +772,9 @@ pub fn same_presentation(dev: &DevConnected, before: &Choices, after: &Choices) 
         || before.as_is != after.as_is
         || (after.as_is && before.console != after.console)
     {
+        return false;
+    }
+    if before.microphone != after.microphone && sound::matches(dev) {
         return false;
     }
     let option = xbox360_option(dev);

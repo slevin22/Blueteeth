@@ -571,7 +571,7 @@ function newsOf(st, n) {
 
 // The node's serial, addresses and counters: for a bug report, or to find it in a router.
 function technical(n) {
-  const rows = [['Serial', n.serial], ['Board', n.board?.name], ['Headphones and speakers', n.board ? (n.board.sound ? 'yes, one at a time' : 'no') : null], ['IP address', n.wifi?.ip], ['Bluetooth address', n.identity?.address],
+  const rows = [['Serial', n.serial], ['Board', n.board?.name], ['Headphones and speakers', n.board ? (n.board.sound ? 'yes, one at a time' : 'no') : null], ['Their microphone', n.board?.sound ? (n.board.microphone ? 'yes, for PCs with Linux' : 'no') : null], ['IP address', n.wifi?.ip], ['Bluetooth address', n.identity?.address],
     ['Its own Bluetooth address', n.identity && n.identity.address !== n.identity.factory ? n.identity.factory : null],
     ['Frames', n.plugged_in ? num(n.frames_per_s, '/s', 0) : null], ['Dropped', n.plugged_in ? n.dropped : null], ['Protocol', n.protocol]];
   return h('details', { class: 'techbox', 'data-key': 'tech-' + n.serial }, h('summary', null, 'Technical details'),

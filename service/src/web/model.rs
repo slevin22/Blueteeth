@@ -30,7 +30,7 @@ use crate::stall::{
     Cause, DelayWindow, LookupRequest, LookupResult, Poll, SpellReport, StallTracker,
 };
 use crate::tunnel::message::{
-    AudioFormat, AudioStatus, DevConnected, Message, Transport, WifiNetwork, WifiStatus,
+    AudioFormat, AudioStatus, DevConnected, Message, MicState, Transport, WifiNetwork, WifiStatus,
 };
 use crate::xbox360::{self, button};
 
@@ -252,6 +252,8 @@ pub struct NodeBoard {
     pub updates: bool,
     /// It plays sound on Bluetooth headphones (protocol/tunnel.md §25).
     pub sound: bool,
+    /// It opens their microphone (§25).
+    pub microphone: bool,
     /// It can be a TV box's remote (§26).
     pub tv: bool,
     /// It can be a Bluetooth controller (§27).
@@ -310,6 +312,8 @@ pub struct DeviceState {
     pub waiting: bool,
     /// What it takes and how it goes, if it plays sound and has said.
     pub sound: Option<(AudioFormat, Option<AudioStatus>)>,
+    /// How its microphone is.
+    pub mic: MicState,
 }
 
 /// A device that has just been presented.
@@ -1020,6 +1024,7 @@ impl Model {
             plays_on: routed.map(|(computer, _)| computer.to_owned()),
             waiting: routed.is_some_and(|(_, waiting)| waiting),
             sound: None,
+            mic: MicState::Closed,
         };
         match self.device_mut(&address) {
             Some(old) => *old = state,
@@ -1134,7 +1139,11 @@ impl Model {
             return;
         };
         match (message, &mut device.sound) {
-            (Message::AudioFormat(format), sound) => *sound = Some((*format, None)),
+            (Message::AudioFormat(format), sound) => {
+                *sound = Some((*format, None));
+                device.mic = MicState::Closed;
+            }
+            (Message::AudioMic { state, .. }, _) => device.mic = *state,
             (Message::AudioVolume { volume, .. }, Some((format, _))) => {
                 format.volume = Some(*volume);
             }
@@ -1493,7 +1502,7 @@ impl Model {
             "transport": device.transport,
             "phone": crate::phone::is_phone_text(&device.address),
             "kind": kind,
-            "sound": device.sound.as_ref().filter(|_| device.connected).map(sound_json),
+            "sound": device.sound.as_ref().filter(|_| device.connected).map(|s| sound_json(s, device.mic)),
             "vendor_id": device.vendor_id,
             "product_id": device.product_id,
             "busid": device.busid,
@@ -1552,6 +1561,7 @@ impl Model {
                     plays_on: None,
                     waiting: false,
                     sound: None,
+                    mic: MicState::Closed,
                 };
                 self.device_json(&unseen, config, now)
             }
@@ -1719,7 +1729,7 @@ pub fn wifi_scan_json(scan: &WifiScan, now: Instant) -> Value {
 }
 
 /// A device's `sound` in the state: what it takes, and how it goes.
-fn sound_json((format, status): &(AudioFormat, Option<AudioStatus>)) -> Value {
+fn sound_json((format, status): &(AudioFormat, Option<AudioStatus>), mic: MicState) -> Value {
     let encoder = crate::sound::sbc::Encoder::new(format);
     json!({
         "rate": format.rate,
@@ -1735,6 +1745,13 @@ fn sound_json((format, status): &(AudioFormat, Option<AudioStatus>)) -> Value {
         "missing": status.map(|s| s.missing),
         "late": status.map(|s| s.late),
         "empty": status.map(|s| s.empty),
+        "microphone": match mic {
+            MicState::Closed => "closed",
+            MicState::Opening => "opening",
+            MicState::Open => "open",
+            MicState::Refused(_) => "refused",
+        },
+        "microphone_why": mic.why(),
     })
 }
 
@@ -1761,6 +1778,7 @@ fn board_json(board: &NodeBoard) -> Value {
         "software": software,
         "updates": board.updates && !software,
         "sound": board.sound,
+        "microphone": board.microphone,
         "why": (!board.updates || software).then_some(why),
     })
 }
