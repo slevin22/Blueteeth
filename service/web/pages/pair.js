@@ -243,6 +243,14 @@ export default function pair({ chip, route }) {
     isAdmin() ? h('p', { class: 'sm muted pad8 otherway' }, 'Looking for something else? ', linkTo('#/nodes/firmware', 'Set up a node', 'Pair'), !LAN && st.features?.computers ? [' or ', linkTo('#/network', 'add another PC', 'Pair')] : null, '.') : null);
 }
 
+// Another place to look: what was found belongs to the old one, whose devices the new one may never have heard.
+function lookAt(which, found) {
+  store.ui.pairNode = which;
+  if (found) clearScan();
+  if (isAdmin()) patchSettings({ pairing: { search_node: which === 'all' ? '' : which } }, 'pairnode');
+  else emit();
+}
+
 function bluetooth(route) {
   const st = { ...store.state, nodes: realNodes(store.state) }; // no main computers' links
   const f = st.features || {};
@@ -288,7 +296,7 @@ function bluetooth(route) {
     h('h2', { id: 'ready-h', class: 'h2' }, 'Put it in pairing mode'),
     h('div', { class: 'kv hints' }, HINTS.map(([a, b]) => [h('span', { class: 'muted' }, a), h('span', null, b)])),
     h('div', null, h('div', { class: 'between' }, h('p', { class: 'lbl' }, 'Where to look'), savedBadge(store, 'pairnode')),
-      choose({ label: 'Where to look', value: which, disabled: !!job, onPick: (v) => { ui.pairNode = v; if (isAdmin()) patchSettings({ pairing: { search_node: v === 'all' ? '' : v } }, 'pairnode'); else emit(); },
+      choose({ label: 'Where to look', value: which, disabled: !!job, onPick: (v) => { if (v !== which) lookAt(v, !!scan && !!f.scan_clear); },
         options: [['all', 'Every node']].concat(able.map((n) => [n.serial, nodeLabel(n)]), pads.map((n) => [n.serial, nodeLabel(n) + ' · ' + padWhy(n).replace(/^U/, 'u'), 'It takes no devices itself'])) }),
       h('p', { class: 'note' }, 'With every node, the one that hears it best pairs it. It works with all of them afterwards.'),
       pads.length && able.length ? h('p', { class: 'note' }, pads.map((n, i) => { const u = usedFor(st, n); return [i ? ' ' : null, nodeLabel(n) + ' doesn’t look: it’s the controller of ', u ? linkTo(endHref(u.e), u.e.name, 'Pair') : 'a console', ' now, and takes no devices itself.']; })) : null,
