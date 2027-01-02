@@ -14,6 +14,10 @@
 //! retried after 1 s, doubling to a minute. Changed settings or a new
 //! password reconnect at once; turning it off says `offline` first.
 //!
+//! The broker keeps the session while the link is down, so a command sent at
+//! that moment comes after all. Only after a short break
+//! ([`Session::starts_over`]): nobody expects an old one to be run later.
+//!
 //! **Clusters** (owner, 2026-12-17): Home Assistant is one setup for the
 //! cluster, and one server connects at a time ([`Service::connects_elsewhere`]);
 //! the others stand by and take over when it goes offline. Stepping down
@@ -29,6 +33,8 @@
 // Imports
 // =============================================================================
 
+mod came;
+
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -38,11 +44,12 @@ use std::time::{Duration, Instant, SystemTime};
 use log::{debug, info, warn};
 use rumqttc::{
     Client, ConnectReturnCode, Connection, ConnectionError, Event, LastWill, MqttOptions, Outgoing,
-    Packet, QoS, RecvTimeoutError, TlsConfiguration, Transport,
+    Packet, Publish, QoS, RecvTimeoutError, TlsConfiguration, Transport,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
 
+use self::came::Came;
 use super::commands::{self, Actions, Command, NotCommand};
 use super::discovery::{self, DEVICE_ENTITIES, HUB_ENTITIES, NODE_ENTITIES};
 use super::secrets::{IdKey, Password, PasswordState, Secrets};
@@ -71,6 +78,10 @@ const MAX_BACKOFF: Duration = Duration::from_secs(60);
 
 /// Longest wait for a connection to be made (`rumqttc` gives up after 5 s).
 const CONNECT_WAIT: Duration = Duration::from_secs(10);
+
+/// After a break longer than this, the commands the broker kept meanwhile
+/// are dropped. The next tries are 1, 3, 7, 15, 31 and 63 s after the loss.
+const RESUME_WITHIN: Duration = Duration::from_secs(70);
 
 /// How long the retained device states are listened to after connecting,
 /// to clear devices forgotten while the service was away.
@@ -168,6 +179,9 @@ struct Session {
     topics: Topics,
     connected: bool,
     connected_at: Option<Instant>,
+    /// When the link was lost that this is trying to get back.
+    lost_at: Option<Instant>,
+    came: Came,
     backoff: Duration,
     retry_at: Option<Instant>,
     next_round: Instant,
@@ -470,7 +484,7 @@ impl<S: Service> Runner<S> {
             Polled::Served => {}
         }
         // Whatever ended it: a command that came just before the link was
-        // lost has been acknowledged, so the broker won't send it again.
+        // lost may have been acknowledged, and then doesn't come again.
         for (topic, payload, retained) in messages {
             self.message(ids, &topic, &payload, retained);
         }
@@ -583,7 +597,7 @@ impl Session {
         let mut options = MqttOptions::new(ids.client_id(), settings.host.trim(), settings.port);
         options
             .set_keep_alive(KEEP_ALIVE)
-            .set_clean_session(true)
+            .set_clean_session(false)
             .set_max_packet_size(64 * 1024, 256 * 1024)
             .set_last_will(LastWill::new(
                 topics.status(),
@@ -611,6 +625,8 @@ impl Session {
             topics,
             connected: false,
             connected_at: None,
+            lost_at: None,
+            came: Came::default(),
             backoff: FIRST_BACKOFF,
             retry_at: None,
             next_round: Instant::now(),
@@ -648,20 +664,23 @@ impl Session {
             };
             match self.connection.recv_timeout(wait) {
                 Err(RecvTimeoutError::Timeout) if !self.connected => {
-                    return self.lost("The broker didn't answer in time".into());
+                    return self.lost("The broker didn't answer in time".into(), messages);
                 }
                 Err(RecvTimeoutError::Timeout) if !messages.is_empty() => return Polled::Served,
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => {
-                    return self.lost("the connection closed".into())
+                    return self.lost("the connection closed".into(), messages)
                 }
-                Ok(Err(e)) => return self.lost(error_text(&e)),
-                Ok(Ok(Event::Incoming(Packet::ConnAck(_)))) => {
+                Ok(Err(e)) => return self.lost(error_text(&e), messages),
+                Ok(Ok(Event::Incoming(Packet::ConnAck(ack)))) => {
+                    if self.starts_over(ack.session_present) {
+                        continue;
+                    }
                     self.connected_now();
                     return Polled::Connected;
                 }
                 Ok(Ok(Event::Incoming(Packet::Publish(p)))) => {
-                    messages.push((p.topic.clone(), p.payload.to_vec(), p.retain));
+                    self.receive(&p, messages);
                 }
                 Ok(Ok(_)) => {}
             }
@@ -680,6 +699,37 @@ impl Session {
                 return Polled::Served;
             }
         }
+    }
+
+    /// Whether to connect again at once, `kept` being whether the broker kept
+    /// the session. One it kept since long ago, or for another run or server,
+    /// may hold old commands: it is ended by connecting once with a clean one.
+    fn starts_over(&mut self, kept: bool) -> bool {
+        let options = &mut self.connection.eventloop.mqtt_options;
+        let ending = options.clean_session();
+        let recent = self.lost_at.is_some_and(|at| at.elapsed() < RESUME_WITHIN);
+        if !kept {
+            self.came = Came::default(); // packet ids begin again
+        }
+        if !ending && (!kept || recent) {
+            return false;
+        }
+        options.set_clean_session(!ending);
+        if ending {
+            self.lost_at = Some(Instant::now()); // nothing old is left in it
+        }
+        self.connection.eventloop.clean();
+        true
+    }
+
+    /// Takes in a message, unless the broker sent it before.
+    fn receive(&mut self, message: &Publish, messages: &mut Vec<Received>) {
+        if self.came.before(message) {
+            debug!("mqtt: {} came again; not run twice", message.topic);
+            return;
+        }
+        let payload = message.payload.to_vec();
+        messages.push((message.topic.clone(), payload, message.retain));
     }
 
     fn connected_now(&mut self) {
@@ -707,8 +757,18 @@ impl Session {
         self.cleanup_until = Some(Instant::now() + CLEANUP);
     }
 
-    fn lost(&mut self, why: String) -> Polled {
+    fn lost(&mut self, why: String, messages: &mut Vec<Received>) -> Polled {
+        if self.connected {
+            self.lost_at = Some(Instant::now());
+        }
         self.connected = false;
+        // What came in with the loss, which `rumqttc` would only tell after
+        // the next connect.
+        for event in std::mem::take(&mut self.connection.eventloop.state.events) {
+            if let Event::Incoming(Packet::Publish(p)) = event {
+                self.receive(&p, messages);
+            }
+        }
         // Only after one that lasted: two servers that can't reach each other
         // end each other's connection, as both use the cluster's client id.
         let connected = self.connected_at.take().map(|at| at.elapsed());
@@ -717,6 +777,7 @@ impl Session {
         }
         // Everything is published again once connected.
         self.outbox = Outbox::default();
+        self.connection.eventloop.pending.clear();
         self.retry_at = Some(Instant::now() + self.backoff);
         self.backoff = (self.backoff * 2).min(MAX_BACKOFF);
         Polled::Lost(why)
@@ -869,6 +930,12 @@ impl Session {
             return;
         }
         if say_offline {
+            // Or the broker would keep commands for it until it's back.
+            for filter in self.topics.command_filters() {
+                if let Err(e) = self.client.try_unsubscribe(filter) {
+                    debug!("mqtt: can't unsubscribe: {e}");
+                }
+            }
             let _ = self
                 .client
                 .try_publish(self.topics.status(), QoS::AtLeastOnce, true, OFFLINE);

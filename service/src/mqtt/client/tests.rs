@@ -3,6 +3,7 @@ use super::super::fake_broker::Broker;
 use super::super::secrets::tests::temp_dir;
 use super::super::snapshot::tests::{key, state};
 use super::*;
+use std::path::PathBuf;
 
 /// The service, faked: settings and state to change, actions recorded.
 struct FakeService {
@@ -314,6 +315,105 @@ fn a_command_runs_as_it_comes_and_isnt_lost_with_the_link() {
     stop.stop();
     thread.join().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+const COMMAND: &str = "blueteeth/node/N1/command";
+
+/// The service connected to `broker`, until dropped.
+struct Connected {
+    service: Arc<FakeService>,
+    dir: PathBuf,
+    stop: Stop,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl Connected {
+    /// `dir` holds the id key: the same one is the same client to the broker.
+    fn start(broker: &Broker, dir: PathBuf) -> Self {
+        let service = Arc::new(FakeService {
+            settings: Mutex::new(MqttSettings {
+                enabled: true,
+                host: "127.0.0.1".into(),
+                port: broker.port(),
+                ..MqttSettings::default()
+            }),
+            state: Mutex::new(state()),
+            actions: Fake::default(),
+        });
+        let status: &'static Mutex<Status> = Box::leak(Box::new(Mutex::new(Status::OFF)));
+        let stop = Stop::default();
+        let secrets = Secrets::new(Some(dir.clone()));
+        let thread = spawn(service.clone(), secrets, status, stop.clone()).unwrap();
+        wait_for("published", || {
+            broker.last_published("blueteeth/node/N2/state").is_some()
+                && status.lock().unwrap().state == "connected"
+        });
+        Self {
+            service,
+            dir,
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    /// Gives a command and waits until it has run: what came before it has
+    /// run too, then. Answers how many have.
+    fn runs(&self, broker: &Broker) -> usize {
+        let before = self.service.actions.calls().len();
+        broker.send_surely(COMMAND, b"identify", true);
+        wait_for("the command", || {
+            self.service.actions.calls().len() > before
+        });
+        self.service.actions.calls().len()
+    }
+
+    fn stop(mut self) -> PathBuf {
+        self.stop.stop();
+        self.thread.take().unwrap().join().unwrap();
+        self.dir.clone()
+    }
+}
+
+#[test]
+fn a_command_the_link_was_lost_under_runs_once_its_back() {
+    let broker = Broker::start();
+    let connected = Connected::start(&broker, temp_dir("lost-under"));
+    assert_eq!(connected.runs(&broker), 1);
+    broker.send_surely(COMMAND, b"restart", false); // never got here
+    broker.hang_up();
+    wait_for("the lost command", || {
+        connected.service.actions.calls().len() == 2
+    });
+    assert_eq!(connected.runs(&broker), 3);
+    let _ = std::fs::remove_dir_all(connected.stop());
+}
+
+#[test]
+fn a_command_sent_again_after_a_lost_link_doesnt_run_twice() {
+    let broker = Broker::start();
+    let connected = Connected::start(&broker, temp_dir("sent-again"));
+    broker.deaf(true);
+    assert_eq!(connected.runs(&broker), 1);
+    broker.hang_up();
+    wait_for("connected again", || broker.connects() == 2);
+    broker.deaf(false);
+    assert_eq!(connected.runs(&broker), 2, "the first isn't run again");
+    let _ = std::fs::remove_dir_all(connected.stop());
+}
+
+#[test]
+fn commands_kept_from_before_the_service_started_never_run() {
+    let broker = Broker::start();
+    let connected = Connected::start(&broker, temp_dir("kept-before"));
+    let id = broker.connect().unwrap().client_id;
+    let dir = connected.stop();
+    broker.send_surely(COMMAND, b"restart", false); // stopped: kept for nobody
+    broker.keep_session(&id, COMMAND); // as after a crash
+    broker.send_surely(COMMAND, b"restart", false);
+
+    let connected = Connected::start(&broker, dir);
+    assert_eq!(connected.runs(&broker), 1, "only the new one");
+    let _ = std::fs::remove_dir_all(connected.stop());
 }
 
 #[test]

@@ -36,6 +36,10 @@ use super::topics::{Topics, OFFLINE, ONLINE};
 /// The service's version, for Home Assistant's device page.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Commands are sent until they have been received: with Home Assistant's
+/// usual 0, one is lost if the link is just then.
+const COMMAND_QOS: u8 = 1;
+
 /// `{{ … }}` turning a JSON boolean (or null) into `ON`, `OFF` or `None`
 /// (unknown).
 fn on_off(field: &str) -> String {
@@ -469,6 +473,9 @@ fn finish(
                     "origin".into(),
                     json!({ "name": "Blueteeth", "sw_version": VERSION }),
                 );
+                if map.contains_key("command_topic") {
+                    extra.insert("qos".into(), json!(COMMAND_QOS));
+                }
                 map.extend(extra);
             }
             (config_topic(topics, component, object, key), config)
@@ -521,6 +528,7 @@ mod tests {
         let switch = by_key(&configs, "switch/roamba_node_N1/bluetooth/config");
         assert_eq!(switch["command_topic"], "blueteeth/node/N1/bluetooth/set");
         assert_eq!(switch["state_topic"], "blueteeth/node/N1/state");
+        assert_eq!(switch["qos"], 1, "a lost link doesn't lose the command");
         let restart = by_key(&configs, "button/roamba_node_N1/restart/config");
         assert_eq!(restart["payload_press"], "restart");
         assert_eq!(restart["command_topic"], "blueteeth/node/N1/command");

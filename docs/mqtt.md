@@ -120,3 +120,9 @@ window's event stream takes. Messages wait in a queue holding one per topic, so 
 the newest state, not a backlog. A lost connection is retried after 1 s, doubling to a minute;
 everything is published again after each reconnect. Changing the settings or the password
 reconnects at once; turning it off publishes `offline` first.
+
+**Commands during a lost connection.** The broker keeps Blueteeth's session, so a command sent with
+QoS 1 while the connection is down runs once it is back, and only once. Home Assistant's buttons,
+switches and lists ask for QoS 1 themselves; an automation of your own that publishes a command needs
+`qos: 1` for it. After a break of more than 70 seconds, or when the service starts or another server of
+the cluster takes over, what the broker kept is dropped: nobody expects an old `restart` to run later.

@@ -2,7 +2,9 @@
 //! password), PUBLISH (QoS 0 and 1, retained), SUBSCRIBE with `+` and `#`
 //! (retained messages sent with the retain flag), UNSUBSCRIBE, PINGREQ and
 //! DISCONNECT; a connection that drops without DISCONNECT publishes its
-//! will. Everything it saw can be asked for.
+//! will. It keeps the session of a client that asks for it, with the messages
+//! sent by [`Broker::send_surely`] that weren't acknowledged. Everything it
+//! saw can be asked for.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)] // tests fail loudly by design
 
@@ -25,8 +27,21 @@ pub struct Connect {
 /// A client's writer and its subscriptions.
 type Client = (Arc<Mutex<TcpStream>>, Arc<Mutex<Vec<String>>>);
 
+/// What is kept for a client id between connections.
+#[derive(Default)]
+struct Kept {
+    subs: Vec<String>,
+    /// Packet id, topic, payload.
+    unacknowledged: Vec<(u16, String, Vec<u8>)>,
+    last_id: u16,
+    writer: Option<Arc<Mutex<TcpStream>>>,
+}
+
 #[derive(Default)]
 struct Inner {
+    sessions: HashMap<String, Kept>,
+    /// Acknowledgements are lost on the way.
+    deaf: bool,
     retained: HashMap<String, Vec<u8>>,
     published: Vec<(String, Vec<u8>)>,
     connects: Vec<Connect>,
@@ -64,6 +79,44 @@ impl Broker {
     /// Sends a message to the subscribers and hangs up on them.
     pub fn send_and_hang_up(&self, topic: &str, payload: &[u8]) {
         self.send(topic, payload, false);
+        self.hang_up();
+    }
+
+    /// Keeps a message for the sessions subscribed to it, and sends it until
+    /// it is acknowledged: now if `reaches`, and after every connect.
+    pub fn send_surely(&self, topic: &str, payload: &[u8], reaches: bool) {
+        let mut inner = self.inner.lock().unwrap();
+        for kept in inner.sessions.values_mut() {
+            if !kept.subs.iter().any(|f| matches(f, topic)) {
+                continue;
+            }
+            kept.last_id += 1;
+            let id = kept.last_id;
+            kept.unacknowledged
+                .push((id, topic.to_owned(), payload.to_vec()));
+            if let Some(writer) = kept.writer.as_ref().filter(|_| reaches) {
+                write(writer, &publish_surely(id, topic, payload, false));
+            }
+        }
+    }
+
+    /// Whether acknowledgements are lost on the way.
+    pub fn deaf(&self, deaf: bool) {
+        self.inner.lock().unwrap().deaf = deaf;
+    }
+
+    /// Keeps a session of client `id` subscribed to `filter`, as from before.
+    pub fn keep_session(&self, id: &str, filter: &str) {
+        let kept = Kept {
+            subs: vec![filter.to_owned()],
+            ..Kept::default()
+        };
+        let mut inner = self.inner.lock().unwrap();
+        inner.sessions.insert(id.to_owned(), kept);
+    }
+
+    /// Hangs up on everybody.
+    pub fn hang_up(&self) {
         for (writer, _) in &self.inner.lock().unwrap().clients {
             let _ = writer.lock().unwrap().shutdown(std::net::Shutdown::Both);
         }
@@ -133,6 +186,7 @@ fn serve(stream: TcpStream, inner: &Arc<Mutex<Inner>>) {
     let mut reader = stream;
     let mut will = None;
     let mut clean = false;
+    let mut session = None; // the client id, if its session is kept
     while let Some((kind, body)) = read_packet(&mut reader) {
         let mut at = 0;
         match kind >> 4 {
@@ -150,13 +204,27 @@ fn serve(stream: TcpStream, inner: &Arc<Mutex<Inner>>) {
                 let username = (flags & 0x80 != 0).then(|| string(&body, &mut at));
                 let password =
                     (flags & 0x40 != 0).then(|| String::from_utf8(bytes(&body, &mut at)).unwrap());
-                inner.lock().unwrap().connects.push(Connect {
-                    client_id,
+                let mut inner = inner.lock().unwrap();
+                inner.connects.push(Connect {
+                    client_id: client_id.clone(),
                     username,
                     password,
                     will: will.clone(),
                 });
-                write(&writer, &[0x20, 2, 0, 0]);
+                if flags & 0x02 != 0 {
+                    inner.sessions.remove(&client_id);
+                    write(&writer, &[0x20, 2, 0, 0]);
+                    continue;
+                }
+                let present = inner.sessions.contains_key(&client_id);
+                write(&writer, &[0x20, 2, u8::from(present), 0]);
+                let kept = inner.sessions.entry(client_id.clone()).or_default();
+                kept.writer = Some(writer.clone());
+                subs.lock().unwrap().extend(kept.subs.iter().cloned());
+                for (id, topic, payload) in &kept.unacknowledged {
+                    write(&writer, &publish_surely(*id, topic, payload, true));
+                }
+                session = Some(client_id);
             }
             3 => {
                 let retain = kind & 1 != 0;
@@ -194,6 +262,15 @@ fn serve(stream: TcpStream, inner: &Arc<Mutex<Inner>>) {
                     write(&writer, &[0x40, 2, a, b]);
                 }
             }
+            4 => {
+                let id = u16::from_be_bytes([body[0], body[1]]);
+                let mut inner = inner.lock().unwrap();
+                let heard = !inner.deaf;
+                let kept = session.as_ref().and_then(|s| inner.sessions.get_mut(s));
+                if let Some(kept) = kept.filter(|_| heard) {
+                    kept.unacknowledged.retain(|(other, ..)| *other != id);
+                }
+            }
             8 => {
                 let pkid = [body[0], body[1]];
                 at = 2;
@@ -216,6 +293,9 @@ fn serve(stream: TcpStream, inner: &Arc<Mutex<Inner>>) {
                         .map(|(t, p)| (t.clone(), p.clone()))
                         .collect()
                 };
+                remember(inner, session.as_ref(), |kept| {
+                    kept.subs.extend(filters.iter().cloned());
+                });
                 subs.lock().unwrap().extend(filters);
                 for (topic, payload) in retained {
                     write(&writer, &publish(&topic, &payload, true));
@@ -227,6 +307,9 @@ fn serve(stream: TcpStream, inner: &Arc<Mutex<Inner>>) {
                 while at < body.len() {
                     let filter = string(&body, &mut at);
                     subs.lock().unwrap().retain(|f| *f != filter);
+                    remember(inner, session.as_ref(), |kept| {
+                        kept.subs.retain(|f| *f != filter);
+                    });
                 }
                 write(&writer, &[0xB0, 2, pkid[0], pkid[1]]);
             }
@@ -253,6 +336,14 @@ fn serve(stream: TcpStream, inner: &Arc<Mutex<Inner>>) {
     }
 }
 
+/// Changes what is kept for the client id `session`.
+fn remember(inner: &Arc<Mutex<Inner>>, session: Option<&String>, change: impl FnOnce(&mut Kept)) {
+    let mut inner = inner.lock().unwrap();
+    if let Some(kept) = session.and_then(|s| inner.sessions.get_mut(s)) {
+        change(kept);
+    }
+}
+
 fn deliver(inner: &Arc<Mutex<Inner>>, topic: &str, payload: &[u8], retain: bool) {
     let clients: Vec<_> = inner.lock().unwrap().clients.clone();
     for (writer, subs) in clients {
@@ -263,11 +354,22 @@ fn deliver(inner: &Arc<Mutex<Inner>>, topic: &str, payload: &[u8], retain: bool)
 }
 
 fn publish(topic: &str, payload: &[u8], retain: bool) -> Vec<u8> {
+    packet(0x30 | u8::from(retain), topic, &[], payload)
+}
+
+/// One that is to be acknowledged (QoS 1), sent before or not.
+fn publish_surely(id: u16, topic: &str, payload: &[u8], again: bool) -> Vec<u8> {
+    let kind = 0x32 | u8::from(again) << 3;
+    packet(kind, topic, &id.to_be_bytes(), payload)
+}
+
+fn packet(kind: u8, topic: &str, id: &[u8], payload: &[u8]) -> Vec<u8> {
     let mut body = Vec::new();
     body.extend((topic.len() as u16).to_be_bytes());
     body.extend(topic.as_bytes());
+    body.extend(id);
     body.extend(payload);
-    let mut packet = vec![0x30 | u8::from(retain)];
+    let mut packet = vec![kind];
     let mut len = body.len();
     loop {
         let mut byte = (len % 128) as u8;
