@@ -72,7 +72,7 @@ textarea{display:block;width:100%;font:inherit;font-size:16px;color:var(--ink);b
 </style><script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 </head><body><main>
 <h1>Blueteeth progress</h1>
-<p class="lede">Newest release: <b>0.9.7</b> (30 Dec). Newest dev build: <b>0.9.8-dev.119</b> (1 Jan), with node firmware 0.26.1.</p>
+<p class="lede">Newest release: <b>0.9.7</b> (30 Dec). Newest dev build: <b>0.9.8-dev.126</b> (1 Jan), with node firmware 0.26.1.</p>
 
 <div class="tabs" role="tablist" aria-label="Pages">
 <a role="tab" id="t-progress" href="#progress" aria-controls="p-progress">Progress</a>
@@ -138,11 +138,11 @@ const todo=[
 ["low", "2026-12-17", "RGB and dimmable lights on ESP32 boards"]];
 // [day, 1 if it waits to be tried, what]
 const done=[
-["2027-01-01", 1, "Samsung, LG, Hisense, Roku, Fire TV and Apple TV as places to play, as remotes only: no games or mouse, except on Fire TV, which goes over Bluetooth. None of them tried on a real TV. Newer Hisense TVs (VIDAA) can’t be added. Not in a build yet"],
-["2027-01-01", 1, "A phone as a TV’s remote: from the TV’s page, or Devices → Pair → Phone. It shows only the buttons that TV takes, and can press nothing else. Not in a build yet"],
-["2027-01-01", 1, "Changing the device of a quick switch or one-place key keeps its buttons. A device that can’t have them says so. Not in a build yet"],
-["2027-01-01", 1, "The map shows the last known path of devices that are asleep, greyed out. It is recorded from the update on. Not in a build yet"],
-["2027-01-01", 0, "Links to related pages no longer take a line of their own. Not in a build yet"],
+["2027-01-01", 1, "Samsung, LG, Hisense, Roku, Fire TV and Apple TV as places to play, as remotes only: no games or mouse, except on Fire TV, which goes over Bluetooth. None of them tried on a real TV. Newer Hisense TVs (VIDAA) can’t be added. In 0.9.8-dev.126"],
+["2027-01-01", 1, "A phone as a TV’s remote: from the TV’s page, or Devices → Pair → Phone. It shows only the buttons that TV takes, and can press nothing else. In 0.9.8-dev.126"],
+["2027-01-01", 1, "Changing the device of a quick switch or one-place key keeps its buttons. A device that can’t have them says so. In 0.9.8-dev.126"],
+["2027-01-01", 1, "The map shows the last known path of devices that are asleep, greyed out. It is recorded from the update on. In 0.9.8-dev.126"],
+["2027-01-01", 0, "Links to related pages no longer take a line of their own. In 0.9.8-dev.126"],
 ["2027-01-01", 1, "A full audit before 1.0: about 50 faults fixed in devices, nodes, servers, the window and the installer. Checked on a PC, not on real devices yet. In 0.9.8-dev.119 (node firmware 0.26.1)"],
 ["2027-01-01", 0, "A new README around what sets Blueteeth apart, a full feature list, and the guide brought up to date"],
 ["2027-01-01", 1, "A map of everything under Home → Map: the way each device’s input takes to where it plays, by connection, by room, on a floor plan you draw, or in columns. Each device has its own colour; Bluetooth Classic, Bluetooth LE, USB, network cable and Wi-Fi each have their own line. Dots can follow real input. In 0.9.8-dev.119"],
@@ -683,7 +683,7 @@ addEventListener('hashchange',tab);tab();
 // Newest first. An id never changes: the log and deletions are kept under it. why: what Claude is needed for; claude: Claude
 // can do it without the owner, and how.
 const tests=[
-{"id": "phone-remote", "title": "A phone as the Google TV’s remote (next dev build)", "how": "Update every server first. On the phone, open Blueteeth, go to Devices, choose the TV and press Open its remote here. Move through the menus, hold an arrow, change the volume, then lock the phone for ten minutes and try again. Tell Claude about any button that does nothing"},
+{"id": "phone-remote", "title": "A phone as the Google TV’s remote (0.9.8-dev.126)", "how": "Update every server first. On the phone, open Blueteeth, go to Devices, choose the TV and press Open its remote here. Move through the menus, hold an arrow, change the volume, then lock the phone for ten minutes and try again. Tell Claude about any button that does nothing"},
 {"id": "audit-0-9-8-dev-119", "title": "After the audit (0.9.8-dev.119)", "how": "Update every server from the window, then the nodes to firmware 0.26.1. Play a few minutes with a controller through a Wi-Fi node, on the TV box too, and wake a Joy-Con 2 in another room. Tell Claude about anything that worked before and doesn’t now"},
 {"id": "bt-console-0-26-0", "title": "Console mode over Bluetooth (0.9.8-dev.110)", "how": "Needs two nodes, one of them with firmware 0.26.0. On that node’s page, open Bluetooth controller and turn it on, then pair it on the Switch 2. Send a controller there with Plays on. Tell Claude whether it pairs, whether all buttons and sticks work, and whether it comes back after the console slept"},
 {"id": "one-place-keys", "title": "Buttons that always go to one place (0.9.8-dev.110)", "how": "In Play → Quick switches (Play → Controls in newer builds), add one with Press a key in one place: two controller buttons that mute another PC. Play on a different PC and press them. Then try your keyboard’s volume knob with The same key, and a pause button for the TV box"},
