@@ -103,7 +103,7 @@ function channelRow(set, p) {
   const own = scoped('advanced/update_url', set.advanced?.update_url || '', () => {}).value;
   return perServer('general/update_channel', { label: 'Channel', mine: set.general.update_channel || 'release', setMine: (v) => p({ update_channel: v }),
     hint: own ? (isAdmin() ? 'Not used while there’s an Update address below.' : 'Not used while an admin has set an Update address.')
-      : 'Which versions to look for. Releases: finished versions. Dev (nightly): test builds with the newest changes, which may not work as they should. Back on Releases, a server keeps its dev build until a newer release is out: it never installs an older version.',
+      : 'Which versions to look for. Releases: finished versions. Dev (nightly): test builds with the newest changes, which may not work as they should, and each finished version that is newer than them. Back on Releases, a server keeps its dev build until a newer release is out: it never installs an older version.',
     make: ({ value, onPick }) => group({ label: 'Channel', value, onPick, options: [['release', 'Releases'], ['dev', 'Dev (nightly)']], disabled: !!own }) });
 }
 

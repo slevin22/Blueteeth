@@ -31,6 +31,9 @@
 //! administrator. It counts for less ([`keys_for`]): only for a version
 //! `…-dev.N`, and only from the dev channel's own address ([`DEV_URL`]), so
 //! never on a server that is on the release channel.
+//!
+//! A server on the dev channel looks at the releases too, and takes whichever
+//! is newer ([`newest`]).
 
 // =============================================================================
 // Imports
@@ -169,6 +172,19 @@ pub enum ManifestError {
     /// It names no installers, or not under a release key's signature.
     #[error("it has no signed installers")]
     NoInstallers,
+}
+
+/// The newest manifest there is for an update address ([`newest`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Newest {
+    /// Where it is: its installers are beside it.
+    pub url: String,
+    /// Its text as fetched.
+    pub text: String,
+    /// What [`verify`] made of that.
+    pub manifest: Manifest,
+    /// The keys it may be signed with.
+    pub keys: Vec<[u8; 65]>,
 }
 
 /// What the last check found, for the state.
@@ -438,6 +454,29 @@ pub fn address<'a>(setting: &'a str, channel: &str) -> &'a str {
     }
 }
 
+/// The newest version for a server whose update address is `url`, got with
+/// `fetch`: what is there or, on the dev channel, the newer of the dev build
+/// and the newest release. `dev_key` counts for the dev build only.
+///
+/// # Errors
+/// A sentence, why it isn't known: a place couldn't be read or trusted, and
+/// nothing newer than this version was found at another.
+pub fn newest<F>(
+    url: &str,
+    keys: &[[u8; 65]],
+    dev_key: Option<[u8; 65]>,
+    fetch: F,
+) -> Result<Newest, String>
+where
+    F: Fn(&str) -> Result<String, String>,
+{
+    let here = look_at(url, keys, dev_key, &fetch);
+    if url != DEV_URL {
+        return here;
+    }
+    newer_of(here, look_at(DEFAULT_URL, keys, dev_key, &fetch))
+}
+
 /// Where `file` is, beside the manifest at `manifest_url`.
 #[must_use]
 pub fn beside(manifest_url: &str, file: &str) -> String {
@@ -544,12 +583,8 @@ impl Checker {
         if !due {
             return false;
         }
-        let dev_key = self.dev_key.filter(|_| url == DEV_URL);
-        let result = fetch(url).and_then(|text| {
-            verify(&text, &keys_for(&text, &self.keys, dev_key)).map_err(|e| e.to_string())
-        });
-        match result {
-            Ok(manifest) => {
+        match newest(url, &self.keys, self.dev_key, fetch) {
+            Ok(Newest { manifest, .. }) => {
                 if newer(&manifest.version, VERSION) {
                     log::info!(
                         "updates: Blueteeth {} is available ({})",
@@ -713,6 +748,47 @@ pub fn https_agent(redirects: u32) -> Result<ureq::Agent, String> {
 // =============================================================================
 // Helpers
 // =============================================================================
+
+/// The manifest at `url`, if it can be trusted.
+fn look_at<F>(
+    url: &str,
+    keys: &[[u8; 65]],
+    dev_key: Option<[u8; 65]>,
+    fetch: &F,
+) -> Result<Newest, String>
+where
+    F: Fn(&str) -> Result<String, String>,
+{
+    let text = fetch(url)?;
+    let keys = keys_for(&text, keys, dev_key.filter(|_| url == DEV_URL));
+    let manifest =
+        verify(&text, &keys).map_err(|e| format!("The release can't be trusted: {e}"))?;
+    Ok(Newest {
+        url: url.to_owned(),
+        text,
+        manifest,
+        keys,
+    })
+}
+
+/// The newer of two places' finds. Where one failed, the other's counts only
+/// if it is newer than this version: otherwise this would say that there is
+/// nothing new without having looked everywhere.
+fn newer_of(a: Result<Newest, String>, b: Result<Newest, String>) -> Result<Newest, String> {
+    match (a, b) {
+        (Ok(a), Ok(b)) if newer(&b.manifest.version, &a.manifest.version) => Ok(b),
+        (Ok(a), Ok(_)) => Ok(a),
+        (Ok(found), Err(why)) | (Err(why), Ok(found)) => {
+            if newer(&found.manifest.version, VERSION) {
+                log::info!("updates: only looked at {}: {why}", found.url);
+                Ok(found)
+            } else {
+                Err(why)
+            }
+        }
+        (Err(why), Err(_)) => Err(why),
+    }
+}
 
 /// A reader that says how much was read.
 struct Counted<'a, R> {

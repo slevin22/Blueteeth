@@ -39,8 +39,10 @@ is empty (`updates::DEV_URL`); an address of one's own goes before it. Like the 
 be set for the whole cluster or for one server. "Upgrade all servers" has each server look at its own channel.
 
 - **Versions**: `0.9.7-dev.12` is newer than 0.9.6 and every earlier dev build, and older than 0.9.7.
-  The Dev channel only looks at the dev build: a server on it takes 0.9.7 once it's set to Releases, or goes on to
-  the next dev build (`0.9.8-dev.N`).
+  The Dev channel looks at the dev build and at the newest release, and offers the newer one (owner, 2027-01-02): a server
+  on it takes 0.9.7 when that is out, then goes on to the next dev build (`0.9.8-dev.N`), still on the Dev channel. If one
+  of the two can't be read, the other counts only if it's newer than what runs: otherwise the check failed.
+  Builds up to 1.0.1-dev.9 only look at the dev build.
 - **No way back by itself**: nothing older is ever installed, so a server set back to Releases keeps its dev
   build until a newer release is out. To go back sooner, install the release by hand. 0.9.6 and older can't read
   the settings of 0.9.7: they put the file aside and start with the defaults. 0.9.7 can't read

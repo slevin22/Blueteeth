@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::private_files;
-use crate::updates::{self, Installer, Manifest, ManifestError, VERSION};
+use crate::updates::{self, Installer, Manifest, ManifestError, Newest, VERSION};
 
 pub mod fleet;
 #[cfg(target_os = "linux")]
@@ -393,11 +393,14 @@ impl Upgrades {
 
     fn upgrade(&self, url: &str, found: &Found) -> Result<State, String> {
         info!("upgrade: looking for a new version of Blueteeth");
-        let text = self.source.manifest(url)?;
-        let dev_key = self.dev_key.filter(|_| url == updates::DEV_URL);
-        let keys = updates::keys_for(&text, &self.keys, dev_key);
-        let manifest = updates::verify(&text, &keys)
-            .map_err(|e| format!("The release can't be trusted: {e}"))?;
+        let Newest {
+            url: from,
+            text,
+            manifest,
+            keys,
+        } = updates::newest(url, &self.keys, self.dev_key, |url| {
+            self.source.manifest(url)
+        })?;
         found(url, &manifest);
         self.step(|one| one.version = Some(manifest.version.clone()));
         if !updates::newer(&manifest.version, VERSION) {
@@ -426,7 +429,7 @@ impl Upgrades {
             expected: installer.clone(),
             folder,
         };
-        self.download(url, &files)?;
+        self.download(&from, &files)?;
         private_files::write_private(&files.folder.join(MANIFEST_FILE), text.as_bytes())
             .map_err(|e| format!("Can't keep the release's description: {e}"))?;
 
@@ -739,6 +742,50 @@ pub(crate) mod tests {
         // The fake doesn't restart the service, which is said.
         assert_eq!(end.state, State::Failed);
         assert!(end.error.unwrap().contains("didn't restart"));
+    }
+
+    /// The dev channel with a dev build, and the release channel with a
+    /// release, whose installer is the only one there is.
+    struct BothChannels;
+
+    impl Source for BothChannels {
+        fn manifest(&self, url: &str) -> Result<String, String> {
+            let version = if url == updates::DEV_URL {
+                "99.0.0-dev.3"
+            } else {
+                "99.0.0"
+            };
+            Ok(manifest(version, NEW))
+        }
+
+        fn installer(
+            &self,
+            url: &str,
+            _: u64,
+            file: &mut File,
+            _: &dyn Fn(u64),
+        ) -> Result<(), String> {
+            assert_eq!(url, updates::beside(updates::DEFAULT_URL, "new.bin"));
+            file.write_all(NEW).map_err(|e| e.to_string())
+        }
+    }
+
+    #[test]
+    fn a_dev_server_installs_a_newer_release_from_the_releases() {
+        let mut b = releasing("99.0.0");
+        Arc::get_mut(&mut b.upgrades).unwrap().source = Box::new(BothChannels);
+        b.upgrades.inner().begin();
+        let told = Arc::new(Mutex::new(String::new()));
+        let heard = told.clone();
+        let found: Found = Box::new(move |url: &str, m: &Manifest| {
+            *heard.lock().unwrap() = format!("{} at {url}", m.version);
+        });
+        b.upgrades.run(updates::DEV_URL, &found);
+        assert_eq!(b.installs.load(Ordering::SeqCst), 1);
+        assert_eq!(b.one().version.as_deref(), Some("99.0.0"));
+        // For the address that is set, or the window wouldn't show it.
+        let at = format!("99.0.0 at {}", updates::DEV_URL);
+        assert_eq!(*told.lock().unwrap(), at);
     }
 
     #[test]

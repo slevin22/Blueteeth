@@ -374,6 +374,58 @@ fn each_channel_has_its_address_and_forgets_the_others_find() {
 }
 
 #[test]
+fn the_dev_channel_takes_the_newer_of_a_dev_build_and_a_release() {
+    let keys = [key().public()];
+    let none = || Err("nothing there".to_owned());
+    let pick = |url: &str, dev: Result<String, String>, release: Result<String, String>| {
+        newest(url, &keys, None, |at: &str| {
+            if at == DEV_URL { &dev } else { &release }.clone()
+        })
+        .map(|n| (n.manifest.version, n.url))
+    };
+    let dev = |version: &str| Ok((version.to_owned(), DEV_URL.to_owned()));
+    let release = |version: &str| Ok((version.to_owned(), DEFAULT_URL.to_owned()));
+    let text = |version: &str| Ok(signed(version));
+
+    let got = pick(DEV_URL, text("99.0.0-dev.3"), text("99.0.0"));
+    assert_eq!(got, release("99.0.0"));
+    let got = pick(DEV_URL, text("99.0.1-dev.1"), text("99.0.0"));
+    assert_eq!(got, dev("99.0.1-dev.1"));
+    // The release channel never looks at dev builds.
+    let got = pick(DEFAULT_URL, text("99.0.1-dev.1"), text("99.0.0"));
+    assert_eq!(got, release("99.0.0"));
+    // One place down: the other's counts if it's newer than this version.
+    let got = pick(DEV_URL, none(), text("99.0.0"));
+    assert_eq!(got, release("99.0.0"));
+    let got = pick(DEV_URL, text("99.0.0-dev.3"), none());
+    assert_eq!(got, dev("99.0.0-dev.3"));
+    let got = pick(DEV_URL, text("0.0.1-dev.3"), none());
+    assert_eq!(
+        got,
+        Err("nothing there".into()),
+        "not known to be up to date"
+    );
+    assert!(pick(DEV_URL, none(), none()).is_err());
+}
+
+#[test]
+fn the_dev_key_never_counts_for_what_is_with_the_releases() {
+    let release = SigningKey::from_bytes(&[0x71; 32]).unwrap();
+    // By what is the dev key here, at both addresses.
+    let look = |at: &'static str| {
+        newest(DEV_URL, &[release.public()], Some(key().public()), |url| {
+            if url == at {
+                Ok(signed("99.0.0-dev.3"))
+            } else {
+                Err("nothing there".into())
+            }
+        })
+    };
+    assert_eq!(look(DEV_URL).unwrap().url, DEV_URL);
+    assert!(look(DEFAULT_URL).is_err());
+}
+
+#[test]
 fn update_addresses_must_be_https() {
     assert!(url_ok(""));
     assert!(url_ok("https://example.com/blueteeth/latest.json"));
