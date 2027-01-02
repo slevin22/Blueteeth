@@ -48,6 +48,10 @@
 
 #ifdef ENABLE_CLASSIC
 #define ENABLE_L2CAP_ENHANCED_RETRANSMISSION_MODE
+#if BLUETEETH_MIC // voice links come to us, not to pins of the radio (audio_mic.c)
+#define ENABLE_SCO_OVER_HCI
+#define ENABLE_HFP_WIDE_BAND_SPEECH
+#endif
 #endif
 
 // =============================================================================
@@ -70,16 +74,26 @@
 // request during a scan) from being refused at 8. Classic itself allows at
 // most 7 active links per piconet; over that the controller refuses the
 // connection, which ends like any failed connection.
-#if BLUETEETH_TV // and the box
+#if BLUETEETH_MIC // and the box, and a voice link
+#define MAX_NR_HCI_CONNECTIONS      11
+#elif BLUETEETH_TV // and the box
 #define MAX_NR_HCI_CONNECTIONS      10
 #else
 #define MAX_NR_HCI_CONNECTIONS      9
 #endif
 #define MAX_NR_GATT_CLIENTS         9
 #if BLUETEETH_AUDIO // one set of headphones, and another being turned away (audio.c)
+#if BLUETEETH_MIC
+#define MAX_NR_L2CAP_SERVICES         7 // and RFCOMM, which the microphone's profile uses
+#define MAX_NR_RFCOMM_MULTIPLEXERS    1
+#define MAX_NR_RFCOMM_SERVICES        1
+#define MAX_NR_RFCOMM_CHANNELS        1
+#define MAX_NR_HFP_CONNECTIONS        1
+#else
 #define MAX_NR_L2CAP_SERVICES         6
+#endif
 #define MAX_NR_SERVICE_RECORD_ITEMS   4 // the node's own device ID, A2DP, AVRCP twice
-#define MAX_NR_L2CAP_CHANNELS         26
+#define MAX_NR_L2CAP_CHANNELS         27
 #define MAX_NR_AVDTP_STREAM_ENDPOINTS 1
 #define MAX_NR_AVDTP_CONNECTIONS      2
 #define MAX_NR_AVRCP_CONNECTIONS      4

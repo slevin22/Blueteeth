@@ -308,8 +308,8 @@ target_include_directories(blueteeth_m4 PRIVATE config/usb src config
 # milestone M4), and kept in the image's binary info (picotool info), where
 # the service reads it before sending the image as an update (docs/ota.md §5).
 set(BLUETEETH_VERSION_MAJOR 0)
-set(BLUETEETH_VERSION_MINOR 27)
-set(BLUETEETH_VERSION_PATCH 2)
+set(BLUETEETH_VERSION_MINOR 28)
+set(BLUETEETH_VERSION_PATCH 0)
 pico_set_program_version(blueteeth_m4
     "${BLUETEETH_VERSION_MAJOR}.${BLUETEETH_VERSION_MINOR}.${BLUETEETH_VERSION_PATCH}")
 
@@ -353,6 +353,14 @@ if(PICO_RP2350)
     set_source_files_properties(${AUDIO_SOURCES} PROPERTIES COMPILE_OPTIONS "${BLUETEETH_WARNINGS}")
     target_sources(blueteeth_m4 PRIVATE ${AUDIO_SOURCES})
     target_compile_definitions(blueteeth_m4 PRIVATE BLUETEETH_AUDIO=1)
+    # Their microphones, with a patch for the radio (third_party/cyw43439-btpatch).
+    set(MIC_SOURCES src/audio_mic.c src/audio_patch.c)
+    set_source_files_properties(${MIC_SOURCES} PROPERTIES COMPILE_OPTIONS "${BLUETEETH_WARNINGS}")
+    set(BTPATCH ${CMAKE_CURRENT_LIST_DIR}/third_party/cyw43439-btpatch)
+    target_sources(blueteeth_m4 PRIVATE ${MIC_SOURCES} ${BTPATCH}/cyw43439_bt_sco_fix.c
+        ${BTPATCH}/cyw43439_bt_sco_hci.c ${BTPATCH}/cyw43439_bt_sco_fix_cyw43.c)
+    target_include_directories(blueteeth_m4 SYSTEM PRIVATE ${BTPATCH})
+    target_compile_definitions(blueteeth_m4 PRIVATE BLUETEETH_MIC=1)
     # TinyUSB asks for extra drivers once, and the SDK's reset driver answers:
     # a console's node answers with its own (src/pad_usb.c).
     target_link_options(blueteeth_m4 PRIVATE -Wl,--wrap=usbd_app_driver_get_cb)

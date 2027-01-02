@@ -155,6 +155,9 @@ enum {
     TUNNEL_TYPE_AUDIO_VOLUME = 0xC3, // either: dev u8, volume u8
     TUNNEL_TYPE_AUDIO_STATUS = 0xC4, // node → service
     TUNNEL_TYPE_AUDIO_CALL   = 0xC5, // service → node: addr[6]
+    TUNNEL_TYPE_AUDIO_MIC    = 0xC6, // either: dev u8, state u8 (TUNNEL_MIC_*), reason u8 (firmware 0.28.0)
+    TUNNEL_TYPE_AUDIO_VOICE  = 0xC7, // either: dev u8, number u16, damaged u8, a frame (firmware 0.28.0)
+
     // A TV box's remote (§26, firmware 0.25.0, tv_node.h).
     TUNNEL_TYPE_TV_SET    = 0xC8, // service → node: action u8 (TUNNEL_TV_*), then for pair: seconds u16, name
     TUNNEL_TYPE_TV_INPUT  = 0xC9, // service → node: report id u8, its bytes (tv_report.h)
@@ -342,10 +345,27 @@ enum {
     TUNNEL_AUDIO_DATA_FIXED = 4, // everything but the frames
     TUNNEL_AUDIO_VOLUME_LEN = 2,
     TUNNEL_AUDIO_STATUS_LEN = 10,
+    TUNNEL_AUDIO_MIC_LEN    = 3,
+    TUNNEL_AUDIO_VOICE_HEAD = 4,  // everything but the frame
+    TUNNEL_AUDIO_VOICE_LEN  = 60, // the frame: 7.5 ms of mSBC as the voice link has it
 
     TUNNEL_AUDIO_MAX_FRAMES = 15, // A2DP counts them in four bits
     TUNNEL_AUDIO_MAX_VOLUME = 127,
     TUNNEL_AUDIO_NO_VOLUME  = 0xFF,
+};
+
+// AUDIO_MIC: how the microphone is (the service sends the first two), and why
+// it can't be opened.
+enum {
+    TUNNEL_MIC_CLOSED  = 0,
+    TUNNEL_MIC_OPENING = 1,
+    TUNNEL_MIC_OPEN    = 2,
+    TUNNEL_MIC_REFUSED = 3,
+
+    TUNNEL_MIC_RADIO     = 1, // the radio's patch doesn't fit it
+    TUNNEL_MIC_NO_ANSWER = 2, // the headphones don't open one
+    TUNNEL_MIC_NARROW    = 3, // ...only in the older, worse quality
+    TUNNEL_MIC_LOST      = 4, // it ended by itself, or went silent
 };
 
 // AUDIO_FORMAT.
@@ -426,6 +446,7 @@ enum {
     TUNNEL_BOARD_AUDIO   = 0x04, // plays sound on Bluetooth headphones (§25)
     TUNNEL_BOARD_TV      = 0x08, // can be a TV box's remote (§26)
     TUNNEL_BOARD_PAD     = 0x10, // can be a Bluetooth controller (§27)
+    TUNNEL_BOARD_MIC     = 0x20, // opens the microphone of headphones (§25)
 };
 
 // TV_SET and TV_STATUS.

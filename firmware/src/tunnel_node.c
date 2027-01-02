@@ -20,6 +20,9 @@
 #if BLUETEETH_AUDIO
 #include "audio.h"
 #endif
+#if BLUETEETH_MIC
+#include "audio_mic.h"
+#endif
 #include "btstack.h"
 #include "hid_classic.h"
 #include "hardware/watchdog.h"
@@ -253,6 +256,9 @@ static void tunnel_node_send_board(void)
 #if BLUETEETH_AUDIO
     if (!pad_node_on()) {
         features |= TUNNEL_BOARD_AUDIO;
+#if BLUETEETH_MIC
+        features |= TUNNEL_BOARD_MIC;
+#endif
     }
 #endif
 #if BLUETEETH_TV
@@ -1134,6 +1140,9 @@ static void tunnel_node_on_sync(void)
 #if BLUETEETH_AUDIO
     audio_play(false, 0); // its packets are numbered anew
 #endif
+#if BLUETEETH_MIC
+    audio_mic_set(false); // until this service asks for it
+#endif
 #if BLUETEETH_WIFI
     radio_rest_check(true); // Bluetooth on again if it rested
 #endif
@@ -1221,7 +1230,7 @@ static void tunnel_node_on_audio(const tunnel_frame_t *frame)
     if (dev >= TUNNEL_NODE_MAX_DEVICES || !tunnel_node_devices[dev].used ||
         tunnel_node_devices[dev].kind != HID_KIND_AUDIO) {
         // Sound for one that has just gone is nothing to report.
-        if (frame->type != TUNNEL_TYPE_AUDIO_DATA) {
+        if (frame->type != TUNNEL_TYPE_AUDIO_DATA && frame->type != TUNNEL_TYPE_AUDIO_VOICE) {
             tunnel_node_send_error(TUNNEL_ERROR_NO_DEVICE, frame);
         }
         return;
@@ -1235,6 +1244,13 @@ static void tunnel_node_on_audio(const tunnel_frame_t *frame)
     } else if (frame->type == TUNNEL_TYPE_AUDIO_VOLUME &&
                frame->length >= TUNNEL_AUDIO_VOLUME_LEN) {
         audio_set_volume(frame->payload[1]);
+#if BLUETEETH_MIC
+    } else if (frame->type == TUNNEL_TYPE_AUDIO_MIC && frame->length >= TUNNEL_AUDIO_MIC_LEN) {
+        audio_mic_set(frame->payload[1] != TUNNEL_MIC_CLOSED);
+    } else if (frame->type == TUNNEL_TYPE_AUDIO_VOICE &&
+               frame->length == TUNNEL_AUDIO_VOICE_HEAD + TUNNEL_AUDIO_VOICE_LEN) {
+        audio_mic_voice(&frame->payload[TUNNEL_AUDIO_VOICE_HEAD]);
+#endif
     } else {
         tunnel_node_send_error(TUNNEL_ERROR_TOO_SHORT, frame);
     }
@@ -1269,6 +1285,40 @@ void tunnel_node_audio_changed(void)
 #if BLUETEETH_WIFI
     tunnel_node_share_antenna();
 #endif
+}
+#endif
+
+#if BLUETEETH_MIC
+void tunnel_node_audio_mic(uint8_t state, uint8_t reason)
+{
+    int dev = tunnel_node_find(TUNNEL_TRANSPORT_CLASSIC, AUDIO_DEVICE_ID);
+    if (dev < 0) {
+        return;
+    }
+    tunnel_node_payload[0] = (uint8_t)dev;
+    tunnel_node_payload[1] = state;
+    tunnel_node_payload[2] = reason;
+    tunnel_node_send(TUNNEL_TYPE_AUDIO_MIC, TUNNEL_AUDIO_MIC_LEN, time_us_32());
+}
+
+void tunnel_node_audio_voice(uint16_t number, bool damaged, const uint8_t *frame)
+{
+    int dev = tunnel_node_find(TUNNEL_TRANSPORT_CLASSIC, AUDIO_DEVICE_ID);
+    if (dev < 0) {
+        return;
+    }
+    tunnel_node_payload[0] = (uint8_t)dev;
+    little_endian_store_16(tunnel_node_payload, 1, number);
+    tunnel_node_payload[3] = damaged ? 1 : 0;
+    memcpy(&tunnel_node_payload[TUNNEL_AUDIO_VOICE_HEAD], frame, TUNNEL_AUDIO_VOICE_LEN);
+    tunnel_node_send(TUNNEL_TYPE_AUDIO_VOICE, TUNNEL_AUDIO_VOICE_HEAD + TUNNEL_AUDIO_VOICE_LEN,
+                     time_us_32());
+}
+
+void tunnel_node_radio_lost(const char *why)
+{
+    tunnel_node_log(TUNNEL_LOG_WARNING, why);
+    tunnel_node_restart_later();
 }
 #endif
 
@@ -1546,7 +1596,7 @@ static bool tunnel_node_needs_host(uint8_t type)
            type == TUNNEL_TYPE_PAIR_INPUT || type == TUNNEL_TYPE_CONNECT ||
            type == TUNNEL_TYPE_SWITCH2_WAKE || type == TUNNEL_TYPE_TV_SET ||
            type == TUNNEL_TYPE_TV_INPUT || type == TUNNEL_TYPE_AUDIO_PLAY ||
-           type == TUNNEL_TYPE_AUDIO_CALL;
+           type == TUNNEL_TYPE_AUDIO_CALL || type == TUNNEL_TYPE_AUDIO_MIC;
 }
 #endif
 
@@ -1674,6 +1724,10 @@ void tunnel_node_on_frame(const tunnel_frame_t *frame)
     case TUNNEL_TYPE_AUDIO_DATA:
     case TUNNEL_TYPE_AUDIO_VOLUME:
     case TUNNEL_TYPE_AUDIO_CALL:
+#if BLUETEETH_MIC
+    case TUNNEL_TYPE_AUDIO_MIC:
+    case TUNNEL_TYPE_AUDIO_VOICE:
+#endif
         tunnel_node_on_audio(frame);
         break;
 #endif

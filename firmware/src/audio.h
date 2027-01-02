@@ -68,4 +68,9 @@ bool audio_format(tunnel_audio_format_t *format);
 // Whether sound is going out.
 bool audio_playing(void);
 
+// For audio_mic.c: who is here (false: nobody, ready for sound), and that the
+// good sound waits while their microphone is open.
+bool audio_address(uint8_t address[6]);
+void audio_voice(bool on);
+
 #endif // AUDIO_H

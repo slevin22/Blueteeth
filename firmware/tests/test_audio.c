@@ -341,6 +341,26 @@ static void one_wanted_here_is_called(void)
     CHECK(seen.connects == 2 && seen.cancels == 1 && !fake_timer_added_twice());
 }
 
+static void the_good_sound_waits_while_the_microphone_is_open(void)
+{
+    setup();
+    opens();
+    audio_play(true, KEEP);
+    sound(0);
+    A2DP(A2DP_SUBEVENT_STREAM_STARTED, CID, 0, SEID);
+    uint8_t address[6];
+    CHECK(audio_address(address) && memcmp(address, HEADPHONES, 6) == 0);
+    audio_voice(true);
+    CHECK(seen.pauses == 1);
+    A2DP(A2DP_SUBEVENT_STREAM_SUSPENDED, CID, 0, SEID);
+    sound(1);
+    plays(2500);
+    CHECK(seen.starts == 1 && seen.sent == 0);
+    audio_voice(false);
+    sound(0); // numbered anew
+    CHECK(seen.starts == 2);
+}
+
 static void one_without_a_stream_ends_the_pairing(void)
 {
     setup();
@@ -362,5 +382,6 @@ int main(void)
     RUN_TEST(one_that_doesnt_ask_for_sound_is_asked);
     RUN_TEST(one_without_a_stream_ends_the_pairing);
     RUN_TEST(one_wanted_here_is_called);
+    RUN_TEST(the_good_sound_waits_while_the_microphone_is_open);
     return test_harness_summary();
 }

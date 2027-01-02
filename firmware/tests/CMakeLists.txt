@@ -381,6 +381,16 @@ if(NOT MSVC)
         BLUETEETH_AUDIO=1)
     add_test(NAME audio COMMAND test_audio)
 
+    # Their microphone: the test plays BTstack's Hands-Free Profile too.
+    add_executable(test_audio_mic test_audio_mic.c fake_btstack.c ${BTSTACK_PARTS}
+        ${FIRMWARE_SRC}/audio_mic.c)
+    target_include_directories(test_audio_mic PRIVATE ${FIRMWARE_SRC} ${CMAKE_CURRENT_LIST_DIR})
+    target_include_directories(test_audio_mic SYSTEM PRIVATE ${BTSTACK_TEST_INCLUDES})
+    target_compile_options(test_audio_mic PRIVATE ${TEST_WARNINGS})
+    target_compile_definitions(test_audio_mic PRIVATE ENABLE_BLE ENABLE_CLASSIC BLUETEETH_USB_LINK=1
+        BLUETEETH_AUDIO=1 BLUETEETH_MIC=1)
+    add_test(NAME audio_mic COMMAND test_audio_mic)
+
     # The PC node's change of the adapter's address, with the radio switched
     # off in the middle of it.
     add_executable(test_pc_address test_pc_address.c fake_btstack.c ${BTSTACK_PARTS}

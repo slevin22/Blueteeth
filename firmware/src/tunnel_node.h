@@ -105,6 +105,15 @@ void tunnel_node_audio_volume(uint8_t volume);
 void tunnel_node_audio_changed(void);
 #endif
 
+#if BLUETEETH_MIC
+// From audio_mic.c, about the same device: how its microphone is, and a frame
+// of TUNNEL_AUDIO_VOICE_LEN bytes from it.
+void tunnel_node_audio_mic(uint8_t state, uint8_t reason);
+void tunnel_node_audio_voice(uint16_t number, bool damaged, const uint8_t *frame);
+// The radio works no more: the node restarts, and the service hears why.
+void tunnel_node_radio_lost(const char *why);
+#endif
+
 // =============================================================================
 // Public API: link (from usb_link)
 // =============================================================================

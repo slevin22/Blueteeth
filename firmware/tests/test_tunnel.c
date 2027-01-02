@@ -23,7 +23,7 @@
 // =============================================================================
 
 enum {
-    MAX_FRAMES    = 64,
+    MAX_FRAMES    = 96,
     MAX_STREAMS   = 16,
     MAX_NAME      = 32,
     MAX_LINE      = 3 * TUNNEL_MAX_FRAME * 2, // generous: hex doubles the size

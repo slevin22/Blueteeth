@@ -13,6 +13,9 @@
 #include <string.h>
 
 #include "audio_queue.h"
+#if BLUETEETH_MIC
+#include "audio_mic.h"
+#endif
 #include "btstack.h"
 #include "hid_classic.h"
 #include "pairing.h"
@@ -85,7 +88,9 @@ typedef struct {
     bool      streaming;
     bool      asked_to_send;
     bool      wanted; // the service plays
-    uint8_t   quiet;  // looks at the status with nothing waiting
+    bool      voice;  // the microphone is open: what plays comes over its link
+    uint16_t  keep_ms;
+    uint8_t   quiet; // looks at the status with nothing waiting
     uint8_t   told_state;
     uint16_t  avrcp_cid;
     uint8_t   volume;
@@ -240,7 +245,7 @@ static void audio_start_if_wanted(void)
     if (audio.starting && now - audio.starting_ms > AUDIO_START_MS) {
         audio.starting = false; // never answered
     }
-    if (audio.wanted && audio.open && !audio.streaming && !audio.starting &&
+    if (audio.wanted && !audio.voice && audio.open && !audio.streaming && !audio.starting &&
         audio_queue.count > 0) {
         audio.starting    = a2dp_source_start_stream(audio.cid, audio_seid) == ERROR_CODE_SUCCESS;
         audio.starting_ms = now;
@@ -309,6 +314,9 @@ static void audio_over(void)
     btstack_run_loop_remove_timer(&audio_send_timer);
     btstack_run_loop_remove_timer(&audio_status_timer);
     audio_queue_play(&audio_queue, false, 0);
+#if BLUETEETH_MIC
+    audio_mic_gone();
+#endif
     memset(&audio, 0, sizeof audio);
     audio_turned_any = false;
     hid_classic_audio_down(address);
@@ -449,7 +457,7 @@ static void audio_on_a2dp_event(uint8_t packet_type, uint16_t channel, uint8_t *
             avrcp_target_set_playback_status(audio.avrcp_cid, AVRCP_PLAYBACK_STATUS_PLAYING);
         }
         audio_share_radio();
-        if (audio.wanted) {
+        if (audio.wanted && !audio.voice) {
             audio_send_next();
         } else {
             audio_pause(); // stopped meanwhile
@@ -761,9 +769,10 @@ void audio_play(bool playing, uint16_t keep_ms)
     if (!audio.open) {
         return;
     }
-    bool was     = audio.wanted;
-    audio.wanted = playing;
-    audio_queue_play(&audio_queue, playing, keep_ms);
+    bool was      = audio.wanted;
+    audio.wanted  = playing;
+    audio.keep_ms = keep_ms;
+    audio_queue_play(&audio_queue, playing && !audio.voice, keep_ms);
     if (!playing) {
         btstack_run_loop_remove_timer(&audio_status_timer);
         audio_pause();
@@ -778,7 +787,7 @@ void audio_play(bool playing, uint16_t keep_ms)
 
 void audio_data(const tunnel_audio_data_t *data)
 {
-    if (!audio.wanted) {
+    if (!audio.wanted || audio.voice) {
         return;
     }
     audio_queue_put(&audio_queue, data->number, data->frames, data->data, data->length);
@@ -809,4 +818,27 @@ bool audio_format(tunnel_audio_format_t *format)
 bool audio_playing(void)
 {
     return audio.streaming;
+}
+
+bool audio_address(uint8_t address[6])
+{
+    if (!audio.open) {
+        return false;
+    }
+    memcpy(address, audio.address, BD_ADDR_LEN);
+    return true;
+}
+
+void audio_voice(bool on)
+{
+    if (!audio.open || on == audio.voice) {
+        return;
+    }
+    audio.voice = on;
+    audio_queue_play(&audio_queue, false, 0); // what waits is of before
+    if (on) {
+        audio_pause();
+    } else if (audio.wanted) {
+        audio_queue_play(&audio_queue, true, audio.keep_ms);
+    }
 }
