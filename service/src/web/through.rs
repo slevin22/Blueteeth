@@ -173,6 +173,9 @@ fn cant_take(node: &Value, more: usize) -> Option<&'static str> {
     if node["plugged_in"] != true {
         return Some("is offline");
     }
+    if node["settings"]["usb_port"] == "bluetooth" {
+        return Some("is a console's controller now, and takes no devices itself");
+    }
     if node["bluetooth"]["enabled"] == false || node["bluetooth"]["wanted"] == false {
         return Some("has its Bluetooth off");
     }
@@ -423,6 +426,13 @@ mod tests {
         assert_eq!(wish.state(now + MISSED_SHOWN), None);
         let late = Wish::new("A", now);
         assert!(!late.waiting(now + WISH_FOR));
+    }
+
+    #[test]
+    fn a_consoles_controller_takes_no_devices() {
+        let node = |usb: &str| json!({"plugged_in": true, "settings": {"usb_port": usb}});
+        assert!(cant_take(&node("bluetooth"), 1).is_some());
+        assert_eq!(cant_take(&node("computer"), 1), None);
     }
 
     #[test]

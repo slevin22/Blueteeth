@@ -24,7 +24,8 @@ export function playOn(st, d, m) {
   for (const a of both) patchDevice(a, { computer: asSetting(m) });
 }
 // ---------- the node it connects through ----------
-const nodeReady = (n) => n.plugged_in && n.bluetooth?.enabled !== false && n.bluetooth?.wanted !== false;
+// A console's Bluetooth controller takes no devices.
+const nodeReady = (n) => n.plugged_in && !isPadNode(n) && n.bluetooth?.enabled !== false && n.bluetooth?.wanted !== false;
 const waiting = (d) => d.wish?.state === 'waiting';
 // What became of choosing a node, or null.
 function wishText(d) {
@@ -48,7 +49,7 @@ export function throughPick(st, d, after) {
       const now = d.connected && nodeOf(d) === n.serial;
       return h('button', { type: 'button', class: 'pickrow', 'aria-pressed': now || (waiting(d) && d.wish.node === n.serial), disabled: !now && !nodeReady(n),
         onclick: () => { if (now) return; connectThrough(d.address, n.serial); after?.(); emit(); } },
-      h('span', { class: 'iconrow' }, nodeIcon(n.serial, 16), h('span', { class: 'ell', title: n.name || null }, nodeLabel(n))), h('span', { class: now ? 'sm' : 'sm muted' }, now ? 'connected here' : !n.plugged_in ? 'offline' : !nodeReady(n) ? 'Bluetooth off' : n.room_name && n.room_name !== n.name ? n.room_name : ''));
+      h('span', { class: 'iconrow' }, nodeIcon(n.serial, 16), h('span', { class: 'ell', title: n.name || null }, nodeLabel(n))), h('span', { class: now ? 'sm' : 'sm muted' }, now ? 'connected here' : !n.plugged_in ? 'offline' : isPadNode(n) ? 'a console’s controller' : !nodeReady(n) ? 'Bluetooth off' : n.room_name && n.room_name !== n.name ? n.room_name : ''));
     }))];
 }
 

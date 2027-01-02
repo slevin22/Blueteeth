@@ -4,9 +4,11 @@ import { store, emit, patchSettings, startScan, stopScan, clearScan, pairDevice,
 import { addTv } from './tvs.js';
 import { phonePanel, phoneRules } from './playphone.js';
 import { conPair } from './conpair.js';
+import { usedFor, usedText } from './nodes.js';
+import { endHref } from '../ends.js';
 import { sectionBody } from './settings.js';
 import { linkTo } from '../links.js';
-import { h, group, choose, notice, note, savedBadge, nodeName, nodeLabel, andList, refusal, weakPct, realNodes, icon } from '../dom.js';
+import { h, group, choose, notice, note, savedBadge, nodeName, nodeLabel, andList, refusal, weakPct, realNodes, isPadNode, icon } from '../dom.js';
 
 const HINTS = [
   ['PlayStation', 'Hold Create (Share) and PS until the light flashes'],
@@ -253,7 +255,10 @@ function bluetooth(route) {
   // Every node of the cluster, whichever server holds it (each server starts its own nodes' search);
   // another server linked in as a node isn't one.
   const live = st.nodes.filter((n) => n.plugged_in && !n.computer);
-  const able = f.pairing ? live.filter((n) => n.pairing === true) : [];
+  // One that is a console's Bluetooth controller takes no devices: that's its job now, not its firmware.
+  const pads = live.filter(isPadNode);
+  const padWhy = (n) => { const u = usedFor(st, n); return u ? usedText(u) : 'Used as a Bluetooth controller'; };
+  const able = f.pairing ? live.filter((n) => n.pairing === true && !isPadNode(n)) : [];
   // The choice made here, else the one remembered by each server for its own window (pairing.search_node), which only an
   // admin can change.
   const picked = ui.pairNode ?? store.settings?.pairing?.search_node ?? '';
@@ -266,13 +271,16 @@ function bluetooth(route) {
   let why = null;
   if (!f.pairing) why = notice('This Blueteeth service cannot pair from the window yet. Use `scan` and `pair` on the node console.');
   else if (!live.length) why = notice('No node is connected. Plug one in by USB, or connect it over Wi-Fi.', 'info');
-  const old = live.filter((n) => n.pairing === false);
+  const old = live.filter((n) => n.pairing === false && !isPadNode(n));
   const names = (ns) => andList(ns.map((n) => nodeName(st, n.serial)));
   if (!why && !able.length) {
     if (old.length) {
       why = notice(names(old) + (old.length === 1 ? ' needs' : ' need') + ' node firmware 0.10 or later to pair — update ' + (old.length === 1 ? 'it' : 'them') + ' under Nodes → Firmware updates.', 'info');
+    } else if (pads.length === live.length) {
+      why = notice((pads.length === 1 ? names(pads) + ' is a console’s controller now' : 'Every connected node is a console’s controller now') + ', so it can’t look for devices. Connect another node, or remove this one from the console on its page.', 'info');
     } else {
-      why = notice('Waiting for ' + names(live) + ' to say whether ' + (live.length === 1 ? 'it pairs' : 'they pair') + '…', 'info');
+      const rest = live.filter((n) => !isPadNode(n));
+      why = notice('Waiting for ' + names(rest) + ' to say whether ' + (rest.length === 1 ? 'it pairs' : 'they pair') + '…', 'info');
     }
   }
 
@@ -281,8 +289,9 @@ function bluetooth(route) {
     h('div', { class: 'kv hints' }, HINTS.map(([a, b]) => [h('span', { class: 'muted' }, a), h('span', null, b)])),
     h('div', null, h('div', { class: 'between' }, h('p', { class: 'lbl' }, 'Where to look'), savedBadge(store, 'pairnode')),
       choose({ label: 'Where to look', value: which, disabled: !!job, onPick: (v) => { ui.pairNode = v; if (isAdmin()) patchSettings({ pairing: { search_node: v === 'all' ? '' : v } }, 'pairnode'); else emit(); },
-        options: [['all', 'Every node']].concat(able.map((n) => [n.serial, nodeLabel(n)])) }),
+        options: [['all', 'Every node']].concat(able.map((n) => [n.serial, nodeLabel(n)]), pads.map((n) => [n.serial, nodeLabel(n) + ' · ' + padWhy(n).replace(/^U/, 'u'), 'It takes no devices itself'])) }),
       h('p', { class: 'note' }, 'With every node, the one that hears it best pairs it. It works with all of them afterwards.'),
+      pads.length && able.length ? h('p', { class: 'note' }, pads.map((n, i) => { const u = usedFor(st, n); return [i ? ' ' : null, nodeLabel(n) + ' doesn’t look: it’s the controller of ', u ? linkTo(endHref(u.e), u.e.name, 'Pair') : 'a console', ' now, and takes no devices itself.']; })) : null,
       old.length && able.length ? h('p', { class: 'note' }, names(old) + (old.length === 1 ? ' needs' : ' need') + ' node firmware 0.10 or later to look.') : null),
     h('label', { class: 'check', 'data-view': '' }, h('input', { type: 'checkbox', checked: ui.pairOthers !== false, onchange: (e) => { ui.pairOthers = e.target.checked; emit(); } }), 'Show keyboards, mice and other devices'),
     why);

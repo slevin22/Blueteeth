@@ -60,6 +60,10 @@ pub const PAIRING_FIRMWARE: [u8; 3] = [0, 10, 0];
 /// What the window says for a node too old for these.
 pub const NEEDS_FIRMWARE: &str = "Needs node firmware 0.10 — update it under Nodes";
 
+/// What it says for a node that is a console's Bluetooth controller (§27).
+pub const IS_A_CONTROLLER: &str = "This node is a console's Bluetooth controller now, so it takes \
+                                   no devices itself. Choose another node";
+
 /// The first firmware whose status light can be Quiet (§13 key `0x02` = 2).
 /// Older nodes skip the value, so the window greys Quiet out for them.
 pub const QUIET_LIGHT_FIRMWARE: [u8; 3] = [0, 11, 18];
@@ -2219,7 +2223,9 @@ impl Shared {
             if able.contains(&node) && self.send_to_node(&node, Message::ScanStart { seconds }) {
                 sent.push(node);
             } else {
-                let why = if self.outputs().contains_key(&node) {
+                let why = if pads.contains(&node) {
+                    IS_A_CONTROLLER
+                } else if self.outputs().contains_key(&node) {
                     NEEDS_FIRMWARE
                 } else {
                     "The node isn't connected"
