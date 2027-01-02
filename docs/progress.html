@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Blueteeth progress</title>
-<meta name="claude:search" content="A progress page for a Bluetooth controller relay project, with three tabs. Progress has two columns: what was completed most recently, and the to-dos and roadmap by high, medium and low complexity, newest first. Bugs lists the known open ones. To test is a log: each test takes any number of passes, fails and notes, and moves to Done when it's no longer needed. Styled like a ruled planning-office page.">
+<meta name="claude:search" content="A progress page for a Bluetooth controller relay project, with three tabs. Progress has two columns: what was completed most recently, and the to-dos and roadmap by high, medium and low complexity, newest first. Bugs and To test are logs: each bug or test takes any number of passes, fails and notes, and moves to Fixed or Done when it's finished. Styled like a ruled planning-office page.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;700&display=swap" rel="stylesheet">
 <style>
@@ -19,7 +19,7 @@ h2{font-size:22px;margin:40px 0 12px}
 table{width:100%;border-collapse:collapse;background:var(--panel)}
 th,td{text-align:left;padding:12px 14px;border-bottom:1px solid var(--rule);vertical-align:top}
 th{font-size:13px;color:var(--muted);font-weight:600;border-bottom:2px solid var(--ink)}
-td.n{font-weight:700;width:3em}
+td.n{font-weight:700;width:3em;color:inherit;min-width:0}
 .s{font-weight:600;white-space:nowrap}
 .done{color:var(--ok)}.now{color:var(--acc)}.wait{color:var(--muted)}
 tr.cur td{background:light-dark(#fbeee9,#2b1f1b)}
@@ -27,7 +27,7 @@ tr.cur td{background:light-dark(#fbeee9,#2b1f1b)}
 .cols{display:grid;grid-template-columns:minmax(0,1fr);gap:24px;align-items:start}
 @media(min-width:720px){.cols{grid-template-columns:repeat(2,minmax(0,1fr))}.cols section:first-child{order:1}}
 .cols h2{margin-top:8px;padding-bottom:8px;border-bottom:2px solid var(--ink)}
-.cols li,#buglist li{display:grid;grid-template-columns:3.8em minmax(0,1fr);gap:10px;overflow-wrap:anywhere}
+.cols li{display:grid;grid-template-columns:3.8em minmax(0,1fr);gap:10px;overflow-wrap:anywhere}
 time{color:var(--muted);font-size:14px;line-height:25px}
 h3{font-size:17px;margin:20px 0 8px}h3:first-child{margin-top:0}
 .try{font-size:13px;color:light-dark(#a62c15,#f08a70);white-space:nowrap}
@@ -48,16 +48,16 @@ button.bad{border-color:var(--acc);color:light-dark(#a62c15,#f08a70)}
 .bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;margin:0 0 12px}
 .grp{display:flex;flex-wrap:wrap}.grp button+button{margin-left:-1px}
 .picks{justify-content:flex-start;display:flex;flex-wrap:wrap;gap:8px;align-items:center}.picks.any{position:sticky;top:0;z-index:1;background:var(--bg);padding:8px 0}
-#n{color:var(--muted);min-width:6.5em}
-#said{margin:0 0 8px;color:var(--muted)}#said:empty{display:none}
-#tests>li{border-bottom:1px solid var(--rule);overflow-wrap:anywhere}#tests>li.on{background:light-dark(#fbeee9,#2b1f1b)}#tests>li.none{color:var(--muted)}
+.n{color:var(--muted);min-width:6.5em}
+.said{margin:0 0 8px;color:var(--muted)}.said:empty{display:none}
+.list>li{border-bottom:1px solid var(--rule);overflow-wrap:anywhere}.list>li.on{background:light-dark(#fbeee9,#2b1f1b)}.list>li.none{color:var(--muted)}
 .top{display:grid;grid-template-columns:22px minmax(0,1fr) auto;gap:4px 12px;align-items:start}
-input[type=checkbox]{width:22px;height:22px;margin:2px 0;accent-color:var(--acc)}#tests label{cursor:pointer}
+input[type=checkbox]{width:22px;height:22px;margin:2px 0;accent-color:var(--acc)}.list label{cursor:pointer}
 .top p{margin:2px 0 0;max-width:75ch}
 .acts{display:flex;gap:4px}.acts button{padding:0 11px}.acts .yes,.acts .no{width:44px;padding:0;font-size:19px;font-weight:700}
 .yes,.ok{color:var(--ok)}.no,.ko{color:light-dark(#a62c15,#f08a70)}
 .sum{font-size:14px;font-weight:600;margin-left:8px;white-space:nowrap}
-.who{font-size:14px;font-weight:600}.alone{color:var(--ok)}.help{color:light-dark(#a62c15,#f08a70)}
+.when{font-size:14px;color:var(--muted)}.who{font-size:14px;font-weight:600}.alone{color:var(--ok)}.help{color:light-dark(#a62c15,#f08a70)}
 .log{margin-left:34px}.log ul{background:none;margin-top:6px;border-left:2px solid var(--rule)}
 .log li{border:0;padding:2px 0 2px 12px;font-size:15px;display:flex;flex-wrap:wrap;gap:0 10px;align-items:baseline}
 .log li>span{white-space:pre-wrap;flex:0 1 auto;max-width:75ch}.log time{line-height:inherit}
@@ -69,7 +69,7 @@ textarea{display:block;width:100%;font:inherit;font-size:16px;color:var(--ink);b
 #toast{position:fixed;inset:auto 16px 16px;margin:auto;width:fit-content;max-width:calc(100% - 32px);display:flex;gap:12px;align-items:center;background:var(--ink);color:var(--bg);padding:8px 8px 8px 16px;z-index:2}
 #toast button{background:none;color:inherit;border-color:currentColor}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
-@media(max-width:600px){#n{min-width:0}}
+@media(max-width:600px){.n{min-width:0}}
 @media(max-width:760px){.acts{grid-column:1/-1}.acts button{flex:1 1 auto}.log,.write{margin-left:0}}
 </style><script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 </head><body><main>
@@ -102,24 +102,28 @@ textarea{display:block;width:100%;font:inherit;font-size:16px;color:var(--ink);b
 </div>
 
 <div id="p-bugs" role="tabpanel" aria-labelledby="t-bugs" hidden>
-<p class="lede">Known bugs that aren’t fixed yet. A fixed one moves to Recently completed.</p>
-<div id="buglist"></div>
-<p><small>Complexity is Claude’s estimate. Newest first in each group.</small></p>
+<p class="lede">Log each time you see a bug again with ✗, or when it stays away with ✓, and add details. Claude reads the log when you ask. Fixed takes a bug off this list; its log stays.</p>
+<div class="bar">
+<div class="grp" role="group" aria-label="Show"></div>
+<div class="moves"></div>
+</div>
+<div class="bar picks"></div>
+<p class="said" role="status"></p>
+<ul class="list"></ul>
+<p><small>Hardest first, by Claude’s estimate, and the newest first among those.</small></p>
 </div>
 
 <div id="p-tests" role="tabpanel" aria-labelledby="t-tests" hidden>
 <p class="lede">Log each try with ✓ or ✗, as often as you like, and add details. Claude reads the log when you ask. Done takes a test off this list; its log stays.</p>
 <div class="bar">
-<div class="grp" role="group" aria-label="Show">
-<button type="button" data-f="open">To test</button><button type="button" data-f="pass">Passed</button><button type="button" data-f="fail">Failed</button><button type="button" data-f="claude">Claude can do alone</button><button type="button" data-f="done">Done</button>
+<div class="grp" role="group" aria-label="Show"></div>
+<div class="moves"></div>
 </div>
-<div id="moves"></div>
+<div class="bar picks"></div>
+<p class="said" role="status"></p>
+<ul class="list"></ul>
 </div>
-<div class="bar picks" id="pick"></div>
-<p id="said" role="status"></p>
-<ul id="tests"></ul>
 <div id="toast" role="status" hidden></div>
-</div>
 </main>
 <script>
 {
@@ -143,12 +147,6 @@ const todo=[
 ["medium", "2026-12-31", "Wake the first Switch too: a different, undocumented call that ordinary Bluetooth chips can’t send. A demo exists for the original ESP32 only, so it would need such a board near the Switch. First step: try that call on a real Switch"],
 ["medium", "2026-12-17", "“Sign in on this PC too” (without SAML)"],
 ["low", "2026-12-17", "RGB and dimmable lights on ESP32 boards"]];
-// Open bugs, as the to-dos. A fixed one goes to done. Tests go to tests, never here or in todo.
-const bugs=[
-["high", "2026-12-17", "ESP32 (ATOM U) nodes drop off Wi-Fi now and then: find out why"],
-["medium", "2026-12-29", "A Joy-Con 2 pair’s sticks fought each other on the console, menus too, then stopped by themselves (29 Dec): cause not known"],
-["medium", "2026-12-29", "An Xbox controller wouldn’t move to a node that had both Joy-Con 2 on it (seen 29 Dec): cause not known yet"],
-["low", "2026-12-29", "A node seems to fail to join Wi-Fi when the network’s name is typed in instead of picked from the search (seen 29 Dec, firmware 0.17.0)"]];
 // [day, 1 if it waits to be tried, what]
 const done=[
 ["2027-01-02", 0, "The Pair page clears its list when you choose another node under Where to look, on every server. Before, Pair could ask a node that had never heard the device. Not in a release yet"],
@@ -695,7 +693,7 @@ put('done',done.slice(0,RECENT).map(([d,w,t])=>item(d,t,w)).join(''));
 put('old',done.slice(RECENT).map(([d,w,t])=>item(d,t,w)).join(''));
 put('oldh',`Earlier (${done.length-RECENT})`);
 const groups=all=>['high','medium','low'].map(c=>{const its=all.filter(x=>x[0]===c).sort((a,b)=>b[1].localeCompare(a[1]));return `<h3>${c[0].toUpperCase()+c.slice(1)} complexity <small>${its.length}</small></h3><ul>${its.map(([,d,t])=>item(d,t)).join('')||'<li>Nothing</li>'}</ul>`}).join('');
-put('todo',groups(todo));put('buglist',groups(bugs));put('bugn',bugs.length);
+put('todo',groups(todo));
 document.getElementById('commits').innerHTML=commits.map(([h,m])=>`<li><code>${h}</code> ${e(m)}</li>`).join('');
 
 // ---------- tabs ----------
@@ -807,31 +805,43 @@ const tests=[
 {"id": "wi-fi-coexistence-m3c", "title": "Wi-Fi coexistence (M3c)", "how": "Flash 0.8.x, wifi join on the node console, then latency with Wi-Fi idle and busy", "why": "Uses the node’s console and a timing measurement"},
 {"id": "classic-get-report", "title": "Classic GET_REPORT", "how": "Wake the TH80 keyboard and run with --read-reports (step 2)", "why": "Uses a developer program"},
 {"id": "generic-pad-playstation-xbox-layouts-w-and-a", "title": "Generic pad / PlayStation / Xbox layouts W and A", "how": "Only if you get hold of one"}];
+// ---------- bugs: as tests below, with the day added and Claude's estimate of the complexity. In the page's database they are
+// bugs/<id> and buglog/<any>. Never in todo or tests; a fixed one also goes to done. claude: Claude can fix it without the owner ----------
+const bugs=[
+{"id": "esp32-drops-off-wifi", "complexity": "high", "added": "2026-12-17", "title": "ESP32 (ATOM U) nodes drop off Wi-Fi", "how": "It happens now and then. Find out why"},
+{"id": "sound-stutters", "complexity": "high", "added": "2027-01-02", "title": "Headphones stutter", "how": "Through a USB node and through a Wi-Fi node. On the USB node everything arrived, but its radio sent only about 60 % in time. Cause not known yet"},
+{"id": "joy-con-2-sticks-fight", "complexity": "medium", "added": "2026-12-29", "title": "A Joy-Con 2 pair’s sticks fought each other on the console", "how": "In menus too, then it stopped by itself (29 Dec). Cause not known"},
+{"id": "xbox-wont-join-joy-con-2-node", "complexity": "medium", "added": "2026-12-29", "title": "An Xbox controller wouldn’t move to a node with both Joy-Con 2 on it", "how": "Seen 29 Dec. Cause not known yet"},
+{"id": "typed-wifi-name-fails", "complexity": "low", "added": "2026-12-29", "title": "A node seems to fail to join Wi-Fi when the network’s name is typed in", "how": "Picking it from the search works. Seen 29 Dec, firmware 0.17.0"}];
 const $=id=>document.getElementById(id);
 const make=(tag,props,...kids)=>{const n=Object.assign(document.createElement(tag),props);n.append(...kids.filter(k=>k!=null));return n};
 const btn=(text,onclick,cls='')=>make('button',{type:'button',className:cls,onclick},text);
-let db=null,rows=null,kept=null,log=null,show='open',asking=null;
-// stay: shown until the filter changes, though a new result would move it. wide: its whole log is shown.
-const stay=new Set(),wide=new Set(),picked=new Set(),items=new Map();
-const say=t=>{$('said').textContent=t};
-const many=n=>n===1?'1 test':n+' tests';
-const last=x=>x.log.find(l=>l.result!=='note')?.result;
-const fits=x=>stay.has(x.id)||(show==='done'?x.done:!x.done&&(show==='open'||(show==='claude'?!!x.claude:last(x)===show)));
-const put1=(id,done,deleted=false)=>db.doc('tests/'+id).set({done,doneAt:done?Date.now():null,deleted});
-async function save(what,work){try{await work();say('');return true}catch(err){say(what+' didn’t work: '+(err?.message||err)+'. Try again.');return false}}
 let toastEnds=0;
 function toast(text,undo){
   clearTimeout(toastEnds);const t=$('toast');t.hidden=false;
   t.replaceChildren(make('span',{},text),btn('Undo',()=>{t.hidden=true;undo()}));toastEnds=setTimeout(()=>{t.hidden=true},10000);
 }
+// A list with a log for each item. W: its words, and where its data is: kept/<id> has what is off the list, log/<any> the entries.
+let db=null;
+function tracker(panel,all,W){
+const part=s=>panel.querySelector(s);
+let rows=null,kept=null,log=null,show='open',asking=null;
+// stay: shown until the filter changes, though a new result would move it. wide: its whole log is shown.
+const stay=new Set(),wide=new Set(),picked=new Set(),items=new Map();
+const say=t=>{part('.said').textContent=t};
+const many=n=>n===1?'1 '+W.one:n+' '+W.one+'s';
+const last=x=>x.log.find(l=>l.result!=='note')?.result;
+const fits=x=>stay.has(x.id)||(show==='done'?x.done:!x.done&&(show==='open'||(show==='claude'?!!x.claude:last(x)===show)));
+const put1=(id,done,deleted=false)=>db.doc(W.kept+'/'+id).set({done,doneAt:done?Date.now():null,deleted});
+async function save(what,work){try{await work();say('');return true}catch(err){say(what+' didn’t work: '+(err?.message||err)+'. Try again.');return false}}
 async function move(ids,done){
   asking=null;ids.forEach(i=>{stay.delete(i);picked.delete(i)});
-  if(await save('Saving',()=>Promise.all(ids.map(i=>put1(i,done)))))toast((ids.length===1?'“'+rows.find(x=>x.id===ids[0]).title+'”':many(ids.length))+(done?' moved to Done.':' put back.'),()=>save('Saving',()=>Promise.all(ids.map(i=>put1(i,!done)))));
+  if(await save('Saving',()=>Promise.all(ids.map(i=>put1(i,done)))))toast((ids.length===1?'“'+rows.find(x=>x.id===ids[0]).title+'”':many(ids.length))+(done?' moved to '+W.filters.done+'.':' put back.'),()=>save('Saving',()=>Promise.all(ids.map(i=>put1(i,!done)))));
   draw();
 }
 async function remove(ids){asking=null;await save('Deleting',()=>Promise.all(ids.map(i=>put1(i,false,true))));ids.forEach(i=>picked.delete(i));draw()}
-const putLog=x=>db.doc('results/'+x.id).set({test:x.test,result:x.result,text:x.text,at:x.at,...(x.by?{by:x.by}:{})});
-const NAMES={pass:'✓ Passed',fail:'✗ Failed',note:'Note'};
+const putLog=x=>db.doc(W.log+'/'+x.id).set({test:x.test,result:x.result,text:x.text,at:x.at,...(x.by?{by:x.by}:{})});
+const NAMES={pass:'✓ '+W.pass,fail:'✗ '+W.fail,note:'Note'};
 // ✓ and ✗ are logged at once; what's written below is added to that entry.
 function add(test,result){
   const x={id:crypto.randomUUID(),test,result,text:'',at:Date.now()};
@@ -844,7 +854,7 @@ function write(x,logged){
   if(old&&old.value.trim()!==old.defaultValue.trim())old.saveIt();
   const area=make('textarea',{rows:1,maxLength:4000,defaultValue:x.text,placeholder:x.result==='note'?'':'Optional'});
   const close=()=>{if(box.contains(area))box.replaceChildren()};
-  area.entry=x.id;
+  area.entry=x.id;area.entryIs=x;
   area.saveIt=()=>{const text=area.value.trim();if(!text&&x.result==='note'){area.focus();return}
     save('Saving',()=>putLog({...x,text})).then(ok=>{if(ok)close()})};
   area.onkeydown=ev=>{if(ev.key==='Enter'&&(ev.ctrlKey||ev.metaKey)){ev.preventDefault();area.saveIt()}else if(ev.key==='Escape')close()};
@@ -854,21 +864,21 @@ function write(x,logged){
 const when=at=>new Date(at).toLocaleString('en-GB',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
 function entry(x){
   const li=make('li',{},make('time',{},when(x.at)),make('b',{className:{pass:'ok',fail:'ko'}[x.result]||''},(NAMES[x.result]||'Note')+(x.by?' ('+x.by+')':'')),x.text?make('span',{},x.text):null);
-  li.append(...(asking===x.id?[make('span',{},'Remove this entry?'),btn('Remove',()=>{asking=null;const box=items.get(x.test).lastChild;if(box.querySelector('textarea')?.entry===x.id)box.replaceChildren();save('Removing',()=>db.doc('results/'+x.id).delete());draw()},'link'),btn('Keep',()=>{asking=null;draw()},'link')]
+  li.append(...(asking===x.id?[make('span',{},'Remove this entry?'),btn('Remove',()=>{asking=null;const box=items.get(x.test).lastChild;if(box.querySelector('textarea')?.entry===x.id)box.replaceChildren();save('Removing',()=>db.doc(W.log+'/'+x.id).delete());draw()},'link'),btn('Keep',()=>{asking=null;draw()},'link')]
     :[btn(x.text?'Edit':'Add details',()=>write(x,false),'link'),btn('Remove',()=>{asking=x.id;draw()},'link')]));
   return li;
 }
 function top(x){
-  const box=make('input',{type:'checkbox',id:'c-'+x.id,checked:picked.has(x.id),onchange:()=>{box.checked?picked.add(x.id):picked.delete(x.id);asking=null;draw()}});
+  const box=make('input',{type:'checkbox',id:W.kept+'-'+x.id,checked:picked.has(x.id),onchange:()=>{box.checked?picked.add(x.id):picked.delete(x.id);asking=null;draw()}});
   const count=k=>x.log.filter(l=>l.result===k).length,ok=count('pass'),ko=count('fail');
   const b=(text,label,fn,cls)=>{const n=btn(text,fn,cls);n.setAttribute('aria-label',label+': '+x.title);n.title=label;return n};
   return make('div',{className:'top'},box,
     make('div',{},make('label',{htmlFor:box.id},make('span',{className:'sr'},'Select '),make('b',{},x.title)),
       ok?make('span',{className:'sum ok'},'✓ '+ok):null,ko?make('span',{className:'sum ko'},'✗ '+ko):null,
-      make('p',{},x.how),x.claude?make('p',{className:'who alone'},'Claude can do this alone, '+x.claude):x.why?make('p',{className:'who help'},'You and Claude together: '+x.why):null),
-    asking===x.id?make('div',{className:'ask'},make('span',{},'Delete this test?'),btn('Delete',()=>remove([x.id]),'bad'),btn('Keep',()=>{asking=null;draw()}))
-      :make('div',{className:'acts'},b('✓','Passed',()=>add(x.id,'pass'),'yes'),b('✗','Failed',()=>add(x.id,'fail'),'no'),b('Note','Add a note',()=>add(x.id,'note')),
-        x.done?b('Put back','Put back on the list',()=>move([x.id],false)):b('Done','Move to Done',()=>move([x.id],true)),
+      make('p',{},x.how),x.added?make('p',{className:'when'},x.complexity[0].toUpperCase()+x.complexity.slice(1)+' complexity, added '+day(x.added)):null,x.claude?make('p',{className:'who alone'},'Claude can '+W.does+' this alone, '+x.claude):x.why?make('p',{className:'who help'},'You and Claude together: '+x.why):null),
+    asking===x.id?make('div',{className:'ask'},make('span',{},'Delete this '+W.one+'?'),btn('Delete',()=>remove([x.id]),'bad'),btn('Keep',()=>{asking=null;draw()}))
+      :make('div',{className:'acts'},b('✓',W.pass,()=>add(x.id,'pass'),'yes'),b('✗',W.fail,()=>add(x.id,'fail'),'no'),b('Note','Add a note',()=>add(x.id,'note')),
+        x.done?b('Put back','Put back on the list',()=>move([x.id],false)):b(W.filters.done,'Move to '+W.filters.done,()=>move([x.id],true)),
         b('Delete','Delete',()=>{asking=x.id;draw();items.get(x.id)?.querySelector('.ask button:last-child')?.focus()})));
 }
 function logOf(x){
@@ -892,39 +902,59 @@ function row(x){
 }
 function draw(){
   if(!kept||!log)return;
-  rows=tests.filter(t=>!kept.get(t.id)?.deleted).map(t=>({...t,done:!!kept.get(t.id)?.done,log:log.filter(l=>l.test===t.id)}));
+  rows=all.filter(t=>!kept.get(t.id)?.deleted).map(t=>({...t,done:!!kept.get(t.id)?.done,log:log.filter(l=>l.test===t.id)}));
   const open=rows.filter(x=>!x.done),passed=open.filter(x=>last(x)==='pass');
   const count={open:open.length,pass:passed.length,fail:open.filter(x=>last(x)==='fail').length,claude:open.filter(x=>x.claude).length,done:rows.length-open.length};
-  $('open').textContent=count.open;
-  for(const b of document.querySelectorAll('[data-f]')){b.setAttribute('aria-pressed',b.dataset.f===show);b.textContent={open:'To test',pass:'Passed',fail:'Failed',claude:'Claude can do alone',done:'Done'}[b.dataset.f]+' '+count[b.dataset.f]}
-  const list=rows.filter(fits),ul=$('tests'),els=list.map(row);
+  $(W.count).textContent=count.open;
+  for(const b of panel.querySelectorAll('[data-f]')){b.setAttribute('aria-pressed',b.dataset.f===show);b.textContent=W.filters[b.dataset.f]+' '+count[b.dataset.f]}
+  const list=rows.filter(fits),ul=part('.list'),els=list.map(row);
   for(const id of[...picked])if(!list.some(x=>x.id===id))picked.delete(id);
   if(!els.length)ul.replaceChildren(make('li',{className:'none'},'Nothing here.'));
   else if(els.length!==ul.children.length||els.some((x,i)=>ul.children[i]!==x))ul.replaceChildren(...els);
   const failed=passed.filter(x=>x.log.some(l=>l.result==='fail')).length;
   if(asking==='moves'&&!passed.length)asking=null;
-  $('moves').replaceChildren(asking==='moves'
-    ?make('div',{className:'ask'},make('span',{},'Move '+many(passed.length)+' whose latest result is ✓ to Done?'+(failed?' '+failed+' of them failed before.':'')),btn('Move '+many(passed.length),()=>move(passed.map(x=>x.id),true)),btn('Cancel',()=>{asking=null;draw()}))
-    :Object.assign(btn('Move all passed to Done…',()=>{asking='moves';draw();$('moves').querySelector('button:last-child').focus()}),{disabled:!passed.length}));
-  const ids=[...picked],p=$('pick'),all=list.length>0&&ids.length===list.length;p.hidden=!list.length;p.classList.toggle('any',!!ids.length);
+  part('.moves').replaceChildren(asking==='moves'
+    ?make('div',{className:'ask'},make('span',{},'Move '+many(passed.length)+' whose latest result is ✓ to '+W.filters.done+'?'+(failed?' '+failed+' of them '+W.before+'.':'')),btn('Move '+many(passed.length),()=>move(passed.map(x=>x.id),true)),btn('Cancel',()=>{asking=null;draw()}))
+    :Object.assign(btn(W.moveAll,()=>{asking='moves';draw();part('.moves').querySelector('button:last-child').focus()}),{disabled:!passed.length}));
+  const ids=[...picked],p=part('.picks'),whole=list.length>0&&ids.length===list.length;p.hidden=!list.length;p.classList.toggle('any',!!ids.length);
   p.replaceChildren(...(asking==='many'&&ids.length?[make('span',{},'Delete '+many(ids.length)+'? This can’t be undone.'),btn('Delete '+many(ids.length),()=>remove(ids),'bad'),btn('Keep',()=>{asking=null;draw()})]
-    :[btn(all?'Select none':'Select all',()=>{all?picked.clear():list.forEach(x=>picked.add(x.id));asking=null;draw()}),make('span',{id:'n',role:'status'},ids.length+' selected'),
-      Object.assign(btn(show==='done'?'Put back':'Done',()=>move(ids,show!=='done')),{disabled:!ids.length}),
+    :[btn(whole?'Select none':'Select all',()=>{whole?picked.clear():list.forEach(x=>picked.add(x.id));asking=null;draw()}),make('span',{className:'n',role:'status'},ids.length+' selected'),
+      Object.assign(btn(show==='done'?'Put back':W.filters.done,()=>move(ids,show!=='done')),{disabled:!ids.length}),
       Object.assign(btn('Delete…',()=>{asking='many';draw();p.querySelector('button:last-child').focus()},'bad'),{disabled:!ids.length})]));
 }
-for(const b of document.querySelectorAll('[data-f]'))b.onclick=()=>{show=b.dataset.f;stay.clear();picked.clear();asking=null;draw()};
-say('Loading the tests…');
-const late=setTimeout(()=>{if(!rows)say('The tests take long to load. They need you to be signed in to claude.ai.')},10000);
-(async()=>{
-  db=await window.claude?.use?.('db')??null;
-  if(!db){clearTimeout(late);say('The tests are kept with the page on claude.ai, and can only be shown there, signed in.');return}
+const look=f=>{show=f;stay.clear();picked.clear();asking=null;draw()};
+part('.grp').replaceChildren(...Object.keys(W.filters).map(f=>{const b=btn(W.filters[f],()=>look(f));b.dataset.f=f;return b}));
+say('Loading the '+W.one+'s…');
+const late=setTimeout(()=>{if(!rows)say('The '+W.one+'s take long to load. They need you to be signed in to claude.ai.')},10000);
+const failed=err=>{clearTimeout(late);say('Couldn’t read the '+W.one+'s: '+(err?.message||err))};
+// What is being written, kept over a reload by a new version of the page.
+const drafts=()=>({show,open:[...items].flatMap(([test,li])=>{const a=li.lastChild.querySelector('textarea');return a&&a.value!==a.defaultValue?[{x:a.entryIs,text:a.value}]:[]})});
+function start(to,saved){
+  db=to;
+  if(!db){clearTimeout(late);say('The '+W.one+'s are kept with the page on claude.ai, and can only be shown there, signed in.');return}
+  if(saved?.show in W.filters)show=saved.show;
   const follow=(name,take)=>db.collection(name).onSnapshot(snap=>{
     if(snap.metadata?.fromCache&&!snap.docs.length)return;
-    take(snap.docs);if(kept&&log){clearTimeout(late);if(!rows)say('');draw()}
-  },err=>{clearTimeout(late);say('Couldn’t read the tests: '+(err?.message||err))});
-  follow('tests',docs=>{kept=new Map(docs.map(d=>[d.id,d.data()]))});
-  follow('results',docs=>{log=docs.map(d=>({...d.data(),id:d.id})).sort((a,b)=>b.at-a.at)});
-})();
+    take(snap.docs);if(!kept||!log)return;
+    clearTimeout(late);if(!rows)say('');draw();
+    for(const {x,text} of saved?.open||[]){if(!items.has(x.test))continue;write(x,false);items.get(x.test).lastChild.querySelector('textarea').value=text}
+    saved=null;
+  },failed);
+  follow(W.kept,docs=>{kept=new Map(docs.map(d=>[d.id,d.data()]))});
+  follow(W.log,docs=>{log=docs.map(d=>({...d.data(),id:d.id})).sort((a,b)=>b.at-a.at)});
+}
+return {start,drafts};
+}
+const LEVELS=['high','medium','low'];
+const trackers={
+  tests:tracker($('p-tests'),tests,{one:'test',does:'do',kept:'tests',log:'results',count:'open',pass:'Passed',fail:'Failed',before:'failed before',moveAll:'Move all passed to Done…',
+    filters:{open:'To test',pass:'Passed',fail:'Failed',claude:'Claude can do alone',done:'Done'}}),
+  bugs:tracker($('p-bugs'),bugs.toSorted((a,b)=>LEVELS.indexOf(a.complexity)-LEVELS.indexOf(b.complexity)||b.added.localeCompare(a.added)),{one:'bug',does:'fix',kept:'bugs',log:'buglog',count:'bugn',pass:'Stayed away',fail:'Seen again',before:'were seen again before',moveAll:'Move all that stayed away to Fixed…',
+    filters:{open:'Open',pass:'Stayed away',fail:'Seen again',claude:'Claude can fix alone',done:'Fixed'}})};
+const hot=window.claude?.hot;
+hot?.snapshot?.(()=>({tests:trackers.tests.drafts(),bugs:trackers.bugs.drafts()}));
+const begin=async saved=>{const to=await window.claude?.use?.('db')??null;for(const k in trackers)trackers[k].start(to,saved?.[k])};
+hot?.ready?hot.ready(begin):begin(hot?.data);
 }
 </script>
 </body></html>
