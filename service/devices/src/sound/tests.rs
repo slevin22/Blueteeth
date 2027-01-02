@@ -181,6 +181,27 @@ fn sound_goes_to_the_node_while_the_computer_plays() {
 }
 
 #[test]
+fn the_lowest_delay_waits_for_less() {
+    let tuning = TuningCell::default();
+    tuning.set(Tuning {
+        sound_delay: SoundDelay::Lowest,
+        ..tuning.get()
+    });
+    let (mut device, card, sent) = plugged(tuning);
+    card.format(format(None));
+    stream(&mut device, true);
+    for seqnum in 0..16 {
+        device.submit(sound(seqnum, 1000)); // 160 ms: 60 frames
+    }
+    let sent: Vec<Message> = sent.try_iter().collect();
+    assert!(matches!(sent[0], Message::AudioPlay { keep_ms: 15, .. }));
+    assert_eq!(sent.len(), 1 + 15);
+    for packet in &sent[1..] {
+        assert!(matches!(packet, Message::AudioData { frames: 4, .. }));
+    }
+}
+
+#[test]
 fn headphones_that_come_back_go_on_playing() {
     let (mut device, card, sent) = plugged(TuningCell::default());
     card.format(format(None));

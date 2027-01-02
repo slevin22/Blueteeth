@@ -642,8 +642,8 @@ pub struct DeviceSettings {
     /// `controllers.battery_warning`. The tray reads it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub battery_warning: Option<u8>,
-    /// That it plays sound, and how much of it waits at its node: `short`,
-    /// `normal` or `long` ([`SoundDelay`]). Empty for any other device. The
+    /// That it plays sound, and how much of it waits at its node: `lowest`,
+    /// `short`, `normal` or `long` ([`SoundDelay`]). Empty for any other device. The
     /// service sets it when such a device is paired, so every server knows
     /// which nodes its pairing is for.
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -2822,7 +2822,7 @@ impl DeviceSettings {
         if !self.sound.is_empty() && SoundDelay::of_word(&self.sound).is_none() {
             return Err(SettingsError::Value {
                 field: "sound".into(),
-                problem: "must be short, normal or long".into(),
+                problem: "must be lowest, short, normal or long".into(),
             });
         }
         if self.computer != crate::computer_id::THIS

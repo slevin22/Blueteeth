@@ -280,8 +280,9 @@ function soundBox(st, d, set) {
     h('div', { class: 'cols' },
       h('div', { class: 'colc' }, h('p', { class: 'lbl' }, 'Delay'),
         group({ label: 'Delay', value: set.sound || 'normal', onPick: (v) => patchDevice(d.address, { sound: v }), disabled: !set.sound,
-          options: [['short', 'Short'], ['normal', 'Normal'], ['long', 'Long']] }),
-        note('How much sound the node keeps ready: 40, 80 or 180 ms. The headphones add 100 to 200 ms of their own. Choose Long if it drops out, such as through a node on Wi-Fi.')),
+          options: [['lowest', 'Lowest'], ['short', 'Short'], ['normal', 'Normal'], ['long', 'Long']] }),
+        note('How much sound the node keeps ready: 15, 40, 80 or 180 ms. The headphones add 100 to 200 ms of their own, which nothing here changes. Choose Long if it drops out, such as through a node on Wi-Fi.'),
+        set.sound === 'lowest' ? note('Lowest is for a node on USB. Sound drops out more easily, and controllers on the same node get less of its radio.') : null),
       h('div', { class: 'colc' }, h('p', { class: 'lbl' }, 'Volume'),
         h('p', { class: 'nomar strong500' }, !now ? '—' : now.volume == null ? 'Set on the PC only' : now.volume + ' %'),
         note(now && now.volume == null ? 'It doesn’t let its own volume be set, so the PC’s volume makes the sound quieter before it’s sent.'

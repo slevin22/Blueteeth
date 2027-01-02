@@ -415,13 +415,15 @@ impl State {
             .format
             .map_or(0, |format| usize::from(format.max_payload))
             .min(PACKET_ROOM);
-        let fit = (room / encoder.frame_len()).clamp(1, usize::from(MAX_AUDIO_FRAMES));
+        let delay = self.tuning.get().sound_delay;
+        let most = delay.most_frames().unwrap_or(MAX_AUDIO_FRAMES);
+        let fit = (room / encoder.frame_len()).clamp(1, usize::from(most));
         let whole = self.samples.len() / encoder.samples() * encoder.samples();
         let samples: Vec<[i16; 2]> = self.samples.drain(..whole).collect();
         for frame in samples.chunks_exact(encoder.samples()) {
             encoder.encode(frame, &mut self.packet);
             self.frames += 1;
-            if usize::from(self.frames) == fit {
+            if usize::from(self.frames) >= fit {
                 let data = std::mem::replace(&mut self.packet, Vec::with_capacity(PACKET_ROOM));
                 self.send(Message::AudioData {
                     dev: self.dev,

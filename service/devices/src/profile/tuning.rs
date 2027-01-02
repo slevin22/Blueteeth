@@ -83,11 +83,13 @@ pub enum SoundDelay {
     Short,
     /// For a link that drops out.
     Long,
+    /// As little as can be, on the best link: also in smaller packets.
+    Lowest,
 }
 
 impl SoundDelay {
     /// All of them.
-    pub const ALL: [Self; 3] = [Self::Short, Self::Normal, Self::Long];
+    pub const ALL: [Self; 4] = [Self::Lowest, Self::Short, Self::Normal, Self::Long];
 
     /// The word settings and the window have for it.
     #[must_use]
@@ -96,6 +98,7 @@ impl SoundDelay {
             Self::Normal => "normal",
             Self::Short => "short",
             Self::Long => "long",
+            Self::Lowest => "lowest",
         }
     }
 
@@ -105,14 +108,23 @@ impl SoundDelay {
         Self::ALL.into_iter().find(|delay| delay.word() == word)
     }
 
-    /// How much sound waits, ms. A packet is 13 to 21 ms of it.
+    /// How much sound waits, ms. A packet is 13 to 21 ms of it, or 11
+    /// ([`Self::most_frames`]).
     #[must_use]
     pub fn keep_ms(self) -> u16 {
         match self {
+            Self::Lowest => 15,
             Self::Short => 40,
             Self::Normal => 80,
             Self::Long => 180,
         }
+    }
+
+    /// The most frames in a packet, if fewer than fit: a packet waits for its
+    /// last one, but each takes time on the radio.
+    #[must_use]
+    pub fn most_frames(self) -> Option<u8> {
+        (self == Self::Lowest).then_some(4)
     }
 }
 
@@ -186,6 +198,7 @@ impl Tuning {
             sound_delay: match byte(21) & 3 {
                 1 => SoundDelay::Short,
                 2 => SoundDelay::Long,
+                3 => SoundDelay::Lowest,
                 _ => SoundDelay::Normal,
             },
         }
@@ -481,6 +494,14 @@ mod tests {
         };
         other.set(tuning);
         assert_eq!(cell.get(), tuning);
+        for sound_delay in SoundDelay::ALL {
+            let tuning = Tuning {
+                sound_delay,
+                ..Tuning::default()
+            };
+            other.set(tuning);
+            assert_eq!(cell.get(), tuning);
+        }
     }
 
     #[test]
