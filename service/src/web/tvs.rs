@@ -22,12 +22,13 @@ use log::{info, warn};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+use super::guests::RemoteTv;
 use super::model::NodeState;
 use super::pairing::{refused, Refused};
 use super::settings::Config;
 use super::{plays, quick, Shared};
 use crate::tunnel::message::{Message, TvSet, TvState, MAX_TV_NAME};
-use crate::tv::{Takes, Tvs, Way};
+use crate::tv::{Takes, Tvs, Way, PHONE_REMOTE};
 use crate::tv_net::brands::{self, Brand, HisensePairing, Tokens};
 use crate::tv_net::{self, apple, Identity, Link, Pairing, TvError};
 use crate::tvs::{tv_choice, tv_of, TvBox, TvKind};
@@ -515,6 +516,40 @@ impl Shared {
         let model = self.model();
         let node = model.nodes.iter().find(|n| n.serial == serial)?;
         node.tv.filter(|_| node.plugged_in)
+    }
+
+    /// The TV boxes, for phones that are their remotes.
+    #[must_use]
+    pub fn phone_tvs(&self) -> Vec<RemoteTv> {
+        let state = self.recent_state();
+        let config = self.config();
+        let all = plays::list(&state["tvs"]).iter().filter_map(|t| {
+            let id = t["id"].as_str()?;
+            let tv = config.tvs.get(id)?;
+            let way = t["way"].as_str();
+            // Not reached now: as it would be.
+            let by_node = way.map_or(!tv.node.is_empty(), |way| way == "bluetooth");
+            let does = PHONE_REMOTE.iter().filter(|(name, button)| {
+                let has = match tv.kind {
+                    // By Bluetooth it has a keyboard, which has none for these.
+                    TvKind::Apple if by_node => !matches!(*name, "Menu" | "Power"),
+                    TvKind::Apple => *name != "Menu" && apple::has(*button),
+                    _ if by_node => true,
+                    TvKind::Google | TvKind::FireTv => tv_net::has(*button),
+                    _ => brand(tv.kind).is_some_and(|b| b.has(*button)),
+                };
+                // Boxes have no channels of their own.
+                let channels = matches!(tv.kind, TvKind::Samsung | TvKind::Lg | TvKind::Hisense);
+                has && (channels || !name.starts_with("Channel"))
+            });
+            Some(RemoteTv {
+                id: id.to_owned(),
+                name: tv.name.clone(),
+                ready: t["ready"] == true,
+                buttons: does.map(|(name, _)| *name).collect(),
+            })
+        });
+        all.collect()
     }
 
     fn tv_is_ready(&self, id: &str, tv: &TvBox) -> bool {

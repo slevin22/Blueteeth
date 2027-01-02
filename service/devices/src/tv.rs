@@ -33,8 +33,11 @@ const AGAIN: Duration = Duration::from_millis(300);
 /// Consumer usages (HID Usage Tables 1.5 §15).
 #[allow(missing_docs)] // the names are the documentation
 pub mod media {
+    pub const POWER: u16 = 0x30;
     pub const MENU: u16 = 0x40;
     pub const SELECT: u16 = 0x41;
+    pub const CHANNEL_UP: u16 = 0x9C;
+    pub const CHANNEL_DOWN: u16 = 0x9D;
     pub const FORWARD: u16 = 0xB3;
     pub const REWIND: u16 = 0xB4;
     pub const PLAY_PAUSE: u16 = 0xCD;
@@ -76,6 +79,27 @@ const REMOTE: [(&str, Button); 15] = [
     ("Down", Button::Key(KEY_DOWN)),
     ("Left", Button::Key(KEY_LEFT)),
     ("Right", Button::Key(KEY_RIGHT)),
+];
+/// The buttons of a phone that is a remote (docs/phone-controller.md).
+pub const PHONE_REMOTE: [(&str, Button); 18] = [
+    ("Up", Button::Key(KEY_UP)),
+    ("Down", Button::Key(KEY_DOWN)),
+    ("Left", Button::Key(KEY_LEFT)),
+    ("Right", Button::Key(KEY_RIGHT)),
+    ("Select", Button::Media(media::SELECT)),
+    ("Back", Button::Media(media::BACK)),
+    ("Home", Button::Media(media::HOME)),
+    ("Menu", Button::Media(media::MENU)),
+    ("Search", Button::Media(media::SEARCH)),
+    ("PlayPause", Button::Media(media::PLAY_PAUSE)),
+    ("Rewind", Button::Media(media::REWIND)),
+    ("Forward", Button::Media(media::FORWARD)),
+    ("VolumeUp", Button::Media(media::VOLUME_UP)),
+    ("VolumeDown", Button::Media(media::VOLUME_DOWN)),
+    ("Mute", Button::Media(media::MUTE)),
+    ("Power", Button::Media(media::POWER)),
+    ("ChannelUp", Button::Media(media::CHANNEL_UP)),
+    ("ChannelDown", Button::Media(media::CHANNEL_DOWN)),
 ];
 /// A trigger is a button from here on (of 255).
 const TRIGGER_DOWN: u8 = 128;

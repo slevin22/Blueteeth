@@ -16,6 +16,11 @@
 //!   without a word everything is let go, so a lost phone can't leave a stick
 //!   pushed; after [`GONE`] its controller is unplugged.
 //!
+//! - **Remote.** An invite can be for a TV box instead: then the phone is its
+//!   remote, no controller. It presses a remote's buttons on that box
+//!   ([`super::sent_keys`]) and nothing anywhere else, has no player number and
+//!   isn't among the devices, and may be silent for as long as it stays.
+//!
 //! What a guest's controller is on this computer is the service program's
 //! ([`PadHost`]).
 
@@ -23,6 +28,7 @@
 // Imports
 // =============================================================================
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -32,8 +38,10 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::pairing::{refused, Refused};
+use super::sent_keys::Say;
 use super::token;
 use crate::hex;
+use crate::tv::PHONE_REMOTE;
 use crate::xbox360::State;
 
 // =============================================================================
@@ -88,6 +96,25 @@ pub trait PadHost: Send + Sync {
     /// # Errors
     /// Why there can't be one.
     fn plug_pad(&self, name: &str) -> Result<Box<dyn Pad>, String>;
+
+    /// The TV boxes a phone can be the remote of.
+    fn tvs(&self) -> Vec<RemoteTv>;
+
+    /// Guest `guest`'s `button` on TV box `tv`. Never waits.
+    fn press(&self, tv: &str, button: &str, guest: &str, say: Say);
+}
+
+/// A TV box, for a phone that is its remote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteTv {
+    /// Its id in the settings.
+    pub id: String,
+    /// Its name.
+    pub name: String,
+    /// It can be reached now.
+    pub ready: bool,
+    /// Those of [`PHONE_REMOTE`] that do something on it.
+    pub buttons: Vec<&'static str>,
 }
 
 /// A guest's controller, disconnected when it's dropped.
@@ -109,19 +136,22 @@ pub trait Pad: Send + Sync {
     fn play_at(&self, place: &str) -> Result<(), Refused>;
 }
 
-/// What an invite lets its guests do besides playing. Only an admin's can.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+/// What an invite is for, and what it lets its guests do besides.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Allows {
-    /// Choose on the phone where it plays.
+    /// Choose on the phone where it plays, or which TV box it's the remote
+    /// of. Only an admin's invite can.
     pub choose: bool,
+    /// The phone is this TV box's remote, not a controller.
+    pub remote: Option<String>,
 }
 
 impl Allows {
-    /// Whether it lets them do any of it.
+    /// Whether it lets them do what only an admin can allow.
     #[must_use]
-    pub fn any(self) -> bool {
-        self != Self::default()
+    pub fn more(&self) -> bool {
+        self.choose
     }
 }
 
@@ -130,7 +160,10 @@ impl Allows {
 #[serde(deny_unknown_fields)]
 pub struct Input {
     key: String,
-    pad: PadInput,
+    /// From a controller.
+    pad: Option<PadInput>,
+    /// From a remote: the names of the buttons held.
+    remote: Option<Vec<String>>,
 }
 
 /// What is held on a guest's controller.
@@ -172,6 +205,8 @@ struct Guest {
     allows: Allows,
     /// Connected with its first input.
     pad: Option<Arc<dyn Pad>>,
+    /// What it holds as a remote.
+    held: BTreeSet<&'static str>,
     joined: Instant,
     heard: Instant,
     /// Everything has been let go since it was last heard.
@@ -222,7 +257,7 @@ impl Guests {
     /// # Errors
     /// 409 if this computer can't take guests; 500 without random numbers.
     pub fn invite(&self, allows: Allows, now: Instant) -> Result<(String, String), Refused> {
-        self.ready()?;
+        self.ready_for(&allows)?;
         let (code, id) = (random::<16>()?, random::<8>()?);
         self.inner().invite = Some(Invite {
             id: id.clone(),
@@ -255,13 +290,16 @@ impl Guests {
             now.saturating_duration_since(invite.opened) < INVITE_VALID
                 && token::matches(code, &invite.code)
         });
-        let Some(allows) = open.map(|invite| invite.allows) else {
+        let Some(allows) = open.map(|invite| invite.allows.clone()) else {
             return Err(refused(403, "This code has expired. Scan a new one."));
         };
-        if inner.guests.len() >= MAX_GUESTS {
+        let same = |g: &&Guest| g.allows.remote.is_some() == allows.remote.is_some();
+        if inner.guests.iter().filter(same).count() >= MAX_GUESTS {
             return Err(refused(409, "All guest places are taken"));
         }
-        self.ready()?;
+        if allows.remote.is_none() {
+            self.ready()?;
+        }
         let name = clean(name);
         let name = if name.is_empty() {
             "Guest".into()
@@ -275,8 +313,9 @@ impl Guests {
             key: key.clone(),
             name,
             agent,
-            allows,
+            allows: allows.clone(),
             pad: None,
+            held: BTreeSet::new(),
             joined: now,
             heard: now,
             let_go: false,
@@ -299,6 +338,15 @@ impl Guests {
             .ok_or_else(|| refused(403, "You've left the game. Scan a new code to play."))?;
         guest.heard = now;
         let let_go = std::mem::take(&mut guest.let_go);
+        if let Some(tv) = guest.allows.remote.clone() {
+            let held = held(input.remote.as_deref().unwrap_or_default());
+            let before = std::mem::replace(&mut guest.held, held.clone());
+            let id = guest.id.clone();
+            drop(inner); // the host looks at the state, which has the guests
+            return self.remote_input(&tv, &id, &before, &held);
+        }
+        let state = input.pad.as_ref().map(PadInput::state);
+        let state = state.ok_or_else(|| refused(400, "not understood"))?;
         let pad = match &mut guest.pad {
             Some(pad) => pad,
             none => {
@@ -306,7 +354,7 @@ impl Guests {
                 none.insert(Arc::from(pad.map_err(|why| refused(409, why))?))
             }
         };
-        pad.send(&input.pad.state());
+        pad.send(&state);
         let pad = guest.pad.as_ref();
         let (strong, weak) = pad.map_or((0, 0), |p| p.rumble());
         let player = pad.and_then(|p| p.player());
@@ -325,6 +373,10 @@ impl Guests {
             let guest = inner.guests.iter().find(|g| token::matches(key, &g.key));
             let guest = guest.filter(|g| g.allows.choose);
             let guest = guest.ok_or_else(|| refused(403, "You can't choose where you play"))?;
+            if guest.allows.remote.is_some() {
+                drop(inner);
+                return self.choose_tv(key, place);
+            }
             guest.pad.clone()
         };
         let pad = pad.ok_or_else(|| refused(409, "Your controller isn't connected yet"))?;
@@ -371,6 +423,7 @@ impl Guests {
                 "agent": g.agent,
                 "player": g.pad.as_ref().and_then(|p| p.player()),
                 "choose": g.allows.choose,
+                "remote": g.allows.remote,
                 "device": g.pad.as_ref().map(|p| p.address()),
                 "silent": g.let_go,
             })
@@ -398,12 +451,76 @@ impl Guests {
 
     /// What connects controllers, if phones can play.
     fn ready(&self) -> Result<&dyn PadHost, Refused> {
+        let host = self.allowed()?;
+        host.ready().map_err(|why| refused(409, why))?;
+        Ok(host)
+    }
+
+    /// Whether what `allows` is for can be had now.
+    fn ready_for(&self, allows: &Allows) -> Result<(), Refused> {
+        let Some(tv) = &allows.remote else {
+            return self.ready().map(drop);
+        };
+        self.tv(tv).map(drop)
+    }
+
+    /// The TV box `id`, for a remote.
+    fn tv(&self, id: &str) -> Result<RemoteTv, Refused> {
+        let host = self.allowed()?;
+        let mut all = host.tvs().into_iter();
+        all.find(|tv| tv.id == id)
+            .ok_or_else(|| refused(409, "That TV isn't in Blueteeth any more"))
+    }
+
+    /// Guest `id` held `before` on `tv`, and holds `held` now.
+    fn remote_input(
+        &self,
+        tv: &str,
+        id: &str,
+        before: &BTreeSet<&'static str>,
+        held: &BTreeSet<&'static str>,
+    ) -> Result<Value, Refused> {
+        let host = self.allowed()?;
+        for button in before.difference(held) {
+            host.press(tv, button, id, Say::Up);
+        }
+        for button in held {
+            let still = before.contains(button);
+            host.press(tv, button, id, if still { Say::Still } else { Say::Down });
+        }
+        let tv = self.tv(tv)?;
+        Ok(json!({ "tv": tv.name, "ready": tv.ready, "buttons": tv.buttons }))
+    }
+
+    /// As [`Self::place`], for the remote with `key`.
+    fn choose_tv(&self, key: &str, place: Option<&str>) -> Result<Value, Refused> {
+        if let Some(place) = place {
+            self.tv(place)?;
+        }
+        let host = self.allowed()?;
+        let at = {
+            let mut inner = self.inner();
+            let mut all = inner.guests.iter_mut();
+            let guest = all.find(|g| token::matches(key, &g.key));
+            let guest = guest.ok_or_else(|| refused(403, "You can't choose where you play"))?;
+            if let Some(place) = place {
+                guest.release(Some(host));
+                guest.allows.remote = Some(place.to_owned());
+            }
+            guest.allows.remote.clone()
+        };
+        let all = host.tvs().into_iter();
+        let places = all.map(|tv| json!({ "id": tv.id, "name": tv.name }));
+        Ok(json!({ "at": at, "places": places.collect::<Vec<_>>() }))
+    }
+
+    /// The host, if phones may be used here at all.
+    fn allowed(&self) -> Result<&dyn PadHost, Refused> {
         let host = self.host.get();
         let host = host.ok_or_else(|| refused(409, "This PC can't plug in controllers"))?;
         if !host.allowed() {
             return Err(refused(409, "Phones as controllers are turned off"));
         }
-        host.ready().map_err(|why| refused(409, why))?;
         Ok(host.as_ref())
     }
 
@@ -417,10 +534,12 @@ impl Guests {
         let silent = |g: &Guest| now.saturating_duration_since(g.heard);
         for guest in &mut self.inner().guests {
             if !guest.let_go && silent(guest) >= LET_GO {
-                guest.release();
+                guest.release(self.host.get().map(AsRef::as_ref));
             }
         }
-        self.end(|g| silent(g) >= GONE, "is gone");
+        // A remote lies about until it's needed again.
+        let gone = |g: &Guest| g.allows.remote.is_none() && silent(g) >= GONE;
+        self.end(gone, "is gone");
         self.end(
             |g| now.saturating_duration_since(g.joined) >= AT_MOST,
             "has been here too long",
@@ -440,7 +559,7 @@ impl Guests {
         };
         let any = !gone.is_empty();
         for mut guest in gone {
-            guest.release();
+            guest.release(self.host.get().map(AsRef::as_ref));
             info!("guests: \"{}\" {why}", guest.name);
         }
         any // their controllers go as each is dropped
@@ -449,8 +568,14 @@ impl Guests {
 
 impl Guest {
     /// Nothing is held any more.
-    fn release(&mut self) {
+    fn release(&mut self, host: Option<&dyn PadHost>) {
         self.let_go = true;
+        let held = std::mem::take(&mut self.held);
+        if let (Some(host), Some(tv)) = (host, &self.allows.remote) {
+            for button in held {
+                host.press(tv, button, &self.id, Say::Up);
+            }
+        }
         if let Some(pad) = &self.pad {
             pad.send(&State::default());
         }
@@ -471,6 +596,12 @@ impl PadInput {
             right_y,
         }
     }
+}
+
+/// The buttons of a remote among `names`.
+fn held(names: &[String]) -> BTreeSet<&'static str> {
+    let all = PHONE_REMOTE.iter().map(|(name, _)| *name);
+    all.filter(|name| names.iter().any(|n| n == name)).collect()
 }
 
 /// `N` random bytes as hex.
@@ -500,10 +631,15 @@ mod tests {
 
     type Sent = Arc<Mutex<Vec<Option<State>>>>;
 
-    struct Host(Sent, Arc<AtomicBool>);
+    type Presses = Arc<Mutex<Vec<(String, String, Say)>>>;
+
+    struct Host(Sent, Arc<AtomicBool>, Presses);
     struct Plugged(Sent, Mutex<String>);
 
-    const PLAYS: Allows = Allows { choose: false };
+    const PLAYS: Allows = Allows {
+        choose: false,
+        remote: None,
+    };
 
     impl PadHost for Host {
         fn allowed(&self) -> bool {
@@ -519,6 +655,19 @@ mod tests {
         }
         fn plug_pad(&self, _name: &str) -> Result<Box<dyn Pad>, String> {
             Ok(Box::new(Plugged(self.0.clone(), Mutex::new("this".into()))))
+        }
+        fn tvs(&self) -> Vec<RemoteTv> {
+            let tv = |id: &str, name: &str| RemoteTv {
+                id: id.into(),
+                name: name.into(),
+                ready: true,
+                buttons: vec!["Up", "Select"],
+            };
+            vec![tv("t1", "Living room TV"), tv("t2", "Bedroom TV")]
+        }
+        fn press(&self, tv: &str, button: &str, _guest: &str, say: Say) {
+            let press = (tv.to_owned(), button.to_owned(), say);
+            self.2.lock().unwrap().push(press);
         }
     }
 
@@ -554,7 +703,7 @@ mod tests {
         let (guests, sent) = (Guests::default(), Sent::default());
         assert!(guests
             .host
-            .set(Box::new(Host(sent.clone(), Arc::default())))
+            .set(Box::new(Host(sent.clone(), Arc::default(), Arc::default())))
             .is_ok());
         (guests, sent)
     }
@@ -562,11 +711,12 @@ mod tests {
     fn holding(key: &str, buttons: u16) -> Input {
         Input {
             key: key.to_owned(),
-            pad: PadInput {
+            pad: Some(PadInput {
                 buttons,
                 triggers: [0, 255],
                 sticks: [0, 100, 0, 0],
-            },
+            }),
+            remote: None,
         }
     }
 
@@ -618,7 +768,16 @@ mod tests {
         let (guests, _) = guests();
         let now = Instant::now();
         let join = |choose| {
-            let code = guests.invite(Allows { choose }, now).unwrap().0;
+            let code = guests
+                .invite(
+                    Allows {
+                        choose,
+                        remote: None,
+                    },
+                    now,
+                )
+                .unwrap()
+                .0;
             let key = guests.join(&code, "", String::new(), now).unwrap().key;
             (guests.place(&key, None).map_err(|e| e.status), key)
         };
@@ -642,9 +801,76 @@ mod tests {
     }
 
     #[test]
+    fn a_remote_holds_its_buttons_on_its_tv_only_and_may_rest() {
+        let (guests, presses) = (Guests::default(), Presses::default());
+        let host = Host(Sent::default(), Arc::default(), presses.clone());
+        assert!(guests.host.set(Box::new(host)).is_ok());
+        let now = Instant::now();
+        let remote = |tv: &str, choose| Allows {
+            choose,
+            remote: Some(tv.to_owned()),
+        };
+        let said = || std::mem::take(&mut *presses.lock().unwrap());
+        let press = |tv: &str, button: &str, say| (tv.to_owned(), button.to_owned(), say);
+        assert_eq!(
+            guests
+                .invite(remote("gone", false), now)
+                .unwrap_err()
+                .status,
+            409
+        );
+        let code = guests.invite(remote("t1", false), now).unwrap().0;
+        let key = guests.join(&code, "", String::new(), now).unwrap().key;
+        let holds = |key: &str, names: &[&str], at| {
+            let remote = Some(names.iter().map(|n| (*n).to_owned()).collect());
+            let input = Input {
+                key: key.to_owned(),
+                pad: None,
+                remote,
+            };
+            guests.input(&input, at).unwrap()
+        };
+        let answer = holds(&key, &["Select", "key:04"], now);
+        assert_eq!(answer["tv"], "Living room TV");
+        assert_eq!(answer["buttons"], json!(["Up", "Select"]));
+        assert_eq!(said(), [press("t1", "Select", Say::Down)], "no other keys");
+        holds(&key, &["Select", "Up"], now);
+        let both = [
+            press("t1", "Select", Say::Still),
+            press("t1", "Up", Say::Down),
+        ];
+        assert_eq!(said(), both);
+        holds(&key, &["Up"], now);
+        let one = [
+            press("t1", "Select", Say::Up),
+            press("t1", "Up", Say::Still),
+        ];
+        assert_eq!(said(), one);
+        assert_eq!(guests.place(&key, Some("t2")).unwrap_err().status, 403);
+
+        guests.tidy(now + LET_GO);
+        assert_eq!(said(), [press("t1", "Up", Say::Up)], "silent");
+        guests.tidy(now + GONE * 2);
+        assert_eq!(guests.json(now)["playing"][0]["remote"], "t1", "it stays");
+        guests.tidy(now + AT_MOST);
+        assert_eq!(guests.json(now)["playing"], json!([]));
+
+        let code = guests.invite(remote("t1", true), now).unwrap().0;
+        let key = guests.join(&code, "", String::new(), now).unwrap().key;
+        holds(&key, &["Up"], now);
+        said();
+        assert_eq!(guests.place(&key, None).unwrap()["at"], "t1");
+        assert_eq!(guests.place(&key, Some("this")).unwrap_err().status, 409);
+        assert_eq!(guests.place(&key, Some("t2")).unwrap()["at"], "t2");
+        assert_eq!(said(), [press("t1", "Up", Say::Up)]);
+        holds(&key, &["Up"], now);
+        assert_eq!(said(), [press("t2", "Up", Say::Down)]);
+    }
+
+    #[test]
     fn turned_off_everyone_goes() {
         let (guests, off) = (Guests::default(), Arc::new(AtomicBool::new(false)));
-        let host = Host(Sent::default(), off.clone());
+        let host = Host(Sent::default(), off.clone(), Arc::default());
         assert!(guests.host.set(Box::new(host)).is_ok());
         let now = Instant::now();
         let code = guests.invite(PLAYS, now).unwrap().0;

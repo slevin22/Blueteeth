@@ -12,6 +12,9 @@
 //!   `{"t": "keys", "to", "id", "device", "say"}`, through a server if the two
 //!   aren't linked. Which keys those are, the one at the other end looks up
 //!   in its own settings.
+//! - A phone that is a TV's remote ([`super::guests`]) presses its buttons the
+//!   same way: `id` is then `remote:<TV box>:<button>`, one of
+//!   [`PHONE_REMOTE`](crate::tv::PHONE_REMOTE), and nothing else can be asked for.
 //! - **Nothing sticks:** what is held is said again every [`AGAIN`], and let go
 //!   of [`SILENT`] after it was last said.
 
@@ -28,14 +31,15 @@ use serde_json::{json, Value};
 
 use super::pairing::{refused, Refused};
 use super::quick::new_id;
+use super::settings::Config;
 use super::Shared;
 use crate::extra_keys::ExtraKeys;
 use crate::quick_switch::{Combination, Held};
 use crate::sent_keys::MAX_SENT_KEYS;
 use crate::touchpad::MouseMove;
 use crate::traits::Traits;
-use crate::tv::{Holding, Playing};
-use crate::tvs::tv_of;
+use crate::tv::{Holding, Playing, PHONE_REMOTE};
+use crate::tvs::{tv_choice, tv_of};
 
 // =============================================================================
 // Constants
@@ -47,6 +51,8 @@ pub const AGAIN: Duration = Duration::from_millis(300);
 const SILENT: Duration = Duration::from_millis(1200);
 /// Before the id of such a combination, among those of quick switches.
 const MARK: &str = "keys:";
+/// Before the TV box and the button of a phone that is its remote.
+const REMOTE: &str = "remote:";
 /// Where [`Shared::run_sent_keys`] presses them: no device's address.
 const WINDOW: &str = "window";
 
@@ -114,6 +120,24 @@ impl SentTools {
         self.keys
             .hold(&here.flat_map(|h| h.keys.iter().copied()).collect());
     }
+}
+
+/// A phone's button as an id of [`Shared::keys_said`].
+#[must_use]
+pub fn remote_id(tv: &str, button: &str) -> String {
+    format!("{REMOTE}{tv}:{button}")
+}
+
+/// The keys of `id`, and where they go.
+fn keys_of(config: &Config, id: &str) -> Option<(Held, String)> {
+    if let Some(remote) = id.strip_prefix(REMOTE) {
+        let (tv, name) = remote.split_once(':')?;
+        let (_, button) = PHONE_REMOTE.iter().find(|(known, _)| *known == name)?;
+        let known = config.tvs.contains_key(tv);
+        return known.then(|| (Held::from([*button]), tv_choice(tv)));
+    }
+    let one = config.sent_keys.get(id)?;
+    one.complete().then(|| (one.pressed(), one.place.clone()))
 }
 
 fn no_such() -> Refused {
@@ -235,10 +259,10 @@ impl Shared {
         let own = self.computers().own_id();
         let to = {
             let config = self.config();
-            let Some(one) = config.sent_keys.get(id) else {
+            let Some((_, place)) = keys_of(&config, id) else {
                 return false;
             };
-            let tv = tv_of(&one.place);
+            let tv = tv_of(&place);
             match tv.map(|tv| {
                 config
                     .tvs
@@ -246,7 +270,7 @@ impl Shared {
                     .cloned()
                     .map(|found| (tv.to_owned(), found))
             }) {
-                None => Some(one.place.clone()),
+                None => Some(place.clone()),
                 Some(None) => None,
                 Some(Some((tv_id, tv))) => {
                     drop(config);
@@ -305,10 +329,10 @@ impl Shared {
         }
         let (keys, tv) = {
             let config = self.config();
-            let Some(one) = config.sent_keys.get(id).filter(|one| one.complete()) else {
+            let Some((keys, place)) = keys_of(&config, id) else {
                 return false;
             };
-            (one.pressed(), tv_of(&one.place).map(str::to_owned))
+            (keys, tv_of(&place).map(str::to_owned))
         };
         let tv = tv.map(|tv| {
             let playing = self.tvs().play(&tv, &format!("{MARK}{id}:{address}"));
@@ -366,7 +390,6 @@ mod tests {
     use crate::quick_switch::Button;
     use crate::tv::Takes;
     use crate::tv::Way;
-    use crate::web::settings::Config;
 
     #[test]
     fn a_button_is_held_on_the_box_while_it_is_said_to_be() {
@@ -409,5 +432,19 @@ mod tests {
 
         shared.remove_sent_keys(id).unwrap();
         assert!(!shared.keys_said(id, "A", Say::Down));
+
+        // A phone that is the box's remote.
+        let volume = remote_id("0a0b0c0d", "VolumeUp");
+        assert!(shared.keys_said(&volume, "phone", Say::Down));
+        assert_eq!(last(), Some(Held::from([Button::Media(0xE9)])));
+        shared.keys_said(&volume, "phone", Say::Up);
+        assert_eq!(last(), Some(Held::new()));
+        for none in [
+            remote_id("0a0b0c0e", "VolumeUp"),
+            remote_id("0a0b0c0d", "key:04"),
+            "remote:".into(),
+        ] {
+            assert!(!shared.keys_said(&none, "phone", Say::Down));
+        }
     }
 }

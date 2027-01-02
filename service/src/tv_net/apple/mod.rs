@@ -475,6 +475,12 @@ fn message(kind: u64, what: &str, content: Value, number: u64) -> Value {
 // Public API: pairing
 // =============================================================================
 
+/// Whether an Apple TV has something for `button`.
+#[must_use]
+pub fn has(button: crate::quick_switch::Button) -> bool {
+    keys::does(button).is_some()
+}
+
 impl Identity {
     fn generate() -> Result<Self, TvError> {
         let mut id: [u8; 16] = random()?;

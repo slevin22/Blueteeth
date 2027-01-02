@@ -21,9 +21,10 @@ use blueteeth::phone_pad;
 use blueteeth::server::Server;
 use blueteeth::tunnel::link::{self, LinkReader, LinkWriter};
 use blueteeth::tunnel::message::{DevConnected, Hello, Message, PROTOCOL_VERSION};
-use blueteeth::web::guests::{Pad, PadHost};
+use blueteeth::web::guests::{Pad, PadHost, RemoteTv};
 use blueteeth::web::model::Link;
 use blueteeth::web::pairing::Refused;
+use blueteeth::web::sent_keys::{remote_id, Say};
 use blueteeth::web::Shared;
 use blueteeth::xbox360::State;
 use log::{info, warn};
@@ -337,6 +338,16 @@ impl PadHost for GuestPads {
 
     fn places(&self) -> Vec<(String, String)> {
         self.options.shared.phone_places()
+    }
+
+    fn tvs(&self) -> Vec<RemoteTv> {
+        self.options.shared.phone_tvs()
+    }
+
+    fn press(&self, tv: &str, button: &str, guest: &str, say: Say) {
+        let holder = format!("phone:{guest}");
+        let shared = &self.options.shared;
+        shared.keys_said(&remote_id(tv, button), &holder, say);
     }
 
     fn plug_pad(&self, name: &str) -> Result<Box<dyn Pad>, String> {

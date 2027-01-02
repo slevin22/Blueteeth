@@ -11,6 +11,7 @@ window. **New** means built and tested on a PC, but not yet tried on real hardwa
 - **Keyboards, mice and Bluetooth remotes.**
 - **Headphones and speakers**, for listening only. *New.* See [Limitations](../README.md#limitations).
 - **A phone as a controller** for a guest, from a code on the screen ([how](phone-controller.md)). *New.*
+- **A phone as a TV's remote,** the same way ([how](phone-controller.md#as-a-tvs-remote)). *Not tried on a real TV yet.*
 - **Consoles:** a node plugged into a Nintendo Switch is up to four wired controllers
   ([how](console-usb-plan.md)). It can also show itself as controllers of some older consoles. *Those are new.*
 - **Consoles without a cable:** a node can be one Bluetooth controller ([how](bt-console-plan.md)). *New.*

@@ -331,6 +331,15 @@ fn look_for(service: &str) -> io::Result<BTreeMap<IpAddr, Option<String>>> {
 }
 
 impl Brand {
+    /// Whether its TVs have something for `button`.
+    #[must_use]
+    pub fn has(self, button: Button) -> bool {
+        key(button).is_some_and(|key| {
+            let toggled = key == Key::PlayPause && self.code(Key::Play).is_some();
+            toggled || self.code(key).is_some()
+        })
+    }
+
     /// What to ask the home network for.
     fn service(self) -> &'static str {
         match self {

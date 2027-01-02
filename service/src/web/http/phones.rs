@@ -47,6 +47,7 @@ impl Window {
                     json!({
                         "key": j.key,
                         "choose": j.allows.choose,
+                        "remote": j.allows.remote.is_some(),
                     })
                 });
                 refusable(said, 200)
@@ -84,7 +85,7 @@ impl Window {
                 if !self.may_add_phones(role) {
                     return Some(error(403, "Only an admin can add phones"));
                 }
-                if allows.any() && role != lan::Role::Admin {
+                if allows.more() && role != lan::Role::Admin {
                     return Some(error(
                         403,
                         "Only an admin can let guests choose where they play",
@@ -96,8 +97,10 @@ impl Window {
                         "This window isn't open to phones. Turn it on under Network, Access.",
                     ));
                 }
+                // The page shows a remote without asking for a name.
+                let kind = allows.remote.as_ref().map_or("", |_| "tv.");
                 let invite = guests.invite(allows, Instant::now()).map(|(code, id)| {
-                    let links = self.lan.guest_links(&code).into_iter();
+                    let links = self.lan.guest_links(&format!("{kind}{code}")).into_iter();
                     let links = links.map(|(url, qr)| json!({ "url": url, "qr": qr }));
                     json!({ "id": id, "links": links.collect::<Vec<_>>() })
                 });

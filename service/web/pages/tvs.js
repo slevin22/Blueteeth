@@ -7,6 +7,7 @@ import { buttonName } from './quick.js';
 import { store, emit, patchDevice, listenQuick, stopQuick, isAdmin, pairTvNode, findTvs, pairTvNet, saveTv, removeTv } from '../api.js';
 import { linkTo } from '../links.js';
 import { playingThere, endTop } from '../ends.js';
+import { remoteButton } from './playphone.js';
 import { h, saveFailed, notice, confirmBox, group, choose, nodeLabel, nodeBySerial, realNodes, devLabel, visibleDevices, isSound } from '../dom.js';
 
 const MAX_TVS = 16;
@@ -176,6 +177,7 @@ export function tvPage(st, t) {
   return h('section', { class: 'panel c-tr detail stackg', 'aria-labelledby': 'end-h', 'data-key': 'tv-' + t.id },
     endTop({ id: 'tv:' + t.id, tv: true, name: t.name, own: t.name, may, on: t.ready, kind: tvLabel(t), save: (name) => saveTv(t.id, { name }), key: 'tvs' }),
     playingThere(st, [{ id: 'tv:' + t.id, name: t.name, tv: true, state: t.ready ? 'connected' : 'away' }], t.name),
+    remoteButton(st, t),
     h('h3', { class: 'h3 part' }, 'How it’s reached'),
     h('ul', { class: 'plain' }, t.node ? way(bluetoothText(st, t), t.node) : null, t.network ? way(networkText(st, t)) : null),
     h('div', { class: 'cols' },

@@ -17,6 +17,7 @@ use crate::web::http::routes::{route, Route, CODE_CHECK};
 use crate::web::http::state::network_change;
 use crate::web::http::{Asker, Incoming};
 use crate::web::lan;
+use crate::web::sent_keys::Say;
 
 #[test]
 fn a_clients_window_only_looks_joins_and_leaves() {
@@ -296,6 +297,15 @@ impl guests::PadHost for NoPads {
     fn plug_pad(&self, _name: &str) -> Result<Box<dyn guests::Pad>, String> {
         Err("no controllers here".into())
     }
+    fn tvs(&self) -> Vec<guests::RemoteTv> {
+        vec![guests::RemoteTv {
+            id: "0a0b0c0d".into(),
+            name: "TV".into(),
+            ready: true,
+            buttons: vec!["Up"],
+        }]
+    }
+    fn press(&self, _tv: &str, _button: &str, _guest: &str, _say: Say) {}
 }
 
 #[test]
@@ -356,6 +366,18 @@ fn a_guest_only_plays_and_only_an_admin_lets_it_choose_where() {
     }
     let admin = signed_in(&w);
     assert_eq!(ask(&admin, "POST", INVITE, choosing).status, 200);
+    let remote = ask(&admin, "POST", INVITE, r#"{"remote": "0a0b0c0d"}"#);
+    let link = body(&remote)["links"][0]["url"].to_string();
+    let code = link.split_once("#tv.").unwrap().1.trim_matches('"');
+    let join = json!({ "code": code }).to_string();
+    let joined = body(&ask("", "POST", guests::JOIN, &join));
+    assert_eq!(joined["remote"], true);
+    let input = json!({ "key": joined["key"], "remote": ["Up"] }).to_string();
+    let said = body(&ask("", "POST", guests::INPUT, &input));
+    assert_eq!(
+        said,
+        json!({ "tv": "TV", "ready": true, "buttons": ["Up"] })
+    );
     let typing = ask(&admin, "POST", INVITE, r#"{"keyboard": true}"#);
     assert_eq!(typing.status, 400, "nobody's invite does that");
 }

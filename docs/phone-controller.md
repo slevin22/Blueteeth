@@ -2,7 +2,8 @@
 
 A guest's phone as a controller on a PC that runs Blueteeth: it scans a code and plays in its
 browser. From then on it's a controller like any other. Devices → Pair → **Phone** (on a client:
-Network → Access). Built 2026-12-31; not yet tried with real games.
+Network → Access). Built 2026-12-31; not yet tried with real games. Since 2027-01-01 it can be a TV's remote
+instead ([below](#as-a-tvs-remote)).
 
 ## What it can't do
 
@@ -46,6 +47,24 @@ Network → Access). Built 2026-12-31; not yet tried with real games.
   message at a time, and every 250 ms otherwise. The answer has the rumble and the player number.
 - **Silence.** After 1 s without a message everything is let go; after 2 minutes the controller is
   unplugged.
+
+## As a TV's remote
+
+Built 2027-01-01, not tried on a real TV. The same invite, with `remote: <the TV's id>`; the link's code then starts
+with `tv.`, so the page asks no name. On a phone that is signed in to the window, **Open its remote here** on the TV's
+page does it without a code to scan.
+
+- **It presses a remote's buttons on that TV, and nothing else.** They are 18 names (`PHONE_REMOTE`,
+  `service/devices/src/tv.rs`); any other is ignored. It can't type, move a mouse, or reach a PC. An admin's invite can
+  let it change to another TV.
+- **It's no controller:** no player number, not among the devices, and it doesn't count as one of the 4. There can be 4
+  remotes beside them.
+- **Only buttons that do something on that TV are shown**, by its kind and how it's reached (`phone_tvs`,
+  `service/src/web/tvs.rs`).
+- **The way:** as one-place keys (`service/src/web/sent_keys.rs`), to the server that reaches the TV. All servers need
+  this version.
+- **It may be silent** for its 12 hours, since a phone is put down during a film; a restart of the service ends it, as
+  any guest. What is held is let go after 1 s of silence all the same.
 
 ## Settings
 

@@ -346,6 +346,12 @@ fn connect(to: SocketAddr, me: &Identity, pinned: Option<&str>) -> Result<Stream
 // Public API: pairing
 // =============================================================================
 
+/// Whether a Google TV has something for `button`.
+#[must_use]
+pub fn has(button: Button) -> bool {
+    keys::code(button).is_some()
+}
+
 impl Identity {
     /// A new one.
     ///

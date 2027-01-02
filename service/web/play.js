@@ -1,11 +1,12 @@
-// The page a guest plays on: a controller on a phone (docs/phone-controller.md; service:
+// The page a guest plays on: a controller on a phone, or a TV's remote (docs/phone-controller.md; service:
 // src/web/guests.rs). It knows nothing of the window: a guest has a key that can press buttons and leave, no more.
 //
 // What is held goes out as soon as it changes, one message at a time: the next takes in all that happened while the
 // last one was on its way. Without a change one goes now and then, since the service lets go of everything when it
 // hears nothing for a second.
-const DEMO = location.search === '?demo';
+const DEMO = location.search.startsWith('?demo');
 const QUIET = 250;       // ms between messages while nothing changes
+const RESTING = 2000;    // the same of a remote with nothing held
 const GIVE_UP = 2000;     // ms before a message is taken for lost
 const AGAIN = 400;       // ms before trying again when one is lost
 const SAVED = 'blueteeth-guest';
@@ -13,7 +14,8 @@ const B = { Up: 1, Down: 2, Left: 4, Right: 8, Start: 16, Back: 32, LS: 64, RS: 
 
 const app = document.getElementById('app');
 const state = {
-  me: null,              // {key, choose, name}
+  me: null,              // {key, choose, name, remote}
+  tv: null,              // of a remote: {tv: its name, ready, buttons}
   places: [],            // [{id, name}]: where it can play, if it may choose
   at: null,              // the one it plays on
   player: null,
@@ -64,21 +66,22 @@ function pad() {
 async function pump() {
   const me = state.me;
   while (state.me === me) {
-    if (!changed) await new Promise((done) => { wake = done; setTimeout(done, QUIET); });
+    if (!changed) await new Promise((done) => { wake = done; setTimeout(done, me.remote && !held.size ? RESTING : QUIET); });
     wake = null;
     if (state.me !== me) return;
-    const body = { key: me.key, pad: pad() };
+    const body = me.remote ? { key: me.key, remote: [...names()] } : { key: me.key, pad: pad() };
     // What was only tapped is let go of in the next message.
     changed = tapped.size > 0;
     tapped = new Set();
     try {
-      const said = DEMO ? { rumble: [0, 0], player: 2 } : await post('input', body);
+      const said = DEMO ? (me.remote ? demoTv() : { rumble: [0, 0], player: 2 }) : await post('input', body);
       if (state.me !== me) return;
+      if (me.remote) { heardTv(said); continue; }
       rumble(said.rumble);
       if (state.lost || said.player !== state.player) { state.lost = false; state.player = said.player; head(); }
     } catch (e) {
       if (state.me !== me) return;
-      if (e.status === 403) { end(e.message); return; }
+      if (e.status === 403) { end(me.remote ? 'This remote has ended. Open it again in Blueteeth, or scan a new code.' : e.message); return; }
       const lost = e.status === 409 ? e.message : true; // the PC's own reason, or no answer
       if (state.lost !== lost) { state.lost = lost; head(); }
       changed = true;
@@ -168,6 +171,49 @@ function controller() {
   return h('div', { class: 'play pad' }, row, Object.values(areas));
 }
 
+// ---------- the remote ----------
+const ICONS = {
+  Up: 'M6 15l6-6 6 6', Down: 'M6 9l6 6 6-6', Left: 'M15 6l-6 6 6 6', Right: 'M9 6l6 6-6 6',
+  Back: 'M9 7l-5 5 5 5M4 12h11a5 5 0 0 1 0 10h-2', Home: 'M4 11l8-7 8 7v9h-5v-6H9v6H4z', Menu: 'M4 7h16M4 12h16M4 17h16', Search: 'M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM15.5 15.5L21 21',
+  PlayPause: 'M4 5v14l9-7zM16 5v14M20 5v14', Rewind: 'M12 6l-8 6 8 6zM21 6l-8 6 8 6z', Forward: 'M3 6l8 6-8 6zM12 6l8 6-8 6z', Power: 'M12 3v9M6.5 6.5a8 8 0 1 0 11 0',
+  Mute: 'M4 9v6h4l5 4V5L8 9zM17 9.5l5 5M22 9.5l-5 5', VolumeUp: 'M12 5v14M5 12h14', VolumeDown: 'M5 12h14', ChannelUp: 'M6 15l6-6 6 6', ChannelDown: 'M6 9l6 6 6-6',
+};
+const SAID = { PlayPause: 'Play or pause', VolumeUp: 'Volume up', VolumeDown: 'Volume down', ChannelUp: 'Channel up', ChannelDown: 'Channel down', Forward: 'Fast forward', Power: 'TV on or off' };
+function drawing(name) {
+  const ns = 'http://www.w3.org/2000/svg', svg = document.createElementNS(ns, 'svg'), path = document.createElementNS(ns, 'path');
+  svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('aria-hidden', 'true'); path.setAttribute('d', ICONS[name]);
+  svg.append(path);
+  return svg;
+}
+// A finger holds the button it landed on until it lifts: sliding off one mustn't press the next, as Select.
+function remoteKey(name, cls = '') {
+  const el = h('div', { 'data-b': name, class: cls, role: 'button', tabindex: 0, 'aria-label': SAID[name] || name }, name === 'Select' ? 'OK' : drawing(name));
+  const up = (e) => press(e.pointerId, null), key = (e) => e.key === 'Enter' || e.key === ' ';
+  el.addEventListener('pointerdown', (e) => { el.setPointerCapture(e.pointerId); press(e.pointerId, name); navigator.vibrate?.(12); });
+  for (const t of ['pointerup', 'pointercancel']) el.addEventListener(t, up);
+  el.addEventListener('keydown', (e) => { if (key(e) && !e.repeat) { e.preventDefault(); press('key' + name, name); } });
+  for (const t of ['keyup', 'blur']) el.addEventListener(t, (e) => { if (t === 'blur' || key(e)) press('key' + name, null); });
+  return el;
+}
+// Only what does something on this TV.
+function remote() {
+  const has = (n) => state.tv?.buttons.includes(n);
+  const row = (cls, list) => { const keys = list.filter(has).map((n) => remoteKey(n)); return keys.length ? h('div', { class: cls }, keys) : null; };
+  const rocker = (label, up, down) => (has(up) ? h('div', { class: 'rocker' }, remoteKey(down), h('span', { 'aria-hidden': 'true' }, label), remoteKey(up)) : null);
+  const sides = [rocker('Volume', 'VolumeUp', 'VolumeDown'), rocker('Channel', 'ChannelUp', 'ChannelDown')].filter(Boolean);
+  return h('div', { class: 'play remote' },
+    row('keys', ['Power', 'Search', 'Menu', 'Mute']),
+    h('div', { class: 'ring' }, ['Up', 'Left', 'Select', 'Right', 'Down'].filter(has).map((n) => remoteKey(n, 'r-' + n.toLowerCase()))),
+    h('div', { class: 'low' }, row('keys', ['Back', 'Home']), row('keys', ['Rewind', 'PlayPause', 'Forward']), sides.length ? h('div', { class: 'rockers' }, sides) : null));
+}
+function heardTv(said) {
+  const was = state.tv, other = JSON.stringify(was?.buttons) !== JSON.stringify(said.buttons);
+  state.tv = said;
+  if (other && !held.size) draw(); else if (state.lost || was?.tv !== said.tv || was?.ready !== said.ready) { state.lost = false; head(); }
+  state.lost = false;
+}
+const demoTv = () => ({ tv: state.at === 'b' ? 'Bedroom TV' : 'Living room TV', ready: true, buttons: Object.keys(ICONS).concat('Select').filter((n) => state.at !== 'b' || !/Channel|Search/.test(n)) });
+
 // ---------- the page ----------
 function letGo() {
   held.clear(); tapped = new Set(); sticks.l = [0, 0]; sticks.r = [0, 0];
@@ -175,6 +221,8 @@ function letGo() {
 }
 function head() { app.querySelector('.who')?.replaceWith(who()); }
 function who() {
+  if (state.me.remote && !state.lost && state.tv?.ready && state.places.length > 1) return h('span', { class: 'who', hidden: true }); // the list beside it names it
+  if (state.me.remote && !state.lost) return h('span', { class: 'who' + (state.tv && !state.tv.ready ? ' lost' : ''), role: 'status' }, !state.tv ? 'Connecting…' : state.tv.tv + (state.tv.ready ? '' : ' can’t be reached now'));
   return h('span', { class: 'who' + (state.lost ? ' lost' : ''), role: 'status' }, state.lost ? (state.lost === true ? 'Connecting again…' : state.lost) : state.me.name + (state.player ? ', player ' + state.player : ''));
 }
 
@@ -182,12 +230,13 @@ function who() {
 const PLACES_MS = 5000;
 function where() {
   if (state.places.length < 2) return h('span', { class: 'where', hidden: true });
-  return h('select', { class: 'where', 'aria-label': 'Play on', onchange: (e) => { const to = e.target.value; e.target.blur(); playOn(to); } },
+  return h('select', { class: 'where', 'aria-label': state.me.remote ? 'Which TV' : 'Play on', onchange: (e) => { const to = e.target.value; e.target.blur(); playOn(to); } },
     state.at ? null : h('option', { value: '', selected: true }, 'Play on…'),
     state.places.map((p) => h('option', { value: p.id, selected: p.id === state.at }, p.name)));
 }
-function drawWhere() { const el = app.querySelector('.where'); if (el && el !== document.activeElement) el.replaceWith(where()); }
+function drawWhere() { const el = app.querySelector('.where'); if (el && el !== document.activeElement) el.replaceWith(where()); head(); }
 async function askPlaces(place) {
+  if (DEMO && state.me.remote) return { places: [{ id: 'a', name: 'Living room TV' }, { id: 'b', name: 'Bedroom TV' }], at: place || state.at || 'a' };
   if (DEMO) return { places: [{ id: 'this', name: 'GAMING-PC' }, { id: 'desk', name: 'DESK-PC' }, { id: 'node:1', name: 'Switch' }], at: place || state.at || 'this' };
   return post('place', place ? { key: state.me.key, place } : { key: state.me.key });
 }
@@ -215,12 +264,12 @@ function top() {
   return h('div', { class: 'top' },
     who(), where(),
     document.documentElement.requestFullscreen ? h('button', { type: 'button', 'aria-label': 'Full screen', onclick: full }, '⛶') : null,
-    h('button', { type: 'button', onclick: () => { if (!DEMO) post('leave', { key: state.me.key }).catch(() => {}); end('You’ve left the game.'); } }, 'Leave'));
+    h('button', { type: 'button', onclick: () => { if (!DEMO) post('leave', { key: state.me.key }).catch(() => {}); end(state.me.remote ? 'The remote is closed.' : 'You’ve left the game.'); } }, state.me.remote ? 'Close' : 'Leave'));
 }
 function full() {
   if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen({ navigationUI: 'hide' }).catch(() => {});
 }
-function draw() { app.replaceChildren(top(), controller()); }
+function draw() { app.replaceChildren(top(), state.me.remote ? (state.tv ? remote() : h('p', { class: 'say', role: 'status' }, 'Connecting…')) : controller()); }
 function end(why) {
   state.me = null; remember(null); navigator.vibrate?.(0);
   app.replaceChildren(h('p', { class: 'say', role: 'status' }, why));
@@ -231,8 +280,10 @@ async function stayAwake() {
 }
 function begin(me) {
   state.me = me; remember(me);
-  state.places = []; state.at = null;
-  letGo(); draw(); stayAwake(); pump(); followPlaces();
+  state.places = []; state.at = null; state.tv = null;
+  if (me.remote) document.title = 'TV remote';
+  letGo(); draw(); if (!me.remote) stayAwake(); // a remote may sleep through the film
+  pump(); followPlaces();
 }
 
 function joinForm(code) {
@@ -248,13 +299,23 @@ function joinForm(code) {
   } }, h('h1', null, 'Play with your phone'), h('p', { class: 'muted' }, 'Your phone becomes a controller. It reacts a little later than a real one.'), h('label', null, 'Your name', name), go, say));
 }
 
-document.addEventListener('visibilitychange', () => { if (!state.me) return; letGo(); if (!document.hidden) { paintPad(); stayAwake(); } });
+// A remote asks nothing first.
+async function joinRemote(code) {
+  app.replaceChildren(h('p', { class: 'say', role: 'status' }, 'Connecting…'));
+  try { begin({ ...(DEMO ? { key: '', choose: true, remote: true } : await post('join', { code, name: '' })), name: '' }); } catch (x) {
+    if (x.status) { end(x.message); return; }
+    app.replaceChildren(h('p', { class: 'say', role: 'alert' }, 'The PC doesn’t answer. Is the phone on the same network?'), h('button', { type: 'button', class: 'go', onclick: () => joinRemote(code) }, 'Try again'));
+  }
+}
+
+document.addEventListener('visibilitychange', () => { if (!state.me) return; letGo(); if (!document.hidden) { paintPad(); if (!state.me.remote) stayAwake(); } });
 addEventListener('contextmenu', (e) => { if (state.me) e.preventDefault(); });
 
 const code = location.hash.slice(1);
 if (code) history.replaceState(null, '', location.pathname + location.search); // not kept in the history
 let saved = null;
 try { saved = JSON.parse(sessionStorage.getItem(SAVED)); } catch (e) { saved = null; }
-if (code || DEMO) joinForm(code);
+if (code.startsWith('tv.') || location.search === '?demo=remote') joinRemote(code.slice(3));
+else if (code || DEMO) joinForm(code);
 else if (saved?.key) begin(saved);
-else end('Scan the code that the PC shows under Play, Phone controller.');
+else end('Scan the code that the PC shows under Devices, Pair, Phone.');

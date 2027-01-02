@@ -16,7 +16,7 @@ input{padding:12px;border-radius:10px;border:1px solid var(--edge);background:va
 .top{flex:none;display:flex;align-items:center;gap:8px;min-height:44px;padding:4px 0}
 .top button{min-height:36px;padding:0 12px;border:1px solid var(--edge);border-radius:9px;background:none}
 .where{min-height:36px;max-width:11em;padding:0 8px;border:1px solid var(--edge);border-radius:9px;background:var(--panel);color:var(--text);font:inherit;text-overflow:ellipsis}
-.where[hidden]{display:none}
+.where[hidden],.who[hidden]{display:none}.who[hidden]+.where{margin-right:auto}
 .who{margin-right:auto;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .lost{color:var(--on)}
 
@@ -43,3 +43,24 @@ input{padding:12px;border-radius:10px;border:1px solid var(--edge);background:va
 }
 
 @media (max-width:480px){.top{flex-wrap:wrap}.who{flex:1 0 100%;margin:0}.who:has(+.where:not([hidden])){flex:1 0 40%}}
+
+/* A TV's remote: one column a thumb reaches, two side by side where the phone lies. */
+.remote{display:grid;gap:clamp(10px,2.4dvh,22px);justify-items:center;align-content:center;overflow:hidden}
+.remote svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.remote .keys,.low,.rockers{display:flex;justify-content:center;gap:12px;width:100%;max-width:400px}
+.low{flex-direction:column;align-items:center}
+.remote .keys [data-b]{flex:1;max-width:120px;min-height:clamp(44px,8dvh,64px);border-radius:16px}
+.ring{display:grid;grid-template:repeat(3,1fr)/repeat(3,1fr);width:min(82vw,38dvh,320px);aspect-ratio:1;border-radius:50%;background:var(--panel);border:1px solid var(--edge)}
+.ring [data-b]{border:0;background:none;border-radius:50%}
+.ring .r-up{grid-area:1/2}.ring .r-left{grid-area:2/1}.ring .r-select{grid-area:2/2;border:1px solid var(--edge);background:var(--page);font-size:20px}.ring .r-right{grid-area:2/3}.ring .r-down{grid-area:3/2}
+.ring .on{background:var(--on)}
+.rocker{display:flex;flex:1;align-items:center;max-width:190px;border:1px solid var(--edge);border-radius:16px;background:var(--panel);overflow:hidden}
+.rocker [data-b]{flex:1;min-height:clamp(44px,8dvh,64px);border:0;border-radius:0}
+.rocker span{font-size:13px;color:var(--muted)}
+.say+.go{align-self:center;margin-bottom:auto}
+@media (orientation:landscape) and (max-height:560px){
+  .remote{grid-template-columns:auto minmax(0,400px);grid-template-rows:auto auto;column-gap:clamp(20px,6vw,70px);justify-content:center}
+  .remote>.keys{grid-column:2}
+  .ring{grid-column:1;grid-row:1/3;width:min(40vw,70dvh)}
+  .low{grid-column:2}
+}

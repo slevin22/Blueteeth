@@ -1376,13 +1376,14 @@ export function createBackend() {
       if (path === '/guests/invite') {
         state.guests.open_s = method === 'POST' ? 600 : null;
         if (method !== 'POST') return {};
-        setTimeout(() => { if (state.guests.open_s && !state.guests.playing.length) state.guests.playing.push({ id: 'g1', name: 'Ana', agent: 'Safari on iPhone', player: 3, choose: !!body.choose, device: PHONE, silent: false });
+        if (body.remote) setTimeout(() => { if (state.guests.open_s && !state.guests.playing.some((g) => g.remote)) state.guests.playing.push({ id: 'g2', name: 'Guest', agent: 'Chrome on Android', player: null, choose: !!body.choose, remote: body.remote, device: null, silent: true }); }, 4000);
+        else setTimeout(() => { if (state.guests.open_s && !state.guests.playing.length) state.guests.playing.push({ id: 'g1', name: 'Ana', agent: 'Safari on iPhone', player: 3, choose: !!body.choose, device: PHONE, silent: false });
           if (state.guests.playing.length && !state.devices.some((d) => d.address === PHONE)) state.devices.push(dev(PHONE, 'Ana’s phone', { phone: true, node: state.computers.this.id, family: 'Xbox', vendor_id: 0x045e, product_id: 0x0b13, transport: 'le', busid: '1-7', xbox360: 'native', paired: null, settings: { name: null, presentation: 'native', player: 'auto', joycon: 'pair', computer: 'default' } })); }, 4000);
         const box = (x, y) => '<path d="M' + x + ' ' + y + 'h7v7h-7zM' + (x + 1) + ' ' + (y + 1) + 'v5h5v-5zM' + (x + 2) + ' ' + (y + 2) + 'h3v3h-3z" fill-rule="evenodd"/>';
         const qr = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 25 25">' + box(0, 0) + box(18, 0) + box(0, 18) + '</svg>';
-        return { id: state.guests.invite = 'i' + Date.now(), links: (state.lan?.urls || []).map((u) => ({ url: u + '/play.html#demo', qr })) };
+        return { id: state.guests.invite = 'i' + Date.now(), links: (state.lan?.urls || []).map((u) => ({ url: u + '/play.html#' + (body.remote ? 'tv.' : '') + 'demo', qr })) };
       }
-      if (path.startsWith('/guests/') && method === 'DELETE') { state.guests.playing = state.guests.playing.filter((g) => g.id !== path.slice(8)); state.devices = state.devices.filter((d) => !d.phone); return {}; }
+      if (path.startsWith('/guests/') && method === 'DELETE') { state.guests.playing = state.guests.playing.filter((g) => g.id !== path.slice(8)); if (path.endsWith('g1')) state.devices = state.devices.filter((d) => !d.phone); return {}; }
       if (path === '/rebalance' && method === 'POST') {
         const r = state.rebalance, moved = [];
         r.checking = true;
