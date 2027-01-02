@@ -145,14 +145,14 @@ const todo=[
 ["low", "2026-12-17", "RGB and dimmable lights on ESP32 boards"]];
 // Open bugs, as the to-dos. A fixed one goes to done. Tests go to tests, never here or in todo.
 const bugs=[
-["low", "2027-01-02", "Pair page: choosing another node under Where to look keeps the old list. Pair then asks the newly chosen node, which may never have heard that device, and says no node has heard it. Clear the list when the choice changes, on every server"],
 ["high", "2026-12-17", "ESP32 (ATOM U) nodes drop off Wi-Fi now and then: find out why"],
 ["medium", "2026-12-29", "A Joy-Con 2 pair’s sticks fought each other on the console, menus too, then stopped by themselves (29 Dec): cause not known"],
 ["medium", "2026-12-29", "An Xbox controller wouldn’t move to a node that had both Joy-Con 2 on it (seen 29 Dec): cause not known yet"],
-["low", "2026-12-29", "A node seems to fail to join Wi-Fi when the network’s name is typed in instead of picked from the search (seen 29 Dec, firmware 0.17.0)"],
-["low", "2027-01-01", "A Home Assistant command sent at the very moment its broker drops the connection can be lost"]];
+["low", "2026-12-29", "A node seems to fail to join Wi-Fi when the network’s name is typed in instead of picked from the search (seen 29 Dec, firmware 0.17.0)"]];
 // [day, 1 if it waits to be tried, what]
 const done=[
+["2027-01-02", 0, "The Pair page clears its list when you choose another node under Where to look, on every server. Before, Pair could ask a node that had never heard the device. Not in a release yet"],
+["2027-01-02", 0, "A Home Assistant command sent just as its broker drops the connection runs once it’s back, if that takes no more than about a minute, and never twice. An automation of your own that publishes a command needs qos: 1. Not in a release yet"],
 ["2027-01-02", 1, "Pairing headphones while the search is still running no longer fails as busy or hangs for 30 seconds: the node waits until its radio has ended the search. Seen with Sony headphones on a software node. Needs node firmware 0.27.1. Not in a release yet"],
 ["2027-01-02", 1, "The Log page shows each software node’s own log, from any server, and a diagnostics file has them too: they hold the Bluetooth status codes of a failed pairing. Both servers need the update"],
 ["2027-01-02", 1, "Headphones and speakers can be moved to a node you choose, like other devices: that node calls them. Only nodes that play sound, with firmware 0.27.0. Not in a release yet"],
