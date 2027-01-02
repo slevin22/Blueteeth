@@ -52,6 +52,7 @@ use serde_json::{json, Value};
 
 use super::model::{address_text, Link};
 use super::settings::Roaming;
+use super::switched_on::Signals;
 use super::through::{Came, Wish};
 use super::Shared;
 use crate::hid_kind::{self, Choice as MoveChoice, Kind};
@@ -1158,6 +1159,13 @@ impl Rooms {
         waiting.map(|(a, w)| (*a, w.node.clone())).collect()
     }
 
+    /// Whether a node was chosen for the device at `address`, and it's still
+    /// waited for.
+    pub(super) fn wishes_for(&self, address: &Address, now: Instant) -> bool {
+        let wish = self.devices.get(address).and_then(|d| d.wish.as_ref());
+        wish.is_some_and(|w| w.waiting(now))
+    }
+
     /// Whether the node wished for calls the headphones at `address` now.
     pub(super) fn call(&mut self, address: &Address, now: Instant) -> bool {
         let wish = self.devices.get_mut(address).and_then(|d| d.wish.as_mut());
@@ -1470,6 +1478,12 @@ impl Shared {
         self.rooms.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The headphones that nodes hear, locked. Not while holding another of
+    /// these.
+    pub(super) fn signals(&self) -> MutexGuard<'_, Signals> {
+        self.signals.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// The rules from the settings.
     #[must_use]
     pub fn room_rules(&self) -> Rules {
@@ -1533,6 +1547,7 @@ impl Shared {
         self.wishes_met(now);
         self.call_wished(now);
         let rules = self.room_rules();
+        self.call_switched_on(now, &rules);
         let mut views = self.node_views();
         if self.computers().room_chooser().is_some() {
             // This server's nodes are another's to choose. Only a server
@@ -1681,6 +1696,19 @@ impl Shared {
                     debug!("rooms: node {node} has just gone");
                 }
             }
+            // To the chooser: one of `from`'s nodes heard headphones.
+            "sound_heard" => {
+                let Ok(view) = serde_json::from_value::<NodeView>(body["view"].clone()) else {
+                    return;
+                };
+                self.rooms().remote_node(&node, from, view, now);
+                let heard = (signed(number("rssi")), body["taken"] == true);
+                self.signals().heard(address, &node, heard, true, now);
+            }
+            // From the chooser: one of this server's nodes is to call them.
+            "sound_call" => {
+                self.send_to_node(&node, Message::AudioCall { address });
+            }
             // To the chooser: what became of a choice, or of a link.
             "failed" => {
                 let views = self.node_views();
@@ -1720,7 +1748,7 @@ impl Shared {
     }
 
     /// Whether the device is connected through any server's node.
-    fn connected_anywhere(&self, address: &Address) -> bool {
+    pub(super) fn connected_anywhere(&self, address: &Address) -> bool {
         let text = address_text(address);
         let here = self
             .model()
@@ -1735,7 +1763,7 @@ impl Shared {
     /// lately are as they said then, the rest as their server lists them:
     /// left out, this server's own node would get every device it hears
     /// first, as the only one there.
-    fn node_views(&self) -> BTreeMap<String, NodeView> {
+    pub(super) fn node_views(&self) -> BTreeMap<String, NodeView> {
         let mut views = self.own_node_views();
         // Whoever reports here asks this server to choose, also while it
         // isn't the one that chooses for its own nodes: two servers that
@@ -1773,7 +1801,7 @@ impl Shared {
     }
 
     /// What's known of `serial`, if it's a connected node of this server.
-    fn connected_view(&self, serial: &str) -> Option<NodeView> {
+    pub(super) fn connected_view(&self, serial: &str) -> Option<NodeView> {
         let connected = self.outputs().contains_key(serial);
         connected
             .then(|| self.views_of(&[serial.to_owned()]).remove(serial))
@@ -1860,6 +1888,7 @@ impl Shared {
     /// by signal is off).
     pub fn room_hello(&self, serial: &str, firmware: [u8; 3]) {
         let capable = self.rooms().node_hello(serial, firmware);
+        self.signals().node_gone(serial);
         self.room_nodes_changed();
         if capable && self.config().settings.roaming.by_signal {
             debug!("node {serial}: the service chooses its LE connections");
@@ -1870,6 +1899,7 @@ impl Shared {
     /// A node's session ended.
     pub fn room_gone(&self, serial: &str) {
         self.rooms().node_gone(serial);
+        self.signals().node_gone(serial);
         self.room_nodes_changed();
     }
 
@@ -2194,6 +2224,11 @@ impl Shared {
                     }
                 }
             }
+            Message::AudioHeard {
+                address,
+                rssi,
+                taken,
+            } => self.headphones_heard(serial, address, rssi, taken),
             Message::ConnectFailed {
                 address, status, ..
             } => {
@@ -2314,6 +2349,7 @@ impl Shared {
     /// holds the settings).
     pub fn decorate_rooms(&self, state: &mut Value, config: &super::settings::Config) {
         let name = |n: &str| super::node_name(config, n);
+        self.decorate_switched_on(state, &name);
         let older = self.older_movers(config);
         let roaming = &config.settings.roaming;
         let connected: Vec<String> = self.outputs().keys().cloned().collect();

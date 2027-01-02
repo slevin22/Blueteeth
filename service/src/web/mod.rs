@@ -113,6 +113,7 @@ pub mod serial_flash;
 pub use blueteeth_config::settings;
 pub mod signal;
 pub mod standing;
+mod switched_on;
 pub mod testing;
 pub mod through;
 pub mod time;
@@ -274,6 +275,8 @@ pub struct Shared {
     identity_file: Mutex<Option<PathBuf>>,
     /// Choosing a room: readings, decisions, refusals (§14).
     rooms: Mutex<rooms::Rooms>,
+    /// The headphones that nodes hear, and have heard.
+    signals: Mutex<switched_on::Signals>,
     /// Held while a node's room settings are worked out and sent, so two
     /// threads can't send theirs in the wrong order.
     room_sending: Mutex<()>,
@@ -431,6 +434,7 @@ impl Shared {
             identity: Mutex::new(IdentityBook::default()),
             identity_file: Mutex::new(None),
             rooms: Mutex::new(rooms::Rooms::default()),
+            signals: Mutex::new(switched_on::Signals::default()),
             room_sending: Mutex::new(()),
             room_wake: Mutex::new(None),
             sent_to: Mutex::default(),

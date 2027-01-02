@@ -14,7 +14,7 @@ import { profiles, mapText, editProfile } from './buttons.js';
 import { KIND, ROOM } from '../rooms.js';
 import { throughPick, wishLine, roomPicker } from '../places.js';
 import { deviceTable, closeButton } from './devtable.js';
-import { nodeBySerial, spent, batteryText, ownChoicePcs, playerOn, nodeOf, playsAt, playsElsewhere, h, s, group, choose, notice, savedBadge, note, icon, dbm, signalText, pct, num, devLabel, nodeName, visibleDevices, slotOf, isJoyCon, isSound, weakPct, idleServers, weakLevel, realNodes, confirmBox, errorLine, places as otherPlaces, isPlace, removedPlace, cantPlayOn, placeName, seatWait, isConsole } from '../dom.js';
+import { nodeBySerial, spent, batteryText, ownChoicePcs, playerOn, nodeOf, playsAt, playsElsewhere, h, s, group, choose, notice, savedBadge, note, icon, dbm, signalText, pct, num, devLabel, nodeName, visibleDevices, slotOf, isJoyCon, isSound, weakPct, idleServers, weakLevel, realNodes, confirmBox, errorLine, places as otherPlaces, isPlace, removedPlace, cantPlayOn, placeName, seatWait, isConsole, agoText } from '../dom.js';
 
 // In a cluster: which server the device connects through (its node's), when it isn't this one.
 function viaServer(st, d) {
@@ -298,6 +298,25 @@ function micRow(st, d, set) {
     playsElsewhere(st, d) && on ? note('On a PC with Windows it stays off.') : null];
 }
 
+// Connecting when it's switched on (service/src/web/switched_on.rs): whether a node knows its LE signal, which not every
+// one has.
+export function heardText(st, d, set) {
+  if (set.connect_when_on === false) return null;
+  const heard = d.switched_on;
+  const able = (n) => n.board?.sound && (n.firmware || '').split('.').map(Number).reduce((v, x) => v * 1000 + x, 0) >= 29000;
+  if (!heard && !(st.nodes || []).some(able)) return 'This needs a node that plays sound with firmware 0.29 or newer.';
+  if (!heard) return 'No node has recognised its signal yet. Until one does, connect it by hand.';
+  return 'Its signal is recognised. ' + heard.node_name + (heard.now ? ' hears it now.' : ' last heard it ' + agoText(Math.max(0, Date.now() / 1000 - heard.at)) + '.');
+}
+function whenOnRow(st, d, set) {
+  const text = heardText(st, d, set);
+  return [h('p', { class: 'lbl' }, 'Connect when switched on'),
+    group({ label: 'Connect when switched on', value: set.connect_when_on !== false, onPick: (v) => patchDevice(d.address, { connect_when_on: v }), disabled: !set.sound || looksOnly(),
+      options: [[false, 'Off'], [true, 'On']] }),
+    text ? h('p', { class: 'strong500', role: 'status' }, text) : null,
+    note('The node that hears it best calls it, up to 3 times. It may take it from a phone it’s in use with. Turn this off if that bothers you, or if controllers on that node stutter meanwhile.')];
+}
+
 // Its sound (protocol/tunnel.md §25): how loud, how much waits at the node, how it goes, and what it can't do.
 function soundBox(st, d, set) {
   const now = d.connected ? d.sound : null;
@@ -313,6 +332,7 @@ function soundBox(st, d, set) {
         note('How much sound the node keeps ready: 15, 40, 80 or 180 ms. The headphones add 100 to 200 ms of their own, which nothing here changes. Choose Long if it drops out, such as through a node on Wi-Fi.'),
         set.sound === 'lowest' ? note('Lowest is for a node on USB. Sound drops out more easily, and controllers on the same node get less of its radio.') : null),
       h('div', { class: 'colc' }, micRow(st, d, set)),
+      h('div', { class: 'colc' }, whenOnRow(st, d, set)),
       h('div', { class: 'colc' }, h('p', { class: 'lbl' }, 'Volume'),
         h('p', { class: 'nomar strong500' }, !now ? '—' : now.volume == null ? 'Set on the PC only' : now.volume + ' %'),
         note(now && now.volume == null ? 'It doesn’t let its own volume be set, so the PC’s volume makes the sound quieter before it’s sent.'

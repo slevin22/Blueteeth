@@ -149,6 +149,7 @@ const todo=[
 ["low", "2026-12-17", "RGB and dimmable lights on ESP32 boards"]];
 // [day, 1 if it waits to be tried, what]
 const done=[
+["2027-01-02", 1, "Headphones and speakers connect when they’re switched on: the node that hears their Bluetooth LE signal best calls them. Only those whose signal a node can recognise; their page says so, and has a switch for it. Needs node firmware 0.29.0. Not in a release yet"],
 ["2027-01-02", 1, "The microphone of Bluetooth headphones, on Linux PCs: an admin turns it on, on their page. Blocked on Windows, with a notice, as a fault in its USB/IP driver can crash the PC. Needs a Pico 2 board with node firmware 0.28.0. Not in a release yet"],
 ["2027-01-02", 1, "Headphones have a Lowest delay: about 65 ms less than Normal, for nodes on USB. Not in a release yet"],
 ["2027-01-02", 1, "Headphones no longer stutter through a Pico 2 node: its radio now puts sound before its other work. A test firmware went from a quarter of the sound sent in time to all of it. Needs node firmware 0.27.2. Not in a release yet"],
@@ -708,6 +709,7 @@ addEventListener('hashchange',tab);tab();
 // Newest first. An id never changes: the log and deletions are kept under it. why: what Claude is needed for; claude: Claude
 // can do it without the owner, and how.
 const tests=[
+{"id": "headphones-when-on", "title": "Headphones connect when switched on (node firmware 0.29.0)", "how": "Not in a release yet. Switch the headphones off for half a minute, then on, and wait up to half a minute. Do they connect, and through the nearer node? If not, does their page say that a node has recognised their signal? Then play from a phone for five minutes: they should be taken from it at most once. Note whether controllers on the calling node stutter."},
 {"id": "headphones-microphone-linux", "title": "Microphone of headphones on a Linux PC (node firmware 0.28.0)", "how": "Not in a release yet, and not for Windows. Needs a Pico 2 or Pimoroni node and a PC with Linux that the headphones play on. First use the node as usual for a while with the microphone off: the firmware starts its radio differently. Then turn the microphone on, on the headphones’ page, and record for a minute: is the voice clear, and does good sound come back after? Note whether the node restarts, or controllers on it stutter."},
 {"id": "sound-lowest-delay", "title": "Headphones with the Lowest delay", "how": "Not in a release yet. Through a node on USB, set Delay to Lowest on the headphones’ page and play a video and a game for five minutes. Note dropouts, and whether a controller on the same node stutters."},
 {"id": "sound-first-0-27-2", "title": "Headphones without stutter (node firmware 0.27.2)", "how": "Not in a release yet. Play music for ten minutes through the USB node, then through a Wi-Fi node. Then play with a controller on the same node as the headphones: note whether the controller gets slower while sound plays."},

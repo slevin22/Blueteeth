@@ -607,6 +607,16 @@ impl Radio {
         self.node(serial).sound = sound;
     }
 
+    /// Whether a node plays sound.
+    pub fn node_has_sound(&self, serial: &str) -> bool {
+        self.nodes.get(serial).is_some_and(|n| n.sound)
+    }
+
+    /// Every device that plays sound.
+    pub fn sound_devices(&self) -> Vec<Address> {
+        self.sound.iter().copied().collect()
+    }
+
     /// Whether the device at `address` plays sound.
     pub fn plays_sound(&self, address: &Address) -> bool {
         self.sound.contains(address)

@@ -8,7 +8,7 @@ use blueteeth_core::tunnel::frame::{Frame, Reader};
 use blueteeth_core::tunnel::message::{
     light, setting, DevConnected, HandoffOverride, Hello, IdSource, Message, MicState,
     NodeIdentity, NodeSetting, PadIdentity, PadLink, PadSet, ReplyStatus, ScanResult, Transport,
-    TvSet, TvState, UnknownDevice, MAX_HANDOFF_OVERRIDES, PAD_ANSWER,
+    TvSet, TvState, UnknownDevice, Watched, MAX_HANDOFF_OVERRIDES, PAD_ANSWER,
 };
 
 const VECTORS: &str = include_str!("../../../protocol/vectors.txt");
@@ -452,6 +452,19 @@ fn sound_vectors_decode_to_the_documented_fields() {
     assert_eq!((status.late, status.empty), (2, 3));
     let address = [0x28, 0xCD, 0xC1, 0, 0, 0xB1];
     assert_eq!(decode("audio_call"), Message::AudioCall { address });
+    let second = [0x28, 0xCD, 0xC1, 0, 0, 0xB2];
+    let watch = vec![
+        Watched::new(address, "WH-1000XM5"),
+        Watched::new(second, ""),
+    ];
+    assert_eq!(decode("audio_watch"), Message::AudioWatch(watch));
+    let (rssi, taken) = (-61, true);
+    let heard = Message::AudioHeard {
+        address,
+        rssi,
+        taken,
+    };
+    assert_eq!(decode("audio_heard"), heard);
     let state = MicState::Refused(3);
     assert_eq!(decode("audio_mic"), Message::AudioMic { dev: 2, state });
     let Message::AudioVoice {

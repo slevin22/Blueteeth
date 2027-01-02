@@ -138,7 +138,8 @@ PC each plays on, its node and signal, and search, filters and groups above it](
   most keyboards and mice.
 - **It isn't made for walking while you play.** A device moves to another room's node when it reconnects.
   Moving it mid-game is experimental and off by default.
-- **Headphones lag** by 200 to 300 ms, which video players make up for and games don't.
+- **Headphones lag** by 200 to 300 ms, which video players make up for and games don't. They connect by
+  themselves when switched on only if a node can recognise their Bluetooth LE signal, which not all have.
 - **Their microphones are blocked on Windows:** a fault in its USB/IP driver can crash the PC. On Linux
   they need a Pico 2 board, and haven't been tried on hardware.
 - **Wi-Fi nodes depend on your Wi-Fi.** For the steadiest input, use USB.

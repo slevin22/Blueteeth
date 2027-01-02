@@ -157,6 +157,7 @@ export function createBackend() {
           readings: [{ node: A, node_name: 'TV shelf', dbm: -71, corrected: -71, skipped: null }, { node: B, node_name: 'Bedroom', dbm: -58, corrected: -58, skipped: null }] },
         room_events: [{ kind: 'handoff', node: A, node_name: 'TV shelf', rssi: -82, seconds: 30, status: null, ago_s: 125 }] }),
       dev('5C:FB:7C:10:42:9D', 'WH-1000XM4', { family: 'sound card', kind: 'audio', identify: false, busid: '1-5', rssi: -56, reports_per_s: 0, latency_ms: null, sound: { rate: 48000, stereo: true, kbit_s: 357, volume: 45, state: 'playing', waiting_ms: 82, missing: 2, late: 0, empty: 1, microphone: asked.has('linux') ? 'open' : 'closed', microphone_why: null },
+        switched_on: { node: A, node_name: 'TV shelf', now: false, at: Math.round(Date.now() / 1000) - 5400 },
         settings: { name: null, presentation: 'native', player: 'auto', joycon: 'pair', sound: 'normal', microphone: asked.has('linux') } }),
       // Pinned to 4 and asleep: its slot is held for it.
       dev('B8:78:26:5F:11:90', 'Switch 2 Pro Controller', { connected: false, last_battery: { percent: 65, ago_s: 7800, left_s: 93600 }, node: null, family: 'Switch Pro Controller', latency_ms: null, reports_per_s: 0, settings: { name: null, presentation: 'native', player: '4', joycon: 'pair', joycon_partner: '' } }),

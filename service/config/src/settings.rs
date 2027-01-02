@@ -652,6 +652,10 @@ pub struct DeviceSettings {
     /// can carry one.
     #[serde(skip_serializing_if = "is_false")]
     pub microphone: bool,
+    /// Headphones: a node calls them when it hears that they were switched
+    /// on. Only written when off.
+    #[serde(skip_serializing_if = "is_true")]
+    pub connect_when_on: bool,
     /// Where it plays: `default` (`computers.default`), `this`, or a
     /// joined computer's id. Only written when not `default`.
     #[serde(skip_serializing_if = "is_default_computer")]
@@ -1471,6 +1475,7 @@ impl Default for DeviceSettings {
             battery_warning: None,
             sound: String::new(),
             microphone: false,
+            connect_when_on: true,
             computer: crate::computer_id::DEFAULT.into(),
             handoff: "default".into(),
             room: None,

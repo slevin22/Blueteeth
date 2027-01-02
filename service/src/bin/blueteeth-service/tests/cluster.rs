@@ -11,7 +11,9 @@ use blueteeth::hex::address_text as address;
 use blueteeth::server::Server;
 use blueteeth::traits::Traits;
 use blueteeth::tunnel::keys::KeyStore;
-use blueteeth::tunnel::message::{AudioFormat, DevConnected, IdSource, Message, Transport};
+use blueteeth::tunnel::message::{
+    AudioFormat, DevConnected, IdSource, Message, Transport, Watched,
+};
 use blueteeth::tunnel::net::{self, NodeKey};
 use blueteeth::web::model::Link;
 use blueteeth::web::settings::Config;
@@ -1993,6 +1995,83 @@ fn main_going_away_keeps_its_devices_for_the_grace_period() {
     assert_eq!(lock_grace(&options.grace).len(), 2, "not kept");
     main.close();
     desk.close();
+}
+
+/// Headphones that were switched on: the nodes listen for them, and the one
+/// that hears them best calls them.
+#[test]
+fn headphones_are_called_when_they_are_switched_on() {
+    const DEN: &str = "E6614C311B7A8B2E";
+    let main = Computer::new("switched-on", true);
+    let shared = main.shared();
+    let [here, den] = [NODE_SERIAL, DEN].map(|serial| {
+        let key = main.keys.key_or_new(serial).unwrap();
+        FakeNode::connect_as(main.listener.local_addr(), serial, &key)
+    });
+    wait_until("the nodes", || {
+        let model = shared.model();
+        let ready = model.nodes.iter().filter(|n| n.firmware.is_some());
+        ready.count() == 2
+    });
+    for n in &mut shared.model().nodes {
+        n.firmware = Some([0, 29, 0]);
+    }
+    let headphones = headphones_like(&super::pad(2, 0x09CC, "Pad"));
+    let (address, text) = (headphones.address, self::address(&headphones.address));
+    shared.plays_sound(&address);
+    shared.model().remember_name(&text, "WH-1000XM5");
+    for node in [&here, &den] {
+        node.give(Message::NodeBoard {
+            features: blueteeth::tunnel::message::NODE_BOARD_AUDIO,
+            board: "pico2_w".into(),
+            serial: None,
+        });
+    }
+    let list = vec![Watched::new(address, "WH-1000XM5")];
+    for node in [&here, &den] {
+        wait_until("the list", || {
+            shared.rooms_tick(Instant::now());
+            let list = Message::AudioWatch(list.clone());
+            node.got.try_iter().any(|m| m == list)
+        });
+    }
+
+    let heard = |rssi| Message::AudioHeard {
+        address,
+        rssi,
+        taken: false,
+    };
+    here.give(heard(-75));
+    den.give(heard(-50));
+    wait_until("the call", || {
+        here.give(heard(-75));
+        den.give(heard(-50));
+        shared.rooms_tick(Instant::now());
+        let call = Message::AudioCall { address };
+        assert!(
+            !here.got.try_iter().any(|m| m == call),
+            "it hears them less"
+        );
+        den.got.try_iter().any(|m| m == call)
+    });
+    den.give(Message::DevConnected(headphones));
+    wait_until("them there", || {
+        let state = shared.state_now();
+        let device = &state["devices"][0];
+        device["node"] == DEN && device["switched_on"]["now"] == true
+    });
+
+    // Turned off on their page, the nodes are told.
+    let off = json!({ "connect_when_on": false });
+    shared.patch_device(&text, &off, "test").unwrap();
+    wait_until("none to hear", || {
+        shared.rooms_tick(Instant::now());
+        den.got
+            .try_iter()
+            .any(|m| m == Message::AudioWatch(Vec::new()))
+    });
+    drop((here, den));
+    main.close();
 }
 
 /// Headphones moved to another node: the one they're on lets them go, and the

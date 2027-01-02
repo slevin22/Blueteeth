@@ -131,6 +131,8 @@ pub mod kind {
     pub const AUDIO_CALL: u8 = 0xC5;
     pub const AUDIO_MIC: u8 = 0xC6;
     pub const AUDIO_VOICE: u8 = 0xC7;
+    pub const AUDIO_WATCH: u8 = 0xCB;
+    pub const AUDIO_HEARD: u8 = 0xCC;
     pub const PAD_SET: u8 = 0xB8;
     pub const PAD_IDENTITY: u8 = 0xB9;
     pub const PAD_STATUS: u8 = 0xBA;
@@ -231,6 +233,10 @@ pub const NODE_BOARD_TV: u8 = 0x08;
 pub const NODE_BOARD_PAD: u8 = 0x10;
 /// [`Message::NodeBoard`]: it opens the microphone of headphones (§25).
 pub const NODE_BOARD_MIC: u8 = 0x20;
+/// Most headphones in one [`Message::AudioWatch`].
+pub const MAX_WATCHED: usize = 8;
+/// The longest name of one there, bytes: an advert has room for no more.
+pub const MAX_WATCHED_NAME: usize = 29;
 /// A frame of [`Message::AudioVoice`]: 7.5 ms, bytes.
 pub const VOICE_FRAME: usize = 60;
 /// The longest name, neutral report and descriptor a [`PadDevice`] takes,
@@ -1121,6 +1127,25 @@ impl Drop for ShareBody {
     }
 }
 
+/// Headphones a node listens for ([`Message::AudioWatch`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Watched {
+    /// Their address.
+    pub address: [u8; 6],
+    /// Their own name, as much of it as an advert could have.
+    name: Vec<u8>,
+}
+
+impl Watched {
+    /// Those at `address`, called `name`.
+    #[must_use]
+    pub fn new(address: [u8; 6], name: &str) -> Self {
+        let mut name = name.as_bytes().to_vec();
+        name.truncate(MAX_WATCHED_NAME);
+        Self { address, name }
+    }
+}
+
 /// How a headphones' microphone is ([`Message::AudioMic`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MicState {
@@ -1478,6 +1503,18 @@ pub enum Message {
     AudioCall {
         /// Their address.
         address: [u8; 6],
+    },
+    /// Service → node: the headphones to listen for, instead of those before
+    /// (firmware 0.29.0, §25). At most [`MAX_WATCHED`].
+    AudioWatch(Vec<Watched>),
+    /// Node → service: it heard one of those.
+    AudioHeard {
+        /// Their address, as in [`Watched`].
+        address: [u8; 6],
+        /// The signal, dBm.
+        rssi: i8,
+        /// Others play on that node.
+        taken: bool,
     },
     /// Either way: a device's microphone. To the node, [`MicState::Opening`]
     /// opens it (firmware 0.28.0, §25).
@@ -2413,6 +2450,8 @@ impl Message {
             Self::AudioVolume { .. } => kind::AUDIO_VOLUME,
             Self::AudioStatus(_) => kind::AUDIO_STATUS,
             Self::AudioCall { .. } => kind::AUDIO_CALL,
+            Self::AudioWatch(_) => kind::AUDIO_WATCH,
+            Self::AudioHeard { .. } => kind::AUDIO_HEARD,
             Self::AudioMic { .. } => kind::AUDIO_MIC,
             Self::AudioVoice { .. } => kind::AUDIO_VOICE,
             Self::PadSet(_) => kind::PAD_SET,
@@ -2798,6 +2837,21 @@ impl Message {
             kind::AUDIO_STATUS => Self::AudioStatus(AudioStatus::decode(&mut c)?),
             kind::AUDIO_CALL => Self::AudioCall {
                 address: c.array()?,
+            },
+            kind::AUDIO_WATCH => {
+                let count = c.u8()?;
+                let mut list = Vec::new();
+                for _ in 0..count {
+                    let (address, length) = (c.array()?, c.u8()?);
+                    let name = c.take(usize::from(length))?.to_vec();
+                    list.push(Watched { address, name });
+                }
+                Self::AudioWatch(list)
+            }
+            kind::AUDIO_HEARD => Self::AudioHeard {
+                address: c.array()?,
+                rssi: i8::from_le_bytes([c.u8()?]),
+                taken: c.u8()? != 0,
             },
             kind::AUDIO_MIC => Self::AudioMic {
                 dev: c.u8()?,
@@ -3455,6 +3509,26 @@ impl Message {
             }
             Self::AudioVolume { dev, volume } => out.extend_from_slice(&[*dev, *volume]),
             Self::AudioStatus(status) => status.encode(&mut out),
+            Self::AudioWatch(list) => {
+                if list.len() > MAX_WATCHED {
+                    return Err(invalid(kind, "more than 8 headphones"));
+                }
+                out.push(u8::try_from(list.len()).unwrap_or(u8::MAX));
+                for one in list {
+                    out.extend_from_slice(&one.address);
+                    out.push(u8::try_from(one.name.len()).unwrap_or(u8::MAX));
+                    out.extend_from_slice(&one.name);
+                }
+            }
+            Self::AudioHeard {
+                address,
+                rssi,
+                taken,
+            } => {
+                out.extend_from_slice(address);
+                out.extend_from_slice(&rssi.to_le_bytes());
+                out.push(u8::from(*taken));
+            }
             Self::AudioMic { dev, state } => {
                 let [state, reason] = state.to_bytes();
                 out.extend_from_slice(&[*dev, state, reason]);

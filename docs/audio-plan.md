@@ -37,6 +37,13 @@ What was built, and where it differs from the plan below:
 - **Choosing its node** (2027-01-02, firmware 0.27.0, not tried on hardware): headphones don't look for a node once dropped,
   so the chosen one calls them (`AUDIO_CALL`), up to 4 times of 5 seconds. Controllers on that node may stutter during a
   call. If none reaches them they stay disconnected until they are switched off and on, or another node is chosen.
+- **Connecting when switched on** (2027-01-02, firmware 0.29.0, not tried on hardware): many headphones also say over
+  Bluetooth LE that they are on. The nodes know them by name (or address) and the one that hears them best calls them.
+  Rules in `service/src/web/switched_on.rs`, matching in `firmware/src/audio_watch.c`. What it can't do:
+  - Headphones without an LE signal, or whose signal has no name and another address, aren't recognised. Their page says
+    whether they were. The owner's Sony pair showed no LE entry by name in the last diagnostics.
+  - Software nodes don't ask for names outside a search, so they know only those that say it unasked.
+  - A neighbour's pair of the same model can cause calls in vain, and hides that one's own was switched on while it's near.
 - The pairing of a device that plays sound is copied only to nodes that can: others would answer it
   in vain.
 

@@ -22,7 +22,7 @@ const { isOlder } = await import('../web/pages/nodes.js');
 const { ends, joined } = await import('../web/ends.js');
 const { readOn, readToEnd } = await import('../web/node-logs.js');
 const { createBackend } = await import('../web/demo.js');
-const { micNotes } = await import('../web/pages/devices.js');
+const { micNotes, heardText } = await import('../web/pages/devices.js');
 
 test('versions are compared by number', () => {
   assert.equal(isOlder('0.9.0', '0.11.0'), true);
@@ -99,6 +99,16 @@ test('a long software node’s log begins with a whole line', async () => {
   assert.ok(log.lines.every((l) => l.text === 'a line of it'));
   assert.equal(log.end, text.length);
   assert.equal((await readToEnd(fileOf(text, 65_536), 0)).text, text, 'its parts join up');
+});
+
+test('headphones say whether a node has recognised their signal', () => {
+  const st = (firmware) => ({ nodes: [{ board: { sound: true }, firmware }] });
+  const heard = { node_name: 'Den', now: false, at: Date.now() / 1000 - 300 };
+  assert.match(heardText(st('0.28.9'), {}, {}), /firmware 0\.29/);
+  assert.match(heardText(st('0.29.0'), {}, {}), /No node has recognised/);
+  assert.match(heardText(st('1.0.0'), { switched_on: heard }, {}), /Den last heard it 5 min ago/);
+  assert.match(heardText(st('0.29.0'), { switched_on: { ...heard, now: true } }, {}), /hears it now/);
+  assert.equal(heardText(st('0.29.0'), {}, { connect_when_on: false }), null);
 });
 
 test('a microphone is blocked on Windows, and says so', () => {
